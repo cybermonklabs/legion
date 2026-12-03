@@ -45,6 +45,8 @@ const GENERATED_CODE: GeneratedCode[] = [
   viteRuntimeGeneratedCode(vite),
   { id: /^\0(commonjsHelpers\.js|commonjs-dynamic-modules)$/, packages: [vite] },
   { id: /^\0\/.*\?commonjs-(module|exports)$/, packages: [] },
+  // The plugin below emits only the URL; the SDK chunk has its own source record.
+  { id: /^\0virtual:dispatch-rum-sdk-url$/, packages: [] },
   { id: /\.js\.map$/, packages: [] },
 ];
 
@@ -115,9 +117,32 @@ const precompressedAssets: Plugin = {
   },
 };
 
+// Load this optional chunk natively. Vite's lazy route wrapper dispatches an error
+// that reloads the dashboard if a required chunk fails; RUM is not required.
+const rumSDKEntry = "virtual:dispatch-rum-sdk-url";
+let rumSDKDevelopment = false;
+const rumSDK: Plugin = {
+  name: "dispatch-rum-sdk-url",
+  configResolved(config) {
+    rumSDKDevelopment = config.command === "serve";
+  },
+  resolveId: (id) => (id === rumSDKEntry ? `\0${rumSDKEntry}` : undefined),
+  load(id) {
+    if (id !== `\0${rumSDKEntry}`) return;
+    if (rumSDKDevelopment) return 'export default "/src/lib/dispatch-rum-sdk.ts"';
+    const entry = this.emitFile({
+      type: "chunk",
+      id: fileURLToPath(new URL("./src/lib/dispatch-rum-sdk.ts", import.meta.url)),
+      name: "dispatch-rum-sdk",
+      preserveSignature: "strict",
+    });
+    return `export default import.meta.ROLLUP_FILE_URL_${entry}`;
+  },
+};
+
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, precompressedAssets],
+  plugins: [react(), tailwindcss(), notices.page, precompressedAssets, rumSDK],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: { format: "es", plugins: () => [notices.worker()] },

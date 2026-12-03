@@ -1,6 +1,7 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import type { MutationKey } from "@tanstack/react-query";
 
+import { recordSendPress } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
 import { type HeldSend, useHeldSendOutcomes, useHeldSends, useHeldSendsTo } from "./held-sends";
 
@@ -11,7 +12,12 @@ export interface SessionSends {
   /** Sends `body` as written in `delivery`, under a key and a name of its own beneath `name`: each
    *  press is its own write, and it goes out behind every earlier message to the session still
    *  being tried. */
-  readonly send: (name: MutationKey, body: string, delivery: MessageDeliveryMode) => void;
+  readonly send: (
+    name: MutationKey,
+    body: string,
+    delivery: MessageDeliveryMode,
+    pressedAt?: number
+  ) => void;
   /** Sends a refused message again, at the back of the session's line, as every Retry but a
    *  mounted composer's does: one body decides what those carry (`HeldSends.retry`), while a
    *  composer on screen builds its own from the fields the reader has in front of them. */
@@ -54,8 +60,9 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
     discard: (held) => void store.discard(held.mutationKey),
     pending,
     retry: (held) => store.retry(held.mutationKey),
-    send: (name, body, delivery) => {
+    send: (name, body, delivery, pressedAt) => {
       const sendKey = newSendKey();
+      recordSendPress(sendKey, pressedAt);
       store.send([...name, sendKey], {
         anchor: undefined,
         ask: { multiple: false, options: [], urgency: "med" },

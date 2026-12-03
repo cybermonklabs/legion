@@ -1,6 +1,7 @@
 import { type ReactNode, useRef } from "react";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
+import { timePanelPress } from "../../lib/browser-timings";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
@@ -45,8 +46,12 @@ export function MessageBoxHelp({ onOpenChange, open }: MessageBoxHelpProps): Rea
         aria-haspopup="dialog"
         aria-label="What the message box does"
         className={`flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-lg border text-xs font-semibold ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+        data-dd-action-name="Agent live help"
         data-testid="agent-help"
-        onClick={() => onOpenChange(!open)}
+        onClick={(event) => {
+          timePanelPress("dispatch.agent-live.help", event.nativeEvent, !open);
+          onOpenChange(!open);
+        }}
         ref={triggerRef}
         title="What the message box does"
         type="button"
@@ -63,7 +68,7 @@ export function MessageBoxHelp({ onOpenChange, open }: MessageBoxHelpProps): Rea
         >
           <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>The message box</p>
           <ul className={`mt-1 space-y-1 text-xs ${textSecondaryOnSurface}`}>
-            <li>
+            <li {...{ elementtiming: "agent-help-result" }}>
               <Prefix>!</Prefix> at the start of a message runs the rest as a shell command in this
               session, and its output lands in the conversation. The command runs in the session's
               own working directory, the one the row under the message box shows. A BTW runs

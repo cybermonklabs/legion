@@ -1,3 +1,4 @@
+import rumSDKUrl from "virtual:dispatch-rum-sdk-url";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -11,6 +12,8 @@ import {
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { observeBrowserTimings } from "./lib/browser-timings";
+import { loadRum, readRumConfig } from "./lib/rum";
 import "./styles.css";
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
@@ -24,6 +27,12 @@ if (root === null) {
 }
 
 installChunkFailureRecovery();
+
+const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
+if (rumConfig !== undefined) {
+  observeBrowserTimings();
+  loadRum(rumConfig, rumSDKUrl);
+}
 
 createRoot(root).render(
   <StrictMode>

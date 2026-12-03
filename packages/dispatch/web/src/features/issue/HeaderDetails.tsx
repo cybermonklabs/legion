@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { timePanelPress } from "../../lib/browser-timings";
 import {
   borderDefault,
   dangerText,
@@ -117,7 +118,9 @@ export function HeaderDetails({
             aria-controls={panelId}
             aria-expanded={open}
             className={`min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-            onClick={() => {
+            data-dd-action-name="dispatch.issue.details"
+            onClick={(event) => {
+              timePanelPress("dispatch.issue.details", event.nativeEvent, !open);
               if (open) onClose?.();
               setOpen(!open);
             }}
@@ -153,7 +156,10 @@ export function HeaderDetails({
               data-testid={`issue-details-${row.id}`}
               key={row.id}
             >
-              <dt className={`w-32 shrink-0 text-sm font-medium ${textMutedOnSurface}`}>
+              <dt
+                className={`w-32 shrink-0 text-sm font-medium ${textMutedOnSurface}`}
+                elementtiming="issue-details-result"
+              >
                 {row.label}
               </dt>
               <dd className="min-w-0 flex-[1_1_14rem] text-sm [overflow-wrap:anywhere]">

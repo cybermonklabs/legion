@@ -225,7 +225,7 @@ export function PropertySection({
           type="button"
           {...pageChrome}
         >
-          <span>{MARGIN_SECTION_NAMES[name]}</span>
+          <span {...{ elementtiming: "issue-details-result" }}>{MARGIN_SECTION_NAMES[name]}</span>
           <span aria-hidden="true">{open ? "−" : "+"}</span>
         </button>
       </h2>

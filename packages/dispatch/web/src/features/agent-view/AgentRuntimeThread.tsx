@@ -5,7 +5,7 @@ import {
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import { isShellCommandReport } from "@legion/contracts/agent-stream";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { Message, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -81,6 +81,7 @@ export function AgentRuntimeThread({
   commands,
   conversation,
   empty,
+  firstScreenReady,
   front,
   modes,
   notice,
@@ -100,6 +101,7 @@ export function AgentRuntimeThread({
   commands: readonly AgentStreamCommand[] | undefined;
   conversation: AgentConversation;
   empty: string;
+  firstScreenReady: boolean;
   /** Whether this is the view the person is looking at; the transcript's own scrolling reads
    *  it (`AgentThread`). */
   front: boolean;
@@ -111,7 +113,7 @@ export function AgentRuntimeThread({
   /** Picks the mode the next message goes in, as the row under the message box does. */
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
-  onSend: (body: string) => void;
+  onSend: (body: string, pressedAt?: number) => void;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -232,6 +234,7 @@ export function AgentRuntimeThread({
   // unmounted altogether (D6). So neither the box nor this component owns what the person has
   // written or where they were reading: the session's entry in the live-view store does.
   const views = useLiveViews();
+  const submittedAt = useRef<number | undefined>(undefined);
 
   const runtime = useExternalStoreRuntime({
     // The frames already arrive in assistant-ui's own message shape, so the store's converter
@@ -259,7 +262,9 @@ export function AgentRuntimeThread({
         .map((part) => part.text ?? "")
         .join("\n")
         .trim();
-      onSend(body);
+      const pressedAt = submittedAt.current;
+      submittedAt.current = undefined;
+      onSend(body, pressedAt);
     },
   });
 
@@ -301,6 +306,7 @@ export function AgentRuntimeThread({
         commands={commands}
         contentIds={contentIds}
         empty={empty}
+        firstScreenReady={firstScreenReady}
         front={front}
         held={sendDisabled}
         initialPlace={initialPlace}
@@ -314,6 +320,7 @@ export function AgentRuntimeThread({
         resetKey={resetKey}
         sends={sends}
         sessionId={sessionId}
+        submittedAt={submittedAt}
       />
     </AssistantRuntimeProvider>
   );

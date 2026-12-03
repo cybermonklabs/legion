@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { timePanelPress } from "../../lib/browser-timings";
 import { pageHeaderControl } from "../../theme/classes";
 import { linkHoverText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -89,10 +90,12 @@ export function IssueIdentityRow({
         <button
           aria-expanded={details.open}
           className={pageHeaderControl}
+          data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
-          onClick={() => {
+          onClick={(event) => {
             const opening = !details.open;
+            timePanelPress("dispatch.issue.details", event.nativeEvent, opening);
             if (opening) details.page?.leaveFocusOnNextOpen();
             details.setOpen(opening);
           }}

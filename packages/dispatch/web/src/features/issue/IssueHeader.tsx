@@ -644,6 +644,7 @@ export function IssueHeader({
                   }
                 }}
                 tabIndex={isClosed ? -1 : 0}
+                {...{ elementtiming: "issue-page-content" }}
               >
                 {drafts.title}
               </h1>

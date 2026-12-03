@@ -2,11 +2,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
+import { recordLiveOutput } from "../../lib/browser-timings";
+import { rumTracking } from "../../lib/rum";
 import {
   type AgentConversation,
   applyFrame,
   applyFrames,
   EMPTY_CONVERSATION,
+  isRenderableFrame,
 } from "./conversation";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
@@ -70,6 +73,17 @@ function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStre
   return "connecting";
 }
 
+function readableAssistantFrame(value: unknown) {
+  return isRenderableFrame(value) &&
+    value.kind === "message" &&
+    value.message.role === "assistant" &&
+    value.message.parts.some(
+      (part) => (part.type === "text" || part.type === "reasoning") && part.text.trim() !== ""
+    )
+    ? value
+    : undefined;
+}
+
 /**
  * Watches one session's own conversation, as a subscription on the tab's live socket.
  *
@@ -90,6 +104,9 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     // A new session starts its own count: its first replay is a rebuild of this viewer's
     // transcript as much as a reconnect's is.
     setHeard(NOTHING_HEARD);
+    // Replay and hidden views still advance this set, so their next streaming frame cannot
+    // count as the arrival of a new reply. It does not retain any output text.
+    let heardOutput: Set<string> | undefined;
     // The socket calls none of these handlers once the unsubscribe returned here has run.
     return liveSocketFor(queryClient).subscribeAgent(sessionID, {
       onResponder: (responder) =>
@@ -111,6 +128,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           return;
         }
         const frames: readonly unknown[] = replay.frames;
+        if (rumTracking()) {
+          heardOutput ??= new Set();
+          for (const frame of frames) {
+            const output = readableAssistantFrame(frame);
+            if (output !== undefined) heardOutput.add(output.message.id);
+          }
+        }
         setHeard((previous) => ({
           ...previous,
           answered: true,
@@ -118,14 +142,31 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           replays: previous.replays + 1,
         }));
       },
-      onFrame: (frame) =>
+      onFrame: (frame, receivedAt, roundTripMs) => {
+        if (rumTracking()) {
+          const output = readableAssistantFrame(frame);
+          if (output !== undefined) {
+            heardOutput ??= new Set();
+            const id = output.message.id;
+            if (!heardOutput.has(id)) {
+              heardOutput.add(id);
+              recordLiveOutput(sessionID, id, {
+                publishedAt: output.publishedAt,
+                receivedAt,
+                relayedAt: output.relayedAt,
+                roundTripMs,
+              });
+            }
+          }
+        }
         setHeard((previous) => ({
           ...previous,
           answered: true,
           conversation: applyFrame(previous.conversation, frame),
           // A frame is a session speaking, which is the same evidence the responder answer is.
           responding: true,
-        })),
+        }));
+      },
       onUnavailable: () => setHeard((previous) => ({ ...previous, refused: true })),
     });
   }, [queryClient, sessionID]);

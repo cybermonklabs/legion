@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 
 import { MultiSelect } from "../../components/MultiSelect";
+import { timePanelPress } from "../../lib/browser-timings";
 import {
   borderDefault,
   dangerText,
@@ -249,8 +250,12 @@ export function InboxBar({
         <button
           aria-expanded={fieldsOpen}
           className={BAR_BUTTON_CLASS}
+          data-dd-action-name="Inbox filter"
           data-inbox-filter=""
-          onClick={() => setFieldsOpen((open) => !open)}
+          onClick={(event) => {
+            timePanelPress("dispatch.inbox.filter", event.nativeEvent, !fieldsOpen);
+            setFieldsOpen((open) => !open);
+          }}
           type="button"
         >
           Filter
@@ -302,6 +307,7 @@ export function InboxBar({
                 emptyMessage={`No matching ${DIMENSION_LABELS[field].toLowerCase()}.`}
                 key={field}
                 label={DIMENSION_LABELS[field]}
+                marks={{ trigger: { elementtiming: "inbox-filter-result" } }}
                 onChange={(next) => chooseField(field, next)}
                 onOpenChange={(open) => openPopover(field, open)}
                 open={openControl === field}

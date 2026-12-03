@@ -97,9 +97,18 @@ function finishBlock(element: HTMLElement): void {
   }
 }
 
+// Chromium reports text paint for a layout container, not every ancestor of the text.
+// Use the first rendered Markdown block as well as the root (plain-text fallback).
+function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
+  if (marker !== null) {
+    root.querySelector("p, li, pre, h1, h2, h3, h4, h5, h6")?.setAttribute("elementtiming", marker);
+  }
+}
+
 const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
   element.replaceChildren(serializer.serializeFragment(parsed.content));
   finishBlock(element);
+  markFirstTextBlock(element, element.getAttribute("elementtiming"));
 };
 
 /**
@@ -221,6 +230,7 @@ function* paintBlockInSlices(
     yield* appendNode(built, parsed.child(block), engine);
   }
   finishBlock(built);
+  markFirstTextBlock(built, element.getAttribute("elementtiming"));
   yield;
   // The reader's own text goes as the first batch of the body arrives, so the element holds one
   // or the other at every moment the engine draws, and the batches fill it from there. What it
@@ -249,6 +259,7 @@ function* paintBlockInSlices(
  *  surface drawing it says about it. One shape for the public body and for the painted one it
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
+  elementTiming?: string;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where neither the tree nor the markdown could be drawn -
    *  no engine, a tree the schema refuses, a parse the parser refuses (`useRenderedMarkdown`).
@@ -358,6 +369,7 @@ export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
 /** The body as a host that draws markup draws it: painted, with its references linked where the
  *  host links them, and the cards under a body that is nothing but references. */
 function PaintedBody({
+  elementTiming,
   markdown,
   onRendered,
   referenceText = markdown,
@@ -396,6 +408,7 @@ function PaintedBody({
         className={markdownClassName}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        {...{ elementtiming: elementTiming }}
         ref={inlineRoot}
       >
         {links}
@@ -408,6 +421,7 @@ function PaintedBody({
         className={`${markdownClassName} max-w-none`}
         data-markdown-fallback={isFallback || undefined}
         data-markdown-pending={isPending || undefined}
+        {...{ elementtiming: elementTiming }}
         ref={blockRoot}
       >
         {links}

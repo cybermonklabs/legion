@@ -1337,6 +1337,41 @@ test("one socket carries a delivery view, the event feed and two agent views", a
   }
 });
 
+test("agent frames get only their socket's latest measured heartbeat round trip", () => {
+  const samples: (number | undefined)[] = [];
+  const agent = agentView();
+  const stop = live.subscribeAgent(SESSION_A, {
+    ...agent.handlers,
+    onFrame: (_data, _receivedAt, roundTripMs) => samples.push(roundTripMs),
+  });
+  const receiveFrame = (socket: FakeLiveSocket) => {
+    socket.receive({
+      data: { commands: [], kind: "commands", seq: 1, v: 1 } satisfies AgentStreamFrame,
+      event: "frame",
+      sub: agentSubscription(socket, SESSION_A).sub,
+      type: "agent",
+    });
+  };
+  try {
+    const first = sockets.latest();
+    first.open();
+    first.receive({ type: "heartbeat" });
+    receiveFrame(first);
+    first.receive({ round_trip_ms: 1.25, type: "heartbeat" });
+    receiveFrame(first);
+    first.receive({ round_trip_ms: 2.5, type: "heartbeat" });
+    receiveFrame(first);
+
+    first.drop(LIVE_SOCKET_MAX_AGE_CLOSE);
+    const reopened = sockets.latest();
+    reopened.open();
+    receiveFrame(reopened);
+    expect(samples).toEqual([undefined, 1.25, 2.5, undefined]);
+  } finally {
+    stop();
+  }
+});
+
 // The browser check of what an open live view costs reads this count (D15, INFRA-812): at most
 // two views are mounted, so at most two agent subscriptions are open, and a view that sleeps
 // holds none - which is also what lets the relay's watch for that session lapse.

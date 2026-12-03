@@ -155,7 +155,7 @@ export interface AgentHandlers {
    *  (`LiveAgentFrame`), so the handler checks it before it renders it. */
   onReplay(data: unknown): void;
   /** One frame the session published, unread by Dispatch as a replay is. */
-  onFrame(data: unknown): void;
+  onFrame(data: unknown, receivedAt: number, roundTripMs: number | undefined): void;
   /** An error frame for this subscription. Terminal: the page drops the subscription and never
    *  sends it again. */
   onUnavailable(code: string, message: string): void;
@@ -263,6 +263,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const subs = new Map<string, Subscription>();
   const byHash = new Map<string, DeliverySubscription>();
   const listeners = new Set<(state: LiveSocketState) => void>();
+  let roundTripMs: number | undefined;
   let current: LiveSocketState = {
     state: "closed",
     since: null,
@@ -393,7 +394,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   };
 
-  const onAgent = (frame: LiveAgentFrame) => {
+  const onAgent = (frame: LiveAgentFrame, receivedAt: number) => {
     const sub = held(frame.sub, "agent");
     if (sub === undefined) return;
     switch (frame.event) {
@@ -402,7 +403,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       case "replay":
         return sub.handlers.onReplay(frame.data);
       case "frame":
-        return sub.handlers.onFrame(frame.data);
+        return sub.handlers.onFrame(frame.data, receivedAt, roundTripMs);
       default:
         console.error("live socket: an agent frame of an unknown event", frame satisfies never);
     }
@@ -495,7 +496,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     retryLater();
   };
 
-  const receive = (data: unknown) => {
+  const receive = (data: unknown, receivedAt: number) => {
     lastFrameAt = Date.now();
     let parsed: unknown;
     try {
@@ -516,6 +517,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     if (frame.type !== "error" || frame.code !== "INVALID_FRAME") attempt = 0;
     switch (frame.type) {
       case "heartbeat":
+        roundTripMs = frame.round_trip_ms ?? roundTripMs;
         return;
       case "snapshot":
         return onSnapshot(frame);
@@ -537,7 +539,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       case "event":
         return held(frame.sub, "events")?.handlers.onEvent(frame.id, frame.event);
       case "agent":
-        return onAgent(frame);
+        return onAgent(frame, receivedAt);
       case "ended":
         return onEnded(frame);
       case "error":
@@ -624,6 +626,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   const open = () => {
     cancelReconnect = undefined;
     const next = new WebSocket(liveSocketUrl());
+    roundTripMs = undefined;
     socket = next;
     isOpen = false;
     // A handshake that never ends is as silent as an open socket that carries nothing.
@@ -645,7 +648,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       for (const sub of subs.values()) sendSubscribe(sub);
     });
     next.addEventListener("message", (event) => {
-      if (socket === next) receive(event.data);
+      if (socket === next) receive(event.data, event.timeStamp);
     });
     // WebKit can report a failed opening handshake only as an error, with no close event. Treat it
     // as the same dropped connection the close path handles, so the first page load retries rather

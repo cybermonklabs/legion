@@ -19,6 +19,7 @@ import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
+import { rumTracking } from "../../lib/rum";
 import {
   cardHoverBorder,
   selectedCardBg,
@@ -124,19 +125,31 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
  *  `Reasoning` is: a component minted per render would remount every part. */
 // No `source` here or on the reasoning below: why a session's own turn is no record is the
 // reading list's `agent-turn-text` and `agent-turn-reasoning` (`DISPATCH_READING_SURFACES`).
-const MarkdownText: TextMessagePartComponent = ({ text }) => (
-  <MarkdownBody markdown={useFrameCoalesced(text)} softBreaks="line" surface="agent-turn-text" />
-);
-
-const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
-  <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
+const MarkdownText: TextMessagePartComponent = ({ text }) => {
+  const markdown = useFrameCoalesced(text);
+  return (
     <MarkdownBody
-      markdown={useFrameCoalesced(text)}
+      elementTiming={markdown.trim() === "" ? undefined : "agent-live-content"}
+      markdown={markdown}
       softBreaks="line"
-      surface="agent-turn-reasoning"
+      surface="agent-turn-text"
     />
-  </div>
-);
+  );
+};
+
+const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
+  const markdown = useFrameCoalesced(text);
+  return (
+    <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
+      <MarkdownBody
+        elementTiming={markdown.trim() === "" ? undefined : "agent-live-content"}
+        markdown={markdown}
+        softBreaks="line"
+        surface="agent-turn-reasoning"
+      />
+    </div>
+  );
+};
 
 /**
  * The key this turn keeps across a rebuild of the transcript, which every rendered turn carries in
@@ -572,6 +585,7 @@ export function AgentThread({
   commands,
   contentIds,
   empty,
+  firstScreenReady,
   front,
   held,
   initialPlace,
@@ -585,6 +599,7 @@ export function AgentThread({
   resetKey,
   sends,
   sessionId,
+  submittedAt,
 }: {
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
@@ -593,6 +608,8 @@ export function AgentThread({
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
   empty: string;
+  /** The empty transcript is real content only after the relay answers. */
+  firstScreenReady?: boolean;
   /** Whether this is the view the person is looking at. A view the shell keeps mounted behind
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
    *  shell's doing and never the reader moving (`useLiveFollow`). */
@@ -625,6 +642,8 @@ export function AgentThread({
   sends: SessionSends;
   /** The session being read: what an upload from this composer belongs to. */
   sessionId: string;
+  /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
+  submittedAt?: RefObject<number | undefined>;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -660,6 +679,16 @@ export function AgentThread({
   const [refusedPress, setRefusedPress] = useState(false);
   const shownRefusal = refusedPress ? refusal : null;
   if (refusal === null && refusedPress) setRefusedPress(false);
+  const pressedAt = useRef<number | undefined>(undefined);
+  const rememberPress = (event: Event) => {
+    if (submittedAt === undefined || !front || !event.isTrusted || !rumTracking()) return;
+    const at = event.timeStamp;
+    pressedAt.current = at;
+    // A refused click or Enter consumed by a picker must not time a later submission.
+    setTimeout(() => {
+      if (pressedAt.current === at) pressedAt.current = undefined;
+    }, 0);
+  };
   const hintId = useId();
   // A file pasted or dropped into the composer is the session's own artifact, as one pasted into
   // a direct message on the Agents page is, and its line joins the draft rather than replacing
@@ -753,7 +782,11 @@ export function AgentThread({
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a
                     promise. */}
-                <p className={`mt-6 text-sm ${textMutedOnCanvas}`} data-testid="agent-thread-empty">
+                <p
+                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                  data-testid="agent-thread-empty"
+                  {...{ elementtiming: firstScreenReady ? "agent-live-content" : undefined }}
+                >
                   {empty}
                 </p>
               </ThreadPrimitive.Empty>
@@ -784,6 +817,11 @@ export function AgentThread({
         <ComposerPrimitive.Root
           className={`relative mt-3 flex flex-col gap-1 border-t pt-3 ${borderDefault}`}
           data-testid="agent-composer"
+          onClickCapture={(event) => {
+            if (event.target instanceof Element && event.target.closest("button[type=submit]")) {
+              rememberPress(event.nativeEvent);
+            }
+          }}
           // The input is assistant-ui's own, so the paste and the drop are taken here, where
           // they bubble to: a file goes to the session's artifacts in place of the paste, and
           // the text the browser would have pasted never reaches the box. `onDragOver` is what
@@ -796,7 +834,12 @@ export function AgentThread({
           // picture still uploading holds the message: the composer root runs its send only
           // where this handler has not prevented the default (`composeEventHandlers`).
           onSubmit={(event) => {
-            if (uploading) event.preventDefault();
+            if (uploading) {
+              event.preventDefault();
+            } else if (submittedAt !== undefined) {
+              submittedAt.current = pressedAt.current;
+              pressedAt.current = undefined;
+            }
           }}
           ref={composerRef}
         >
@@ -817,7 +860,17 @@ export function AgentThread({
               data-agent-message=""
               onBlur={() => setTyping(false)}
               onFocus={() => setTyping(true)}
-              onKeyDownCapture={(event) => referenceKeys.current?.(event)}
+              onKeyDownCapture={(event) => {
+                referenceKeys.current?.(event);
+                if (
+                  !event.defaultPrevented &&
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  rememberPress(event.nativeEvent);
+                }
+              }}
               placeholder={placeholder}
               ref={inputRef}
               rows={1}
@@ -854,6 +907,7 @@ export function AgentThread({
               refusal={refusal}
               refusalShownBy={shownRefusal === null ? undefined : hintId}
               type="submit"
+              wordsMark={{ "data-dd-action-name": "Agent live send" }}
             >
               Send
             </RefusableButton>

@@ -88,7 +88,7 @@ export type ListClosing = PanelDismissal | "pick" | "trigger";
  *  them by: the trigger, and the text box, which the list portals out of the host's tree. */
 export interface ListMarks {
   readonly search?: Readonly<Record<`data-${string}`, string>>;
-  readonly trigger?: Readonly<Record<`data-${string}`, string>>;
+  readonly trigger?: Readonly<Partial<Record<`data-${string}` | "elementtiming", string>>>;
 }
 
 /**

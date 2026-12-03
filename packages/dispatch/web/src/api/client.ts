@@ -29,6 +29,7 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
+import { recordSendAnswer, recordSendRequest } from "../lib/browser-timings";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -974,7 +975,8 @@ export class DispatchApiClient {
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    sendKey?: string
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -982,7 +984,7 @@ export class DispatchApiClient {
         : (init.method ?? "GET").toUpperCase() === "GET"
           ? REQUEST_DEADLINE_MS
           : null;
-    if (limit === null) return read(await this.answered(path, init, undefined, uploaded));
+    if (limit === null) return read(await this.answered(path, init, undefined, uploaded, sendKey));
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
@@ -993,7 +995,7 @@ export class DispatchApiClient {
     try {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
-      return await read(await this.answered(path, { ...init, signal }, arrived, uploaded));
+      return await read(await this.answered(path, { ...init, signal }, arrived, uploaded, sendKey));
     } catch (error) {
       // An answer Dispatch gave stays its answer and the caller's abort stays the caller's: only
       // what the deadline cut short is a timeout.
@@ -1026,7 +1028,8 @@ export class DispatchApiClient {
     path: string,
     init: RequestInit,
     arrived?: () => void,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    sendKey?: string
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1050,6 +1053,7 @@ export class DispatchApiClient {
     const attempt = async (): Promise<Response> => {
       let answer: Response;
       try {
+        if (sendKey !== undefined) recordSendRequest(sendKey);
         answer =
           sent.body instanceof FormData && this.upload !== undefined
             ? await this.upload(path, sent, progress)
@@ -1153,9 +1157,10 @@ export class DispatchApiClient {
           typeof reason === "string" ? reason : "Dispatch did not keep this write's answer"
         );
       }
+      recordSendAnswer(key, answer);
       return answer as T;
     };
-    return this.exchange(path, init, deadlineMs, read, progress);
+    return this.exchange(path, init, deadlineMs, read, progress, key);
   }
 
   /** One read of a route the document holds, named by its own path pattern: `params` fills the

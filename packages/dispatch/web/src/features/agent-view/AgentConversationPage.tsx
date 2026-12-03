@@ -380,7 +380,8 @@ export function AgentConversationPage({
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
   const onSend = useCallback(
-    (body: string) => sends.send(["agent-live", sessionId], body, mode),
+    (body: string, pressedAt?: number) =>
+      sends.send(["agent-live", sessionId], body, mode, pressedAt),
     [mode, sends, sessionId]
   );
   // The switch's status follows the whole keyed write, from the press until Dispatch answers,
@@ -515,6 +516,7 @@ export function AgentConversationPage({
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
+          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={front}
           modes={modes}
           notice={texts?.notice}

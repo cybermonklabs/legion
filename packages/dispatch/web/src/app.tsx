@@ -6,11 +6,21 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import {
+  createRoutesFromElements,
+  Link,
+  matchRoutes,
+  Navigate,
+  Route,
+  useLocation,
+  useNavigate,
+  useRoutes,
+} from "react-router-dom";
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
@@ -102,6 +112,8 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { rumTracking } from "./lib/rum";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -325,6 +337,46 @@ function InboxPage(): ReactNode {
       <Inbox />
     </section>
   );
+}
+
+const ISSUE_PATH = "/issues/:key/*";
+const INBOX_CREDENTIALS_PATH = "/credentials/*";
+const dashboardRoutes = createRoutesFromElements(
+  <>
+    <Route element={<InboxPage />} path="/" />
+    <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
+    <Route
+      element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
+      path="/replies"
+    />
+    <Route element={<AgentsPage />} path="/agents" />
+    <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
+    <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+    <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
+    <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
+    <Route element={<MachinesPage />} path="/machines" />
+    <Route element={<MachinePage />} path="/machines/:machine" />
+    <Route element={<IssuePage />} path={ISSUE_PATH} />
+    <Route element={<PrioritiesPage />} path="/priorities" />
+    <Route element={<PriorityPage />} path="/priorities/:id" />
+    <Route element={<ProjectPage />} path="/projects/:key" />
+    <Route element={<ProjectPage />} path="/projects/:key/architecture" />
+    <Route element={<ProjectPage />} path="/projects/:key/issues" />
+    <Route element={<ProjectPage />} path="/projects/:key/documents" />
+    <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+    <Route element={<InboxPage />} path={INBOX_CREDENTIALS_PATH} />
+    <Route element={<MachineLoginRoute />} path="/credentials/machine" />
+    <Route element={<SettingsPage />} path="/settings" />
+    <Route element={<DeliveryPage />} path="/delivery" />
+    <Route element={<PipelinePage />} path="/pipeline" />
+    <Route element={<PersonPage />} path={PERSON_PATH} />
+    <Route element={<NotFoundPage />} path="*" />
+  </>
+);
+
+function DashboardRoutes(): ReactNode {
+  return useRoutes(dashboardRoutes);
 }
 
 /** The sign-in page. A session that lapsed shows what it keeps for its person (`KeptWrites`), and
@@ -700,6 +752,28 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // mounts that view and the one the person left (`MountedLiveViews`, below `<Routes>`), so it
   // is the one thing about the live view the router still decides.
   const frontLiveView = liveViewSessionOf(location.pathname) ?? null;
+  const { pathname } = location;
+  useLayoutEffect(() => {
+    if (!rumTracking()) return;
+    const match = matchRoutes(dashboardRoutes, pathname)?.[0];
+    const pattern = match?.route.path;
+    if (pattern === undefined) return;
+    const screen =
+      pattern === ISSUE_PATH
+        ? "issue"
+        : pattern === AGENT_LIVE_PATH
+          ? "live"
+          : pattern === "/" || pattern === INBOX_CREDENTIALS_PATH
+            ? "inbox"
+            : undefined;
+    startBrowserVisit(
+      pathname,
+      pattern,
+      screen,
+      screen === "issue" ? parseIssuePath(pathname)?.key : undefined,
+      frontLiveView
+    );
+  }, [frontLiveView, pathname]);
   // The person's pins, which the shell owns rather than the rail: the registry keeps a sleeping
   // pinned view and discards a sleeping unpinned one (`live-views.ts`, D8), and the rail is not
   // on the page while the sidebar is collapsed or its sheet is closed.
@@ -926,6 +1000,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     // other tab lets their writes go on, as this one's store does (`Writes.release`).
     onError: (_error, signingOut) => signIns.stillSignedIn(signingOut),
     onSuccess: (_answer, signingOut) => {
+      identifyBrowserUser(undefined, signingOut);
       // `resetQueries` (not `clear`) forces the active `["whoami"]` observer in AuthGate to
       // refetch immediately — a signed-out user must land on sign-in without a manual reload.
       void queryClient.resetQueries({ queryKey: ["whoami"] });
@@ -1224,39 +1299,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <Routes>
-                <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-                {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-                <Route
-                  element={
-                    <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
-                  }
-                  path="/replies"
-                />
-                <Route element={<AgentsPage />} path="/agents" />
-                <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-                <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-                <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-                <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-                <Route element={<MachinesPage />} path="/machines" />
-                <Route element={<MachinePage />} path="/machines/:machine" />
-                <Route element={<IssuePage />} path="/issues/:key/*" />
-                <Route element={<PrioritiesPage />} path="/priorities" />
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route element={<ProjectPage />} path="/projects/:key" />
-                <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-                <Route element={<ProjectPage />} path="/projects/:key/issues" />
-                <Route element={<ProjectPage />} path="/projects/:key/documents" />
-                <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<InboxPage />} path="/credentials/*" />
-                <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-                <Route element={<SettingsPage />} path="/settings" />
-                <Route element={<DeliveryPage />} path="/delivery" />
-                <Route element={<PipelinePage />} path="/pipeline" />
-                <Route element={<PersonPage />} path={PERSON_PATH} />
-                <Route element={<NotFoundPage />} path="*" />
-              </Routes>
+              <DashboardRoutes />
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and
@@ -1418,6 +1461,9 @@ export function AuthGate(): ReactNode {
   // of a page that loaded takes up only the drafts that person kept (`DraftStore.signedIn`).
   const login = signedOut ? undefined : whoAmI.data?.login;
   const known = signedOut || whoAmI.data !== undefined;
+  useLayoutEffect(() => {
+    if (known) identifyBrowserUser(login);
+  }, [known, login]);
   // Whose shell is drawn: only ever the person the stores were last told of, in the commit after
   // they were told. What the person typed into a field on screen is held by the field, not by a
   // store, and the shell would otherwise stay mounted for someone signed in from another tab,
@@ -1443,7 +1489,10 @@ export function AuthGate(): ReactNode {
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       // The person signed out in another tab: every write they pressed goes here too, its file
       // with it, so no tab holds a write whose file another tab let go of.
-      signedOut: (signedOut) => writes.dropLogin(signedOut),
+      signedOut: (signedOut) => {
+        writes.dropLogin(signedOut);
+        identifyBrowserUser(undefined, signedOut);
+      },
       // Their sign-out there is out: nothing of theirs goes out here until Dispatch answers it.
       signingOut: (signingOut) => writes.holdFor(signingOut),
       stillSignedIn: (still) => writes.release(still),

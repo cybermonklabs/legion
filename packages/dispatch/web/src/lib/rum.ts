@@ -1,0 +1,163 @@
+import type { DatadogRum, RumEvent, RumInitConfiguration } from "@datadog/browser-rum";
+
+import { runningBuild } from "../api/build";
+
+type RumConfig = Pick<
+  RumInitConfiguration,
+  "applicationId" | "clientToken" | "site" | "env" | "proxy"
+>;
+type MarkContext = Readonly<Record<string, number | string>>;
+
+export function readRumConfig(script: HTMLElement | null): RumConfig | undefined {
+  if (script?.getAttribute("type") !== "application/json") return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(script.textContent ?? "");
+  } catch {
+    return;
+  }
+  if (typeof parsed !== "object" || parsed === null) return;
+  const { applicationId, clientToken, site, env, proxy } = parsed as Record<string, unknown>;
+  const present = (value: unknown): value is string =>
+    typeof value === "string" && value.trim() !== "";
+  if (!present(applicationId) || !present(clientToken) || !present(site) || !present(env)) return;
+  // RUM always goes through the signed-in Dispatch origin. A missing or invalid forward disables it.
+  if (!present(proxy) || !/^\/(?!\/)[^\\?#\s]*$/.test(proxy)) return;
+  return { applicationId, clientToken, env, proxy, site };
+}
+
+function cleanRumUrl(value: string): string {
+  if (value === "") return value;
+  try {
+    const url = new URL(value, location.href);
+    if (
+      url.protocol !== "http:" &&
+      url.protocol !== "https:" &&
+      url.protocol !== "ws:" &&
+      url.protocol !== "wss:"
+    ) {
+      return "";
+    }
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+/** `beforeSend` can only change fields the pinned SDK's assembly code explicitly allows. */
+export function scrubRumEvent(event: RumEvent): boolean {
+  // Errors also carry SDK-assembled fields outside the editable set, such as error.type.
+  // Console errors can contain an entire frame or response. Don't send the event at all.
+  if (event.type === "error") return false;
+  const { view } = event;
+  if (view !== undefined) {
+    view.url = cleanRumUrl(view.url);
+    if (view.referrer !== undefined) view.referrer = cleanRumUrl(view.referrer);
+  }
+  if (event.type === "view") {
+    const lcp = event.view?.performance?.lcp;
+    if (lcp?.resource_url !== undefined) lcp.resource_url = cleanRumUrl(lcp.resource_url);
+  }
+  if (event.type === "resource") event.resource.url = cleanRumUrl(event.resource.url);
+  if (event.type === "vital" && event.vital?.type === "websocket") {
+    const socket = event.vital.websocket;
+    if (typeof socket.url === "string") socket.url = cleanRumUrl(socket.url);
+    if (socket.close_reason !== undefined) socket.close_reason = "";
+    if (socket.requested_protocols !== undefined) socket.requested_protocols = [];
+    if (socket.selected_protocol !== undefined) socket.selected_protocol = "";
+  }
+  if (event.type === "long_task") {
+    for (const script of event.long_task.scripts ?? []) {
+      if (script.source_url !== undefined) script.source_url = cleanRumUrl(script.source_url);
+      // Can be a callback label supplied by a script, not a browser enum.
+      if (script.invoker !== undefined) script.invoker = "";
+    }
+  }
+  return true;
+}
+
+let sdk: DatadogRum | undefined;
+let loading = false;
+let login: string | undefined;
+let view: string | undefined;
+const pending: { name: string; context: MarkContext }[] = [];
+
+/** Load the SDK independently of app rendering, but keep its consent off until whoami answers. */
+export function loadRum(config: RumConfig, sdkUrl: string): void {
+  if (loading) return;
+  loading = true;
+  void import(/* @vite-ignore */ sdkUrl)
+    .then(({ datadogRum }: typeof import("./dispatch-rum-sdk")) => {
+      datadogRum.init({
+        ...config,
+        beforeSend: scrubRumEvent,
+        betaTrackSoftNavigations: true,
+        betaTrackWebSockets: true,
+        defaultPrivacyLevel: "mask",
+        enablePrivacyForActionName: true,
+        sessionReplaySampleRate: 0,
+        sessionSampleRate: 100,
+        telemetrySampleRate: 0,
+        trackAnonymousUser: false,
+        trackingConsent: "not-granted",
+        trackLongTasks: true,
+        trackResources: true,
+        trackUserInteractions: true,
+        trackViewsManually: true,
+        version: runningBuild() || undefined,
+      });
+      sdk = datadogRum;
+      if (login === undefined) return;
+      consent(login);
+      if (view !== undefined) sdk.startView(view);
+      for (const mark of pending) sdk.addAction(mark.name, mark.context);
+      pending.length = 0;
+    })
+    .catch(() => {
+      // Telemetry failure must not become an error on the page or log runtime settings.
+      loading = false;
+      pending.length = 0;
+    });
+}
+
+function consent(id: string): void {
+  sdk?.setUser({ id });
+  sdk?.setTrackingConsent("granted");
+}
+
+export function setRumUser(next: string | undefined, signingOut?: string): boolean {
+  if (!loading || login === next || (signingOut !== undefined && login !== signingOut)) {
+    return false;
+  }
+  if (login !== undefined) {
+    sdk?.setTrackingConsent("not-granted");
+    sdk?.clearUser();
+  }
+  login = next;
+  view = undefined;
+  pending.length = 0;
+  if (next !== undefined) consent(next);
+  return true;
+}
+
+export function rumTracking(): boolean {
+  return loading && login !== undefined;
+}
+
+export function startRumView(pattern: string): void {
+  if (!rumTracking()) return;
+  view = pattern;
+  // Queued actions belong to the view in which they happened, not the one now being drawn.
+  pending.length = 0;
+  sdk?.startView(pattern);
+}
+
+export function rumMark(name: string, context: MarkContext): void {
+  if (!rumTracking() || view === undefined) return;
+  if (sdk !== undefined) sdk.addAction(name, context);
+  else if (pending.length < 32) pending.push({ context, name });
+}

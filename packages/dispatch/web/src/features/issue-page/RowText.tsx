@@ -597,6 +597,7 @@ function DrawnText({
         {/* The body's own link pass is held to the references of `referenceText`: none, so it
             reads no target, and the row's pass links what the words cite (`linkRowReferences`). */}
         <MarkdownBody
+          elementTiming="issue-page-row"
           markdown={markdown}
           onRendered={link}
           referenceText=""

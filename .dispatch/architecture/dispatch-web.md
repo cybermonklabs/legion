@@ -6,6 +6,17 @@ paths: [packages/dispatch]
 ---
 The React single-page application. Its new-issue dialog lists the related items that the no-write check finds for the title being typed. That dialog's list (`features/issue/RelatedItems.tsx`) draws one of the check's three forms and nothing after it. It asks the GET form of the related route, which offers no answered question of another project, so the list holds the items of the chosen project alone. An ask among those items is drawn with its state and its latest answer, where the check read them (`features/search/AskHitStatus.tsx`).
 
+Dispatch loads Datadog Browser Real User Monitoring when the dashboard shell provides its runtime settings.
+It records signed-in use only and identifies the person by the login from `/auth/whoami`.
+It names each view by its route pattern, not by the address of the open issue or session.
+It records no session replay, masks page text and removes the query and fragment from reported addresses.
+It posts batches to Dispatch's `/api/v2/rum/forward`, not to Datadog from the browser.
+
+The expert-path marks record the first screen and a named press of the Inbox, issue page and agent live view.
+A Send mark carries the saved message ID and the time from the press to the request.
+A display mark starts at the first live frame with reply output and combines the publication-to-relay interval, half the socket round trip and the time from frame arrival to draw.
+A reply without a publication stamp contributes to the missing count, not to the display times.
+
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).
 Each `ResultRow` carries the `search_id` and the rank of the answer the list shows (`search.data` of `useTieredSearch`, the keystroke tier's or the full one's), the rank being the hit's 1-based place in that answer's `results` plus its `offset`, not its place on screen, where the groups by owner reorder hits.
 `selectRow` reports a result row before it navigates and closes the bar, through `reportOpenedHit` (`features/search/opened-hits.ts`), which sends `api.reportOpenedHit` (`POST /api/v1/search-records/{id}/opened-hits`) under a new `Idempotency-Key`.

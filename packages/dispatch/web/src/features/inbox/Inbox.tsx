@@ -329,6 +329,7 @@ function ShortRowFrame({
           <time
             className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
             dateTime={rowLastActivityAt(row)}
+            {...{ elementtiming: "inbox-content" }}
           >
             {age}
           </time>
@@ -2205,7 +2206,11 @@ export function Inbox({
     const empty = (
       <div data-testid="inbox-list">
         {emptyMessage === undefined ? null : (
-          <EmptyState label="Inbox empty state" message={emptyMessage} />
+          <EmptyState
+            elementTiming="inbox-content"
+            label="Inbox empty state"
+            message={emptyMessage}
+          />
         )}
       </div>
     );
