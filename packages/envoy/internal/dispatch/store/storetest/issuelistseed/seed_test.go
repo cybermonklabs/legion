@@ -1,0 +1,462 @@
+package issuelistseed
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+// seeded writes profile on a database of the test's own, after the server's migrations, and logs
+// how long the seed took.
+func seeded(t *testing.T, profile Profile) (*store.Store, Corpus) {
+	t.Helper()
+	database := storetest.Open(t)
+	started := time.Now()
+	corpus, err := Seed(context.Background(), database.Pool, profile)
+	if err != nil {
+		t.Fatalf("seed %s: %v", profile, err)
+	}
+	t.Logf("seeded %s in %s: %d issues, %d open, %d events", profile, time.Since(started).Round(time.Millisecond), corpus.Issues, corpus.Open, corpus.Events)
+	return database, corpus
+}
+
+// number reads one integer, failing the test on an error.
+func number(t *testing.T, database *store.Store, what, query string, args ...any) int {
+	t.Helper()
+	var got int
+	if err := database.Pool.QueryRow(context.Background(), query, args...).Scan(&got); err != nil {
+		t.Fatalf("read %s: %v", what, err)
+	}
+	return got
+}
+
+// within fails the test unless got, the share of what in thousandths, is in [low, high].
+func within(t *testing.T, what string, got, low, high int) {
+	t.Helper()
+	if got < low || got > high {
+		t.Errorf("%s is %d‰, want %d‰ to %d‰", what, got, low, high)
+	}
+}
+
+// descendantsStatement counts the issues below $1, to any depth up to refs.IssueDepthCap, and the
+// deepest of them, in links below $1.
+const descendantsStatement = `
+	with recursive below as (
+		select c.key, 1 as depth from issues c where c.parent_key = $1
+		union all
+		select c.key, b.depth + 1 from issues c join below b on c.parent_key = b.key where b.depth < $2
+	)
+	select count(*), coalesce(max(depth), 0) from below`
+
+// ancestorsStatement counts the issues above $1, and answers the topmost.
+const ancestorsStatement = `
+	with recursive above as (
+		select i.parent_key as key, 1 as depth from issues i where i.key = $1 and i.parent_key is not null
+		union all
+		select p.parent_key, a.depth + 1 from above a join issues p on p.key = a.key
+		where p.parent_key is not null and a.depth < $2
+	)
+	select count(*), coalesce((select key from above order by depth desc limit 1), $1) from above`
+
+// below answers how many issues are below key and the deepest of them.
+func below(t *testing.T, database *store.Store, key string) (issues, depth int) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), descendantsStatement, key, refs.IssueDepthCap+1).Scan(&issues, &depth); err != nil {
+		t.Fatalf("walk below %s: %v", key, err)
+	}
+	return issues, depth
+}
+
+// above answers how many issues are above key and the topmost of them, key itself for a root.
+func above(t *testing.T, database *store.Store, key string) (issues int, top string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), ancestorsStatement, key, refs.IssueDepthCap+1).Scan(&issues, &top); err != nil {
+		t.Fatalf("walk above %s: %v", key, err)
+	}
+	return issues, top
+}
+
+// advancingStatement counts, for each live priority, the issues that advance it by a relation of
+// their own or of an issue above them, and the open ones among them, as the listing's `advances`
+// filter reads them (the newest tuple of each issue and priority, asserted, to a live priority,
+// carried down the parent links); and, as the row of the empty id, the issues that advance any.
+const advancingStatement = `
+	with recursive stated as (
+		select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
+		from priority_tuples t
+		where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+		order by t.from_id, t.to_id, t.seq desc
+	), live as (
+		select s.key, s.priority from stated s
+		join priority_nodes n on n.kind = 'priority' and n.id = s.priority and n.state = 'live'
+		where s.asserted
+	), spread as (
+		select key, priority, 0 as depth from live
+		union all
+		select c.key, s.priority, s.depth + 1 from spread s join issues c on c.parent_key = s.key where s.depth < 32
+	)
+	select s.priority, count(distinct s.key), count(distinct s.key) filter (where i.closed_at is null)
+	from spread s join issues i on i.key = s.key group by s.priority
+	union all
+	select '', count(distinct key), 0 from spread`
+
+// lists reads every priority's list, and the issues that advance any under the empty id.
+func lists(t *testing.T, database *store.Store) map[string]PriorityList {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), advancingStatement)
+	if err != nil {
+		t.Fatalf("read the priorities' lists: %v", err)
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PriorityList, error) {
+		var list PriorityList
+		return list, row.Scan(&list.ID, &list.Issues, &list.Open)
+	})
+	if err != nil {
+		t.Fatalf("read the priorities' lists: %v", err)
+	}
+	byID := map[string]PriorityList{}
+	for _, list := range read {
+		byID[list.ID] = list
+	}
+	return byID
+}
+
+// eventFaultsStatement counts the issues whose events and kept columns disagree with the broker's
+// append (events.Broker.QueueAppend): an issue with an event whose first is no issue.created at
+// seq 1, whose seqs are not 1 to its count, or whose last_seq, last_event_at, last_event_at_seq
+// or updated_at is not what its newest event left; and an issue with no event whose columns say it
+// has one.
+const eventFaultsStatement = `
+	select count(*) from issues i
+	left join lateral (
+		select count(*) as events, max(e.seq) as top, min(e.seq) as bottom, max(e.created_at) as newest,
+		       (select f.type from events f where f.issue_key = i.key order by f.seq limit 1) as first,
+		       (select l.created_at from events l where l.issue_key = i.key order by l.seq desc limit 1) as last_at
+		from events e where e.issue_key = i.key
+	) e on true
+	where i.project_key = any($1::text[]) and (
+		e.events = 0 and (i.last_seq <> 0 or i.last_event_at is not null or i.last_event_at_seq is not null or i.updated_at <> i.created_at)
+		or e.events > 0 and (e.first <> 'issue.created' or e.bottom <> 1 or e.top <> e.events
+			or i.last_seq <> e.top or i.last_event_at_seq <> e.top or i.last_event_at <> e.last_at or i.updated_at <> e.newest))`
+
+// checkEvents holds every issue of projects to eventFaultsStatement, and answers how many issues of
+// them have no event.
+func checkEvents(t *testing.T, database *store.Store, projects []string) int {
+	t.Helper()
+	if faults := number(t, database, "the issues whose events disagree with their row", eventFaultsStatement, projects); faults != 0 {
+		t.Errorf("%d issues hold a last_seq, last_event_at, last_event_at_seq or updated_at other than their events leave, or events that do not start at an issue.created of seq 1", faults)
+	}
+	return number(t, database, "the issues with no event", `
+		select count(*) from issues i where i.project_key = any($1::text[])
+		and not exists (select 1 from events e where e.issue_key = i.key)`, projects)
+}
+
+// checkCorpusReads holds the corpus's named reads to the database: its keys are 100 issues, its
+// cursor is the event at 90% of the issues' log, nothing is updated after AfterEveryUpdate, and its
+// pins are person-0's.
+func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projects []string) {
+	t.Helper()
+	if got := number(t, database, "the corpus's keys", `select count(*) from issues where key = any($1::text[])`, corpus.Keys); got != 100 || len(slices.Compact(slices.Sorted(slices.Values(corpus.Keys)))) != 100 {
+		t.Errorf("the corpus's %d keys name %d issues, want 100 distinct issues", len(corpus.Keys), got)
+	}
+	if events := number(t, database, "the issues' events", `select count(*) from events e join issues i on i.key = e.issue_key where i.project_key = any($1::text[])`, projects); events != corpus.Events {
+		t.Errorf("the issues hold %d events, the corpus says %d", events, corpus.Events)
+	}
+	upTo := number(t, database, "the events up to the cursor", `
+		select 1000 * count(*) filter (where e.id <= $2) / count(*) from events e join issues i on i.key = e.issue_key
+		where i.project_key = any($1::text[])`, projects, corpus.ChangedAfter)
+	within(t, "the share of the issues' events up to changed_after", upTo, 895, 905)
+	if later := number(t, database, "the issues updated after the corpus's moment", `
+		select count(*) from issues where project_key = any($1::text[]) and updated_at >= $2`, projects, corpus.AfterEveryUpdate); later != 0 {
+		t.Errorf("%d issues were updated at or after %s", later, corpus.AfterEveryUpdate)
+	}
+	if pinned := number(t, database, "person-0's pins", `
+		select count(*) from user_issue_state s join issues i on i.key = s.issue_key
+		where s.login = $1 and s.pinned and i.closed_at is null and i.project_key = any($2::text[])`, corpus.PinnedBy, projects); pinned != corpus.Pinned || pinned == 0 {
+		t.Errorf("%s pins %d open issues, the corpus says %d", corpus.PinnedBy, pinned, corpus.Pinned)
+	}
+}
+
+// keysOf are the keys of the corpus's projects.
+func keysOf(corpus Corpus) []string {
+	keys := make([]string, len(corpus.Projects))
+	for index, p := range corpus.Projects {
+		keys[index] = p.Key
+	}
+	return keys
+}
+
+// Production holds production's shape at production's sizes of 2026-12-03: the 25 projects' counts,
+// 5,012 open issues in production's shares of the open statuses, subtrees of 869 and 525 issues, a
+// tree 6 levels deep and none deeper, the priorities' lists and 11,106 issues advancing one, and
+// each issue's fields in production's shares, every issue's kept event columns as the broker's
+// append leaves them.
+//
+// Not parallel: it logs how long the seed took, which a seed beside it would stretch.
+func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
+	database, corpus := seeded(t, Production)
+	ctx := context.Background()
+	projects := keysOf(corpus)
+
+	rows, err := database.Pool.Query(ctx, `
+		select p.key, count(i.key), count(i.key) filter (where i.closed_at is null)
+		from projects p left join issues i on i.project_key = p.key
+		where p.key = any($1::text[]) group by p.key`, projects)
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	counted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ProjectSize])
+	if err != nil {
+		t.Fatalf("count the issues by project: %v", err)
+	}
+	byKey := map[string]ProjectSize{}
+	for _, p := range counted {
+		byKey[p.Key] = p
+	}
+	open := 0
+	for index, size := range productionSizes {
+		want := corpus.Projects[index]
+		if got := byKey[want.Key]; want.Issues != size || got != want {
+			t.Errorf("project %s holds %d issues (%d open), want %d (%d open, as the corpus says)", want.Key, got.Issues, got.Open, size, want.Open)
+		}
+		open += byKey[want.Key].Open
+	}
+	if corpus.LargestProject != "P01" || byKey["P01"].Issues != 7558 {
+		t.Errorf("the largest project is %s with %d issues, want P01 with 7,558", corpus.LargestProject, byKey[corpus.LargestProject].Issues)
+	}
+	for _, named := range []struct {
+		key  string
+		want int
+	}{{corpus.ProjectOf2243, 2243}, {corpus.ProjectOf108, 108}, {corpus.ProjectOf12To49, 49}, {corpus.OneIssueProject, 1}} {
+		if byKey[named.key].Issues != named.want {
+			t.Errorf("the corpus names %q as its project of %d issues; it holds %d", named.key, named.want, byKey[named.key].Issues)
+		}
+	}
+	if open != 5012 || corpus.Open != 5012 || corpus.Issues != 17502 {
+		t.Errorf("the corpus holds %d open issues (it says %d of %d), want 5,012 of 17,502", open, corpus.Open, corpus.Issues)
+	}
+	if faults := number(t, database, "the issues done without a close or closed and not done", `
+		select count(*) from issues where project_key = any($1::text[]) and (status = 'done') <> (closed_at is not null)`, projects); faults != 0 {
+		t.Errorf("%d issues are done with no closed_at, or closed and not done", faults)
+	}
+	weights := make([]int, len(openStatusShares))
+	for k, share := range openStatusShares {
+		weights[k] = share.perMille
+	}
+	for k, want := range apportion(5012, weights) {
+		status := openStatusShares[k].status
+		if got := number(t, database, "the issues in "+status, `select count(*) from issues where project_key = any($1::text[]) and status = $2`, projects, status); got != want {
+			t.Errorf("%d issues stand in %s, want %d (%d‰ of 5,012)", got, status, want, openStatusShares[k].perMille)
+		}
+	}
+	inProgress := number(t, database, "P01's issues in progress", `select count(*) from issues where project_key = 'P01' and status = 'in_progress'`)
+	if inProgress < 100 || inProgress > 700 {
+		t.Errorf("P01 holds %d issues in progress, want 100 to 700, so its in-progress listing answers 100 KB to 1 MB", inProgress)
+	}
+
+	for _, subtree := range []struct {
+		what string
+		root string
+		want int
+	}{{"the 869-issue subtree", corpus.Subtree869, 869}, {"the 525-issue subtree", corpus.Subtree525, 525}} {
+		if got, _ := below(t, database, subtree.root); got != subtree.want {
+			t.Errorf("%s below %s holds %d issues, want %d", subtree.what, subtree.root, got, subtree.want)
+		}
+	}
+	if _, depth := below(t, database, corpus.DeepTree); depth != 6 {
+		t.Errorf("the deep tree's deepest issue is %d levels below %s, want 6", depth, corpus.DeepTree)
+	}
+	if deepest := number(t, database, "the deepest issue", `
+		with recursive walk as (
+			select key, 0 as depth from issues where parent_key is null and project_key = any($1::text[])
+			union all
+			select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < 33
+		) select max(depth) from walk`, projects); deepest != 6 {
+		t.Errorf("the deepest issue is %d levels below its root, want 6", deepest)
+	}
+	if depth, top := above(t, database, corpus.ThreeBelowRoot); depth != 3 || top != corpus.Subtree869 {
+		t.Errorf("%s is %d levels below %s, want 3 below %s", corpus.ThreeBelowRoot, depth, top, corpus.Subtree869)
+	}
+	if children := number(t, database, "the children of the parent of 20", `select count(*) from issues where parent_key = $1`, corpus.ParentOf20); children != 20 {
+		t.Errorf("%s has %d children, want 20", corpus.ParentOf20, children)
+	}
+	if children := number(t, database, "the leaf's children", `select count(*) from issues where parent_key = $1`, corpus.Leaf); children != 0 {
+		t.Errorf("the leaf %s has %d children", corpus.Leaf, children)
+	}
+
+	read := lists(t, database)
+	for k, want := range []PriorityList{{"priority-01", 3865, 1086}, {"priority-02", 2964, 1284}, {"priority-03", 1588, 677}, {"priority-04", 650, 426}} {
+		if got := read[want.ID]; got != want || corpus.Priorities[k] != want {
+			t.Errorf("priority %d is %+v (the corpus says %+v), want %+v", k+1, got, corpus.Priorities[k], want)
+		}
+	}
+	if len(read) != 13 || len(corpus.Priorities) != 12 {
+		t.Errorf("%d priorities advance work (the corpus names %d), want 12", len(read)-1, len(corpus.Priorities))
+	}
+	if advancing := read[""].Issues; advancing != 11106 {
+		t.Errorf("%d issues advance a priority, want 11,106", advancing)
+	}
+	if open := read[corpus.OpenListPriority].Open; corpus.OpenListPriority != "priority-04" || open < 80 || open > 800 {
+		t.Errorf("the open list the corpus names is %s's of %d issues, want priority-04's, of 80 to 800 (100 KB to 1 MB at 1,250 bytes an issue)", corpus.OpenListPriority, open)
+	}
+
+	shares := `select 1000 * count(*) filter (where %s) / count(*) from issues i where i.project_key = any($1::text[])`
+	for _, share := range []struct {
+		what      string
+		where     string
+		low, high int
+	}{
+		{"the issues with a parent", `i.parent_key is not null`, 730, 770},
+		{"the issues whose parent is in another project", `exists (select 1 from issues p where p.key = i.parent_key and p.project_key <> i.project_key)`, 40, 90},
+		{"the issues with labels", `cardinality(i.labels) > 0`, 310, 370},
+		{"the issues with a repository of their own", `i.repo is not null`, 510, 570},
+		{"the issues with an assignee", `i.assignee is not null`, 950, 1000},
+		{"the claimed issues", `i.claimed_by is not null`, 120, 160},
+		{"the issues with a route", `i.route is not null`, 5, 15},
+		{"the issues with a blocker", `exists (select 1 from issue_links l where l.issue_key = i.key)`, 280, 340},
+		{"the issues a session wrote", `i.created_by->>'kind' = 'session' and i.created_by ? 'origin' and i.created_by ? 'act'`, 670, 730},
+		{"the issues with an explicit component attachment", `exists (select 1 from issue_components c where c.issue_key = i.key and c.mode = 'explicit')`, 60, 120},
+		{"the issues whose title is 100 to 140 characters", `length(i.title) between 100 and 140`, 1000, 1000},
+	} {
+		within(t, share.what, number(t, database, share.what, fmt.Sprintf(shares, share.where), projects), share.low, share.high)
+	}
+	within(t, "the labels an issue", number(t, database, "the labels", `select 1000 * sum(cardinality(labels)) / count(*) from issues where project_key = any($1::text[])`, projects), 350, 450)
+	within(t, "the blockers an issue", number(t, database, "the blockers", `
+		select 1000 * count(l.*) / (select count(*) from issues where project_key = any($1::text[]))
+		from issue_links l join issues i on i.key = l.issue_key where i.project_key = any($1::text[])`, projects), 500, 620)
+	if faults := number(t, database, "the claims that are no whole session actor", `
+		select count(*) from issues where project_key = any($1::text[]) and claimed_by is not null
+		and (claimed_by->>'kind' <> 'session' or not claimed_by ? 'act' or claimed_at is null or closed_at is not null)`, projects); faults != 0 {
+		t.Errorf("%d claims are not a whole session actor on an open issue", faults)
+	}
+	if unknown := number(t, database, "the attached components no model holds", `
+		select count(*) from issue_component_members m left join components c on c.project_key = m.project_key and c.id = m.component_id
+		where c.id is null`); unknown != 0 {
+		t.Errorf("%d attached components are in no project's model", unknown)
+	}
+
+	if eventless := checkEvents(t, database, projects); eventless != 0 {
+		t.Errorf("%d issues have no event, want every issue to have one", eventless)
+	}
+	if lone := number(t, database, "the issues with only their issue.created", `
+		select count(*) from issues i where i.project_key = any($1::text[]) and i.last_seq < 2`, projects); lone != 0 {
+		t.Errorf("%d issues have no event after their issue.created", lone)
+	}
+	checkCorpusReads(t, database, corpus, projects)
+}
+
+// AccessTree holds its tree of 900 issues 6 levels deep under one root, part of it in the private
+// project, a visible issue under a hidden one, a chain of refs.IssueDepthCap links and no deeper,
+// a leaf and an issue with no event, and its private project's access as the access package
+// stores it.
+//
+// Not parallel: it logs how long the seed took, as Production's test does.
+func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
+	database, corpus := seeded(t, AccessTree)
+	projects := keysOf(corpus)
+	if got, depth := below(t, database, corpus.Root); got != 900 || depth != 6 {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want 900 and 6", corpus.Root, got, depth)
+	}
+	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= 900 {
+		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
+	}
+	var visibility, owner string
+	if err := database.Pool.QueryRow(context.Background(), `select visibility, owner from projects where key = $1`, corpus.PrivateProject).Scan(&visibility, &owner); err != nil {
+		t.Fatalf("read %s: %v", corpus.PrivateProject, err)
+	}
+	if visibility != "private" || owner != corpus.Owner {
+		t.Errorf("%s is %s and owned by %s, want private and owned by %s", corpus.PrivateProject, visibility, owner, corpus.Owner)
+	}
+	if public := number(t, database, "the public project", `select count(*) from projects where key = $1 and visibility = 'public'`, corpus.PublicProject); public != 1 {
+		t.Errorf("%s is not public", corpus.PublicProject)
+	}
+	for _, person := range []struct {
+		login  string
+		listed int
+	}{{corpus.Member, 1}, {corpus.Outsider, 0}} {
+		if got := number(t, database, "the access list", `select count(*) from project_access where project_key = $1 and principal_kind = 'person' and principal = $2`, corpus.PrivateProject, person.login); got != person.listed {
+			t.Errorf("%s's access list names %s %d times, want %d", corpus.PrivateProject, person.login, got, person.listed)
+		}
+		if full := number(t, database, "the person's row", `select count(*) from people where email = $1 and member_kind = 'full'`, person.login); full != 1 {
+			t.Errorf("%s is no full member who has signed in", person.login)
+		}
+	}
+	if recorded := number(t, database, "the private project's access changes", `
+		select count(*) from events e join project_access_changes c on c.event_id = e.id
+		where e.project_key = $1 and e.type = 'project.access_changed' and c.visibility = 'private'`, corpus.PrivateProject); recorded != 2 {
+		t.Errorf("%s has %d recorded access changes, want its visibility's and its member's", corpus.PrivateProject, recorded)
+	}
+	if hidden := number(t, database, "the hidden middle", `
+		select count(*) from issues m join issues p on p.key = m.parent_key join issues c on c.parent_key = m.key
+		where m.key = $1 and c.key = $2 and m.project_key = $3 and p.project_key = $4 and c.project_key = $4`,
+		corpus.HiddenMiddle, corpus.VisibleChild, corpus.PrivateProject, corpus.PublicProject); hidden != 1 {
+		t.Errorf("%s is not an issue of %s between a parent and a child %s of %s", corpus.HiddenMiddle, corpus.PrivateProject, corpus.VisibleChild, corpus.PublicProject)
+	}
+	if depth, top := above(t, database, corpus.ThreeBelowRoot); depth != 3 || top != corpus.Root {
+		t.Errorf("%s is %d levels below %s, want 3 below %s", corpus.ThreeBelowRoot, depth, top, corpus.Root)
+	}
+	if children := number(t, database, "the children 3 levels down", `select count(*) from issues where parent_key = $1`, corpus.ThreeBelowRoot); children == 0 {
+		t.Errorf("%s has no child", corpus.ThreeBelowRoot)
+	}
+	if depth, top := above(t, database, corpus.ChainEnd); depth != refs.IssueDepthCap || top != corpus.ChainTop {
+		t.Errorf("%s is %d links below %s, want %d below %s", corpus.ChainEnd, depth, top, refs.IssueDepthCap, corpus.ChainTop)
+	}
+	if got, _ := below(t, database, corpus.ChainTop); got != refs.IssueDepthCap {
+		t.Errorf("the chain below %s holds %d issues, want %d, none past its last link", corpus.ChainTop, got, refs.IssueDepthCap)
+	}
+	for _, leaf := range []string{corpus.Leaf, corpus.Eventless} {
+		if children := number(t, database, "the leaf's children", `select count(*) from issues where parent_key = $1`, leaf); children != 0 {
+			t.Errorf("the leaf %s has %d children", leaf, children)
+		}
+	}
+	if eventless := checkEvents(t, database, projects); eventless != 1 {
+		t.Errorf("%d issues have no event, want one", eventless)
+	}
+	if events := number(t, database, "the eventless issue's events", `select count(*) from events where issue_key = $1`, corpus.Eventless); events != 0 {
+		t.Errorf("%s has %d events, want none", corpus.Eventless, events)
+	}
+	read := lists(t, database)
+	for _, p := range corpus.Priorities {
+		if read[p.ID] != p {
+			t.Errorf("priority %s is %+v, the corpus says %+v", p.ID, read[p.ID], p)
+		}
+	}
+	checkCorpusReads(t, database, corpus, projects)
+}
+
+// Scale(7558) holds one project of 7,558 issues, its issues' events as the broker's append keeps
+// them. Scale(75580) is written by the same body; a test over it runs in the Job and in CI, never
+// in the issue pod.
+//
+// Not parallel: its time is logged as Production's is.
+func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
+	database, corpus := seeded(t, Scale(7558))
+	projects := keysOf(corpus)
+	if len(projects) != 1 || corpus.LargestProject != projects[0] {
+		t.Fatalf("Scale(7558) names projects %v, want one", projects)
+	}
+	if got := number(t, database, "the project's issues", `select count(*) from issues where project_key = $1`, projects[0]); got != 7558 || corpus.Issues != 7558 {
+		t.Errorf("%s holds %d issues (the corpus says %d), want 7,558", projects[0], got, corpus.Issues)
+	}
+	if open := number(t, database, "the project's open issues", `select count(*) from issues where project_key = $1 and closed_at is null`, projects[0]); open != corpus.Open {
+		t.Errorf("%s holds %d open issues, the corpus says %d", projects[0], open, corpus.Open)
+	}
+	if eventless := checkEvents(t, database, projects); eventless != 0 {
+		t.Errorf("%d issues have no event", eventless)
+	}
+	checkCorpusReads(t, database, corpus, projects)
+	if _, err := Seed(context.Background(), database.Pool, Scale(0)); err == nil {
+		t.Error("Seed wrote Scale(0), a project of no issue")
+	}
+}
