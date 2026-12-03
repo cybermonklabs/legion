@@ -483,9 +483,7 @@ host.describe("the script's run", () => {
       { plans: { full: fullPlan }, sessions: [...fullRuns, `   evidence: ${modelKey}`] }
     );
     expect(run.code).toBe(1);
-    expect(run.out).toContain(
-      "FAIL key-leak: the model key's first 8 characters are in the evidence directory "
-    );
+    expect(run.out).toContain("FAIL key-leak: the model key is in the evidence directory ");
     expect(run.last).not.toContain(modelKey.slice(0, 8));
     expect(run.last).toMatch(
       /^approved version news: FAIL at key-leak after \d+s \(the sessions ran, and the run stopped before it counted them, evidence: /
@@ -630,7 +628,9 @@ host.describe("the model key", () => {
       `, model key file ${join(run.dir, "model-key")} (read by the benchmark, never printed)\n`
     );
     expect(run.out).not.toContain("== gateway-token");
-    expect(run.out).toContain("   the key's first 8 characters occur 0 times in ");
+    expect(run.out).toContain(
+      "   the model key's first 8 characters, or its header where it is a JWT, occur 0 times in "
+    );
   }, 60_000);
 
   test("is the pod's identity token where the key file holds none, minted again while part two runs", () => {
@@ -728,7 +728,9 @@ host.describe("the model key", () => {
     expect(run.out).not.toContain(modelKey.slice(0, 8));
     expect(run.dsn).not.toBe("");
     expect(run.out).not.toContain(run.dsn);
-    expect(run.out).toContain("   the key's first 8 characters occur 0 times in ");
+    expect(run.out).toContain(
+      "   the model key's first 8 characters, or its header where it is a JWT, occur 0 times in "
+    );
     expect(run.code).toBe(0);
     expect(run.out).toMatch(/^approved version news: PASS in \d+s \(/m);
   }, 60_000);
@@ -744,7 +746,9 @@ host.describe("the model key", () => {
     expect(run.out).toContain(
       `FAIL key-leak: the key-leak check could not read the model key file ${join(run.dir, "model-key")}\n`
     );
-    expect(run.out).not.toContain("the key's first 8 characters occur");
+    expect(run.out).not.toContain(
+      "the model key's first 8 characters, or its header where it is a JWT, occur"
+    );
     expect(run.last).toMatch(/^approved version news: FAIL at key-leak after \d+s \(/);
   }, 60_000);
 
