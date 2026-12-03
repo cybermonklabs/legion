@@ -149,6 +149,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import {
   type Address,
   addressWords,
+  commandWithoutTextRefusal,
   type DeliveryPlan,
   deliveryPlan,
   heldSeeds,
@@ -232,15 +233,9 @@ function draftRefusal(
     return replacement.trim() === "" ? "Type the replacement text first." : undefined;
   }
   if (body.trim() === "") return kind === "ask" ? refusals.emptyQuestion : refusals.empty;
-  if (
-    kind === "comment" &&
-    outbound.delivery !== undefined &&
-    outbound.delivery !== "steer" &&
-    outbound.body.trim() === ""
-  ) {
-    return `${refusals.afterCommand.before}${DELIVERY_COMMANDS[outbound.delivery]}${refusals.afterCommand.after}`;
-  }
-  return undefined;
+  return kind === "comment"
+    ? commandWithoutTextRefusal(outbound, refusals.afterCommand)
+    : undefined;
 }
 
 /** What the composer shows for `refusal`: the host's own words, where it has some about the mark

@@ -306,9 +306,9 @@ export function useInboxSelection({
     },
     [toggleMark]
   );
-  // The state the range takes is read from the marks at the anchor, not from the marks now, so a
-  // second shift-click from one anchor reads as a first one does. It writes the marks directly
-  // and never through `onMark`, so the row marked last stays the one the reader marked.
+  // An anchored range uses the marks at the anchor, not the current marks. It writes the range
+  // directly, leaving `lastMarked` unchanged. A shift-click without a drawn anchor instead calls
+  // `onMark` for that row alone, which updates `lastMarked` if it marks the row.
   const markRange = useCallback(
     (id: string, startsAnchor: boolean) => {
       const start = range.current;

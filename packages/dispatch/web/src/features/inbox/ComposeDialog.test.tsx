@@ -23,6 +23,8 @@ import type {
   MessageDelivery,
   MessageRead,
 } from "../../api/types";
+import { useSending } from "../../hooks/useSending";
+import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -38,8 +40,8 @@ import { ComposeDialog } from "./ComposeDialog";
  * The Inbox's compose dialog, the rows of its state table no browser row reads: a refused send,
  * the focus on Done after a broadcast's answer, the follow-up read redrawing an outcome, a
  * follow-up read that fails, and the write deadline. And what it keeps of the message: across a
- * change of recipients over a refused send, while a send is out, under a broadcast's key, and as
- * the dialog closes. Everything here is made up: no row names a real person, host or session.
+ * change of recipients over a refused or stopped send, while a send is out, under a broadcast's
+ * key, and as the dialog closes or reloads. No row names a real person, host or session.
  */
 
 let knownRead: Mock<typeof api.getKnownSessions>;
@@ -215,6 +217,42 @@ function renderDialog(
       listAgents.mockRestore();
     },
   };
+}
+
+/** Opens the session's row composer, which shows pending messages to that session. */
+function renderSessionRow(agent: Agent, client: QueryClient): RenderResult {
+  function Row() {
+    const sendKey = agentSendKey(agent.session_id);
+    const hold = useSending(sendKey);
+    return (
+      <AgentMessageComposer
+        agent={agent}
+        hold={hold}
+        onCancelReply={() => {}}
+        onClose={() => {}}
+        replyTo={null}
+        sendKey={sendKey}
+      />
+    );
+  }
+  return render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider client={client}>
+        <Row />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+/** Reloads the page with the one send the old dialog kept in this tab. */
+function reloadAfterSend(dialog: RenderedDialog): QueryClient {
+  const [name] = keptWrites();
+  const kept = name === undefined ? null : window.sessionStorage.getItem(name);
+  if (name === undefined || kept === null) throw new Error("the tab did not keep the send");
+  dialog.restore();
+  resetWriteStorage();
+  window.sessionStorage.setItem(name, kept);
+  return new QueryClient();
 }
 
 /** Ticks `names` in the Recipients list, in that order, and closes it. */
@@ -760,6 +798,7 @@ test("Discard clears a refused comment before Compose opens again", async () => 
     await user.click(cancel);
     await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
+    expect(writesOf(dialog.queryClient).rows()).toHaveLength(0);
 
     dialog.restore();
     dialog = renderDialog(undefined, dialog.queryClient);
@@ -826,14 +865,7 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(request?.path).toBe(
         kind === "broadcast" ? "/api/v1/broadcasts" : "/api/v1/issues/CORE-1/comments"
       );
-      const [name] = keptWrites();
-      const kept = name === undefined ? null : window.sessionStorage.getItem(name);
-      if (name === undefined || kept === null) throw new Error("the tab did not keep the send");
-      dialog.restore();
-      resetWriteStorage();
-      window.sessionStorage.setItem(name, kept);
-
-      const client = new QueryClient();
+      const client = reloadAfterSend(dialog);
       reload = render(
         <QueryClientProvider client={client}>
           <PendingWritesIndicator />
@@ -882,6 +914,124 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       reload?.unmount();
       if (reload === undefined) dialog.restore();
       listIssues.mockRestore();
+      send.mockRestore();
+    }
+  }
+);
+
+test.each(["still out", "already refused"] as const)(
+  "a direct message %s at reload belongs to the session, not a new dialog",
+  async (state) => {
+    const user = userEvent.setup();
+    const word = "Keep the direct message.";
+    const freshDraft = "A new draft.";
+    const error = "Dispatch refused the direct message";
+    const refusal = new ApiError(400, { code: "SEND_REFUSED", error });
+    const out = Promise.withResolvers<never>();
+    const resumed = Promise.withResolvers<never>();
+    const send = spyOn(api, "send")
+      .mockImplementationOnce((request, bounds) => {
+        bounds.sent?.(request);
+        return out.promise;
+      })
+      .mockRejectedValue(new ApiError(400, { code: "SEND_REFUSED", error: "Still refused" }));
+    if (state === "still out") send.mockReturnValueOnce(resumed.promise);
+    const attempts = state === "still out" ? 2 : 1;
+    const dialog = renderDialog();
+    let indicator: RenderResult | undefined;
+    let reopened: RenderedDialog | undefined;
+    let session: RenderResult | undefined;
+    try {
+      dialog.queryClient.setQueryData(["whoami"], {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
+      await pickRecipients(user, ["Planner"]);
+      await write(user, "Comment", word);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const [request, bounds] = send.mock.calls[0] ?? [];
+      expect(request?.path).toBe("/api/v1/agents/planner-session/messages");
+
+      if (state === "already refused") {
+        await act(async () => {
+          out.reject(refusal);
+        });
+        await screen.findByText(`Couldn't send — ${error}`);
+      }
+
+      const client = reloadAfterSend(dialog);
+      indicator = render(
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      );
+      act(() => writesOf(client).resume("alice"));
+      if (state === "still out") {
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(send.mock.calls[1]?.[0]).toEqual(request);
+        expect(send.mock.calls[1]?.[1].key).toBe(bounds?.key);
+      } else {
+        expect(send).toHaveBeenCalledTimes(1);
+      }
+
+      reopened = renderDialog(undefined, client);
+      await pickRecipients(user, ["Planner"]);
+      const pane = within(screen.getByRole("dialog", { name: "New message" }));
+      expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue("");
+      expect(pane.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+      await write(user, "Comment", freshDraft);
+      expect(pane.getByRole("button", { name: "Send" })).not.toHaveAttribute("aria-disabled");
+
+      if (state === "still out") {
+        await act(async () => {
+          resumed.reject(refusal);
+        });
+      }
+      session = renderSessionRow(reviewer, client);
+      expect(within(session.container).queryByTestId("agent-send-held")).not.toBeInTheDocument();
+      session.unmount();
+      session = renderSessionRow(planner, client);
+      const row = within(session.container);
+      await row.findByText(`Could not send: ${error}`);
+
+      expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue(freshDraft);
+      expect(pane.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+      expect(pane.queryByText(error, { exact: false })).not.toBeInTheDocument();
+      expect(pane.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
+
+      await pickRecipients(user, ["Reviewer"]);
+      await user.click(pane.getByTitle("Remove Reviewer from this broadcast"));
+      expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue(freshDraft);
+      expect(pane.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+      await user.click(pane.getByRole("button", { name: "Cancel" }));
+      await user.click(pane.getByRole("button", { name: "Discard" }));
+      expect(reopened.onClose).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(attempts);
+
+      reopened.restore();
+      reopened = undefined;
+      const turn = within(await row.findByTestId("agent-send-held"));
+      expect(turn.getByText(word)).toBeVisible();
+      expect(turn.getByText(`Could not send: ${error}`)).toBeVisible();
+      await user.click(turn.getByRole("button", { name: "Retry" }));
+      await row.findByText("Could not send: Still refused");
+      expect(send).toHaveBeenCalledTimes(attempts + 1);
+      expect(send.mock.calls[attempts]?.[0]).toEqual(request);
+      expect(send.mock.calls[attempts]?.[1].key).not.toBe(bounds?.key);
+
+      await user.click(
+        within(row.getByTestId("agent-send-held")).getByRole("button", { name: "Discard" })
+      );
+      expect(row.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+      expect(send).toHaveBeenCalledTimes(attempts + 1);
+    } finally {
+      session?.unmount();
+      reopened?.restore();
+      indicator?.unmount();
+      if (indicator === undefined) dialog.restore();
       send.mockRestore();
     }
   }
@@ -1151,6 +1301,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
 
       expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(edited);
+      expect(screen.queryByText(`Couldn't send — ${refusedMessage}`)).not.toBeInTheDocument();
       const send = screen.getByRole("button", { name: "Send" });
       expect(send).not.toHaveAttribute("aria-disabled");
       await user.click(send);
@@ -1166,6 +1317,100 @@ test.each(["a direct message", "an issue comment"] as const)(
     }
   }
 );
+
+test.each([
+  "retry the original request",
+  "discard the stopped draft",
+  "close an empty draft without discarding the stopped send",
+] as const)("after Stop trying, changing recipients still lets the dialog %s", async (action) => {
+  const body = "Keep this original draft.";
+  const draft = `/aside ${body}`;
+  const session = planner.session_id;
+  const sent = message(session, body, [{ ...attempt(session, "sent"), delivery: "aside" }]);
+  const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw unavailable;
+  });
+  const getMessageThread = spyOn(api, "getMessageThread").mockResolvedValue({
+    message: sent,
+    replies: [],
+  });
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  let sessionRow: RenderResult | undefined;
+  try {
+    expect(screen.getByText("Pick one or more agents to write to.")).toBeVisible();
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", draft);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(0);
+    const first = send.mock.calls[0];
+    if (first === undefined) throw new Error("the original request did not go out");
+    const [request, bounds] = first;
+    expect(request.path).toBe("/api/v1/agents/planner-session/messages");
+    expect(request.body).toEqual({ body, delivery: "aside" });
+    await failToTheDeadline();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+    expect(screen.getByText(STOPPED_NOTE)).toBeVisible();
+    const attempts = send.mock.calls.length;
+
+    await pickRecipients(user, ["Reviewer"]);
+    expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(draft);
+    expect(screen.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    expect(send).toHaveBeenCalledTimes(attempts);
+    if (action === "discard the stopped draft") {
+      expect(writesOf(dialog.queryClient).rows()).toMatchObject([
+        { key: bounds.key, status: "refused" },
+      ]);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+      expect(dialog.onClose).toHaveBeenCalledTimes(1);
+      expect(writesOf(dialog.queryClient).rows()).toHaveLength(0);
+      expect(send).toHaveBeenCalledTimes(attempts);
+      return;
+    }
+    if (action === "close an empty draft without discarding the stopped send") {
+      await user.click(screen.getByTitle("Remove Planner from this broadcast"));
+      const field = screen.getByRole("textbox", { name: "Comment" });
+      await user.clear(field);
+      await write(user, "Comment", "A new draft for Reviewer.");
+      await user.clear(field);
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(dialog.onClose).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Discard draft?")).not.toBeInTheDocument();
+
+      sessionRow = renderSessionRow(planner, dialog.queryClient);
+      dialog.restore();
+      await tick(0);
+      const turn = within(within(sessionRow.container).getByTestId("agent-send-held"));
+      expect(turn.getByText(draft)).toBeVisible();
+      expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+      expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
+      expect(send).toHaveBeenCalledTimes(attempts);
+      return;
+    }
+
+    await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
+    expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
+    expect(screen.getByText(STOPPED_NOTE)).toBeVisible();
+    send.mockResolvedValueOnce(sent);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(0);
+    expect(send).toHaveBeenCalledTimes(attempts + 1);
+    expect(send.mock.calls[attempts]?.[0]).toEqual(request);
+    expect(send.mock.calls[attempts]?.[1].key).toBe(bounds.key);
+    expect(screen.getByRole("region", { name: "Where your message went" })).toBeVisible();
+  } finally {
+    realClock();
+    sessionRow?.unmount();
+    if (sessionRow === undefined) dialog.restore();
+    send.mockRestore();
+    getMessageThread.mockRestore();
+  }
+});
 
 // While a send to one is out, the recipients are held as a broadcast's are: a change of them
 // would take the composer whose Send is out off the page, and its outcome with it.

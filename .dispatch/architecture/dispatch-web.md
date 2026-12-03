@@ -44,9 +44,11 @@ With no issue picked, Send makes one `POST /api/v1/agents/{session_id}/messages`
 With an issue picked, Send makes one `POST /api/v1/issues/{key}/comments` that mentions each recipient and refuses more than `MAX_COMMENT_MENTIONS` distinct deliverable parties before writing.
 The Go API enforces the same limit through the generated `contracts.MaxCommentMentions`.
 The dialog stays open until the send settles.
+Each open dialog holds its own one-recipient sends by recipient, so a new dialog cannot act on an earlier one's direct message.
+After **Stop trying**, changing recipients preserves the original request and idempotency key for an unchanged retry at the original address.
 After a reload, the shell's **Pending changes** shows resumed issue comments and broadcasts from the dialog.
 If a resumed send fails, **Pending changes** offers its draft and Retry.
-A resumed direct message stays in the recipient's session thread.
+A resumed direct message stays in the recipient's session thread, which offers Retry and Discard if the send fails.
 The send's answer shows each recipient's outcome, which the dialog updates from the stored message, broadcast or comment when the delivery changes.
 
 `features/inbox/ApprovalRequestReview.tsx` approves the whole request at the revision the pane drew.

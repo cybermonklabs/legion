@@ -95,14 +95,13 @@ export function AgentMessageComposer({
    *  which is NOT one level out; that case is filtered below. */
   onClose: () => void;
   /** Told that a send landed, with Dispatch's answer: the message to the session, or the comment
-   *  on the issue picked that mentions it. A host that passes it draws what follows the send
-   *  itself, so a held Send waits for no read once the answer is in. */
+   *  on the issue picked that mentions it. */
   onSent?: (answer: unknown) => void;
   /** The message `replyTo` quotes, as the host's read of the session's exchanges holds it now:
    *  its quote says the message is deleted or edited (`MentionComposer`'s `replyParent`). */
   replyParent?: ReplyParent;
   replyTo: AgentReply | null;
-  /** The name of the composer's send: the row's `agentSendKey`, or the Inbox thread's own. */
+  /** The composer's send name: the Agents row's, the Inbox thread's or the open dialog's. */
   sendKey: MutationKey;
   /** The reply target is this box's standing address rather than a Reply the reader pressed,
    *  so the box takes no focus of its own (`MentionComposer`'s `standing`): what the Inbox
@@ -116,18 +115,6 @@ export function AgentMessageComposer({
   const queryClient = useQueryClient();
   const store = useHeldSends();
   const { sending, sendingNow } = hold;
-  // The session's other messages still on their way - its live view's - show here too, as their
-  // own turns, and Retry, Discard or Stop trying here acts on the same write there: the session is
-  // the write's target, not the surface that made it. This composer's own send shows in it. A
-  // thread's box shows those answering its thread alone.
-  const sends = useSessionSends(agent.session_id);
-  const ownName = hashKey(sendKey);
-  const others = sends.pending.filter(
-    (held) =>
-      hashKey(held.mutationKey) !== ownName &&
-      (thread === undefined ||
-        (held.request.replyTo !== null && thread.has(held.request.replyTo.id)))
-  );
   // The issue a held send is addressed to - out, or refused - is the one the picker names when
   // the row mounts again, so what the toggle says and where Retry sends stay one issue. A pick
   // made over a refusal carries it to the issue picked (`ownMoves` below), so that is the one.
@@ -202,9 +189,9 @@ export function AgentMessageComposer({
           sendingNow={sendingNow}
         />
       ) : null}
-      {others.map((held) => (
-        <PendingSendTurn held={held} key={held.id} sends={sends} />
-      ))}
+      {keptDraft === undefined ? (
+        <OtherSessionSends sendKey={sendKey} sessionId={agent.session_id} thread={thread} />
+      ) : null}
       <MentionComposer
         box="agents-row-composer"
         // The channel decides which mention the message needs - an issue comment reaches this
@@ -245,6 +232,29 @@ export function AgentMessageComposer({
       />
     </div>
   );
+}
+
+/** A session row or thread shows other sends to it as pending turns with their own controls.
+ *  Inbox Compose does not read them: it writes a new message rather than showing the thread. */
+function OtherSessionSends({
+  sendKey,
+  sessionId,
+  thread,
+}: {
+  sendKey: MutationKey;
+  sessionId: string;
+  thread: ReadonlySet<string> | undefined;
+}): ReactNode {
+  const sends = useSessionSends(sessionId);
+  const ownName = hashKey(sendKey);
+  return sends.pending
+    .filter(
+      (held) =>
+        hashKey(held.mutationKey) !== ownName &&
+        (thread === undefined ||
+          (held.request.replyTo !== null && thread.has(held.request.replyTo.id)))
+    )
+    .map((held) => <PendingSendTurn held={held} key={held.id} sends={sends} />);
 }
 
 /** The optional issue above the message field, on an Agents row or in the Inbox dialog. */

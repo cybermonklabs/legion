@@ -423,10 +423,10 @@ export const INBOX_COMPOSE_COMMENT_KEY = ["inbox-compose-comment"] as const;
 
 const INBOX_COMPOSE_SEND_PREFIX = ["agent-composer", "inbox-compose"] as const;
 
-/** A one-recipient Inbox Compose send. Keep this name readable across reloads and separate from
- *  the Agents row's send (`agentSendKey`) and the Inbox reading pane's reply (`threadSendKey`). */
-export function composeSendKey(sessionId: string): readonly string[] {
-  return [...INBOX_COMPOSE_SEND_PREFIX, sessionId];
+/** A one-recipient send belongs to this open Inbox dialog and recipient. Keep the three-atom
+ *  name so Pending changes recognizes issue comments saved before or after dialog scoping. */
+export function composeSendKey(dialogId: string, sessionId: string): readonly string[] {
+  return [...INBOX_COMPOSE_SEND_PREFIX, `${dialogId}:${sessionId}`];
 }
 
 /** With no dialog after a reload, Pending changes owns its issue comments. Direct messages

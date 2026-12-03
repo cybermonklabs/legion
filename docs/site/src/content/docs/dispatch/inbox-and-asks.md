@@ -348,6 +348,8 @@ recipients. Your message stays as you add or remove recipients, or pick or clear
 If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
 it asks **Discard draft?** first, and **Keep** leaves the message as it was.
 While a message is on its way, you cannot close the dialog or change recipients.
+After **Stop trying** on a one-recipient send, you can change recipients and then return.
+If the recipient, issue and draft are unchanged, **Send** retries the original request.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
 If the server refuses the message, **Send** comes back with the error. Once the server answers,
@@ -358,7 +360,8 @@ on.
 
 After a reload, **Pending changes** shows the error if an issue comment or broadcast fails to send.
 You can copy your draft or retry there.
-For a direct message, check the recipient's session thread.
+For a failed direct message, use **Retry** or **Discard** in the recipient's session thread.
+Opening **New message** again does not reopen that draft.
 
 ## Answering an ask
 

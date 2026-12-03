@@ -4,6 +4,8 @@ body: |-
   sends a broadcast to several. Pick an issue to post one comment that mentions up to 10
   recipients instead. The dialog shows where each message went.
   After a reload, Pending changes lets you copy the draft or retry a failed issue comment or broadcast.
+  Retry or discard a failed direct message in the recipient's session thread, not in a new dialog.
+  After Stop trying, return to the original recipient and retry the unchanged request.
 time: 2026-11-23T06:19:10Z
 custom:
   Issue: inbox-compose

@@ -16,6 +16,7 @@ import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
+import { newSendKey } from "../../lib/send-key";
 import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
@@ -53,18 +54,19 @@ import {
 } from "../conversation/held-sends";
 import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
 import {
+  commandWithoutTextRefusal,
   deliveryPlan,
   requestFor,
   type SentRequest,
   sendAttempt,
 } from "../conversation/send-request";
-import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
+import { retriesUnderItsKey } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";
@@ -92,7 +94,8 @@ const composeBroadcast = defineBroadcastKind<ComposedSend>({
 /** Address the exact Markdown written to the issue. A prefix goes in a separate paragraph so it
  *  cannot turn a leading code fence, list or other block into ordinary prose. A picked mode (the
  *  multi-recipient comment) treats commands as text; otherwise keep the existing command at the
- *  front of the request and count mentions in the text that will remain after it is stripped. */
+ *  front of the request and count mentions in the text that will remain after it is stripped.
+ *  Refuse a command with no text before adding mentions, which would make it look nonempty. */
 function issueCommentDraft(
   body: string,
   recipients: readonly string[],
@@ -102,11 +105,11 @@ function issueCommentDraft(
   const plan = mode === "typed" ? deliveryPlan(body, "steer") : undefined;
   const prose = plan?.body ?? body;
   const written = draftParties(prose);
-  if (plan?.delivery !== undefined && plan.delivery !== "steer" && prose.trim() === "") {
-    const { after, before } = COMPOSER_WORDS.refusals.afterCommand;
-    const refusal = `${before}${DELIVERY_COMMANDS[plan.delivery]}${after}`;
-    return { body, parties: written, refusal };
-  }
+  const refusal =
+    plan === undefined
+      ? undefined
+      : commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
+  if (refusal !== undefined) return { body, parties: written, refusal };
   const missing: string[] = [];
   for (const sessionId of recipients) {
     const target = `session:${sessionId}`;
@@ -372,6 +375,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const recipients = [...composition.selected];
   const body = composition.draft;
   const [issueKey, setIssueKey] = useState("");
+  const [dialogId] = useState(newSendKey);
+  // Stops kept while the dialog shows other recipients, so Discard can drop them too.
+  const parkedRefusals = useRef<Map<string, number> | undefined>(undefined);
   const broadcastBox = useRef<HTMLDivElement>(null);
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
   // The key of the multi-recipient write out, and what refused the last one.
@@ -388,34 +394,53 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     setConfirmingDiscard(false);
   };
   const one = recipients.length === 1 ? recipients[0] : undefined;
-  const oneSendKey = composeSendKey(one ?? "");
+  const oneSendKey = composeSendKey(dialogId, one ?? "");
   const oneHold = useSending(oneSendKey);
   const sending = out !== null || oneHold.sending;
   const sendingNow = () => outNow.current || oneHold.sendingNow();
-  const discardOneRefusal = () => {
-    if (one === undefined) return;
-    const held = heldSends.get(oneSendKey);
-    if (held?.status === "refused") writes.discard(held.id);
+  const oneRefusal = () => {
+    const held = one === undefined ? undefined : heldSends.get(oneSendKey);
+    return held?.status === "refused" ? held : undefined;
   };
-  const closeIfIdle = () => {
+  const closeIfIdle = (action: "close" | "discard") => {
     if (sendingNow()) return;
-    discardOneRefusal();
+    const held = oneRefusal();
+    if (held !== undefined && (action === "discard" || !retriesUnderItsKey(held.refusal))) {
+      writes.discard(held.id);
+    }
+    if (action === "discard") {
+      for (const id of parkedRefusals.current?.values() ?? []) {
+        if (id !== held?.id) writes.discard(id);
+      }
+    }
     onClose();
   };
   const changeRecipients = (next: string[]) => {
     if (sendingNow()) return;
-    // The dialog keeps the text. A refusal stays with its mounted composer, not a later address.
-    if (next.length !== 1 || next[0] !== one) discardOneRefusal();
+    if (one !== undefined && (next.length !== 1 || next[0] !== one)) {
+      const held = oneRefusal();
+      if (held !== undefined) {
+        // A stopped send may have reached Dispatch. Keep its request for Retry at this
+        // recipient, but let the dialog carry just the text to the other recipients.
+        if (retriesUnderItsKey(held.refusal)) {
+          parkedRefusals.current ??= new Map();
+          parkedRefusals.current.set(one, held.id);
+        } else {
+          writes.discard(held.id);
+        }
+      }
+    }
     composition.setSelected(() => new Set(next));
   };
   /** Escape, Cancel and a click on the backdrop do nothing while a send is out.
    *  Over a message not yet sent they ask `Discard draft?`, as the one-recipient composer does
-   *  over its own draft. Keep leaves the message as it was. An empty message, the outcomes in
-   *  the form's place, or a second ask closes the dialog at once. */
+   *  over its own draft. Keep leaves the message as it was. A second press confirms Discard.
+   *  An empty message or the outcomes close without discarding a send that may have reached
+   *  Dispatch. */
   const closeOrAsk = () => {
     if (sendingNow()) return;
     if (sent !== null || body.trim() === "" || confirmingDiscard) {
-      closeIfIdle();
+      closeIfIdle(sent === null && confirmingDiscard ? "discard" : "close");
       return;
     }
     const active = document.activeElement;
@@ -600,7 +625,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         // A recipient changed is a composer of its own, which starts from the message kept here.
         key={one}
         onCancelReply={() => {}}
-        onClose={closeIfIdle}
+        onClose={() => closeIfIdle("close")}
         onSent={(result) => {
           const answer = result as Message | Comment | null;
           setSent(
@@ -745,7 +770,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               {composer}
               {confirmingDiscard && !sending ? (
                 <DiscardDraftPrompt
-                  onDiscard={closeIfIdle}
+                  onDiscard={() => closeIfIdle("discard")}
                   onKeep={() => {
                     setConfirmingDiscard(false);
                     focusedAtAsk.current?.focus();

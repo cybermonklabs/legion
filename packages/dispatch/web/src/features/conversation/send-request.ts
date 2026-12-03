@@ -13,6 +13,7 @@ import { draftParties } from "../refs/party-references";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import type { SeededMention } from "./composer-draft";
 import type { ComposerAnchor, ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerWords } from "./composer-words";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS, MOVED_SEND_WORDS } from "./send-words";
 
 /** A send's own copy of the draft, taken when it starts: what the request is built from, and
@@ -165,6 +166,16 @@ export function deliveryPlan(
     body: inherited === undefined || !hasCommand ? body : parsed.body,
     delivery: inherited === undefined ? undefined : hasCommand ? parsed.delivery : inherited,
   };
+}
+
+/** Why a parsed delivery command without a message cannot be sent. */
+export function commandWithoutTextRefusal(
+  { body, delivery }: DeliveryPlan,
+  { after, before }: ComposerWords["refusals"]["afterCommand"]
+): string | undefined {
+  return delivery !== undefined && delivery !== "steer" && body.trim() === ""
+    ? `${before}${DELIVERY_COMMANDS[delivery]}${after}`
+    : undefined;
 }
 
 /** The message a send to a session puts on the wire: its body with any delivery command stripped,
