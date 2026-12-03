@@ -47,7 +47,7 @@ const maxLine = 4 << 20
 
 // maxReassembled is the most a frame reassembled from rpc_chunk lines may hold, chunkPayload the
 // most one rpc_chunk line's data may hold, decoded, and maxChunkID the longest chunk id a line may
-// carry (MAX_RPC_REASSEMBLED_BYTES, RPC_CHUNK_PAYLOAD_BYTES, and isRpcChunkFrame's
+// carry (MAX_RPC_REASSEMBLED_BYTES, RPC_CHUNK_PAYLOAD_BYTES, and RpcFrameDecoder.push's
 // `chunkId.length > 128`, rpc-frame.ts at the pin).
 const (
 	maxReassembled = 64 << 20

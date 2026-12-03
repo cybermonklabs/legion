@@ -129,8 +129,8 @@ type MessageEvent struct {
 
 // Message is the part of a transcript message (AgentMessage) the engine reads: its role and
 // content; for an assistant message the API, provider and model that wrote it, what it used and
-// why it stopped; for a tool result the call it answers, whether it is an error, and whether Oh My
-// Pi wrote it itself for a call it never ran (Details).
+// why it stopped; for a tool result the call it answers, whether it is an error, and whether it is
+// Oh My Pi's own refusal of the call's arguments (Details).
 type Message struct {
 	Role         string          `json:"role"`
 	Content      json.RawMessage `json:"content"`
@@ -210,35 +210,33 @@ type ToolExecutionEnd struct {
 	ToolCallID string `json:"toolCallId"`
 }
 
-// Details is the part of a tool result's details the engine reads: whether Oh My Pi wrote the
-// result itself for a tool call it never ran, which it marks `__synthetic: true` beside the source
-// that names why (packages/agent/src/agent-loop.ts at the pin): each complete call of a model call
-// that ended in error (assistant_stop_error), was aborted (assistant_stop_aborted) or was cut at
-// its output limit (assistant_stop_length), and each call it skipped (assistant_stop_skipped,
-// interrupt_skipped); and whether it is Oh My Pi's own refusal of the call's arguments, which it
-// writes for a call whose arguments fail the tool's schema or are no JSON, with `isError: true` and
-// the refusal as `error` and no `__synthetic` (agent-loop.ts's executeToolCall at the pin, on its
-// record's validationErrorMessage), and hands no such call to the host. A result the host answered
-// as an error, and one of a call aborted before it ran, carry empty details there. Each tool
-// shapes its own details as it likes, so details of any other shape decode as none of this
-// (UnmarshalJSON), and no tool's details fail the decode of a frame or of a session's messages.
+// Details is the part of a tool result's details the engine reads: whether it is Oh My Pi's own
+// refusal of the call's arguments, which it writes for a call whose arguments fail the tool's
+// schema or are no JSON, with `isError: true` and the refusal as `error` (agent-loop.ts's
+// executeToolCall at the pin, on its record's validationErrorMessage), and hands no such call to
+// the host. The result Oh My Pi writes itself for a tool call it never ran is no such refusal: it
+// marks it `__synthetic: true` beside the source that names why (packages/agent/src/agent-loop.ts
+// at the pin), for each complete call of a model call that ended in error (assistant_stop_error),
+// was aborted (assistant_stop_aborted) or was cut at its output limit (assistant_stop_length), and
+// each call it skipped (assistant_stop_skipped, interrupt_skipped), with no `error`. A result the
+// host answered as an error, and one of a call aborted before it ran, carry empty details there.
+// Each tool shapes its own details as it likes, so details of any other shape decode as no
+// refusal (UnmarshalJSON), and no tool's details fail the decode of a frame or of a session's
+// messages.
 type Details struct {
-	Synthetic bool `json:"__synthetic"`
 	// ArgumentsRefused is set for details that hold `isError: true` and a string `error`.
 	ArgumentsRefused bool `json:"-"`
 }
 
-// UnmarshalJSON reads raw as a tool result's details: an object whose __synthetic is a boolean sets
-// Synthetic to it, one whose isError is true beside a string error sets ArgumentsRefused, and
-// anything else leaves both false.
+// UnmarshalJSON reads raw as a tool result's details: an object whose isError is true beside a
+// string error sets ArgumentsRefused, and anything else leaves it false.
 func (d *Details) UnmarshalJSON(raw []byte) error {
 	var read struct {
-		Synthetic bool    `json:"__synthetic"`
-		IsError   bool    `json:"isError"`
-		Error     *string `json:"error"`
+		IsError bool    `json:"isError"`
+		Error   *string `json:"error"`
 	}
 	if json.Unmarshal(raw, &read) == nil {
-		*d = Details{Synthetic: read.Synthetic, ArgumentsRefused: read.IsError && read.Error != nil}
+		*d = Details{ArgumentsRefused: read.IsError && read.Error != nil}
 	}
 	return nil
 }
@@ -280,40 +278,6 @@ func (m Message) Text() string {
 		}
 	}
 	return strings.Join(texts, "\n")
-}
-
-// hostDisconnected is the error Oh My Pi gives every host tool call still pending as its RPC
-// client goes away, its stdin at its end (runRpcMode's end, rpc-mode.ts at the pin).
-const hostDisconnected = "RPC client disconnected before host tool execution completed"
-
-// Withdrawn says whether the message is a tool result Oh My Pi wrote itself for a host tool call
-// it withdrew before the host answered it, which holds nothing the host's tool answered: an error
-// result `Host tool "<name>" was aborted`, at an abort (RpcHostToolBridge's requestExecution,
-// modes/rpc/host-tools.ts at the pin), or hostDisconnected.
-func (m Message) Withdrawn() bool {
-	if m.Role != RoleToolResult || !m.IsError {
-		return false
-	}
-	text := strings.TrimSpace(m.Text())
-	return text == `Host tool "`+m.ToolName+`" was aborted` || text == hostDisconnected
-}
-
-// abortedBeforeRun opens the result Oh My Pi writes for a call of a batch that an abort reached
-// before the call started, with empty details (createToolSignalAbortedResult, agent-loop.ts at
-// the pin): such a call is never handed to the host.
-const abortedBeforeRun = "Tool was not executed because the run was aborted"
-
-// NotHandedOver says whether the message is a tool result Oh My Pi wrote itself for a call it never
-// handed to the host (no host_tool_call): one it marks its own (Details.Synthetic), its refusal of
-// the call's arguments (Details.ArgumentsRefused), and the result of a call an abort reached before
-// it started (abortedBeforeRun). A withdrawn call (Withdrawn) is no such call: Oh My Pi withdraws
-// one it handed over, except where the abort came before requestExecution sent it, which only the
-// last calls of a run cut off meet.
-func (m Message) NotHandedOver() bool {
-	if m.Role != RoleToolResult || !m.IsError {
-		return false
-	}
-	return m.Details.Synthetic || m.Details.ArgumentsRefused || strings.HasPrefix(strings.TrimSpace(m.Text()), abortedBeforeRun)
 }
 
 // Notice is a notice frame: a level, a message and the part of Oh My Pi it came from.

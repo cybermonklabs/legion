@@ -290,11 +290,11 @@ func decodeItems(out []byte, list bool) ([]item, error) {
 func answerKeys(body string) map[string]bool {
 	keys := map[string]bool{}
 	for rest := body; ; {
-		at := strings.Index(rest, FooterMarker)
+		at := strings.Index(rest, footerMarker)
 		if at < 0 {
 			return keys
 		}
-		rest = rest[at+len(FooterMarker):]
+		rest = rest[at+len(footerMarker):]
 		end := strings.Index(rest, "-->")
 		if end < 0 {
 			return keys

@@ -27,8 +27,8 @@
 // (Engine.Close, or the end of the context it gave Answer); such an answer posts nothing (Ended).
 // A question an earlier run began and did not finish is answered again from what the session
 // holds of it (restart.go): its reply when the earlier run's model made one, with no model call;
-// else the turn it was in, finished, with the results the daemon recorded for the gh and dispatch
-// calls whose results the session lacks.
+// else the turn it was in, finished, with every gh, dispatch and web_search call the daemon
+// recorded of the earlier runs and what it recorded of each (recordedCallsText).
 //
 // The engine also checks the daemon's host (host.go): an Oh My Pi to run, of the agents' release.
 package answer
@@ -238,8 +238,8 @@ type Request struct {
 	Again bool
 	// Earlier are the tool calls the earlier runs of this question already made (Again), in seq
 	// order, each with its tool and its result as the daemon recorded them. New calls are numbered
-	// after them, and each tool's bound counts its own among them; the restart read gives the model
-	// the result of each gh and dispatch call among them whose result the session lacks.
+	// after them, and each tool's bound counts its own among them; the next prompt gives the model
+	// every one of them, with what the daemon recorded of it (recordedCallsText).
 	Earlier []store.AnswerToolCall
 	// GH runs the gh tool's calls.
 	GH GH

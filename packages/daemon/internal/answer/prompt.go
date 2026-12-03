@@ -1,15 +1,18 @@
 package answer
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
@@ -24,15 +27,16 @@ const markOpening = "[Legion question "
 // first, since the engine's own text opens every prompt.
 func questionMark(id string) string { return markOpening + strconv.Quote(id) + "]" }
 
-// promptText is the prompt of an answer's first run: the question's mark (questionMark), the
-// loop's system prompt (systemPrompt), what changed on the issue since the agent stopped, and the
+// promptText is the prompt of an answer whose session does not show the question's prompt: its
+// first run, or a run of a question answered again whose earlier runs the session does not show
+// (Oh My Pi ended before its session held them, a compaction that summarised them, or a database
+// store's publish not confirmed at a kill). It holds the question's mark (questionMark), the loop's
+// system prompt (systemPrompt), what changed on the issue since the agent stopped, and the
 // question with who asked and where. Oh My Pi keeps it in the agent's session as the question's
-// user message. Where the session does not show the question's prompt but the daemon recorded gh
-// or dispatch calls of an earlier run of the question (the restart read's lacking: Oh My Pi ended
-// before its session held them, a compaction that summarised them, or a database store's publish
-// not confirmed at a kill), it also gives each of those calls with what Legion recorded of it
+// user message. Where the daemon recorded tool calls of an earlier run of the question
+// (Request.Earlier), it also gives each of them with what Legion recorded of it
 // (recordedCallsText), before the question, so no recorded write is made again unseen.
-func promptText(req Request, bounds config.AnswerBounds, lacking []lackingCall) string {
+func promptText(req Request, bounds config.AnswerBounds) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
 	b.WriteString("\n")
@@ -41,11 +45,10 @@ func promptText(req Request, bounds config.AnswerBounds, lacking []lackingCall) 
 	if note := strings.TrimSpace(req.ChangeNote); note != "" {
 		fmt.Fprintf(&b, "What has changed on your issue since you stopped:\n%s\n\n", note)
 	}
-	if len(lacking) > 0 {
+	if len(req.Earlier) > 0 {
 		b.WriteString("Legion asked you the message below before, and stopped before your reply reached the asker. " +
-			"Your conversation does not show that earlier answer, but Legion recorded these tool calls you made in it. " +
-			"Use what Legion recorded of each rather than make it again:\n")
-		b.WriteString(recordedCallsText(lacking))
+			"Your conversation does not show that earlier answer. " + recordedCallsIntro + " Use what Legion recorded of each rather than make it again:\n")
+		b.WriteString(recordedCallsText(req.Earlier))
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "%s asked you, in %s:\n%s", req.Question.Asker, req.Question.Where, req.Question.Text)
@@ -57,10 +60,10 @@ func promptText(req Request, bounds config.AnswerBounds, lacking []lackingCall) 
 // later run finds it as the same question's; that Legion stopped before the reply reached the
 // asker, and that the model is to finish the turn it was in and reply, not answer the message from
 // the start again, which the conversation above holds with the rules the first prompt gave; while
-// the project is paused, that its tools refuse every write; and each gh and dispatch call of the
-// earlier runs whose result the session lacks, with what Legion recorded of it
+// the project is paused, that its tools refuse every write; and every tool call the daemon
+// recorded of the earlier runs (Request.Earlier), with what Legion recorded of it
 // (recordedCallsText).
-func continuationText(req Request, lacking []lackingCall) string {
+func continuationText(req Request) string {
 	var b strings.Builder
 	b.WriteString(questionMark(req.Question.ID))
 	b.WriteString("\n")
@@ -71,43 +74,79 @@ func continuationText(req Request, lacking []lackingCall) string {
 		b.WriteString("\n\nLegion has paused your project, and until it resumes the daemon makes no write in your name: your tools run their reads, " +
 			"and refuse every write as the call's result. When the message asks for a write, say in your reply that the project is paused and the write was not made.")
 	}
-	if len(lacking) > 0 {
-		b.WriteString("\n\nYour conversation lacks the results of these tool calls. Here is what Legion recorded of each:\n")
-		b.WriteString(recordedCallsText(lacking))
+	if len(req.Earlier) > 0 {
+		b.WriteString("\n\n" + recordedCallsIntro + "\n")
+		b.WriteString(recordedCallsText(req.Earlier))
 	}
 	return b.String()
 }
 
-// recordedCallsText is one line for each of lacking's calls, its seq, tool and arguments (no seq
-// for a call the session shows that no record pairs with), then the result the daemon recorded for
-// it, fenced (fenced), or, where it recorded none, that its outcome is unknown. A call recorded
-// with no exit did not run only where its tool refused it before it started
-// (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one the daemon stopped
-// during, whose result says what is known of it.
-func recordedCallsText(lacking []lackingCall) string {
+// recordedCallsIntro opens the list of what the daemon recorded of an earlier run's tool calls
+// (recordedCallsText): that the list is every call of the three tools that record their calls
+// (gh, dispatch and web_search) Legion made for this message, and that a call of those tools made
+// while answering it, after its prompt, that the list does not hold did not run, since each of
+// those tools records a call before it runs it and runs no call whose start it could not record
+// (StartAnswerToolCall). It speaks of no other tool, `reply` included, which no tool records, and
+// of nothing the agent did before the question's prompt.
+const recordedCallsIntro = "Here is every gh, dispatch and web_search call that Legion recorded while you answered this message, in the order you made them, with what Legion recorded of each. " +
+	"A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run: Legion records each such call before it runs it."
+
+// recordedOutputChars is the most of a recorded call's output the restart prompt gives
+// (recordedCallsText), in characters: an output past it is cut, with a note saying so.
+const recordedOutputChars = 4000
+
+// recordedCallsText is one line for each record, in seq order: the call's seq, its tool, its
+// arguments as the tool ran them (argsArray), then the result the daemon recorded for it, cut to
+// recordedOutputChars (recordedOutput) and fenced (fenced), or, where it recorded none, that its
+// outcome is unknown. A call recorded with no exit did not run only where its tool refused it
+// before it started (store.AnswerToolCall.RefusedBeforeRun); any other may have run, such as one
+// the daemon stopped during, whose result says what is known of it.
+func recordedCallsText(records []store.AnswerToolCall) string {
+	records = slices.Clone(records)
+	slices.SortStableFunc(records, func(a, b store.AnswerToolCall) int { return cmp.Compare(a.Seq, b.Seq) })
 	var b strings.Builder
-	for _, call := range lacking {
-		if call.seq == 0 {
-			fmt.Fprintf(&b, "\n- A call of `%s` with the arguments %s: ", call.tool, call.args)
-		} else {
-			fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", call.seq, call.tool, call.args)
-		}
-		record := call.record
-		switch {
-		case record == nil || record.Result == nil:
+	for _, record := range records {
+		fmt.Fprintf(&b, "\n- Call %d, `%s` with the arguments %s: ", record.Seq, record.Tool, argsArray(record.Args))
+		if record.Result == nil {
 			b.WriteString("its outcome is unknown. Legion stopped while it ran and recorded no result, so it may or may not have run. " +
 				"If it writes, find out whether it took effect before you make it again.\n")
+			continue
+		}
+		output := recordedOutput(*record.Result)
+		switch {
 		case record.RefusedBeforeRun():
-			fmt.Fprintf(&b, "it did not run:\n%s\n", fenced(*record.Result))
+			fmt.Fprintf(&b, "it did not run:\n%s\n", output)
 		case record.Exit == nil:
-			fmt.Fprintf(&b, "it may have run. Legion recorded this of it:\n%s\n", fenced(*record.Result))
+			fmt.Fprintf(&b, "it may have run. Legion recorded this of it:\n%s\n", output)
 		case *record.Exit != 0:
-			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n%s\n", *record.Exit, fenced(*record.Result))
+			fmt.Fprintf(&b, "it ran and exited %d, with this output:\n%s\n", *record.Exit, output)
 		default:
-			fmt.Fprintf(&b, "it ran, with this output:\n%s\n", fenced(*record.Result))
+			fmt.Fprintf(&b, "it ran, with this output:\n%s\n", output)
 		}
 	}
 	return b.String()
+}
+
+// recordedOutput is a recorded call's result as the restart prompt gives it: fenced (fenced), cut
+// to its first recordedOutputChars characters where it is longer, with a note after the fence
+// that Legion cut it, how much it held, and that a read can be made again to see the rest.
+func recordedOutput(result string) string {
+	runes := []rune(result)
+	if len(runes) <= recordedOutputChars {
+		return fenced(result)
+	}
+	return fenced(string(runes[:recordedOutputChars])) + fmt.Sprintf("\n(Legion cut this output to its first %d of its %d characters. "+
+		"If the call is a read, make it again to see the rest.)", recordedOutputChars, len(runes))
+}
+
+// argsArray is args as a JSON array of strings, with no character escaped for HTML: the `<` of a
+// body's Legion footer or mark stays `<`, as the tools wrote it, and is not escaped to `\u003c`.
+func argsArray(args []string) string {
+	var b strings.Builder
+	encoder := json.NewEncoder(&b)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(args)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // closingTag finds the closing tags of the `result` family in a text, in any case and spacing a
@@ -132,7 +171,7 @@ func fenced(text string) string {
 }
 
 // systemPrompt is the loop's short system prompt, under the question's mark at the head of the
-// answer's first prompt: who the agent is and that it answers while it is not running, from its
+// prompt promptText writes: who the agent is and that it answers while it is not running, from its
 // own conversation above; when it replies and when it calls a tool; where the daemon posts the
 // reply, and that the agent posts no copy of it; its tools (reply, and those the request offers:
 // gh, with the sentence on where gh runs and what every call names that the gh tool's description
