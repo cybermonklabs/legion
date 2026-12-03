@@ -187,12 +187,16 @@ type textAttrs func(index int, block writesBlock) string
 // structuredMarkdown is markdown of blocks, in their order and of their types and rows, whose
 // rendering as a replacement stores it (docs.ReplacementRendering, which an upload of a document
 // stores) is bytes long exactly: each block's filler starts at its recorded size less its
-// syntax's, and the difference the rendering leaves is taken from or given to the largest block,
-// until the rendering's size is bytes. It answers that rendering, which is the text the version
-// then holds. seed makes the words, so two calls of one seed answer one text; attrs names each
-// typed block's attributes. An empty structure is one paragraph of the size.
+// syntax's and what the rendering adds to it (renderingAdds), and the difference the rendering
+// leaves is taken from or given to the largest block, until the rendering's size is bytes. It
+// answers that rendering, which is the text the version then holds. seed makes the words, so two
+// calls of one seed answer one text; attrs names each typed block's attributes. An empty
+// structure is one paragraph of the size, and an empty document of no bytes the empty text.
 func structuredMarkdown(seed string, bytes int, blocks []writesBlock, attrs textAttrs) (string, error) {
 	if len(blocks) == 0 {
+		if bytes == 0 {
+			return "", nil
+		}
 		blocks = []writesBlock{{Type: "paragraph", Bytes: bytes}}
 	}
 	sized := make(textBlocks, len(blocks))
@@ -202,7 +206,11 @@ func structuredMarkdown(seed string, bytes int, blocks []writesBlock, attrs text
 		if typedBlockTypes[block.Type] {
 			sized[index].attrs = attrs(index, block)
 		}
-		sized[index].filler = max(block.Bytes-2-blockOverhead(sized[index]), 1)
+		added, err := renderingAdds(sized[index])
+		if err != nil {
+			return "", err
+		}
+		sized[index].filler = max(block.Bytes-2-blockOverhead(sized[index])-added, 1)
 		if block.Bytes > blocks[largest].Bytes {
 			largest = index
 		}
@@ -222,6 +230,22 @@ func structuredMarkdown(seed string, bytes int, blocks []writesBlock, attrs text
 		}
 	}
 	return "", fmt.Errorf("no text of %d blocks renders to %d bytes exactly", len(blocks), bytes)
+}
+
+// renderingAdds is how many bytes the stored rendering (docs.ReplacementRendering) adds to the
+// block's markdown beside its line end: the attributes a typed block's schema writes when the
+// markdown names none (a check's when="before_merge"), which blockOverhead's guess leaves out. A
+// document of 142 checks rendered 21 bytes more for each, more than its largest block could give
+// back, so the guess takes each block's own rendering of one byte of filler.
+func renderingAdds(b textBlock) (int, error) {
+	probe := b
+	probe.filler = 1
+	markdown := probe.markdown(newFillerWords("rendering-adds"))
+	rendered, err := docs.ReplacementRendering(markdown)
+	if err != nil {
+		return 0, fmt.Errorf("render a %s block alone: %w", b.Type, err)
+	}
+	return max(len(rendered)-len(markdown)-1, 0), nil
 }
 
 // typedIDs gives each typed block the id t<index>, the attributes every typed block needs.

@@ -361,6 +361,23 @@ func TestTheWritesTextHoldsTheRecordedStructure(t *testing.T) {
 	if text, err := structuredMarkdown("PRJA-1/doc-1", 100, blocks, typedIDs("t")); err == nil {
 		t.Errorf("structuredMarkdown of 100 bytes for blocks of 2,710 answers %d bytes and no error", len(text))
 	}
+	// A document of many check blocks: the stored rendering writes each check's when="before_merge",
+	// 21 bytes no block's own size holds, so the sizing takes them from each block, not from the
+	// largest alone (production's document of 142 checks overshot its largest block).
+	checks := []writesBlock{{Type: "heading", Bytes: 16}}
+	size := 16
+	for index := range 142 {
+		checks = append(checks, writesBlock{Type: "check", Bytes: 900 + index%7*100})
+		size += 900 + index%7*100
+	}
+	if text, err := structuredMarkdown("PRJA-1/doc-2", size, checks, typedIDs("t")); err != nil || len(text) != size {
+		t.Errorf("structuredMarkdown of 142 checks in %d bytes = %d bytes, %v; want that size exactly", size, len(text), err)
+	}
+	// An empty document (production's version 1 of a document made from its name alone) is the
+	// empty text.
+	if text, err := structuredMarkdown("PRJA-1/doc-3", 0, nil, typedIDs("t")); err != nil || text != "" {
+		t.Errorf("structuredMarkdown of an empty document = %q, %v; want the empty text", text, err)
+	}
 }
 
 // TestAnUploadWithNoVersionToHoldReadsNothingBack holds the writes' upload to reading a version
