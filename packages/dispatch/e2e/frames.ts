@@ -122,11 +122,10 @@ interface ViewPlaces {
  * elements in its view stands, its top's distance from the box's top edge, named by its `name`
  * attribute, which names each such element once. The box is the nearest box that scrolls
  * (`scrollingBoxes`) above the first element `items` selects, held with the others as this is
- * called. It throws where no box that scrolls holds that element, and where none of the elements
- * stands in the box's view as this is called, so a row that reads it compares something. A box
- * can keep the reader's view still by scrolling, as the page's anchor and the browser's own
- * scroll anchoring do when something is drawn above the view: its own offset down then moves by
- * what was drawn, and what the reader sees in it does not.
+ * called. It throws where no box that scrolls holds that element. A box can keep the reader's
+ * view still by scrolling, as the page's anchor and the browser's own scroll anchoring do when
+ * something is drawn above the view: its own offset down then moves by what was drawn, and what
+ * the reader sees in it does not.
  */
 export async function viewPlaces(
   page: Page,
@@ -142,7 +141,7 @@ export async function viewPlaces(
     },
     { scrolling: await scrollingBoxes(page), selector: items }
   );
-  const readViewPlaces = () =>
+  return () =>
     page.evaluate(
       ({ scrolling, selector, attribute }) => {
         const inView: [string, number][] = [];
@@ -162,26 +161,26 @@ export async function viewPlaces(
       },
       { attribute: name, scrolling: held, selector: items }
     );
-  // One read decides: a view empty as the places are held leaves the row nothing to compare.
-  if ((await readViewPlaces()).inView.length === 0) {
-    throw new Error(`no element ${items} stands in the view of the box that holds it`);
-  }
-  return readViewPlaces;
 }
 
 /** Reads, once the change a row waits for has landed, that the focus is on the page's body and
  *  still there two frames later (`expectFocusStaysOnBody`), that the window and every box but the
  *  one `places` reads the view of stand where they stood, that box across included, and that each
  *  element that stood in that box's view as `before` was read stands at the same line of it
- *  (`viewPlaces`). The box's own offset down is not compared: an element drawn above its view
- *  moves it by that element's height, and what the reader sees stands still. `landed` names the
- *  change in each failure's message. */
+ *  (`viewPlaces`). It refuses a `before` with no element in that view, before it reads anything,
+ *  since the row would then compare nothing. The box's own offset down is not compared: an
+ *  element drawn above its view moves it by that element's height, and what the reader sees
+ *  stands still. `landed` names the change in each failure's message. */
 export async function expectViewStillOnBody(
   page: Page,
   places: () => Promise<ViewPlaces>,
   before: ViewPlaces,
   landed: string
 ): Promise<void> {
+  expect(
+    before.inView.length,
+    `the row compares nothing: no element stood in the box's view as \`before\` was read, so none can be seen to move as ${landed}`
+  ).toBeGreaterThan(0);
   await expectFocusStaysOnBody(page, landed);
   const after = await places();
   expect(
