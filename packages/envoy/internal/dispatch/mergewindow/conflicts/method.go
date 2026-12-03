@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,39 @@ const StackNotUpToDatePrefix = "the stack is not up to date:"
 // layer does not hold the lower layer's last commits, so how its landing lands is not judged.
 var errStackNotUpToDate = errors.New(StackNotUpToDatePrefix + " below is not an ancestor of head, so head's landing is not judged until head holds below")
 
+type landingKey struct {
+	base, below, head string
+}
+
+type landing struct {
+	parent     string
+	change     string
+	conflicts  []string
+	conflicted bool
+	stale      bool
+}
+
+type beforeKey struct {
+	parent, protected string
+}
+
+type beforeEntry struct {
+	before mergeResult
+	landed string
+}
+
+type pendingStep struct {
+	index  int
+	parent string
+	change string
+}
+
+type judgeResult struct {
+	verdict Verdict
+	files   []string
+	err     error
+}
+
 type mergeResult struct {
 	tree          string
 	conflicted    bool
@@ -29,9 +64,17 @@ type mergeResult struct {
 // paths. Private refs let comparisons run concurrently without moving a name
 // another comparison is using, including the labels written into conflict text.
 func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftSHA, rightName, rightSHA string) (mergeResult, error) {
-	for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
-		if _, err := g.run(ctx, nil, "update-ref", "--", "refs/heads/"+ref[0], ref[1]); err != nil {
-			return mergeResult{}, err
+	if g.unchanged {
+		for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
+			if _, err := g.run(ctx, nil, "update-ref", "--", "refs/heads/"+ref[0], ref[1]); err != nil {
+				return mergeResult{}, err
+			}
+		}
+	} else {
+		for _, ref := range [][2]string{{leftName, leftSHA}, {rightName, rightSHA}} {
+			if err := os.WriteFile(filepath.Join(g.dir, "refs", "heads", ref[0]), []byte(ref[1]+"\n"), 0o600); err != nil {
+				return mergeResult{}, err
+			}
 		}
 	}
 	args := append([]string{"merge-tree", "--write-tree", "-z"}, options...)
@@ -151,6 +194,123 @@ func (g *gitRunner) land(ctx context.Context, base string, q Question) (parent, 
 	return parent, change, nil, nil
 }
 
+// land resolves and caches the landing of (base, below, head) in r's kept-landing cache.
+// Callers must hold r.objects.RLock().
+func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head string) (landing, error) {
+	key := landingKey{base: base, below: below, head: head}
+	return r.landings.get(ctx, key, func() (landing, error) {
+		parent := base
+		var options []string
+		if below != "" {
+			upToDate, err := g.isAncestor(ctx, below, head)
+			if err != nil {
+				return landing{}, err
+			}
+			if !upToDate {
+				return landing{stale: true}, nil
+			}
+			lower, err := r.land(ctx, g, base, "", below)
+			if err != nil {
+				return landing{}, err
+			}
+			if lower.conflicted {
+				return landing{conflicts: lower.conflicts, conflicted: true}, nil
+			}
+			parent = lower.change
+			options = []string{"--merge-base=" + below}
+		}
+		merged, err := g.merge(ctx, options, "change", parent, "priority", head)
+		if err != nil {
+			return landing{}, err
+		}
+		if merged.conflicted {
+			return landing{conflicts: normalNames(merged.paths), conflicted: true}, nil
+		}
+		change, err := g.squash(ctx, parent, merged.tree)
+		if err != nil {
+			return landing{}, err
+		}
+		return landing{parent: parent, change: change}, nil
+	})
+}
+
+// beforeStep resolves and caches Step 2's merge of (parent, protected) and, when conflicted,
+// its squash onto parent. Callers must hold r.objects.RLock().
+func (r *repository) beforeStep(ctx context.Context, g *gitRunner, parent, protected string) (beforeEntry, error) {
+	key := beforeKey{parent: parent, protected: protected}
+	return r.befores.get(ctx, key, func() (beforeEntry, error) {
+		before, err := g.merge(ctx, nil, "change", parent, "priority", protected)
+		if err != nil {
+			return beforeEntry{}, err
+		}
+		if !before.conflicted {
+			return beforeEntry{before: before}, nil
+		}
+		landed, err := g.squash(ctx, parent, before.tree)
+		if err != nil {
+			return beforeEntry{}, err
+		}
+		return beforeEntry{before: before, landed: landed}, nil
+	})
+}
+
+// step1Batch runs one git merge-tree --stdin invocation to find which (change, protected) pairs
+// merge cleanly. On any error or unexpected output shape it returns ok=false so the caller falls
+// back to individual steps for every question in the sub-batch.
+func (g *gitRunner) step1Batch(ctx context.Context, items []pendingStep, questions []Question) ([]bool, bool) {
+	var stdin bytes.Buffer
+	stdin.Grow(len(items) * 82)
+	for _, item := range items {
+		stdin.WriteString(item.change)
+		stdin.WriteByte(' ')
+		stdin.WriteString(questions[item.index].Protected)
+		stdin.WriteByte('\n')
+	}
+	out, err := g.run(ctx, stdin.Bytes(), "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--stdin")
+	if err != nil {
+		return nil, false
+	}
+	return parseMergeTreeStdin(out, len(items))
+}
+
+// parseMergeTreeStdin parses the NUL-delimited output of
+//
+//	git merge-tree --write-tree --no-messages --name-only -z --stdin
+//
+// for n pairs. Each record terminates with \0\0: "1\0<tree>\0\0" for a clean merge and
+// "0\0<tree>\0[<path>\0...]\0" for a conflicted merge.
+func parseMergeTreeStdin(out []byte, n int) ([]bool, bool) {
+	if n == 0 {
+		return nil, len(out) == 0
+	}
+	if !bytes.HasSuffix(out, []byte{0, 0}) {
+		return nil, false
+	}
+	records := bytes.Split(out[:len(out)-2], []byte{0, 0})
+	if len(records) != n {
+		return nil, false
+	}
+	clean := make([]bool, n)
+	for i, rec := range records {
+		fields := bytes.Split(rec, []byte{0})
+		if len(fields) < 2 || !shaRule.Match(fields[1]) {
+			return nil, false
+		}
+		switch string(fields[0]) {
+		case "1":
+			if len(fields) != 2 {
+				return nil, false
+			}
+			clean[i] = true
+		case "0":
+			clean[i] = false
+		default:
+			return nil, false
+		}
+	}
+	return clean, true
+}
+
 // steps is the script's judge: whether change, one commit on base, adds a conflict to protected,
 // by the script's three steps.
 func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (Verdict, []string, error) {
@@ -163,19 +323,36 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 		return VerdictClean, []string{}, nil
 	}
 	// Step 2: an already-stale priority head owns its conflicts with the base.
-	before, err := g.merge(ctx, nil, "change", base, "priority", protected)
-	if err != nil {
-		return "", nil, err
-	}
-	if !before.conflicted {
-		return VerdictConflict, normalNames(ours.paths), nil
-	}
-	// Step 3: apply the change's edits to the priority head merged into the base.
-	// Retry at 1% rename similarity. The retry may only clear the verdict; the
-	// first attempt keeps the paths when neither attempt clears it.
-	landed, err := g.squash(ctx, base, before.tree)
-	if err != nil {
-		return "", nil, err
+	var before mergeResult
+	var landed string
+	if g.unchanged {
+		before, err = g.merge(ctx, nil, "change", base, "priority", protected)
+		if err != nil {
+			return "", nil, err
+		}
+		if !before.conflicted {
+			return VerdictConflict, normalNames(ours.paths), nil
+		}
+		// Step 3: apply the change's edits to the priority head merged into the base.
+		// Retry at 1% rename similarity. The retry may only clear the verdict; the
+		// first attempt keeps the paths when neither attempt clears it.
+		landed, err = g.squash(ctx, base, before.tree)
+		if err != nil {
+			return "", nil, err
+		}
+	} else {
+		b, err := g.repo.beforeStep(ctx, g, base, protected)
+		if err != nil {
+			return "", nil, err
+		}
+		if !b.before.conflicted {
+			return VerdictConflict, normalNames(ours.paths), nil
+		}
+		// Step 3: apply the change's edits to the priority head merged into the base.
+		// Retry at 1% rename similarity. The retry may only clear the verdict; the
+		// first attempt keeps the paths when neither attempt clears it.
+		before = b.before
+		landed = b.landed
 	}
 	comparison := comparison{g: g, entries: make(map[treePath]treeEntry), blobs: make(map[string][]byte)}
 	var first map[string]bool

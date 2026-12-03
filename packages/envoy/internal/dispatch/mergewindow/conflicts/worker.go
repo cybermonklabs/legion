@@ -128,6 +128,9 @@ type cacheEntry struct {
 
 type handler struct {
 	gitDir, origin string
+	parallel       int
+	unchanged      bool
+	mux            *http.ServeMux
 	slots          chan struct{}
 	reposMu        sync.Mutex
 	repos          map[string]*repository
@@ -142,6 +145,17 @@ type handler struct {
 // from; at most parallel comparisons run at once (runtime.GOMAXPROCS(0), which follows the
 // container's CPU limit, when parallel is 0 or less).
 func NewHandler(gitDir, origin string, parallel int) http.Handler {
+	return newHandler(gitDir, origin, parallel, false)
+}
+
+// NewUnchangedHandler serves the worker's API using the original per-question conflict method
+// without kept landings, kept step-2 base merges, pooled comparison directories, or batched
+// merge-tree checks.
+func NewUnchangedHandler(gitDir, origin string, parallel int) http.Handler {
+	return newHandler(gitDir, origin, parallel, true)
+}
+
+func newHandler(gitDir, origin string, parallel int, unchanged bool) *handler {
 	if parallel <= 0 {
 		parallel = runtime.GOMAXPROCS(0)
 	}
@@ -149,12 +163,25 @@ func NewHandler(gitDir, origin string, parallel int) http.Handler {
 	if err != nil {
 		dir = gitDir
 	}
-	h := &handler{gitDir: dir, origin: strings.TrimRight(origin, "/"), slots: make(chan struct{}, parallel), repos: make(map[string]*repository), cache: make(map[cacheKey]*list.Element)}
+	h := &handler{
+		gitDir:    dir,
+		origin:    strings.TrimRight(origin, "/"),
+		parallel:  parallel,
+		unchanged: unchanged,
+		slots:     make(chan struct{}, parallel),
+		repos:     make(map[string]*repository),
+		cache:     make(map[cacheKey]*list.Element),
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("POST /v1/conflicts", h.conflicts)
 	mux.HandleFunc("POST /v1/forward-merges", h.forwardMerges)
-	return mux
+	h.mux = mux
+	return h
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mux.ServeHTTP(w, r)
 }
 
 // An owner starts with a letter or digit and can include an underscore for a managed user.
@@ -343,11 +370,97 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 		pending = append(pending, i)
 		groups = append(groups, []string{req.Base, q.Below, q.Head, q.Protected})
 	}
-	h.eachPrepared(ctx, req.Repo, req.FetchToken, groups, func(k int, err error) {
-		answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
-	}, func(k int, repo *repository) {
-		answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
-	})
+	if h.unchanged {
+		h.eachPrepared(ctx, req.Repo, req.FetchToken, groups, func(k int, err error) {
+			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+		}, func(k int, repo *repository) {
+			answers[pending[k]] = h.answer(ctx, repo, req, req.Questions[pending[k]])
+		})
+		return
+	}
+	if len(pending) == 0 {
+		return
+	}
+	repo, err := h.repository(req.Repo)
+	if err != nil {
+		for _, idx := range pending {
+			answers[idx] = errorAnswer(req.Questions[idx], err)
+		}
+		return
+	}
+	prepared := make([]int, 0, len(pending))
+	for k, err := range repo.prepareAll(ctx, req.FetchToken, groups) {
+		if err != nil {
+			answers[pending[k]] = errorAnswer(req.Questions[pending[k]], err)
+			continue
+		}
+		prepared = append(prepared, pending[k])
+	}
+	if len(prepared) == 0 {
+		return
+	}
+	subBatches := min(len(prepared), max(1, (h.parallel+3)/4))
+	baseSize := len(prepared) / subBatches
+	extra := len(prepared) % subBatches
+	var wg sync.WaitGroup
+	start := 0
+	for b := range subBatches {
+		size := baseSize
+		if b < extra {
+			size++
+		}
+		batch := prepared[start : start+size]
+		start += size
+		wg.Go(func() {
+			if err := h.acquire(ctx); err != nil {
+				for _, idx := range batch {
+					answers[idx] = errorAnswer(req.Questions[idx], err)
+				}
+				return
+			}
+			defer h.release()
+			h.answerBatch(ctx, repo, req, batch, answers)
+		})
+	}
+	wg.Wait()
+}
+
+// answerBatch judges one sub-batch of prepared questions within a held comparison slot, re-checking
+// the answer cache first in case another request populated it while waiting for the slot.
+func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request, batch []int, answers []Answer) {
+	toRunIdx := make([]int, 0, len(batch))
+	toRunQ := make([]Question, 0, len(batch))
+	for _, idx := range batch {
+		q := req.Questions[idx]
+		if a, ok := h.cached(cacheKeyOf(req, q)); ok {
+			answers[idx] = a
+			continue
+		}
+		toRunIdx = append(toRunIdx, idx)
+		toRunQ = append(toRunQ, q)
+	}
+	if len(toRunQ) == 0 {
+		return
+	}
+	results := repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ)
+	for j, res := range results {
+		q := toRunQ[j]
+		key := cacheKeyOf(req, q)
+		if errors.Is(res.err, errStackNotUpToDate) {
+			a := errorAnswer(q, res.err)
+			h.remember(key, a)
+			answers[toRunIdx[j]] = a
+			continue
+		}
+		if res.err != nil {
+			answers[toRunIdx[j]] = errorAnswer(q, res.err)
+			continue
+		}
+		a := Answer{Question: q, Verdict: res.verdict, Method: MethodVersion}
+		a.Files, a.FileCount = capFiles(res.files)
+		h.remember(key, a)
+		answers[toRunIdx[j]] = a
+	}
 }
 
 // eachPrepared fetches, together, the commits of groups that the clone of name lacks, then calls
@@ -392,7 +505,7 @@ func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Q
 	if a, ok := h.cached(key); ok {
 		return a
 	}
-	verdict, files, err := repo.judge(ctx, req.FetchToken, req.Base, q)
+	verdict, files, err := repo.judgeUnchanged(ctx, req.FetchToken, req.Base, q)
 	if errors.Is(err, errStackNotUpToDate) {
 		answer := errorAnswer(q, err)
 		h.remember(key, answer)
