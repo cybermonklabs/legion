@@ -788,7 +788,9 @@ test("a connection presents its schema version and creatable version, and its ve
   try {
     const connect = await loadDocumentTransport();
     connection = connect(artifact, {
+      deleteCount: undefined,
       onAdmission() {},
+      onDeletedSinceOpened() {},
       onOutsideSchema() {},
       onPending() {},
       onStatus() {},
@@ -836,7 +838,9 @@ async function admitted(
   let synced = false;
   const connect = await loadDocumentTransport();
   const connection = connect(artifact, {
+    deleteCount: undefined,
     onAdmission() {},
+    onDeletedSinceOpened() {},
     onOutsideSchema() {},
     onPending() {},
     onStatus() {},

@@ -17216,6 +17216,9 @@
             },
             "type": "array"
           },
+          "delete_count": {
+            "type": "integer"
+          },
           "markdown": {
             "type": "string"
           },

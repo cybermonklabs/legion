@@ -133,6 +133,7 @@ export function answerTextReadsWithTheSeededText(): void {
   beforeEach(() => {
     const getArtifactText = spyOn(api, "getArtifactText").mockImplementation(async () => ({
       ...defaultText,
+      delete_count: 0,
       token: "sha256:spec-text",
       version: null,
       unsettled: true,

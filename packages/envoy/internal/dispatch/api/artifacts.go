@@ -1234,8 +1234,18 @@ type artifactText struct {
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
 	// document with no ask block (docs.AskedText leaves it nil, which omitzero drops), as the
 	// release before answered every document, and the document marks it optional to a reader.
-	Asks     []model.TextAsk `json:"asks,omitzero"`
-	Markdown string          `json:"markdown"`
+	Asks []model.TextAsk `json:"asks,omitzero"`
+	// DeleteCount is how many times the document has been deleted (artifacts.delete_count), read
+	// after the text (documentDeleteCount) and answered for every document, 0 for one never
+	// deleted: the dashboard reads it with the text it admits a document by, and puts it on the
+	// document socket it opens next, where the server closes a connection that carries a lower
+	// count than the document's with a code of its own (contracts.DocumentDeletedCloseCode). It is
+	// a pointer, set by every text read of this build, so the document marks the member optional:
+	// the release before this one does not answer it, two builds serve one database while a
+	// release rolls, and a reader that finds none sends none, which the socket admits as it did
+	// before the count. The /api/v2 rows that include the text do not carry it.
+	DeleteCount *int64 `json:"delete_count,omitempty"`
+	Markdown    string `json:"markdown"`
 	// MarkdownTree is the ProseMirror tree Markdown is shown as, present only for a caller that
 	// sent `Dispatch-Trees: 1`.
 	MarkdownTree model.DisplayTree `json:"markdown_tree,omitempty"`
@@ -1270,6 +1280,11 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := s.artifactTextBody(r, artifact.ID)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	// The count is read after the text, so it is never older than the text the page admits by.
+	if answer.DeleteCount, err = s.documentDeleteCount(r.Context(), artifact.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1363,6 +1378,20 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	return artifactText{
 		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
 	}, nil
+}
+
+// documentDeleteCount is how many times the document artifactID has been deleted
+// (artifacts.delete_count): each delete adds one, in the statement that marks the document
+// (deleteArtifactAs), and the restore leaves it. A text route answers it beside the text
+// (artifactText.DeleteCount) for the dashboard to carry on its document socket, which the server
+// holds to the document's own count (docs.Service.ServeHTTP). At a past time it is the count the
+// events before the cut give (asof), as every other column of the row is read.
+func (s *server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {
+	var deletes int64
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select delete_count from artifacts where id = $1`, artifactID).Scan(&deletes); err != nil {
+		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
+	}
+	return &deletes, nil
 }
 
 func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {

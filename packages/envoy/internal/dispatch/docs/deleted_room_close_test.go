@@ -54,25 +54,33 @@ var deleteCloses = []struct {
 // late as it likes.
 func markDocumentDeleted(t *testing.T, database *store.Store, issueKey, artifactID string) {
 	t.Helper()
-	ctx := context.Background()
+	if err := deleteDocument(context.Background(), database, issueKey, artifactID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// deleteDocument is markDocumentDeleted's writes, answering rather than failing the test, so a
+// hook that runs on a goroutine of the server's can commit a delete too.
+func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifactID string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the delete of %s: %v", artifactID, err)
+		return fmt.Errorf("begin the delete of %s: %w", artifactID, err)
 	}
 	defer tx.Rollback(ctx)
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
-		t.Fatalf("take %s's owner lock for the delete: %v", issueKey, err)
+		return fmt.Errorf("take %s's owner lock for the delete: %w", issueKey, err)
 	}
 	if err := LockDocumentRoom(ctx, tx, artifactID); err != nil {
-		t.Fatalf("take the room's lock of %s for the delete: %v", artifactID, err)
+		return fmt.Errorf("take the room's lock of %s for the delete: %w", artifactID, err)
 	}
 	if _, err := tx.Exec(ctx, `update artifacts set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}', delete_count = delete_count + 1 where id = $1`,
 		artifactID); err != nil {
-		t.Fatalf("mark %s deleted: %v", artifactID, err)
+		return fmt.Errorf("mark %s deleted: %w", artifactID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the delete of %s: %v", artifactID, err)
+		return fmt.Errorf("commit the delete of %s: %w", artifactID, err)
 	}
+	return nil
 }
 
 // restoreDocument commits the restore's clear of artifactID's mark in the order

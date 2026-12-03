@@ -27,6 +27,8 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
   DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON,
+  DOCUMENT_DELETED_CLOSE_CODE,
+  DOCUMENT_DELETED_CLOSE_REASON,
   DOCUMENT_NEWER_CONTENT_CLOSE_CODE,
   DOCUMENT_NEWER_CONTENT_CLOSE_REASON,
   DOCUMENT_SCHEMA_CLOSE_CODE,
@@ -822,6 +824,16 @@ const ProjectNameMax = ${PROJECT_NAME_MAX}
 // close and the dashboard's reading of it cannot drift apart.
 const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
+
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket whose page
+// carries a lower count of deletes than the document's own, so the page read the document before a
+// delete that has committed since. The server sends them in place of any sync when the socket's
+// admission finds the count lower, and on an open socket whose room loaded at a higher count than
+// the socket carried. The page stops the provider, drops what it kept of the document and reads it
+// again. Generated from DOCUMENT_DELETED_CLOSE_CODE and DOCUMENT_DELETED_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
+const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
+const DocumentDeletedCloseReason = ${JSON.stringify(DOCUMENT_DELETED_CLOSE_REASON)}
 
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider

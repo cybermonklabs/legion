@@ -3,9 +3,10 @@
  * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
- * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads six of them:
+ * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads seven of them:
  * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
- * `HANDOFF_BODIES_MAX_IDS`, `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`.
+ * `DOCUMENT_DELETED_CLOSE_CODE`, `HANDOFF_BODIES_MAX_IDS`, `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and
+ * `LIVE_SOCKET_WEB_BUILD_PARAM`.
  * The other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds
  * no schema either: it imports only types, the ones it derives from that module's constants. The
  * dashboard takes a value of this module through its own subpath,
@@ -262,6 +263,30 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  *  that document answer (`409 DOC_SCHEMA`). Generated into Go as
  *  `contracts.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
+
+/**
+ * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the count
+ * of deletes that connection carries is lower than the document's own (`artifacts.delete_count`):
+ * the document was deleted after the page read it, so what the page holds of it, and what it typed
+ * since, is not the document's to store. The page reads the count from the answer to its read of
+ * the document's text (`ArtifactText.delete_count`) and puts it on the socket's URL as
+ * `delete_count`; a page that carries none is admitted as before. The server closes with this code
+ * in place of any sync when a socket's admission finds the count lower, and an open socket whose
+ * room loaded at a higher count than the socket carried when the socket authenticates. The
+ * dashboard reads it as "this document was deleted since you opened it": it stops the provider,
+ * drops its copy of the document and the edits its browser kept of it, and reads the document
+ * again, so the connection that follows carries the count of that read. The pinned
+ * `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
+ * stale count; the page stops it. It is in the private 4000-4999 range beside
+ * `DOCUMENT_SCHEMA_CLOSE_CODE`, and 410 is HTTP's "Gone", which a read of a deleted document
+ * answers (`410 ARTIFACT_DELETED`). Generated into Go as `contracts.DocumentDeletedCloseCode`.
+ */
+export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
+
+/** The reason the document websocket closes with `DOCUMENT_DELETED_CLOSE_CODE`. Generated into Go
+ *  as `contracts.DocumentDeletedCloseReason`. */
+export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
 /** The youngest age at which Dispatch ends a live socket: 30 minutes. */
 export const LIVE_SOCKET_MIN_AGE_MS = 1_800_000;

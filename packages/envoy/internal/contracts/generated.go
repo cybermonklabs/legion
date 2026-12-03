@@ -600,6 +600,16 @@ const ProjectNameMax = 80
 const DocumentSchemaCloseCode = 4409
 const DocumentSchemaCloseReason = "DOC_SCHEMA"
 
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket whose page
+// carries a lower count of deletes than the document's own, so the page read the document before a
+// delete that has committed since. The server sends them in place of any sync when the socket's
+// admission finds the count lower, and on an open socket whose room loaded at a higher count than
+// the socket carried. The page stops the provider, drops what it kept of the document and reads it
+// again. Generated from DOCUMENT_DELETED_CLOSE_CODE and DOCUMENT_DELETED_CLOSE_REASON in
+// packages/contracts so the server's close and the dashboard's reading of it cannot drift apart.
+const DocumentDeletedCloseCode = 4410
+const DocumentDeletedCloseReason = "DOC_DELETED_SINCE_OPENED"
+
 // DocumentNewerContentCloseCode and DocumentNewerContentCloseReason close a document websocket
 // whose room holds an element this build cannot read, before any sync. The Hocuspocus provider
 // reconnects on the code. Generated from DOCUMENT_NEWER_CONTENT_CLOSE_CODE and

@@ -3,7 +3,12 @@
  * in IndexedDB so a reload does not lose them. One database for every document, one object store
  * of rows keyed `[artifactId, clientId, seq]`: each tab writes under its own document's client id,
  * so no tab overwrites another's rows, and `seq` counts that client's edits in the order it made
- * them. `pending-sync.ts` decides what is recorded and when a row is cleared.
+ * them. `pending-sync.ts` decides what is recorded and when a row is cleared. A row also names the
+ * count of the document's deletes its tab's connection carried when it wrote the row (`deletes`):
+ * the rows of a document that has been deleted since are not the document's to send, and
+ * `deleteStalePendingEdits` drops them before any row is restored. No index reads the member, so
+ * the store keeps the shape it was created with (version 1), and a row an earlier build wrote,
+ * which has none, reads as written at count 0.
  */
 
 const DATABASE = "dispatch-pending-edits";
@@ -18,6 +23,9 @@ interface PendingRow {
   update: Uint8Array;
   /** When the edit was recorded, in milliseconds since the epoch. */
   at: number;
+  /** The count of the document's deletes (`artifacts.delete_count`) the writing connection carried;
+   * absent for a row written by an earlier build, or under a server that answered no count. */
+  deletes?: number;
 }
 
 export interface RestoredEdit {
@@ -95,9 +103,15 @@ function openDatabase(): Promise<IDBDatabase | undefined> {
   return promise;
 }
 
+/**
+ * Opens the store of one document's rows for the tab whose Yjs client is `clientId`. Each row it
+ * records names `deleteCount`, the count of the document's deletes the tab's connection carries
+ * (`ConnectionCallbacks.deleteCount`), and names none when that is undefined.
+ */
 export async function openPendingEdits(
   artifactId: string,
-  clientId: number
+  clientId: number,
+  deleteCount?: number
 ): Promise<PendingEdits | undefined> {
   const database = await openDatabase();
   if (database === undefined) {
@@ -123,7 +137,14 @@ export async function openPendingEdits(
   return {
     record(update) {
       seq += 1;
-      const row: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
+      const row: PendingRow = {
+        artifactId,
+        at: Date.now(),
+        clientId,
+        seq,
+        update,
+        ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
+      };
       return { seq, written: write((store) => store.add(row)) };
     },
     clear(at) {
@@ -175,6 +196,46 @@ export async function deletePendingEdits(artifactId: string): Promise<void> {
     const transaction = database.transaction(STORE, "readwrite");
     transaction.objectStore(STORE).delete(documentRange(artifactId));
     await committed(transaction);
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Deletes every row a document holds, from every client, that was written at a lower count of the
+ * document's deletes than `deleteCount`, the count its fresh text read answered: the document was
+ * deleted after such a row was written, so the row may hold what a person typed while it was
+ * deleted, and the restore that brought the document back would let a reload send it to a room. A
+ * row that names no count, written by an earlier build, reads as count 0, so it stays only where
+ * the document was never deleted. A count that is undefined (a server that answers none) or 0
+ * drops nothing. The connection runs it before its store opens, so no row is restored first.
+ */
+export async function deleteStalePendingEdits(
+  artifactId: string,
+  deleteCount: number | undefined
+): Promise<void> {
+  if (deleteCount === undefined || deleteCount <= 0) {
+    return;
+  }
+  const database = await openDatabase();
+  if (database === undefined) {
+    return;
+  }
+  try {
+    const transaction = database.transaction(STORE, "readwrite");
+    const done = committed(transaction);
+    const request = transaction.objectStore(STORE).openCursor(documentRange(artifactId));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor === null) {
+        return;
+      }
+      if (((cursor.value as PendingRow).deletes ?? 0) < deleteCount) {
+        cursor.delete();
+      }
+      cursor.continue();
+    };
+    await done;
   } finally {
     database.close();
   }

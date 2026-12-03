@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -612,6 +613,41 @@ func TestARestoreOfALiveDocumentChangesNothing(t *testing.T) {
 	if string(payload.Artifact["id"]) != `"`+document.ID+`"` || string(payload.Artifact["versions"]) != "null" || hasApproval ||
 		payload.Artifact["deleted_at"] != nil || payload.Artifact["deleted_by"] != nil {
 		t.Fatalf("the artifact.restored payload is %s, want the document's row with no versions, no approval and no mark", restorations[0].Payload)
+	}
+}
+
+// TestTheTextReadsAnswerTheDocumentsCountOfDeletes: each text route answers delete_count beside
+// the markdown, 0 for a document never deleted - the member is there, not omitted - and one more
+// for each delete, which the restore leaves as it is. The dashboard carries it on the document
+// socket it opens next, and the socket closes a page whose count is below the document's.
+func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "COUNT", "A document deleted twice", "The spec.\n").Key
+	document := uploadDocument(t, handler, "/api/v1/issues/"+issue, "design.md", "# Design\n\nWritten in.\n").Artifact
+	routes := []string{
+		"/api/v1/artifacts/" + document.ID + "/text",
+		"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/text",
+	}
+	requireCount := func(want string) {
+		t.Helper()
+		for _, route := range routes {
+			response := dispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("read %s: status=%d body=%s", route, response.Code, response.Body.String())
+			}
+			answer := decodeBody[map[string]json.RawMessage](t, response)
+			if got := string(answer["delete_count"]); got != want {
+				t.Fatalf("%s answered delete_count %q, want %s: %s", route, got, want, response.Body.String())
+			}
+		}
+	}
+
+	requireCount("0")
+	for deletes := 1; deletes <= 2; deletes++ {
+		removedDocument(t, handler, document.ID)
+		restoredDocument(t, handler, document.ID)
+		requireCount(strconv.Itoa(deletes))
 	}
 }
 

@@ -12,6 +12,16 @@ body: |-
   the room records the count when it loads, and a room that recorded a lower one than the document
   holds is refused every update and closes. A restore that finds such a room writes the document's
   ask states from the stored document and answers `200`.
+  A page that read a document before a delete that has committed since stores nothing it typed
+  into the document, restore or no restore: the text routes answer `delete_count`, the document's
+  count of deletes, the page sends it as `delete_count` in the query of every document socket it
+  opens, and the document websocket closes a socket whose count is below the document's with `4410`
+  (reason `DOC_DELETED_SINCE_OPENED`) before any sync. The page drops the edits its browser kept of
+  the document and reads it again, which opens a connection that carries the new count. A page of
+  the build before this one sends no count, and its socket is admitted as before.
+  Each edit the browser saves of a document records that count too, and a load drops the saved
+  edits of a lower count than its fresh read answered before it restores any, so a tab that closed
+  before the `4410` reached it leaves nothing a later load would send after the restore.
 time: 2026-12-01T18:58:02.000000000Z
 custom:
     Issue: pr6573

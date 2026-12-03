@@ -1,5 +1,6 @@
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
+import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limits";
 import type { Awareness } from "y-protocols/awareness";
 import type { Doc } from "yjs";
 
@@ -78,12 +79,28 @@ export interface ConnectionCallbacks {
   schemaVersion: number;
   /** R, the highest `since` among the elements that editor may create (`schemaCreatable`). */
   schemaCreatable: number;
+  /**
+   * How many times the document had been deleted when the admission's read of its text answered
+   * (`ArtifactText.delete_count`), sent with every socket this connection opens, so the server
+   * refuses a socket whose count is below the document's: the document was deleted after this
+   * page read it, and what the page holds of it, or kept of it in IndexedDB, is not the
+   * document's to store. `undefined` when that answer carried none, a server of the build
+   * before; the socket then sends none and the server admits it as before.
+   */
+  deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
   /**
    * Fires when the server refuses the socket because the stored document is outside the Proof
    * schema. The connection has stopped reconnecting; a fresh read decides what comes next.
    */
   onOutsideSchema(): void;
+  /**
+   * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
+   * deleted after this connection's read of it. The connection has stopped reconnecting, since
+   * the provider would send the same count again; the host drops what it kept of the document
+   * and reads it again, which opens a new connection with the count of that read.
+   */
+  onDeletedSinceOpened(): void;
   onStatus(state: ConnectionState): void;
   /** Reports browser-held edits as IndexedDB changes or this admission's restore completes. */
   onPending(state: PendingState): void;
@@ -140,7 +157,7 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
   const [
     { HocuspocusProvider, HocuspocusProviderWebsocket },
     { Doc },
-    { openPendingEdits },
+    { deleteStalePendingEdits, openPendingEdits },
     { startPendingSync },
   ] = await importWhenOnline(() =>
     Promise.all([
@@ -191,13 +208,16 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
       }
     };
     // The server decides admission from these when it accepts the socket. A server that predates
-    // `schema_creatable` ignores that parameter.
+    // `schema_creatable` ignores that parameter, and one that predates `delete_count` ignores
+    // that one. The count is left out, not sent as a word, when the read that opened this
+    // connection answered none: the server then admits the socket as it did before the parameter.
     const websocket = new HocuspocusProviderWebsocket({
       WebSocketPolyfill,
       connect: false,
       parameters: {
         schema_creatable: callbacks.schemaCreatable,
         schema_version: callbacks.schemaVersion,
+        ...(callbacks.deleteCount === undefined ? {} : { delete_count: callbacks.deleteCount }),
       },
       url: wsUrl(artifactId),
     });
@@ -253,12 +273,17 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
         notifyAdmitted();
       },
       onClose: ({ event }) => {
-        // Hocuspocus answers every other close by reconnecting. This one is the server's decision
-        // about the stored document (`DOCUMENT_SCHEMA_CLOSE_CODE`), so the provider stops here and
-        // the host reads it again.
+        // Hocuspocus answers every other close by reconnecting. These two are the server's
+        // decisions, so the provider stops here and the host reads the document again: the
+        // stored document is outside the Proof schema (`DOCUMENT_SCHEMA_CLOSE_CODE`), or it was
+        // deleted after this connection's read of it (`DOCUMENT_DELETED_CLOSE_CODE`), whose
+        // count a reconnect would send again.
         if (event.code === DOCUMENT_SCHEMA_CLOSE_CODE) {
           provider.disconnect();
           callbacks.onOutsideSchema();
+        } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
+          provider.disconnect();
+          callbacks.onDeletedSinceOpened();
         }
       },
       onMessage: ({ event }) => {
@@ -291,7 +316,15 @@ export async function loadDocumentTransport(): Promise<ConnectDocument> {
       doc,
       onChange: callbacks.onPending,
       remoteOrigin: provider,
-      store: openPendingEdits(artifactId, doc.clientID),
+      // The rows the browser kept of this document at a lower count of deletes than the read that
+      // opened this connection answered are dropped before the store opens, so no row is restored
+      // first: a tab that closed before the server's `DOCUMENT_DELETED_CLOSE_CODE` reached it
+      // left what its person typed while the document was deleted, and the restore that brought
+      // the document back would let this load send it. A drop that fails leaves no store, and
+      // the sync then restores nothing.
+      store: deleteStalePendingEdits(artifactId, callbacks.deleteCount).then(() =>
+        openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount)
+      ),
     });
     void websocket.connect();
     return {

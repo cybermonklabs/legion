@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import {
   deletePendingEdits,
+  deleteStalePendingEdits,
   openPendingEdits,
   type PendingEdits,
   type PendingKey,
@@ -34,8 +35,12 @@ afterEach(() => {
   setSystemTime();
 });
 
-async function open(artifact: string, clientId: number): Promise<PendingEdits> {
-  const store = await openPendingEdits(artifact, clientId);
+async function open(
+  artifact: string,
+  clientId: number,
+  deleteCount?: number
+): Promise<PendingEdits> {
+  const store = await openPendingEdits(artifact, clientId, deleteCount);
   if (store === undefined) {
     throw new Error("fake-indexeddb refused to open");
   }
@@ -232,4 +237,46 @@ test("a browser without IndexedDB keeps no edits", async () => {
   } finally {
     Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: real });
   }
+});
+
+// A row names the count of the document's deletes its tab's connection carried. The rows of a
+// document that has been deleted since - written at a lower count than the fresh read answered -
+// are dropped, whichever tab wrote them, and the rows written at that count or a higher one stay.
+// A row of an earlier build names none and reads as count 0. Another document's rows stay.
+test("the rows written at a lower count of deletes than a fresh read answered are dropped, whoever wrote them", async () => {
+  const artifact = artifactId();
+  const elsewhere = artifactId();
+  const written = [
+    [1, 2],
+    [2, 2],
+    [3, undefined],
+    [4, 3],
+    [5, 4],
+  ] as const;
+  const stores: PendingEdits[] = [];
+  for (const [client, count] of written) {
+    const store = await open(artifact, client, count);
+    await store.record(edit(client, "typed")).written;
+    stores.push(store);
+  }
+  const other = await open(elsewhere, 1, 0);
+  await other.record(edit(1, "elsewhere")).written;
+
+  await deleteStalePendingEdits(artifact, 3);
+
+  expect((await keysOf(stores[0] as PendingEdits)).map(([, client]) => client)).toEqual([4, 5]);
+  expect(await other.count()).toBe(1);
+});
+
+test("a fresh count of 0, or none, drops no row, one that names no count among them", async () => {
+  const artifact = artifactId();
+  const unnamed = await open(artifact, 1);
+  await unnamed.record(edit(1, "earlier build")).written;
+  const named = await open(artifact, 2, 0);
+  await named.record(edit(2, "never deleted")).written;
+
+  await deleteStalePendingEdits(artifact, 0);
+  await deleteStalePendingEdits(artifact, undefined);
+
+  expect(await unnamed.count()).toBe(2);
 });

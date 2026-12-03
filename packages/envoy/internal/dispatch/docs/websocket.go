@@ -33,6 +33,13 @@ type connectionState struct {
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
+	// deletes is the count of the document's deletes (artifacts.delete_count) the page carried on
+	// its request, as the query's delete_count, nil for a page that carried none: a page of the
+	// build before this one sends none, and is admitted whatever the document's count. ServeHTTP
+	// refuses a socket whose count is below the row's before any sync (admitDeleteCount), and the
+	// answer to the socket's token closes one whose count is below the count its room loaded at
+	// (authorizeSchemaVersion, closeSocketBehindRoom).
+	deletes *int64
 }
 
 type connectionContextKey struct{}
