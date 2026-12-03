@@ -6,6 +6,11 @@ packages/daemon/go.sum
 packages/envoy/go.mod
 packages/envoy/go.sum
 packages/envoy/internal/cipher/proxyrules/**
+packages/envoy/internal/dispatch/api/**
+packages/envoy/internal/dispatch/legion/fence.go
+packages/envoy/internal/dispatch/processes/processes.go
+packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql
+packages/envoy/internal/dispatch/store/pool.go
 packages/envoy/internal/fold/**
 packages/envoy/modelreplay/fixturelock/**
 packages/envoy/scripts/airlock-lean-axioms.sh

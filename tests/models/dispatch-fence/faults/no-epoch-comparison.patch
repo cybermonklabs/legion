@@ -1,0 +1,12 @@
+# no-epoch-comparison: a step that passes every epoch commits an older write after a raise returns, which violates noOlderCommitAfterRaise.
+--- a/tests/models/dispatch-fence/fence.qnt
++++ b/tests/models/dispatch-fence/fence.qnt
+@@ -37,7 +37,7 @@ module fence {
+ 
+   // The step's comparison: a write passes a fence at or below its epoch, and a fence above it
+   // refuses it (STALE_EPOCH).
+-  pure def passes(epoch: int, seen: int): bool = epoch >= seen
++  pure def passes(epoch: int, seen: int): bool = true
+ 
+   // The first check (fenceDaemonWrites, judgeLegionEpoch): the request reads the fence with no lock
+   // and passes only at the fence's own epoch.
