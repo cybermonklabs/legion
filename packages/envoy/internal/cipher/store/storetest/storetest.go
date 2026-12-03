@@ -30,8 +30,9 @@
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the
 //     broker needs a TestMain for its databases, so nothing would wait for a drop left running.
-//   - Each create and drop opens a connection of its own (testdb.DatabaseOn), so no pool is held
-//     that a TestMain would have to close.
+//   - This harness opts into one admin pool per test binary for BROKER_TEST_DATABASE_URL
+//     (testdb.ShareAdminConnections): that login and database outlive the binary. Other URLs
+//     use direct connections so a temporary login or admin database is not held open.
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
@@ -81,6 +82,7 @@ func serverURL(t testing.TB) string {
 	if raw == "" {
 		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
 	}
+	testdb.ShareAdminConnections(raw)
 	return testdb.WithConnectDeadline(t, raw)
 }
 

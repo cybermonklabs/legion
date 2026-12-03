@@ -1236,8 +1236,11 @@ superuser, or where the database is marked a template, and a copy keeps its temp
 schema and tables: another login's template would refuse the copy, or hand it a schema and tables
 that login owns. A test drops its own copy in its own cleanup (`testdb.DatabaseOn` with the
 template) and waits for that drop's checkpoint, since no broker package has a `TestMain` that would
-wait for drops left running. And each create and drop opens a connection of its own, so no pool
-outlives a test. CI gives each job a server of its own; on a server that outlives runs, as a dev
+wait for drops left running.
+The broker harness opts into one admin pool per test binary for `BROKER_TEST_DATABASE_URL` because that login and database outlive the binary.
+The pool matches URLs without `connect_timeout`.
+Other admin URLs use direct connections so the pool cannot hold a temporary login or admin database open after its test.
+CI gives each job a server of its own; on a server that outlives runs, as a dev
 box's does, each login and set of migrations leaves one template, and a change to how `Migrate`
 applies the files that leaves them as they are reuses the template the earlier code built.
 `drop database broker_template_<digest>_<login key>` makes the next run build it again, and the
