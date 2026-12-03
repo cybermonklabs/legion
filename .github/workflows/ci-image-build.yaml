@@ -35,9 +35,8 @@ on:
       ref:
         description: Image reference pinned by that digest
         value: ${{ jobs.publish.outputs.ref }}
-  # A direct dispatch builds the browser image by default, and its ci-ok report names the
-  # browser-image job. The report takes its job id from the input alone, the one form of it
-  # check-ci-filters.sh resolves through each caller's inputs.
+  # A direct dispatch builds the browser image by default and skips the ci-ok report, because it
+  # passes no ci-ok-changes.
   workflow_dispatch:
     inputs:
       dockerfile:
@@ -48,10 +47,6 @@ on:
         description: Directory containing the Dockerfile
         type: string
         default: .github/docker
-      job:
-        description: Job ID for the ci-ok report
-        type: string
-        default: browser-image
 
 concurrency:
   # These calls run in parallel at the same SHA. One image must not cancel the other.
@@ -134,17 +129,22 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "publish=$publish: $why"
 
-      # Each of prepare, build and publish sends its own result to ci-ok at once on a merge group.
-      # GitHub reports the called workflow's result to its caller. .github/scripts/runner-shutdown.sh
-      # reads the killed job's own check run. The report uses .github from the run's own commit.
-      - if: always()
+      # Each of prepare, build and publish ends with its own ci-ok report, so its result reaches
+      # ci-ok at once on a merge group. .github/scripts/runner-shutdown.sh reads a runner shutdown
+      # from the killed job's own check run.
+      # On a pull request the job first checks out its head (BUILT_SHA), which can predate the
+      # report step. Check out .github again at the run's own commit (github.sha) to run its
+      # report action and .github/scripts/ci-ok-report.sh.
+      # Both steps run only when the caller passes ci-ok-changes, as every call from ci.yaml does.
+      # A direct dispatch passes none, so it builds and publishes without reporting to ci-ok.
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: ${{ inputs.job }}
@@ -162,9 +162,10 @@ jobs:
         platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
     # Each leg runs natively; no emulation.
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    # Run 46662415000: the other steps took at most 42 s (job 142704637533, 92 s minus 50 s).
-    # The build step's 5-minute bound plus 42 s rounds up to 6 minutes.
-    timeout-minutes: 6
+    # Run 47105859696: the other steps, the report pair among them, took at most 53 s
+    # (job 144257768174, 144 s minus the build step's 91 s). The build step's 5-minute bound
+    # plus 53 s x 1.15 (61 s) is 361 s, rounded up to 7 minutes.
+    timeout-minutes: 7
     env:
       BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }} # prepare says why
     permissions:
@@ -233,14 +234,14 @@ jobs:
           overwrite: true
 
       # See prepare for why this job reports its own result from the run's commit.
-      - if: always()
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: ${{ inputs.job }}
@@ -349,14 +350,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # See prepare for why this job reports its own result from the run's commit.
-      - if: always()
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: ${{ inputs.job }}
