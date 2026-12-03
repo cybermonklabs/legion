@@ -259,7 +259,6 @@ const CLAMP_CHECK = {
 
 export interface AttesterFixture {
   issue: string;
-  case: AttesterCase;
   title: string;
   body: string;
   base: string;
@@ -601,7 +600,6 @@ export async function attesterIssue(
   ].join("\n");
   const fixture = {
     issue,
-    case: caseName,
     title,
     body,
     ...repo,
@@ -609,6 +607,6 @@ export async function attesterIssue(
     implementVersion,
   };
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
-  console.log(`seeded ${issue}, ${caseName} at ${head}`);
+  console.log(`seeded ${issue} at ${head}`);
   return fixture;
 }

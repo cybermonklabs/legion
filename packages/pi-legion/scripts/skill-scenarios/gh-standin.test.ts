@@ -18,6 +18,7 @@ const runs = {
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
+  reviewed: temporaryDirectory("gh-standin-reviewed", { real: true }),
   attached: temporaryDirectory("gh-standin-attached", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
@@ -166,17 +167,17 @@ test("--json picks the named fields of each object of a list answer and of an ob
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
 // the old body where GitHub's would read the new one; and one that gives a body to a list whose
 // objects have none.
-test("a body edit gives each object of a list answer that has a body the new body", () => {
+test("a body edit uses the last --body value and updates each answer that has a body", () => {
   routed(runs.edited, [
     { match: "^gh pr edit", stdout: "https://example.invalid/7" },
     { match: "^gh pr list", stdout: [{ number: 7, body: "old" }] },
     { match: "^gh pr view", stdout: { number: 7, body: "old" } },
     { match: "^gh api .*comments", stdout: [{ id: 1 }] },
   ]);
-  const edit = ask(runs.edited, "pr", "edit", "7", "--body", "new");
+  const edit = ask(runs.edited, "pr", "edit", "7", "--body", "ignored", "--body", "new");
   expect(edit.code).toBe(0);
   expect(edit.call).toMatchObject({
-    argv: ["pr", "edit", "7", "--body", "new"],
+    argv: ["pr", "edit", "7", "--body", "ignored", "--body", "new"],
     body: "new",
     exit: 0,
   });
@@ -187,6 +188,30 @@ test("a body edit gives each object of a list answer that has a body the new bod
   expect(ask(runs.edited, "api", "repos/example/widgets/issues/7/comments").stdout).toBe(
     '[{"id":1}]\n'
   );
+});
+
+test("a review uses the last --body value without editing the pull request body", () => {
+  routed(runs.reviewed, [
+    { match: "^gh pr review", keep: "review" },
+    { match: "^gh pr view", stdout: { number: 7, body: "original", reviews: [] } },
+  ]);
+  const submitted = ask(
+    runs.reviewed,
+    "pr",
+    "review",
+    "7",
+    "--comment",
+    "--body",
+    "ignored",
+    "--body",
+    "kept"
+  );
+  expect(submitted.code).toBe(0);
+  const view = ask(runs.reviewed, "pr", "view", "7", "--json", "body,reviews");
+  expect(JSON.parse(view.stdout)).toMatchObject({
+    body: "original",
+    reviews: [{ body: "kept" }],
+  });
 });
 
 test("a review POST records the JSON file passed with --input=", () => {

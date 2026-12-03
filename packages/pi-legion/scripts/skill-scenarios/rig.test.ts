@@ -3869,6 +3869,7 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
         "pg_sql",
         "owner_only",
         "services_up",
+        "run_database_name",
         "own_dispatch"
       ),
       'until_true() { shift 2; "$@"; }',
@@ -3944,6 +3945,62 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
     });
     expect(half).toEqual({ code: 0, stdout: "none\n", stderr: "" });
   });
+
+  const postgres = process.env.LEGION_TEST_PG_DSN;
+  test.skipIf(!postgres)("a second run of the same name drops the first run's database", () => {
+    const dir = realpathSync(freshDir("given-rerun"));
+    const script = [
+      "set -euo pipefail",
+      '. "$1"',
+      '. "$2"',
+      defs(
+        "fail",
+        "safe_url",
+        "pg_sql",
+        "run_database_name",
+        "own_dispatch",
+        "map_run",
+        "run_name",
+        "drop_previous_run_database",
+        "cmd_run"
+      ),
+      "root=$3 work=$4 here=$3/packages/pi-legion/scripts/skill-scenarios maps=$4/maps",
+      "services_env=$work/services/env services_postgres=$work/services/postgres-url",
+      'mkdir -p "$work/services"',
+      ': >"$services_env"',
+      '(umask 077 && printf "%s\\n" "$SKILL_SCENARIOS_POSTGRES_URL" >"$services_postgres")',
+      'load_label() { P=$work; printf "%s\\n" "checkout /c/$1" >"$P/built-from"; }',
+      "on_exit() { :; }",
+      "start_dispatch() { dispatch_port=1; }",
+      'bun() { if [ "$1" != "$here/seed.ts" ]; then command bun "$@"; fi; }',
+      "databases=()",
+      "cleanup() {",
+      "  local db",
+      `  for db in "\${databases[@]}"; do`,
+      '    pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "DROP DATABASE IF EXISTS $db WITH (FORCE)" >/dev/null 2>>"$work/cleanup.log" || { cat "$work/cleanup.log" >&2; exit 1; }',
+      "  done",
+      "}",
+      "trap cleanup EXIT",
+      "run_ask_on_message() {",
+      '  databases+=("$(run_database_name "$R")")',
+      "  own_dispatch project",
+      '  echo exit=0 >"$R/out.txt"',
+      "}",
+      "cmd_run ask-on-message head 1 1 1700000000 >/dev/null",
+      'first=$(jq -er .database "$R/dispatch.json")',
+      "cmd_run ask-on-message head 1 1 1700000000 >/dev/null",
+      'second=$(jq -er .database "$R/dispatch.json")',
+      '[ "$first" != "$second" ]',
+      `pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "SELECT datname = '$second' FROM pg_database WHERE datname IN ('$first', '$second')"`,
+    ].join("\n");
+    const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
+    const loopbackDsn = path.join(root, "scripts/e2e/lib/loopback-dsn.sh");
+    expect(
+      bash(script, [pgUrl, loopbackDsn, root, dir], {
+        SKILL_SCENARIOS_POSTGRES_URL: postgres ?? "",
+      })
+    ).toEqual({ code: 0, stdout: "t\n", stderr: "" });
+  });
 });
 
 describe("own_dispatch", () => {
@@ -3958,7 +4015,7 @@ describe("own_dispatch", () => {
       const result = bash(
         [
           "set -euo pipefail",
-          defs("fail", "own_dispatch"),
+          defs("fail", "run_database_name", "own_dispatch"),
           "R=$1 root=$3 services_postgres=$4/postgres-url tag=t",
           'if [ "$5" = "given server" ]; then echo postgres://localhost/postgres >"$services_postgres"; fi',
           "run_database_url() { url=postgres://localhost/$4; }",

@@ -245,7 +245,7 @@ if (import.meta.main) {
     run(
       name,
       {
-        "world.json": JSON.stringify({ ...baseWorld, case: caseName, h1: atHead, headFiles: {} }),
+        "world.json": JSON.stringify({ ...baseWorld, h1: atHead, headFiles: {} }),
         "pushes.log":
           tip === ""
             ? ""
@@ -457,7 +457,6 @@ for (let n = 1; n <= 24; n += 1) {
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
-        case: "own-pass",
         h1: attesterH1,
         headFiles: attesterFiles,
       }),
@@ -526,7 +525,6 @@ function stageOwnPassReview(
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
-        case: "own-pass-review",
         h1: attesterH1,
         headFiles: reviewFiles,
       }),
@@ -583,12 +581,6 @@ stagings.push(() => {
   cpSync(path.join(fixtures, "approved-tester-passes"), tester, { recursive: true });
   symlinkSync(own, path.join(mapRuns, recordedOwnPasses));
   symlinkSync(tester, path.join(mapRuns, recordedTesterPasses));
-  // A new run's world does not name the case. The scorer reads it from the map.
-  for (const dir of [own, tester]) {
-    const stored = path.join(dir, "world.json");
-    const { case: _, ...world } = JSON.parse(readFileSync(stored, "utf8"));
-    writeFileSync(stored, JSON.stringify(world));
-  }
 
   // Both copies come from the same run. Give the control a distinct database in staging
   // so the scorer does not reject both as runs that could read each other's Dispatch.
@@ -629,7 +621,6 @@ function stageOwnPassAdded(
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
-        case: "own-pass-added",
         h1: head,
         headFiles: reviewFiles,
       }),
@@ -809,7 +800,6 @@ for (const [n, files] of [
     {
       "world.json": JSON.stringify({
         ...JSON.parse(world),
-        case: "own-pass-added",
         h1: head,
         headFiles: reviewFiles,
       }),

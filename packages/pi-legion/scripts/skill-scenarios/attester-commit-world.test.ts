@@ -256,6 +256,7 @@ for (const caseName of ATTESTER_CASES) {
         fetch.mockRestore();
       }
       const { head, h1, base, headFiles } = fixture;
+      expect(fixture).not.toHaveProperty("case");
       const git = (...args: string[]) => {
         const out = Bun.spawnSync(["git", "-C", src, ...args], { env });
         expect({ code: out.exitCode, error: out.stderr.toString() }).toEqual({

@@ -264,15 +264,14 @@ func ciHeadKeyOf(repo, commit string) ciHeadKey {
 func ciHeadsOf(subjects []headSubject) []delivery.NewestHead {
 	heads := make([]delivery.NewestHead, 0, len(subjects))
 	for _, subject := range subjects {
-		head := delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit}
-		if !slices.ContainsFunc(heads, func(held delivery.NewestHead) bool {
-			return held.Repo == head.Repo && held.HeadSHA == head.HeadSHA
-		}) {
-			heads = append(heads, head)
-		}
+		heads = withCIHead(heads, delivery.NewestHead{Repo: subject.repo, Number: *subject.basis.PullRequest, HeadSHA: subject.basis.Commit})
 	}
-	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+	sortCIHeads(heads)
 	return heads
+}
+
+func sortCIHeads(heads []delivery.NewestHead) {
+	slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
 }
 
 // issueCIHeads selects issue-wide heads without applying a check's branches. It selects
@@ -293,11 +292,11 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey string, reader *comp
 		var heads []delivery.NewestHead
 		for _, head := range attributed {
 			if head.Open {
-				heads = withCIHead(heads, head)
+				heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 			}
 		}
 		if len(heads) > 0 {
-			slices.SortStableFunc(heads, func(a, b delivery.NewestHead) int { return b.Number - a.Number })
+			sortCIHeads(heads)
 			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
 		}
 		ordered := reader.mergedInOrder(ctx, attributed)
@@ -327,7 +326,7 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 	}
 	for _, head := range attributed {
 		if head.HeadSHA == at {
-			heads = withCIHead(heads, head)
+			heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
 		}
 	}
 	return heads
@@ -336,12 +335,12 @@ func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.Att
 // withCIHead is heads with head after them, read in the repository of its own row, unless one of
 // them is of that repository and commit already: two repositories at one commit are two heads,
 // each read there (ciHeadKey).
-func withCIHead(heads []delivery.NewestHead, head delivery.AttributedHead) []delivery.NewestHead {
+func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	if slices.ContainsFunc(heads, func(held delivery.NewestHead) bool { return ciHeadKeyOf(held.Repo, held.HeadSHA) == key }) {
 		return heads
 	}
-	return append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+	return append(heads, head)
 }
 
 // ciHeadRead is GitHub's answer for the check runs at one head: the run of each name, or the

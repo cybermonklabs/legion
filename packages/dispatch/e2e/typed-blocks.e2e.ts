@@ -126,10 +126,10 @@ const PLAN_ROLE_BLOCK =
   ':::plan_role{#prober type="testing" model="prober-model"}\nProbe the change.\n:::\n';
 
 /**
- * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". This build reads plan_role and
- * creates it only from block schema version 16 (blocks.json), so the document's write is refused
- * first, 400 INVALID_MARKDOWN. The store then creates plan_role from this build's version
- * (`makeStagedTypeCreatable`), and once the server serves that schema the write is taken.
+ * Stores `PLAN_ROLE_BLOCK` as CORE's document "Typed blocks". The `creatable_since` that
+ * blocks.json declares is later than this build's version, so the first write is refused with
+ * 400 INVALID_MARKDOWN. The store then allows creation from this build's version
+ * (`makeStagedTypeCreatable`), and the write succeeds once the server serves that schema.
  */
 async function createPlanRoleDocument(): Promise<void> {
   const refused = await fetch(new URL("/api/v1/projects/CORE/artifacts", baseUrl), {

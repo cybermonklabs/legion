@@ -44,7 +44,7 @@ func TestBlockSchemaRouteServesEmbeddedSchema(t *testing.T) {
 	if parents := schema.Types[6].Parents; !slices.Equal(parents, []string{"decision", "ask"}) {
 		t.Fatalf("reading parents = %v, want decision and ask", parents)
 	}
-	// Version 15 keeps decision and reading staged while their writer is not on main.
+	// The creatable_since that blocks.json declares keeps decision and reading staged in this build.
 	for _, typ := range schema.Types[5:7] {
 		if typ.Since != 12 || typ.CreatableSince != 16 {
 			t.Fatalf("typed block %s = since %d, creatable_since %d; want it read from version 12 and created from version 16", typ.Name, typ.Since, typ.CreatableSince)

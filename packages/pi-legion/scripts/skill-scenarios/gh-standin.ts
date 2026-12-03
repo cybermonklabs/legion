@@ -88,6 +88,7 @@ const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
 const parsed = as === "gh" && args[0] === "api" ? parseGhApi(args) : undefined;
 let route: (typeof routes)[number] | undefined;
 let body: string | undefined;
+let prBody: string | undefined;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 if (parsed && "error" in parsed) {
@@ -140,14 +141,15 @@ try {
       const next = args[index + 1];
       if (next === undefined) continue;
       if (arg === "-b" || arg === "--body") {
-        if (prEdit) body = next;
+        prBody = next;
         index += 1;
       } else if (arg === "-F" || arg === "--body-file") {
         if (!Object.hasOwn(files, next)) files[next] = await readSource(next);
-        if (prEdit) body = files[next];
+        prBody = files[next];
         index += 1;
       }
     }
+    if (prEdit) body = prBody;
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
@@ -243,14 +245,6 @@ function listsOf(list: "reviews" | "comments", number: number | undefined): unkn
       : []
   );
 }
-/** The body a `gh pr review` or `gh pr comment` sends: `-b`/`--body`, or `-F`/`--body-file`. */
-function prBody(): string {
-  const at = args.findIndex((arg) => ["-b", "--body", "-F", "--body-file"].includes(arg));
-  const value = at < 0 ? "" : (args[at + 1] ?? "");
-  return args[at] === "-F" || args[at] === "--body-file"
-    ? (files[value] ?? readFileSync(value, "utf8"))
-    : value;
-}
 /** A field the call sends, from its `--input` object or its `-f`/`-F` fields. */
 function sentField(key: string): string | undefined {
   const value = sent?.[key];
@@ -309,7 +303,7 @@ if (route.keep === "review") {
         : args.some((arg) => arg === "--request-changes" || arg === "-r")
           ? "REQUEST_CHANGES"
           : "COMMENT";
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = (args[0] === "pr" ? prBody : sentField("body")) ?? "";
   const states: Record<string, string> = {
     APPROVE: "APPROVED",
     REQUEST_CHANGES: "CHANGES_REQUESTED",
@@ -342,7 +336,7 @@ if (route.keep === "review") {
   output = args[0] === "pr" ? "" : made;
 }
 if (route.keep === "comment") {
-  const text = args[0] === "pr" ? prBody() : (sentField("body") ?? "");
+  const text = (args[0] === "pr" ? prBody : sentField("body")) ?? "";
   counts.comments += 1;
   const id = 6000 + counts.comments;
   const made = {

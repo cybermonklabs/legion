@@ -217,19 +217,17 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 	}
 }
 
-// planRoleTypeMigration is the type migration that adds `plan_role` and moves every block type to
-// version 13. releaseBeforePlanRole is the newest migration of the release before this one, which
-// holds 20261129151022_graph_supertags_decision_reading, the type migration that moved every block
-// type to 12, and meets planRoleTypeMigration as its one pending type migration.
+// planRoleTypeMigration adds plan_role and moves every block type to the schema version that
+// first reads it. releaseBeforePlanRole is the last migration before that change; its release
+// already knows decision and reading.
 const (
 	planRoleTypeMigration = 20261201075933
 	releaseBeforePlanRole = 20261130131134
 )
 
-// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs
-// 20261201075933_graph_supertags_plan_role over a backfilled store that the runner migrated through
-// releaseBeforePlanRole, 20261129151022_graph_supertags_decision_reading among them: the store of
-// the release before, which meets it as its one pending type migration.
+// TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs planRoleTypeMigration
+// over a backfilled store migrated through releaseBeforePlanRole, so it has just one pending
+// type migration through planRoleTypeMigration.
 // TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs it with every type
 // migration after the backfill, in the steps a deployment meets them in (deploySteps), over a store
 // that holds none of them. The census over the store of the release before, at the one-byte limit
@@ -240,8 +238,8 @@ const (
 // deployment, so the store ends at the file's version whatever the later one moves the types to.
 // The control is a plan_role migration that puts plan_role at version 6 and moves no other block
 // type. The runner first applies the migrations through planRoleTypeMigration and checks that
-// every block type carries version 13, so the control fails before a later type migration moves
-// the types again.
+// every block type carries the schema version that adds plan_role. The control fails before
+// a later type migration moves the types again.
 func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
