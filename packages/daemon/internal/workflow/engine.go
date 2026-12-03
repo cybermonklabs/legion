@@ -3627,8 +3627,13 @@ func claimNamed(issue record.Issue, role claim.Role, token claim.Token) (claim.T
 // workerNamed is the claim a supervise row for the worker on role's step of issue names
 // (claimNamed of the worker's claim): none where that worker is the role's own token, which it is
 // wherever no plan names a key. The worker is read from workers where the caller read the issue's
-// phases rows in this fact, and in tx otherwise (Engine.workerClaim).
+// phases rows in this fact, and in tx otherwise (Engine.workerClaim). An issue whose key names no
+// claim (recordsSteps) has no worker token to read, and its rows name none
+// (record.SuperviseClaimNamed).
 func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+	if !recordsSteps(issue) {
+		return "", nil
+	}
 	var worker claim.Token
 	var err error
 	if workers != nil {

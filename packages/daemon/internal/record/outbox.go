@@ -1670,7 +1670,15 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
 // names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
 // ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
+//
+// An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses
+// its key), so no claim of it is another claim of a role, and its rows name none, as every row did
+// before rows named claims. Every key Dispatch gives is an issue key; the record holds another only
+// where a test wrote it (workflow's recordsSteps).
 func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
+	if !claim.IsIssueKey(issue) {
+		return "", nil
+	}
 	own, err := claim.NewToken(project, issue, role)
 	if err != nil {
 		return "", err
