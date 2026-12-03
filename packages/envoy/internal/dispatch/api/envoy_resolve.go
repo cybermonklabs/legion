@@ -229,12 +229,12 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, writer postWriter, r
 }
 
 // postWriter is the post a delivery is of, as a role route judges who may reach the role
-// (writerSeesProject): its author as Dispatch records it, and where the post is - the issue, the
-// document or the project it is written on, each nil where the post is not on one. A message to a
-// session names none of the three.
+// (writerSeesProject): its author as Dispatch records it, and where the post is - the issue or the
+// document it is written on, each nil where the post is not on one. A message to a session names
+// neither.
 type postWriter struct {
-	author                        model.Actor
-	issueKey, artifactID, project *string
+	author               model.Actor
+	issueKey, artifactID *string
 }
 
 // deliveryTarget is what resolveDeliveryTarget found for a route: the session a delivery goes to,
@@ -392,16 +392,14 @@ func (s *server) writerSeesProject(ctx context.Context, writer postWriter, roleT
 	return posted == project
 }
 
-// postProject is the project writer's post is in: its issue's (contracts.IssueProject), the project
-// it names, or its document's (artifacts.project_key, one read), and "" for a post in none, a
-// message to a session among them, or a document of no project.
+// postProject is the project writer's post is in: its issue's (contracts.IssueProject) or its
+// document's (artifacts.project_key, one read), and "" for a post in none, a message to a session
+// among them, or a document of no project.
 func (s *server) postProject(ctx context.Context, writer postWriter) (string, error) {
 	switch {
 	case writer.issueKey != nil:
 		project, _ := contracts.IssueProject(*writer.issueKey)
 		return project, nil
-	case writer.project != nil:
-		return *writer.project, nil
 	case writer.artifactID != nil:
 		var project *string
 		if err := s.deps.Store.Pool.QueryRow(ctx, `select project_key from artifacts where id = $1`,

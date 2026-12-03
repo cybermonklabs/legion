@@ -712,7 +712,7 @@ func (s *server) resolveCommentDeliveries(
 	if len(targets) == 0 {
 		return commentResolution{}, nil
 	}
-	writer := postWriter{author: author, issueKey: owner.IssueKey, artifactID: owner.ArtifactID, project: owner.ProjectKey}
+	writer := postWriter{author: author, issueKey: owner.IssueKey, artifactID: owner.ArtifactID}
 	route, sessionRoutes, err := s.readCommentRoutes(ctx, owner, input.AskID)
 	if err != nil {
 		return commentResolution{}, err
