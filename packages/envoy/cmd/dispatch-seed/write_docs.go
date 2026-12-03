@@ -131,7 +131,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// write reconciles them (docs.indexRenderedVersion): the block mentions of a first indexing
 	// date from the document's refs row for their target, so they are written while the document
 	// holds no refs row yet, and take this version's time. Its blocks are indexed, so the
-	// reconciliation settles the document's row of the forms queue too.
+	// reconciliation settles the document's row of the forms queue too - that queue alone of the
+	// drained ones (refs.Replacement.SettlingQueues): the one-source queue is emptied whole at
+	// the end, where the schema carries it (settleOwedWork), and a database migrated from the
+	// release before this one has no such table for a statement to name (42P01).
 	replacement, err := refs.PlanReplace(ctx, tx, "artifact", document.ID, text.Refs(located), &versionAt)
 	if err != nil {
 		return fmt.Errorf("index references: %w", err)
@@ -143,7 +146,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// on the data set would rewrite. They are queued after the reconciliation, whose rows the
 	// update reads (refs.QueueRecordExcerpts).
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		replacement.SettlingForms().Queue(b)
+		replacement.SettlingQueues(refs.RefsFormsOwed).Queue(b)
 		refs.QueueRecordExcerpts(b, document.ID, document.Versions, refs.MentionExcerpts(latest, blocks, located, seedOrigins))
 		return nil
 	}); err != nil {

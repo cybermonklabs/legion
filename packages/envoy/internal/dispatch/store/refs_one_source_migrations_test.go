@@ -11,12 +11,15 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// beforeRefsOneSource is the last migration before the one-source queue:
-// 20261203001000_refs_one_source_owed through 20261203001010_refs_one_source_seed apply after it.
+// beforeRefsOneSource is the migration the one-source queue's own applies after, the last of the
+// set as it stands before 20261203001000_refs_one_source_owed: the search table and its queue
+// (20261201082431, 20261201082432) came in with the merge of main and stand between
+// 20261201075933 and this release's own. 20261203001000 through
+// 20261203001010_refs_one_source_seed apply after it.
 // lastRefsOneSourceTrigger is the last of the triggers (20261203001001-20261203001009), which
 // are live before the walk that seeds the queue takes its first batch.
 const (
-	beforeRefsOneSource      = 20261201075933
+	beforeRefsOneSource      = 20261201082432
 	lastRefsOneSourceTrigger = 20261203001009
 )
 

@@ -231,16 +231,16 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 // worked out here, before the reconciliation and the excerpts are written, in that order, by one
 // write). blocksIndexed says the caller queued the version's block index in tx first and that
 // index won the revision fence, which is what lets the reconciliation, queued after it, settle
-// the document's row of the forms queue in the statement that settles the whole grammar's
-// (refs.Replacement.SettlingForms); whether excerpts is nil decides only whether the excerpts are
-// stored or marked owed.
+// the document's row of each drained queue in the statement that settles the whole grammar's
+// (refs.Replacement.SettlingDrainedQueues); whether excerpts is nil decides only whether the
+// excerpts are stored or marked owed.
 func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
 	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	if blocksIndexed {
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	counted := slices.Concat(replacement.Changed(), moved)
 	writeExcerpts := func(b *store.WriteBatch) { refs.ClearExcerpts(b, artifactID) }
@@ -449,10 +449,10 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 }
 
 // planAskQuestionAfterParts plans the reconciliation of the ask's own references that a write of
-// its parts alone queues after them, a new edge dated at, settling the forms queue in
-// the statement that settles the whole grammar's (refs.Replacement.SettlingForms): the question
-// is the rest of the ask's text, so with it the write has indexed the whole of it, after every
-// delete that index made. It reads the text the ask's own refs rows hold
+// its parts alone queues after them, a new edge dated at, settling each drained queue in the
+// statement that settles the whole grammar's (refs.Replacement.SettlingDrainedQueues): the
+// question is the rest of the ask's text, so with it the write has indexed the whole of it,
+// after every delete that index made. It reads the text the ask's own refs rows hold
 // (refs.AskIndexedText): its question, and nothing for an ask a document block holds, whose
 // question the document indexes. It plans against the question's edges as the transaction's own
 // queued reconciliation of them leaves them, when there is one, else as the read of the ask's
@@ -465,7 +465,7 @@ func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, a
 	if err != nil {
 		return refs.Replacement{}, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
-	return replacement.SettlingForms(), nil
+	return replacement.SettlingDrainedQueues(), nil
 }
 
 // planAskPartsCounted is the counted index of an ask's parts as this package makes its writes: it
@@ -478,13 +478,14 @@ func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, a
 // both and the database answers it once per kind.
 //
 // The parts are the rest of the ask's text beside its question, so the step is where the write
-// settles what the forms queue holds for the ask (refs.RefsFormsOwed). questionReconciled says
-// the write queued the question's own reconciliation before this step (planAskReferences,
-// planEditedAskReferences), counted in beside: the step then settles that queue in the
-// statement that ends the parts' index (refs.ItemIndexing.SettlingForms). A write that holds the
-// parts alone - an answer, a restoration - passes false, and the step reconciles the question's
-// references after the parts as well, counted with them (planAskQuestionAfterParts), which
-// settles both queues after both deletes.
+// settles what the drained queues hold for the ask (refs.RefsFormsOwed,
+// refs.RefsOneSourceOwed). questionReconciled says the write queued the question's own
+// reconciliation before this step (planAskReferences, planEditedAskReferences), counted in
+// beside: the step then settles those queues in the statement that ends the parts' index
+// (refs.ItemIndexing.SettlingDrainedQueues). A write that holds the parts alone - an answer, a
+// restoration - passes false, and the step reconciles the question's references after the parts
+// as well, counted with them (planAskQuestionAfterParts), which settles both queues after both
+// deletes.
 func planAskPartsCounted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -499,7 +500,7 @@ func planAskPartsCounted(
 		return model.ReferenceChanges{}, nil, err
 	}
 	if questionReconciled {
-		indexing = indexing.SettlingForms()
+		indexing = indexing.SettlingDrainedQueues()
 		counted, err := refs.CountedChanges(ctx, tx, indexing.Moved())
 		if err != nil {
 			return model.ReferenceChanges{}, nil, err

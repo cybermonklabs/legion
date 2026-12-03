@@ -19,9 +19,9 @@ import (
 // owed (owed_at set by an older build's write, or by rebuild-refs), or indexed from another text
 // than the stored one. It indexes as ReindexOwed does: the blocks and the mentions each
 // holds, and for a comment or an issue message its own refs, at the time its text was written,
-// after the blocks, so their settle of the forms queue comes after both deletes
-// (Replacement.SettlingForms); a direct message writes no mention, and an ask's repair reconciles
-// its question's refs after its parts, settling the forms queue there (planAskIfOwed). The
+// after the blocks, so their settle of the drained queues comes after both deletes
+// (Replacement.SettlingDrainedQueues); a direct message writes no mention, and an ask's repair
+// reconciles its question's refs after its parts, settling those queues there (planAskIfOwed). The
 // block-index reconciliation drains owed items through it (IndexOwedItemBlocks); a reply that
 // names a block of an owed item plans the same index (PlanItemIfOwed) and writes it before its
 // own writes, so the block it names is one the item holds now. The caller holds the item's
@@ -114,7 +114,7 @@ func PlanItemIfOwed(ctx context.Context, q Queryer, kind ItemKind, itemID string
 	if repair.refs, err = PlanReplace(ctx, q, string(kind), itemID, text.Refs(located), &writtenAt); err != nil {
 		return ItemRepair{}, fmt.Errorf("index %s %s: %w", kind, itemID, err)
 	}
-	repair.refs = repair.refs.SettlingForms()
+	repair.refs = repair.refs.SettlingDrainedQueues()
 	return repair, nil
 }
 

@@ -214,9 +214,9 @@ func (s *server) planEditedItem(
 // (queueItemReferences), on the batch of a transaction that runs its write phase itself
 // (createStoredMessage), or as a batch of its own beside the statements of a route that writes
 // as it goes (store.RunWrite, the two delivery replies). The reconciliation is queued after the
-// index, so it settles the item's row of the forms queue after both deletes
-// (refs.Replacement.SettlingForms), and the excerpt of each block is cut in the plan, against this
-// server's deployment (refs.PlanItemIndex).
+// index, so it settles the item's row of each drained queue after both deletes
+// (refs.Replacement.SettlingDrainedQueues), and the excerpt of each block is cut in the plan,
+// against this server's deployment (refs.PlanItemIndex).
 //
 // Every read it makes runs under the context it is given, which its caller derives from the
 // ledger the write queues on (queueItemReferences, docs.Ledger.ReadContext), so a mention of a
@@ -268,7 +268,7 @@ func (s *server) planItemWrite(
 		if replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved); err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	return changes, func(b *store.WriteBatch) error {
 		indexing.Queue(b)

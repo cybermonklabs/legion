@@ -281,7 +281,7 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 // TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
 // schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
 // seeds with --no-migrate (Seed). The step that drains the search table's queue reads the
-// catalogue for it (searchItemsQueueTable), finds none and so nothing owed, and the seed runs to
+// catalogue for it (schemaCarries), finds none and so nothing owed, and the seed runs to
 // its end. As TestSeedBuildsTermStatisticsOnMainsSchema does, the test drops what those migrations
 // made from a database migrated to the head, since a test process has no checkout of that release
 // to migrate from: their trigger functions, whose triggers go with them, and their three tables.
@@ -305,6 +305,43 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	}
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeTheOneSourceQueue seeds a database whose schema has neither the
+// one-source queue nor the cursor of the walk that seeds it, the schema of a release before
+// 20261203001000-20261203001010, which the measurement protocol seeds with --no-migrate (Seed).
+// Its writes settle the forms queue alone of the drained queues
+// (refs.Replacement.SettlingQueues, seedRun.writeDocument and indexAskParts), so no statement
+// of theirs names the queue the schema has not got; the step that empties it reads the
+// catalogue for it (schemaCarries), finds none, and neither empties nor counts it
+// (checkNoOwedWork); and the seed runs to its end. The test drops what those migrations made
+// from a database migrated to the head, as TestSeedOnTheSchemaBeforeTheSearchTable drops the
+// search table's: their seven trigger functions, whose triggers go with them, and their two
+// tables.
+//
+// Negative control: with a write settling every drained queue, or with settleOwedWork emptying
+// the queue whatever the schema holds, the seed fails with 42P01 on the refs_one_source_owed
+// the database does not hold; with the count left in owedWorkCounts, it fails there instead and
+// reads none of the other counts.
+func TestSeedOnTheSchemaBeforeTheOneSourceQueue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop function refs_one_source_owe, refs_one_source_owe_version, refs_one_source_owe_added,
+		              refs_one_source_owe_added_block_refs, refs_one_source_owe_added_comment_block_refs,
+		              refs_one_source_owe_added_message_block_refs, refs_one_source_owe_added_ask_block_refs cascade;
+		drop table refs_one_source_owed, refs_one_source_seed`); err != nil {
+		t.Fatalf("drop what 20261203001000 to 20261203001010 made: %v", err)
+	}
+	seedAtOnce(t, database)
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
+		t.Fatalf("count the seeded issues: %v", err)
+	}
+	if issues == 0 {
+		t.Fatal("the seed wrote no issue on the schema before the one-source queue")
 	}
 }
 
@@ -602,21 +639,25 @@ func checksumOf(t *testing.T, database *store.Store, table, query string) string
 	return sum
 }
 
-// assertNoOwedWork holds the seeded database to the seven counts settle.go's owedWorkCounts
-// leaves at zero, the stale-excerpt count, the document_search fill record and the one-source
-// queue included, and to its count of the items owed a search table row (searchItemsOwed) and
-// of the one-source seed's walk not finished (oneSourceSeedOwed), since the test's database
-// carries both tables. A Dispatch server started on a database that answered anything else
-// would rewrite every document's document_search row (queuing each document for the search
-// table again), reindex the documents, rebuild the item blocks, count the tasks again, rewrite
-// the excerpts, walk the stored sources, drain the one-source queue and write the search
-// table's rows, and a measurement taken across that churn would read two different data sets.
+// assertNoOwedWork holds the seeded database to the six counts settle.go's owedWorkCounts
+// leaves at zero, the stale-excerpt count and the document_search fill record included, and to
+// its counts of the sources owed an index with the one-source rule (oneSourceOwed), of the
+// items owed a search table row (searchItemsOwed) and of the one-source seed's walk not
+// finished (oneSourceSeedOwed), since the test's database carries all three tables. A Dispatch
+// server started on a database that answered anything else would rewrite every document's
+// document_search row (queuing each document for the search table again), reindex the
+// documents, rebuild the item blocks, count the tasks again, rewrite the excerpts, walk the
+// stored sources, drain the one-source queue and write the search table's rows, and a
+// measurement taken across that churn would read two different data sets.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
 	var blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search, seed int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill, &oneSource); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill); err != nil {
 		t.Fatalf("count the owed work: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), oneSourceOwed).Scan(&oneSource); err != nil {
+		t.Fatalf("count the sources owed an index with the one-source rule: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)

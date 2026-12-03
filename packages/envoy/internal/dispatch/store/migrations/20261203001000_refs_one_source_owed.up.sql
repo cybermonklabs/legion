@@ -1,17 +1,17 @@
 -- 20261203001000_refs_one_source_owed.up.sql
--- The queue of text owed an index with the rule this release gives a mention one source
--- (dispatch://INFRA-7366): a bare key or a `#id` written in code - a code span, a fence or an
--- indented block - is held by no index, where an address written there is a reference as one
--- written in prose is; the question and the options of an ask a document block holds
--- belong to the block, so the document indexes them and the ask's own rows hold its answer alone;
--- and a document reads no reference inside the `answer=` or `selected=` value of an ask block's
--- opening line, which is a copy of the ask's answer. A build that predates the rule reads all
--- three, so every time it indexes a text it writes those edges back. The triggers of the four
--- migrations after this one owe every write any build makes, the five after those owe every
--- source an edge insert touches, and the walk whose cursor the migration after them creates
--- (20261203001010, store.WalkRefsOneSourceSeed) owes the text already stored, a committed batch
--- at a time in the drain's own loop, so an edge an older build wrote goes with no edit and no
--- command run. A row stays owed until a build that reads this rule has indexed that text itself.
+-- The queue of text owed an index with the rule this release gives a mention one source: a bare
+-- key or a `#id` written in code - a code span, a fence or an indented block - is held by no
+-- index, where an address written there is a reference as one written in prose is; the question
+-- and the options of an ask a document block holds belong to the block, so the document indexes
+-- them and the ask's own rows hold its answer alone; and a document reads no reference inside
+-- the `answer=` or `selected=` value of an ask block's opening line, which is a copy of the
+-- ask's answer. A build that predates the rule reads all three, so every time it indexes a text
+-- it writes those edges back. The triggers of the four migrations after this one owe every
+-- write any build makes, the five after those owe every source an edge insert touches, and the
+-- walk whose cursor the migration after them creates (20261203001010,
+-- store.WalkRefsOneSourceSeed) owes the text already stored, a committed batch at a time in the
+-- drain's own loop, so an edge an older build wrote goes with no edit and no command run. A row
+-- stays owed until a build that reads this rule has indexed that text itself.
 --
 -- The fault this queue keeps owed is an edge an older build INSERTS, where refs_forms_owed's
 -- (20261117025900) was an edge an older build DELETES: these three readings each hold an edge
@@ -25,7 +25,8 @@
 -- knows, so during a rolling update it would consume this step's rows and no build would index
 -- those texts with this rule. It knows nothing of this table, so what is enqueued here waits for
 -- a build that reads it, and this build drains it beside the forms queue, a pass of its own in
--- the one loop under the refs-drains lease (docs.Service.RunRefsFormsReconciliation).
+-- the one loop under the refs-drains lease (docs.RefsDrainsLease,
+-- docs.Service.RunRefsFormsReconciliation).
 --
 -- No `scope` kind: this rule changes no `#id`, so a question block's settlement moves no edge of
 -- it, and every row names one source.

@@ -429,9 +429,9 @@ type ItemIndexing struct {
 	// index is what the item's block index held when this one was planned against it, which Held
 	// carries forward into what it leaves.
 	index ItemIndex
-	// settleForms says the statement that records the item indexed settles what the forms queue
-	// and the one-source queue hold for the item too (SettlingForms).
-	settleForms bool
+	// settleDrained says the statement that records the item indexed settles what each drained
+	// queue holds for the item too (SettlingDrainedQueues, DrainedQueues).
+	settleDrained bool
 }
 
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
@@ -694,17 +694,17 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 	return "", false
 }
 
-// SettlingForms is the index settling what the forms queue and the one-source queue hold for the
-// item (RefsFormsOwed, RefsOneSourceOwed) in the statement that records it indexed
+// SettlingDrainedQueues is the index settling what each drained queue holds for the item
+// (DrainedQueues, RefsFormsOwed, RefsOneSourceOwed) in the statement that records it indexed
 // (queueRecordIndexed), so the settle costs the write no statement of its own. A writer asks for
 // it where this index is the last of the writes that index the item's whole text, queued after
 // the reconciliation of the item's own references: an ask's parts after its question's
-// (Replacement.SettlingForms is the other order). That statement is the index's last, so the
-// settle follows every write of its block edges and the references' own before it, each of which
-// owes one of those queues the item (migrations 20261117025906-20261117025910 and
-// 20261203001005-20261203001009).
-func (i ItemIndexing) SettlingForms() ItemIndexing {
-	i.settleForms = true
+// (Replacement.SettlingDrainedQueues is the other order). That statement is the index's last, so
+// the settle follows every write of its block edges and the references' own before it, each of
+// which owes one of those queues the item (migrations 20261117025906-20261117025910 and
+// 20261203001001-20261203001009).
+func (i ItemIndexing) SettlingDrainedQueues() ItemIndexing {
+	i.settleDrained = true
 	return i
 }
 
@@ -724,9 +724,9 @@ func (i ItemIndexing) Queue(b *store.WriteBatch) {
 // queueRecordIndexed queues the statement that records the item indexed from the text whose sum
 // is bodySHA256, at the revision with nextBlock as the next block number for a kind that counts
 // revisions, clears the block index's marker and leaves the window arm's standing. With
-// settleForms it also deletes the item's rows of refs_forms_owed and refs_one_source_owed, in
-// the same statement (SettlingForms): the statement is the index's last, so the delete follows
-// every write of its block edges.
+// settleDrained it also deletes the item's row of each drained queue, in the same statement
+// (SettlingDrainedQueues, settleQueues): the statement is the index's last, so the
+// delete follows every write of its block edges.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -775,11 +775,9 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		`
 		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
 	}
-	if i.settleForms {
+	if i.settleDrained {
 		args = append(args, string(i.kind))
-		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid),
-			 settled_one_source as (delete from refs_one_source_owed where kind = $%d and id = $1::uuid) `,
-			len(args), len(args)) + statement
+		statement = settleQueues(DrainedQueues, fmt.Sprintf("kind = $%d and id = $1::uuid", len(args))) + statement
 	}
 	b.Queue(what, statement, args...)
 }

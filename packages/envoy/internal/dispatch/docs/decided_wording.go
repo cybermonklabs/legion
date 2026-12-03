@@ -325,13 +325,13 @@ func (s *Service) restoreWordings(ctx context.Context, tx pgx.Tx, ids []string) 
 		// decision was given on, which the restore leaves on the row. Their write is queued
 		// after the restore's, so the trigger that marks the ask's parts owed on that update has
 		// already run when this index clears it, and after the question's, so the statement that
-		// ends the parts' index settles the ask's row of the forms queue after both deletes
-		// (refs.ItemIndexing.SettlingForms).
+		// ends the parts' index settles the ask's row of each drained queue after both deletes
+		// (refs.ItemIndexing.SettlingDrainedQueues).
 		indexing, _, err := planAskPartIndex(ctx, tx, reader, ask, at)
 		if err != nil {
 			return nil, fmt.Errorf("index the parts of the restored ask %s: %w", wording.ask, err)
 		}
-		indexing = indexing.SettlingForms()
+		indexing = indexing.SettlingDrainedQueues()
 		steps = append(steps, func(b *store.WriteBatch) error {
 			indexing.Queue(b)
 			return nil

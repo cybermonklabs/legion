@@ -242,13 +242,14 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 // part's stored excerpt is cut around the dashboard URLs of r's deployment (BlockExcerpt).
 //
 // The parts are the rest of the ask's text beside its question, so the write that queues them
-// is where it settles what the forms queue holds for the ask (RefsFormsOwed), after the parts'
-// own delete from ask_block_refs, which owes that queue the ask (migration 20261117025910), and
-// after the question's delete from refs (20261117025906). A write that queued the question's
-// reconciliation before the parts settles it in the statement that ends the parts' index
-// (ItemIndexing.SettlingForms); one that writes the parts alone - an answer, a resolution, a
-// restoration, the block index of an owed ask - reconciles the question's own references after
-// them, dated `at`, and settles it there (Replacement.SettlingForms). Either way the ask is left
+// is where it settles what the drained queues hold for the ask (DrainedQueues), after the
+// parts' own delete from ask_block_refs, which owes the forms queue the ask (migration
+// 20261117025910), and after the question's delete from refs (20261117025906). A write that
+// queued the question's reconciliation before the parts settles it in the statement that ends
+// the parts' index (ItemIndexing.SettlingDrainedQueues); one that writes the parts alone - an
+// answer, a resolution, a restoration, the block index of an owed ask - reconciles the
+// question's own references after them, dated `at`, and settles it there
+// (Replacement.SettlingDrainedQueues). Either way the ask is left
 // owing nothing once this build has indexed its whole text, and no write of it leaves the
 // question's references to a build that read the ask with another grammar.
 //
@@ -369,8 +370,8 @@ func askForParts(ctx context.Context, q Queryer, askID string) (model.Ask, time.
 // ask), owed (owed_at set by such a build's write, or by rebuild-refs), or indexed from other
 // parts than the ask holds now, and the reconciliation of the question's own references with
 // them, dated the time the ask was last written, which the repair queues after the parts
-// (ItemRepair.Queue): so it settles the ask's row of the forms queue after the ask's whole text
-// (Replacement.SettlingForms). What of the ask's text each of those indexes reads is
+// (ItemRepair.Queue): so it settles the ask's row of each drained queue after the ask's whole
+// text (Replacement.SettlingDrainedQueues). What of the ask's text each of those indexes reads is
 // AskIndexedText's, so the repair of an ask a document block holds leaves that block's question
 // and options to the document, as every write of such an ask does. The question's and the
 // options' short ids resolve for the ask's author, whom its row records (NewReader), and the
@@ -414,7 +415,7 @@ func planAskIfOwed(ctx context.Context, q Queryer, askID string, origins text.Or
 	} else if repair.refs, err = PlanReplace(ctx, q, string(ItemAsk), askID, found, &writtenAt); err != nil {
 		return ItemRepair{}, fmt.Errorf("index ask %s: %w", askID, err)
 	}
-	repair.refs, repair.mentions = repair.refs.SettlingForms(), true
+	repair.refs, repair.mentions = repair.refs.SettlingDrainedQueues(), true
 	return repair, nil
 }
 

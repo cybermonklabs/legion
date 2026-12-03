@@ -26,23 +26,29 @@ import (
 //
 // The queue rows are keyed by kind and id, and a document is owed under two kinds of the whole
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
-// id alone is read there, where a source settling its own index reads both (settleOwed). The
-// forms queue is settled after the delete from refs, which owes it the document whose edges it
-// deletes (migration 20261117025906), and the one-source queue beside it, which an older build's
-// re-index of the document may have left owed (migration 20261203001005).
+// id alone is read there, where a source settling its own index reads both (settleOwed). Each
+// drained queue is settled in the same statement, from the one list of them
+// (forgetDocumentSettleStatement, DrainedQueues), after the delete from refs: that delete owes
+// the forms queue the document whose edges it deletes (migration 20261117025906), and an older
+// build's re-index of the document may have left the one-source queue owed (migrations
+// 20261203001001-20261203001009).
 func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
-	if _, err := q.Exec(ctx, `
-		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
-		     forms as (delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid)
-		delete from refs_one_source_owed where kind = 'artifact' and id = $1::uuid
-	`, artifactID); err != nil {
+	if _, err := q.Exec(ctx, forgetDocumentSettleStatement, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s: %w", artifactID, err)
 	}
 	return ClearExcerptBackoff(ctx, q, artifactID)
 }
+
+// forgetDocumentSettleStatement settles what the removed document owes each drained queue and
+// the whole grammar's queue, in the one statement (settleQueues): the drained queues
+// hold a document under the `artifact` kind alone, where the whole grammar's holds it under
+// `scope` too, so that delete reads the id by itself. It is built once here: the queues are
+// fixed (DrainedQueues).
+var forgetDocumentSettleStatement = settleQueues(DrainedQueues, `kind = 'artifact' and id = $1::uuid`) +
+	`delete from refs_grammar_owed where id = $1::uuid`
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
 // whose reference key is refKey, or a block of it. A removal reads it to refuse a document

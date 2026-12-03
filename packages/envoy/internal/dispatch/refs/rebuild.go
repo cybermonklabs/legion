@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -181,8 +182,8 @@ func loadSourceIDs(ctx context.Context, pool Pool, query string) ([]string, erro
 }
 
 // sweepOrphans deletes the edges of every source that is gone and, after that delete and in its
-// transaction, what the forms queue and the one-source queue hold for every source that is gone,
-// which that delete has just owed the first of them (migration 20261117025906): a gone source
+// transaction, what each drained queue holds for every source that is gone (DrainedQueues),
+// which that delete has just owed the forms queue (migration 20261117025906): a gone source
 // owes no text, and one transaction leaves no such row behind for a drain to list between the
 // two. It reports how many edges it deleted.
 func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
@@ -206,31 +207,20 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("delete orphan references: %w", err)
 	}
-	for _, statement := range []string{`
-		delete from refs_forms_owed o
-		where not exists (
-			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
-			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
-		)
-	`, `
-		delete from refs_one_source_owed o
-		where not exists (
-			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
-			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
-		)
-	`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			return 0, fmt.Errorf("settle the index owed by the sources the orphan sweep found gone: %w", err)
+	for _, queue := range DrainedQueues {
+		if _, err := tx.Exec(ctx, `
+			delete from `+queue.table+` o
+			where not exists (
+				select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
+				union all
+				select 1 from asks k where o.kind = 'ask' and k.id = o.id
+				union all
+				select 1 from comments c where o.kind = 'comment' and c.id = o.id
+				union all
+				select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
+			)
+		`); err != nil {
+			return 0, fmt.Errorf("settle the %s index owed by the sources the orphan sweep found gone: %w", queue.Name(), err)
 		}
 	}
 	return int(orphans.RowsAffected()), tx.Commit(ctx)
@@ -418,6 +408,14 @@ func (queue OwedQueue) Name() string {
 	return queue.name
 }
 
+// Table is the queue's table, which a writer whose database may be older than this build asks
+// the catalogue for before it names the queue in a statement: a tool that writes to a schema
+// migrated from the release before this one settles the queues that schema carries
+// (Replacement.SettlingQueues, cmd/dispatch-seed with --no-migrate).
+func (queue OwedQueue) Table() string {
+	return queue.table
+}
+
 // BlockGrammarOwed is the queue of comments, asks and issue messages an older build indexed
 // without the block grammar (migration 0121, block_grammar_owed).
 var BlockGrammarOwed = OwedQueue{table: "block_grammar_owed", name: "block grammar"}
@@ -436,29 +434,66 @@ var RefsGrammarOwed = OwedQueue{table: "refs_grammar_owed", name: "refs grammar"
 // deletes the edges of (migrations 20261117025906-20261117025910), and this build settles a
 // source's row only in a transaction that indexed the source's whole text, its blocks too, after
 // every delete that index made, in a statement its write phase already sends after them
-// (Replacement.SettlingForms, ItemIndexing.SettlingForms), so only an older build's re-index,
-// and a write of this build that left the blocks to its block index, leave the source owed.
+// (Replacement.SettlingDrainedQueues, ItemIndexing.SettlingDrainedQueues), so only an older
+// build's re-index, and a write of this build that left the blocks to its block index, leave the
+// source owed.
 var RefsFormsOwed = OwedQueue{table: "refs_forms_owed", name: "refs forms"}
 
 // RefsOneSourceOwed is the queue of sources an older build indexed without the rule that gives
-// a mention one source (dispatch://INFRA-7366, migration 20261203001000, refs_one_source_owed):
-// a bare key or a `#id` written in code is held by no index, an address written there is a
-// reference as one written in prose is, the question and the options of an ask a document block
-// holds are the document's, and a document reads no reference inside an ask opener's `answer=`
-// or `selected=` value. The rule it keeps is the forms queue's one sentence:
-// a row stays owed until a build that reads this rule has indexed that text itself. A queue of
-// its own rather than a row in the forms queue, and drained beside it, a pass of its own in the
-// one loop (docs.Service.RunRefsFormsReconciliation): that migration says why.
+// a mention one source (migration 20261203001000, refs_one_source_owed): a bare key or a `#id`
+// written in code is held by no index, an address written there is a reference as one written
+// in prose is, the question and the options of an ask a document block holds are the
+// document's, and a document reads no reference inside an ask opener's `answer=` or `selected=`
+// value. The rule it keeps is the forms queue's one sentence: a row stays owed until a build
+// that reads this rule has indexed that text itself. A queue of its own rather than a row in
+// the forms queue, and drained beside it, a pass of its own in the one loop
+// (docs.Service.RunRefsFormsReconciliation): that migration says why.
 //
-// What the triggers watch is the other half of the forms queue's: every INSERT into refs and
-// into each block table owes the source whose edges it wrote (migrations
-// 20261203001005-20261203001009), since an older build writes these edges back where it deleted
-// the forms'. This build settles a source's row in the same places and the same statements as
-// the forms queue's (Replacement.SettlingForms, ItemIndexing.SettlingForms), which a write
-// phase sends after every insert its index of the whole text made, so only an older build's
-// re-index, and a write of this build that left the blocks to its block index, leave the source
-// owed.
+// Two sets of triggers fill it. Every INSERT into refs and into each block table owes the
+// source whose edges it wrote (migrations 20261203001005-20261203001009), the other half of the
+// forms queue's deletes, since an older build writes these edges back where it deleted the
+// forms'. Every write of a comment, an ask or an issue message, and every version of a
+// document, owes that source too (migrations 20261203001001-20261203001004, where the forms
+// queue has 20261117025901-20261117025904), and those are the ones that owe an older build's
+// edit moving an indexed bare key into a code span of the same block: that build reads a key in
+// code as a reference, so its re-index writes the row this build wrote back and inserts
+// nothing, and no insert trigger fires for an edge this build's rule says must go.
+//
+// This build settles a source's row in the same places and the same statements as the forms
+// queue's (Replacement.SettlingDrainedQueues, ItemIndexing.SettlingDrainedQueues), which a
+// write phase sends after every insert its index of the whole text made, so only an older
+// build's re-index, and a write of this build that left the blocks to its block index, leave
+// the source owed.
 var RefsOneSourceOwed = OwedQueue{table: "refs_one_source_owed", name: "refs one-source"}
+
+// DrainedQueues is the queues the reference drains drain and a write of this build settles
+// together: the forms queue and the one-source queue, each owed by a trigger on a write any
+// build makes and settled only where this build indexed the source's whole text. It is the one
+// list of them: every statement that settles them is built from it (settleQueues), and so is
+// the orphan sweep's delete (sweepOrphans), so a queue added here is settled wherever those
+// are. The whole grammar's queue is not among them - every build settles it, and its `scope`
+// rows name no source's own text - and neither is the block grammar's, which the block index
+// drains.
+var DrainedQueues = []OwedQueue{RefsFormsOwed, RefsOneSourceOwed}
+
+// settleQueues is the delete of what each queue named holds for one source, each a CTE of the
+// statement the caller appends to it, so the settle rides on a statement the write already
+// sends rather than costing one of its own (queueSettleSourceOwed,
+// ItemIndexing.queueRecordIndexed, ForgetDocument). predicate is how that statement binds the
+// source's kind and id, the key every one of these queues holds a source under (`kind = $1 and
+// id = $2::uuid`). Each CTE is named for the table it settles, so a reader of the statement, in
+// a log or in pg_stat_statements, sees which queues it took. No queue is no CTE and the empty
+// string, which leaves the caller's statement as it stands.
+func settleQueues(queues []OwedQueue, predicate string) string {
+	if len(queues) == 0 {
+		return ""
+	}
+	settles := make([]string, 0, len(queues))
+	for _, queue := range queues {
+		settles = append(settles, "settled_"+queue.table+" as (delete from "+queue.table+" where "+predicate+")")
+	}
+	return "with " + strings.Join(settles, ",\n     ") + "\n"
+}
 
 // Owed is one source a queue owes an index, as of the write that last owed it (EnqueuedAt).
 //
@@ -722,8 +757,8 @@ type reindexPlan struct {
 // parts (PlanAskParts, read from the row the owner lock guards and through the same reader), so
 // the mentions its blocks hold are read with the same grammar as its own.
 // The reconciliation of its own references is queued after the blocks, so where the plan holds
-// the source's blocks it settles the forms queue too (Replacement.SettlingForms), after both
-// deletes, and the source's row is settled only for its whole text.
+// the source's blocks it settles the drained queues too (Replacement.SettlingDrainedQueues),
+// after both deletes, and the source's row is settled only for its whole text.
 func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins text.Origins, author []byte, writtenAt time.Time, found bool) (reindexPlan, error) {
 	plan := reindexPlan{kind: kind, id: id, found: found}
 	if !found {
@@ -772,7 +807,7 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		return reindexPlan{}, fmt.Errorf("index %s %s: %w", kind, id, err)
 	}
 	if plan.indexed {
-		replacement = replacement.SettlingForms()
+		replacement = replacement.SettlingDrainedQueues()
 	}
 	plan.replacement = replacement
 	return plan, nil
@@ -789,7 +824,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	if !p.found {
 		b.Queue(fmt.Sprintf("delete the references of %s %s, which is gone", p.kind, p.id),
 			`delete from refs where from_kind = $1 and from_id = $2`, p.kind, p.id)
-		queueSettleSourceOwed(b, p.kind, p.id, true)
+		queueSettleSourceOwed(b, p.kind, p.id, DrainedQueues)
 		return
 	}
 	if p.indexed {
