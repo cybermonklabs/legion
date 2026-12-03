@@ -265,8 +265,11 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		if !bytes.Equal(frames[0], frames[1]) {
 			t.Errorf("the live event frame differs: the request store's server sent\n%s\nand the baseline's\n%s", frames[1], frames[0])
 		}
+		// The room answers a sync step 1 with a run of frames, its state cut into updates that
+		// each integrate on their own and a sync step 2 that ends the run (docstest's Answers),
+		// so the two servers' answers must agree in every frame, not only in the first.
 		spec := strings.TrimSpace(world.values["spec"])
-		var answers [][]byte
+		var answers [][][]byte
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
 			t.Cleanup(listener.Close)
@@ -274,8 +277,14 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			peer := docstest.Dial(t, url, asUser(rlsOwner), spec, crdt.New())
 			answers = append(answers, testwait.Receive(t, "the room's answer to the peer's sync step 1", peer.Answers))
 		}
-		if !bytes.Equal(answers[0], answers[1]) {
-			t.Errorf("the document socket's sync step 2 differs: the request store's server sent %d bytes, the baseline's %d", len(answers[1]), len(answers[0]))
+		baseline, request := answers[0], answers[1]
+		if len(request) != len(baseline) {
+			t.Errorf("the document socket's answer to a sync step 1 differs: the request store's server sent %d frames, the baseline's %d", len(request), len(baseline))
+		}
+		for i := range min(len(request), len(baseline)) {
+			if !bytes.Equal(request[i], baseline[i]) {
+				t.Errorf("frame %d of the document socket's answer to a sync step 1 differs: the request store's server sent %d bytes, the baseline's %d", i+1, len(request[i]), len(baseline[i]))
+			}
 		}
 	})
 }

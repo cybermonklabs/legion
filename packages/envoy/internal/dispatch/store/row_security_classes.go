@@ -81,7 +81,8 @@ const (
 	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
 	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
-	// which the role migration revokes: the old build's deployment-wide coverage counters.
+	// which the role migration revokes: the old build's deployment-wide coverage counters, and the
+	// tables of every project's rows that only the system pool touches in this release.
 	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off.
 	RowSecurityNone RowSecurityClass = "N"
@@ -384,5 +385,6 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_coverage_deltas":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_coverage_filled":          {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_items":                    {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
+	"spec_check_run_reads":            {RowSecurityNoPrivilege, "holds Dispatch's record of each CI-results run it read with its own GitHub App, of every project (its project, repository, commit and a refusal's words), written only on the system pool by the boot's repository-rename pass (store.RewriteRenamedRepositories), since nothing in this release calls its writers (specresults.RecordRead, RefuseRead), and read by nothing in this release (nothing calls specresults.ReadOf); dispatch_app holds no privilege on it (the role migration revokes it), so a request that comes to read or write it is refused rather than reading every project's runs"},
 	"search_coverage_project_filled":  {RowSecurityNone, "the fill marker of the search coverage counts by project: one row, the moment the fill ended, with no project column for a predicate to read"},
 }
