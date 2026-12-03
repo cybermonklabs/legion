@@ -2371,8 +2371,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// asks for the follow after the boot instead (prepareRecorded), which reads it; a
 		// recovery's listing takes no recorded issue. An unrecorded todo is what admission
 		// records, from the repository this reads for it. Only a todo that queues under its parent
-		// takes an ancestry (queuesUnderParent), so an issue of any other status gains none: it
-		// gains the repository read alone.
+		// takes an ancestry (intake.DispatchIssue.QueuesUnderParent), so an issue of any other
+		// status gains none: it gains the repository read alone.
 		case records[summary.Key] != nil || fact.Status == "todo":
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
