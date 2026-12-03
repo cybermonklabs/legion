@@ -1,6 +1,6 @@
 # Gap review and gate
 
-Get a pass on each result, plan or spec version before use. Report only faults that change decisions, plans or delivery. Review other-family work; else send text and rule to fresh `task` with explicit other-family `model`. Outage/unavailability only: use another model of the author's family. Post verdict verbatim on the issue; name refusals or substitutes and why.
+Use only passed result, plan or spec versions. Return only faults that change decisions, plans or delivery; await author fix or evidenced reply. Review other-family work; else fresh `task` with text, rule and explicit other-family `model`. Outage/unavailability only: another model of author's family. Post verbatim verdict, refusals and substitute model/reason on issue.
 
 Read this before you write a root spec, before any edit to an approved one, and on
 `design-approved` or `design-changes-requested`. A child's own architect runs no gate.
