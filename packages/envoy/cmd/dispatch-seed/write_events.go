@@ -230,9 +230,10 @@ func (r *seedRun) askEventIDEnd() int64 {
 // and no resolution, whatever state its row ends in - because that is what an opening event
 // records. Its reference changes are empty, as they are on every transition that writes no text:
 // they tell a live subscriber which backlink counts to refresh, a seeded run has no subscriber,
-// and the edges themselves are the `refs` rows writeAsks writes.
-func askOpenedPayload(ask model.Ask) (string, error) {
-	encoded, err := json.Marshal(model.NewAskEventPayload(ask, model.ReferenceChanges{}))
+// and the edges themselves are the `refs` rows writeAsks writes. scope is the ask's question map
+// document, which every ask event a route writes names (model.AskEventPayload.ScopeArtifactID).
+func askOpenedPayload(ask model.Ask, scope string) (string, error) {
+	encoded, err := json.Marshal(model.NewAskEventPayload(ask, model.ReferenceChanges{}, scope))
 	if err != nil {
 		return "", fmt.Errorf("encode the opening event of ask %s: %w", ask.ID, err)
 	}

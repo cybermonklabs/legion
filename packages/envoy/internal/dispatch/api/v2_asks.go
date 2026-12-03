@@ -108,6 +108,13 @@ type askWriteV2 struct {
 	// of the source's document this row is the ask of: the block a #id in the source's text names,
 	// which a copy of an ask in another block holds under an id of its own.
 	QuestionBlockID string `json:"question_block_id,omitempty"`
+	// ScopeArtifactID is the document whose question map the ask is in, read with the row
+	// (askScopeColumn): the document its block is on, else the one its anchor names, else the one
+	// that owns it, else its issue's spec, as every ask.* event names it
+	// (model.AskEventPayload.ScopeArtifactID). Absent for an ask on no document. A keyed repeat of
+	// a write answers the bytes its key kept, so the repeat of a write made before the field
+	// carries none.
+	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
 
 // askV2 is the ask row of /api/v2's reads (the route map's J4 and J24): the ask as a write
@@ -253,8 +260,8 @@ func (read askV2Read) clause() string {
 }
 
 // askV2Columns are what a /api/v2 read of asks selects beyond askReadColumns, off askReadFrom's
-// joins.
-const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name`
+// joins and askScopeJoin's. It is a var, as askScopeColumn is.
+var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
 
 // askV2Rows reads the rows read lists, in its order, one page of them where page is given and
 // every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
@@ -268,7 +275,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = ` + read.argument(read.markOf)
 	}
 	statement := `select ` + askReadColumns + askV2Columns + `, ` + snooze + `
-		` + askReadFrom + snoozeJoin + `
+		` + askReadFrom + askScopeJoin + snoozeJoin + `
 		where ` + read.clause() + `
 		order by ` + read.order
 	if page != nil {
@@ -282,14 +289,14 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	listed := []askV2{}
 	for rows.Next() {
 		var row askV2
-		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+		var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scope *string
 		var snoozedUntil *time.Time
 		ask, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &row.Priority,
-			&documentProject, &documentSlug, &documentName, &snoozedUntil)
+			&documentProject, &documentSlug, &documentName, &scope, &snoozedUntil)
 		if err != nil {
 			return nil, err
 		}
-		row.Ask, row.LastReply = ask, reply
+		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scope)
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}

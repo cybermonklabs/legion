@@ -163,7 +163,15 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				State:           "open",
 				CreatedAt:       ask.CreatedAt,
 			}
-			payload, err := askOpenedPayload(opening)
+			// The ask's question map document, as an ask the routes write names it: its block's
+			// document, else its anchor's, else its own, else its issue's spec (refs.AskScopeOf).
+			spec := ""
+			if ask.Issue >= 0 {
+				if primary := r.plan.issues[ask.Issue].Primary; primary >= 0 && primary < len(r.plan.documents) {
+					spec = r.plan.documents[primary].ID
+				}
+			}
+			payload, err := askOpenedPayload(opening, refs.AskScopeOf(opening, spec))
 			if err != nil {
 				return err
 			}

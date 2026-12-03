@@ -111,7 +111,52 @@ func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) 
 // safeAskScope is askScope with k.anchor->>'artifact_id' guarded by store.CastableUUID so an ask
 // row carrying a non-uuid anchor artifact_id never raises SQLSTATE 22P02.
 func safeAskScope() string {
-	return `coalesce(k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `, k.artifact_id, ks.id)`
+	return AskScopeColumn("k", "ks")
+}
+
+// AskScopeColumn is askScope for the ask aliased ask, its issue's spec joined as spec
+// (AskScopeJoin), with the anchor's artifact_id read through store.CastableUUID: the document a
+// stored ask belongs to as the index reads it for no reader, a uuid, null for an ask on no
+// document. A stored anchor whose artifact_id is no uuid names no document, and the read goes on.
+// Every ask.* event a write of a stored ask appends names it as scope_artifact_id, read with the
+// row the write holds (model.AskEventPayload), and so does every /api/v2 ask row (api's
+// askV2Columns), so neither states the order the scope coalesces in for itself.
+func AskScopeColumn(ask, spec string) string {
+	return `coalesce(` + ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` +
+		ask + `.artifact_id, ` + spec + `.id)`
+}
+
+// AskScopeJoin joins, as spec, the primary document of the issue of the ask aliased ask, the last
+// document AskScopeColumn reads: a left join on artifacts_one_primary, the one primary document an
+// issue has (store/migrations/0001_init.up.sql:24), so it answers no ask twice.
+func AskScopeJoin(ask, spec string) string {
+	return `left join artifacts ` + spec + ` on ` + spec + `.issue_key = ` + ask + `.issue_key and ` + spec + `.is_primary`
+}
+
+// IssueSpec is the id, as text, of the primary document of the issue issueKey names (an SQL
+// expression of type text), the document AskScopeJoin joins, as a scalar a write can read beside
+// a value its statement already reads; null for no issue and for an issue that holds none.
+func IssueSpec(issueKey string) string {
+	return `(select s.id::text from artifacts s where s.issue_key = ` + issueKey + ` and s.is_primary)`
+}
+
+// AskScopeOf is AskScopeColumn's rule over the fields of an ask in hand, for a write whose ask
+// row is only queued or whose read of the row selected no scope: the document its block is on,
+// else the one its anchor names where that names a uuid, else the one that owns it, else spec, the
+// primary document of its issue as the caller read it (IssueSpec), "" for none.
+func AskScopeOf(ask model.Ask, spec string) string {
+	if ask.BlockArtifactID != nil {
+		return *ask.BlockArtifactID
+	}
+	if ask.Anchor != nil {
+		if anchored, ok := canonicalUUID(ask.Anchor.ArtifactID); ok {
+			return anchored
+		}
+	}
+	if ask.ArtifactID != nil {
+		return *ask.ArtifactID
+	}
+	return spec
 }
 
 // safeCommentOwnScope is commentOwnScope with both anchor artifact_id reads guarded by

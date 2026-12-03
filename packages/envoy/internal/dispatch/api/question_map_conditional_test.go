@@ -396,6 +396,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("answer block ask: status=%d body=%s", ans.Code, ans.Body.String())
 		}
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "block ask answered")
+		// Let the answer's live block-state settlement finish before inserting askQRes by raw SQL
+		// so that background settlement does not retract askQRes (whose block is not in the live room).
+		awaitSettled(t, db, specID)
 
 		askQRes := uuid.NewString()
 		qmInsertVersion(t, db, specID, "# Spec\n\n"+questionBlockText("q1", "Reworded via PATCH?")+"\n"+questionBlockText("qres", "Resolve me?"))
@@ -892,11 +895,17 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireNoETag(res, http.StatusOK, "GET /api/v2/asks?source= with v1 tag")
 		v2Page := decodeBody[struct {
 			Items []struct {
-				ID string `json:"id"`
+				ID              string `json:"id"`
+				ScopeArtifactID string `json:"scope_artifact_id"`
 			} `json:"items"`
 		}](t, res)
 		if len(v2Page.Items) == 0 {
 			t.Fatalf("GET /api/v2/asks?source= returned no asks, want map asks")
+		}
+		for _, item := range v2Page.Items {
+			if item.ScopeArtifactID != specID {
+				t.Errorf("GET /api/v2/asks?source= item %s scope_artifact_id = %q, want %q", item.ID, item.ScopeArtifactID, specID)
+			}
 		}
 
 		// 4i. GET /api/v1/agents/{session_id}/answers with question-map tag -> 200, no ETag.

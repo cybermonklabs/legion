@@ -180,7 +180,7 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 		IssueKey: new("DOC-1"),
 		Type:     "ask.opened",
 		Actor:    alice,
-		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}),
+		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		t.Fatalf("record opened ask event: %v", err)
 	}

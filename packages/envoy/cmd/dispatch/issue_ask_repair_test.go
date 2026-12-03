@@ -48,7 +48,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	defer tx.Rollback(ctx)
 	opened := model.NewAskEventPayload(model.Ask{
 		ID: ask, IssueKey: &issueKey, Author: model.Actor{Kind: "session", ID: "planner"}, Question: "Still open?", State: "open",
-	}, model.ReferenceChanges{})
+	}, model.ReferenceChanges{}, "")
 	for _, event := range []model.Event{
 		{IssueKey: &issueKey, Type: "ask.opened", Actor: model.Actor{Kind: "session", ID: "planner"}, Payload: opened},
 		{IssueKey: &issueKey, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issueKey, "status": "done"}},

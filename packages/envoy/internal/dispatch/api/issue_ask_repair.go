@@ -286,7 +286,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		// asks' blocks and copies from their rows as they stand, and every unindexed block marked
 		// resolved. Every document write comes before the first event, and each withdrawal is
 		// planned after them, as a close plans it (planWithdrawal).
-		openAsks, withdrawing, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
+		openAsks, withdrawing, scopes, err := s.readOpenIssueAsks(documentCtx, tx, issueKey)
 		if err != nil {
 			return repair, err
 		}
@@ -296,7 +296,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 		}
 		// kept for one release: roll-window-attributes
 		repair.Swept = len(unindexed)
-		planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, closer)
+		planned, err := planWithdrawal(documentCtx, tx, issueKey, openAsks, scopes, closer)
 		if err != nil {
 			return repair, err
 		}
