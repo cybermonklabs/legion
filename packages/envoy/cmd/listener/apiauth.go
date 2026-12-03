@@ -503,7 +503,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				case limit.state == limitLimited:
 					ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
 				case limit.state == limitUnknown && caller.Person != "":
-					writeUnconfirmed(w, nil)
+					writeUnconfirmed(w, requestRecordOf(r))
 					return
 				}
 			}
