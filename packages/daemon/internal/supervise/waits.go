@@ -26,7 +26,8 @@ import (
 // For a cost-cap drop, the plugin sends a refusal as soon as the host rejects the text.
 // The plugin asks for no next take until the daemon answers that report. Once the daemon
 // applies the report, the take goes to the provider-error ladder and the second wait stops
-// without a charge. If the report cannot reach the daemon before this bound, R5 still applies.
+// without a charge. If the report does not reach the daemon in time, the turn-start bound
+// still applies.
 //
 // A turn's start or end resets the count (resetPromptBudgets); a take does not, so a worker that
 // takes after every charge and never starts a turn is still retired at the third. A hold that
@@ -50,15 +51,15 @@ import (
 // its turn, and no bound runs over a turn.
 // A first wait over a value nobody reported seeing is the relay's, charges nobody, and runs on.
 
-// The waits a charge names (chargeTake): the wait attribute of its line, and the word the why of
-// each of R5's two begins with.
+// The waits a charge names (chargeTake): the wait attribute of its line, and the prefix of why
+// for the take and turn-start waits.
 const (
-	// WaitTake is R5's first wait: a value the worker reported seeing that it asked no take of.
+	// WaitTake names a wait for a take of a value the worker reported seeing.
 	WaitTake = "take"
-	// WaitTurnStart is R5's second wait: an accepted take whose turn did not start.
+	// WaitTurnStart names a wait for an accepted take's turn to start.
 	WaitTurnStart = "turn-start"
-	// WaitAdoption is no wait of R5's: a take whose adoption of the working copy the shim refused,
-	// charged at its answer (refusedAdoption).
+	// WaitAdoption names a take whose adoption of the working copy the shim refused.
+	// The refusal is charged as soon as it comes (refusedAdoption).
 	WaitAdoption = "adoption"
 )
 
@@ -98,8 +99,7 @@ func actOf(ev Event) bool {
 }
 
 // resetPromptBudgets puts the claim's prompt budgets back to zero, the reset a turn's start or end
-// makes (R5), and reports whether it changed them, for a caller whose own write would not carry
-// them otherwise.
+// makes, and reports whether it changed them, for a caller whose own write would not carry them.
 func (m *Machine) resetPromptBudgets() bool {
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 && b.PromptRetires == 0 {
@@ -282,8 +282,7 @@ func takeBoundOver(m *Machine, ctx context.Context, _ Event) error {
 // asked at the revision it holds. A charge that retired the process leaves the value to the
 // relaunched worker, whose registration reads it. Work that waited behind the take after a report
 // put it back — a held suspension, a held stale-plugin relaunch — runs once the take is taken back
-// (settleThenAfterTurn, reportwait.go): the bound is that wait's end, as R5 says the second wait
-// ends.
+// (settleThenAfterTurn, reportwait.go).
 func turnStartBoundOver(m *Machine, ctx context.Context, _ Event) error {
 	armedFor := m.secondFor
 	m.secondFor = time.Time{}

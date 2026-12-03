@@ -117,14 +117,14 @@ import (
 // Every take-back finishes such a task by that report instead, since each reads this phase before
 // it takes anything back: interrupted (every let-go that settles a take, a death, a replacement,
 // the reconnect deadline and this wait's own take-back among them), takeBackUnstarted (a
-// retirement and a suspension), takeBack (R5's second bound and a provider error that holds the
-// issue) and takeToLadder (a provider error the ladder waits out).
+// retirement and a suspension), takeBack (the turn-start bound and a provider error that holds
+// the issue) and takeToLadder (a provider error the ladder waits out).
 // takeBackInMemory, which reads no phase, runs only behind the last two. The retirement of such a
 // task for a newer one finishes it by that report too (retirePending).
 //
 // What waited runs where the wait ends, once the decision ending it has settled the take: the
 // report's finish or its provider error's take-back (reportedTask), the owed finish
-// (finishAtTurnsEnd), the wait's bound (reportBoundOver), R5's second bound over a take put back
+// (finishAtTurnsEnd), the wait's bound (reportBoundOver), the turn-start bound over a take put back
 // (turnStartBoundOver). Each settles the take through one helper (settleThenAfterTurn), which runs
 // the operator's held stop where one is held, the held suspension's stop where that suspension
 // waited and no stop is held, and the held replacement, the held relaunch and the offer otherwise
@@ -147,7 +147,7 @@ const reportWaitsLine = "supervise: the report of the take's turn is still to co
 // putBackWaitsLine is the line of a put-back that leaves work waiting for the take (putBack), at
 // Info, with the task's number and whether a held suspension, a held stale-plugin relaunch, a held
 // replacement and the operator's held stop wait ("suspension", "relaunch", "replacement", "stop"):
-// the work waits for the take's own turn to start, or for R5's second bound. It is also the line
+// the work waits for the take's own turn to start, or for the turn-start bound. It is also the line
 // of work that begins to wait on a take awaiting its turn again (waitTake, waitsLine), with what
 // waits as reportWaitsLine names it.
 const putBackWaitsLine = "supervise: the take awaits its turn again; what is held for it waits for that turn to start, or for the second bound"
@@ -183,7 +183,7 @@ const reportMissedLine = "supervise: the report of the take's turn did not come 
 // waitPhase is a phase of the wait for the pending take's report (the three of this file's doc), or
 // none. Every reader of the wait asks which the take is in (takePhase), through which the claim is
 // in (reportWaitNow) where a turn may run: whether work joins the wait (reportHolds), the wait's own
-// bound (reportBounded), R5's second wait (secondWaitNow), the held suspension's deadline
+// bound (reportBounded), the turn-start wait (secondWaitNow), the held suspension's deadline
 // (suspendAtTimeout), the refusal of a suspension that may not be held (holdSuspension), the end of
 // a turn and of a compaction (runHeldAtEnd, endNothingHeld), and every take-back (interrupted,
 // takeBackUnstarted, takeBack, takeToLadder).
@@ -204,14 +204,14 @@ const (
 	// waitFinish is the second phase's report come and its finish refused by the store
 	// (Machine.finishOwed), which the end-frame bound makes again, whichever turn the take awaits
 	// and whatever the claim's plugin: the report decides. No work begins to wait for it, work
-	// already waiting goes on waiting for that finish, no bound of the wait nor R5's second wait
-	// arms over it, and every take-back finishes the task by that report instead: retirePending,
+	// already waiting goes on waiting for that finish, neither the report bound nor the turn-start
+	// bound arms over it, and every take-back finishes the task by that report instead: retirePending,
 	// interrupted, takeBackUnstarted, takeBack and takeToLadder each ask makeOwedFinish before they
 	// take anything back (this file's doc).
 	waitFinish
 	// waitTake is the third phase: the take awaits its turn — given back the turn the daemon gave a
 	// run that was not its own (putBack), or not given one yet. Work already waiting goes on
-	// waiting, for the take's own turn to start or for R5's second bound; a take that awaits its
+	// waiting, for the take's own turn to start or for the turn-start bound; a take that awaits its
 	// turn with nothing waiting behind it is no wait.
 	waitTake
 )
@@ -299,7 +299,7 @@ func (m *Machine) heldWaits() bool { return m.held != nil && m.reportHolds() }
 
 // settleThenAfterTurn is a decision that settles the pending take and then runs what waited on it:
 // the report's finish or its provider error's take-back (reportedTask), the end-frame bound's
-// finish (finishAtTurnsEnd), the wait's bound (reportBoundOver), and R5's second bound over a take
+// finish (finishAtTurnsEnd), the wait's bound (reportBoundOver), and the turn-start bound over a take
 // put back (turnStartBoundOver). settle settles the take; whether the held suspension waited
 // (heldWaits) is read before it, since the settled take says nothing of it any more. A settle that
 // fails runs nothing and answers its error. What waited runs only over a claim ready or idle with
@@ -353,10 +353,10 @@ func (m *Machine) logSuspensionWaits() {
 // reportBounded is the pending take whose report the wait's own bound runs on, and false for none:
 // the wait's second phase, the take's turn over and its report not come (waitReport: a report
 // whose finish the store refused came, and is no report missed); work waits for that report, or
-// nothing does and the bound reaches the take all the same (reportReaches); and the bound is
-// judged — R5's second bound set, and the claim's connection showing every frame of its turns
-// (connview.go), as R5's own waits are (secondWaitNow). A take awaiting its turn after a put-back
-// is bounded by R5's second wait instead, so no take is under the two bounds at once.
+// nothing does and the bound reaches the take all the same (reportReaches). Like the turn-start
+// wait (secondWaitNow), it requires Timeouts.TurnStart to be set and the claim's connection to
+// show every frame of its turns (connview.go). A take awaiting its turn after a put-back is
+// bounded by the turn-start wait instead, so no take is under the two bounds at once.
 func (m *Machine) reportBounded() (*Delivery, bool) {
 	if m.deps.Timeouts.TurnStart <= 0 || m.awaitsAct || m.connSeen != viewWhole || !SaidReady(m.claim.State) ||
 		m.reportWaitNow() != waitReport {
@@ -395,8 +395,8 @@ func (m *Machine) reportReaches() bool {
 // over — that turn's end, or, over a take the bound reaches only with work held, the work's
 // arrival — and a decision that leaves it waiting on the same take keeps the bound where it was.
 // Any turn's start disarms it, the take's own turn moved to a later run and a turn of the host's
-// own included, and that turn's end arms it whole again; a put-back disarms it, and R5's second
-// wait bounds the take from there.
+// own included, and that turn's end arms it whole again. A put-back disarms it and leaves the
+// take under the turn-start bound instead.
 func (m *Machine) armReportWait() {
 	p, waiting := m.reportBounded()
 	if !waiting {
@@ -409,7 +409,7 @@ func (m *Machine) armReportWait() {
 }
 
 // reportBoundOver is the wait's own bound passing (TimerReport): the report of the take's turn did
-// not come within R5's second bound of the decision that left the take waiting for it. The task is
+// not come within Timeouts.TurnStart of the decision that left the take waiting for it. The task is
 // taken back with the note of a cut turn (reportMissed), and what waited runs as the claim stands
 // (settleThenAfterTurn, afterTurn): the operator's held stop, the held suspension's stop, the held
 // replacement, or the stale-plugin relaunch, which then take nothing back. With nothing held,

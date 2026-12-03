@@ -392,7 +392,7 @@ func (m *Machine) refuseTake(ctx context.Context, take RequestTake, hold string)
 // task, so it records the take refused at its revision, as it does for a hold. The next offer
 // writes the value again under its number where the task is free to take: at the claim's next
 // chance, the sweep's observation at the latest, once the store answers the reads takeable makes.
-// That newer revision is the worker's signal to ask again. Neither of R5's waits charges the
+// That newer revision is the worker's signal to ask again. Neither wait charges the
 // worker meanwhile: the first waits only on a revision no take came at (firstWaitNow), and no
 // take stands accepted for the second (secondWaitNow).
 //
@@ -684,7 +684,7 @@ func (m *Machine) refusedAdoption(ctx context.Context, request RequestTake, err 
 // carried, and a take sent again is answered the text the record kept and credits nothing anew
 // (answeredFromRecord).
 //
-// The prompt budgets are not cleared here: a take resets no count (R5), and they go to zero at
+// The prompt budgets are not cleared here: a take resets no count, and they go to zero at
 // the start of this take's turn, as at any turn's start or end (turnStarted).
 //
 // A take accepted while the claim's count of its process's turns is not known keeps what it saw,
@@ -1022,7 +1022,7 @@ func (m *Machine) claimHold() string {
 }
 
 // stateHold is claimHold beneath the project's pause: the hold the claim's own state and memory put
-// on a take of its task, whether or not the project is paused. R5's second wait reads it where
+// on a take of its task, whether or not the project is paused. The turn-start wait reads it where
 // work waits behind a take a report put back (secondWaitNow): the pause holds the take, and the
 // pause's own stop can be that work.
 func (m *Machine) stateHold() string {

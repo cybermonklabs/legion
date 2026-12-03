@@ -24,8 +24,8 @@ import "context"
 // write that fails leaves the delivery unsaved, and settle writes it again, with the claim.
 //
 // A take awaiting its turn while the claim's connection does not show every frame of its turns, or
-// one marked so, goes back as a cut turn with its note (dropTake, turnMayHaveRunUnseen): R5's
-// second wait takes back a take marked so after a turn's end the daemon never saw begin.
+// one marked so, goes back as a cut turn with its note (dropTake, turnMayHaveRunUnseen). The
+// turn-start bound takes back a take marked so after a turn's end the daemon never saw begin.
 // The task is then marked for the record of a let-go of the process that comes before its next
 // take (Machine.cutTurnOf), so that record tells the cut turn rather than a turn the agent was not
 // in.

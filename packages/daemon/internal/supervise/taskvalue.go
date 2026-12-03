@@ -262,7 +262,7 @@ type valueDelete struct {
 // (valueUndeleted). It is called only while the record owes the claim no task (offer): a
 // task queued since the refused delete has its own value in the bucket, which this must not
 // delete, and that task ends in a delete of its own, which replaces the mark either way. Any value
-// the bucket holds while the record owes nothing is one the record has dropped (R1).
+// the bucket holds while the record owes nothing is one the record has dropped.
 func (m *Machine) deleteAgain(ctx context.Context) {
 	if d := m.valueUndeleted; d != (valueDelete{}) {
 		m.deleteValue(ctx, d.number, d.cause)
@@ -312,9 +312,9 @@ func taskSeen(m *Machine, ctx context.Context, ev Event) error {
 //     another number, a later revision someone else wrote, or another epoch, which is the bucket
 //     created again (writeValue). Nothing of the record's numbers moves; the write only records
 //     the daemon's new last write (Claim.TaskWrittenRevision);
-//   - where the bucket holds that last write, nothing is written, but for the one value R3 names:
-//     at the boot, a task the record owes again after a take accepted at its latest revision —
-//     a provider error's wait or a compaction the restart cut off took it back — is written once,
+//   - where the bucket holds that last write, nothing is written unless the daemon is booting
+//     and owes the task again after a take accepted at its latest revision. A provider error's wait
+//     or a compaction the restart cut off took it back. In that case the value is written once,
 //     since its worker asks once per revision and has asked at this one (owedAgainAfterTake). A
 //     take that revision's hold refused is written at that hold's end instead (offer), and
 //     a value still unseen or seen and not asked about is left as it stands;
@@ -359,7 +359,7 @@ func valueRead(m *Machine, ctx context.Context, ev Event) error {
 // owedAgainAfterTake is whether the claim owes its pending task again after a take accepted at
 // the latest revision the daemon wrote of its value: the worker reported that revision seen and
 // its take was accepted, and the take has since gone (takeBack) with the task still pending. Its
-// worker asks once per revision, so nothing but a new revision makes it ask again (R3).
+// worker asks once per revision, so nothing but a new revision makes it ask again.
 func (m *Machine) owedAgainAfterTake() bool {
 	c := &m.claim
 	return pendingNumber(c.Pending) != 0 && c.TaskTakeState == TakeAccepted && c.sawLatestWrite() && !c.Pending.taken()

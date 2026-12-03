@@ -13,8 +13,8 @@ import (
 // (TurnStarted) and keeps the take's text, so a take of the number sent again from here on is
 // still answered it (answeredFromRecord), and a report that then says this turn was not the
 // take's gives the take back its turn with the same text (notTheTakesTurn). The claim it writes
-// carries the prompt budgets at zero, which is the reset every turn's start makes (turnStarted,
-// R5): the take that came before it reset nothing.
+// carries the prompt budgets at zero, which is the reset every turn's start makes (turnStarted):
+// the take that came before it reset nothing.
 func (m *Machine) startTakesTurn(ctx context.Context) error {
 	p := m.claim.Pending
 	p.TurnStarted = true
@@ -27,16 +27,14 @@ func (m *Machine) startTakesTurn(ctx context.Context) error {
 // for the line: the turn-outcome report that named its number (finishedByReport).
 //
 // A finish whose retirement the store refused leaves the task pending with its turn over, so the
-// end-frame bound is armed again for it, whatever its plugin: the bound that fired, or the report
-// that named it, has been spent, nothing else would finish it (settle finishes it in every state
-// but ready, idle and working), and no worker sends a report again once it was answered. It is
+// end-frame bound retries the finish. The worker does not resend a report once it has an answer,
+// and settle does not retry the finish in ready, idle or working. The bound is
 // armed at once over a ready or idle claim, and over a working one at the end of what it works
 // for: the turn running — a report that came ahead of its own turn's end frame — or a compaction
 // with no turn under it (compactEnded). So it is armed wherever the report arrived, before a
-// bound or after one fired (armEndFrameBoundUnlessArmed: the refusal leaves a finish that bound
-// makes, the report's owed or the end frame's). A refusal of the report's own finish leaves that
-// finish owed (Machine.finishOwed), so the bound that makes it again finishes by the report,
-// and each refusal of the bound's own write arms it again, until one lands.
+// bound or after one fired (armEndFrameBoundUnlessArmed). A refusal of the report's own finish
+// leaves that finish owed (Machine.finishOwed), so the bound retries the finish by the report.
+// Each refusal of the bound's own write arms it again until the write succeeds.
 //
 // A finish says the take's turn ran with no provider error (a report of one goes to the ladder,
 // takeProviderErrored, never here), so it makes final what the take credited of news of the approved

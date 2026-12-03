@@ -499,10 +499,10 @@ func (m *Machine) answerView(ctx context.Context, streaming bool) error {
 // retireNeverReady). A process found gone takes the death path (judge, died). A process found
 // alive is retired and relaunched with a charged launch failure, CauseNeverReconnected, since a
 // live process whose shim never comes back is held by nothing else: no frame of it reaches the
-// daemon, so none of R5's waits can be judged of it. The task its turn was running is taken back
-// first, as a replacement takes it (interrupted), so the relaunched worker takes it again under
-// its number; a take awaiting its turn goes back as a cut turn (markTurnUnseen,
-// Machine.turnUnseen), since that turn may have run while no frame of the claim reached the
+// daemon, so neither the take nor the turn-start wait can charge the worker. The task its turn
+// was running is taken back first, as a replacement takes it (interrupted), so the relaunched
+// worker takes it again under its number. A take awaiting its turn goes back as a cut turn
+// (markTurnUnseen, Machine.turnUnseen), since that turn may have run while no frame reached the
 // machine.
 //
 // A suspension held for the claim's turn ends here instead: no turn's end will reach it from a
@@ -522,7 +522,7 @@ func (m *Machine) answerView(ctx context.Context, streaming bool) error {
 // for the stale-plugin relaunch that waits for the answer (askTurn, askRestoredTurn), reaches the
 // deadline its hello armed again for that ask, a hello whose decision failed before it made the
 // ask included, since the hello dated the ask first (askedAt, helloView): a hung agent's turn
-// costs nothing to cut, and the daemon relaunches onto the current plugin a worker it can (R10).
+// costs nothing to cut, and the daemon relaunches onto the current plugin a worker it can.
 // That relaunch is the stale-plugin lane's own (refreshPlugin), charged nothing, as the lane's
 // relaunch is: the process did come back, and the relaunch is for its plugin, not for a failure
 // of the claim. A gate the lane finds full leaves it to the next sweep's post, which no answer

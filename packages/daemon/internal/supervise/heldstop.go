@@ -74,7 +74,7 @@ func (m *Machine) dropOutrankedStop() {
 // to stand; over a whole view the report wait's own bound, armed whole from the end of this
 // decision where it is not armed yet (armReportWait), or, over a take awaiting its turn again or a
 // report whose finish the store refused, which work already waiting goes on waiting on (reportHolds),
-// R5's second bound or the end-frame bound.
+// the turn-start bound or the end-frame bound.
 func (m *Machine) heldStopBound() (string, time.Time) {
 	kind, name := TimerReport, "the report wait's bound"
 	switch {
