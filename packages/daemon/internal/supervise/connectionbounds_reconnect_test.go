@@ -342,11 +342,9 @@ func restoredWorking(t *testing.T, change func(*Claim)) *takeHarness {
 // the pending task asks once on its own connection and arms the reconnect deadline whole from
 // itself, as every reconnect hello does (helloView, askView); the start's ask makes no second ask
 // on it (askTurnOver), and no sweep asks that connection again (observe): the deadline
-// bounds the ask. The negative control of the hello's ask and deadline is the commit under the
-// change that made them, where the later hello let the start's ask stand for it: it asked through
-// askTurnOver and armed no deadline, so a shim that went quiet after that hello was bounded by
-// nothing but the stall backstop. That of the sweep is the head 2da324b8, where
-// each sweep asked the connection again through askTurnOver.
+// bounds the ask. If a later hello uses askTurnOver as though it were the first hello, it arms
+// no reconnect deadline. If observe calls askTurnOver after the hello already asked, the sweep
+// increases the state ask count from one to two.
 func TestTakeOfARestoredWorkingClaimIsAskedOnceAtALaterHelloUnderItsOwnDeadline(t *testing.T) {
 	h := restoredWorking(t, nil)
 	h.conn.FailGetState(errBoom)
@@ -370,11 +368,9 @@ func TestTakeOfARestoredWorkingClaimIsAskedOnceAtALaterHelloUnderItsOwnDeadline(
 // itself; a sweep passes, and the agent answers that hello's ask. The answer makes the view whole
 // in the one place every answer does (answerView), which disarms the deadline, so at the
 // deadline's time nothing is retired, charged or taken back, and the task's turn runs on. The
-// negative control is the head before this change (2da324b8): the sweep asked the connection
-// again through askTurnOver, whose answer made the view whole and left the deadline armed; the
-// hello's own answer then found the view whole and changed nothing, and at the deadline the path
-// of a shim that never said hello (retireNeverReconnected) retired the live worker in its turn,
-// charged it a launch failure and took its task back, so the task ran twice.
+// control lets the sweep ask again through askTurnOver. Its answer makes the view whole but
+// leaves the deadline armed, so the hello's answer changes nothing. At the deadline
+// retireNeverReconnected retires the live worker in its turn and charges a launch failure.
 func TestTakeOfARestoredWorkingClaimAnsweredAtALaterHelloIsNotRetiredAtItsDeadline(t *testing.T) {
 	h := restoredWorking(t, nil)
 	h.conn.FailGetState(errBoom)
@@ -409,9 +405,8 @@ func TestTakeOfARestoredWorkingClaimAnsweredAtALaterHelloIsNotRetiredAtItsDeadli
 //     compaction's start writes, and a handoff may still run over the take for that long with Oh
 //     My Pi answering no ask behind it, so the boot protects the take to that fixed deadline
 //     (handoffGuard), while a hello late enough
-//     still gets its whole reconnect bound. Both orderings run. The negative control is the head
-//     before this change (2da324b8), where the hello disarmed the start's deadline and armed none,
-//     so the unanswered ask was bounded only by the sweep's repeat and the stall backstop.
+//     still gets its whole reconnect bound. Both orderings run. If the hello disarms the
+//     start's deadline and arms none, the test finds no reconnect deadline for the unanswered ask.
 //   - Answered at the hello, the answer disarms the deadline where it makes the view whole
 //     (answerView), and at the deadline's time nothing is relaunched or charged. The hello's one
 //     ask is made off its decision (askProtected), so the answer reaches the machine as the stream
@@ -510,11 +505,9 @@ func TestTakeOfARestoredWorkingClaimIsBoundedByTheReconnectDeadlineArmedAtItsFir
 //   - A claim registered and not ready, holding a task, keeps the registration deadline it runs
 //     under as it stood at the close, which then retires the process that never says ready.
 //
-// The negative control of the first three is the head before this change (9b493e61): the close
-// kept a deadline standing (armReconnectUnlessArmed) and disarmed nothing over no task, so at the
-// first hello's deadline the no-hello path retired the live worker and charged it, as never
-// reconnected. The fourth passes there too, and pins that the rule reaches only a claim whose
-// agent said it is ready.
+// If a close keeps an earlier deadline and disarms nothing over no pending task, the first
+// three cases retire the live worker at the old deadline and charge never_reconnected.
+// The fourth still passes: the claim's agent has not said it is ready.
 func TestTakeOfAReadyClaimWhoseConnectionClosesHasAWholeReconnectBoundFromTheClose(t *testing.T) {
 	t.Run("a hello within a whole bound of a close during an unanswered hello's ask", func(t *testing.T) {
 		h := boundsHarness(t)
@@ -642,8 +635,9 @@ func (h *takeHarness) identifiedHello() StreamHello {
 // A reconnect hello bounds the view it opens before any step of its decision that can
 // fail. It reads whether a daemon start's own ask serves it (startAskServes) from the view as the
 // hello found it, then marks the view asked and the hello seen and arms the reconnect deadline
-// whole from itself (helloView), and only then reads the hello (readHello) and enrolls
-// (ensureEnrolled). A decision that fails at one of those leaves the claim holding its task under
+// whole from itself (helloView). Then reconnectTake binds the restored anchor
+// (bindRestoredAnchor), reads its backlog (readBacklog) and enrolls (ensureEnrolled). A failure at
+// a store write in those steps leaves the claim holding its task under
 // that deadline, and no sweep asks the connection: at the deadline the process is relaunched,
 // charged nothing, as after a hello whose ask went unanswered (endUnanswered), its take taken back
 // as a cut turn, and nothing is charged as never reconnected. One case for each step the harness
@@ -654,13 +648,12 @@ func (h *takeHarness) identifiedHello() StreamHello {
 //     and at the hello of a working one (reconnectedMidTurn);
 //   - the claim write of a revocation (revokeUnheld), at the first hello after a daemon start of
 //     a claim whose session another claim holds now;
-//   - the delivery write of a put-back on the producer's word (bindRestoredAnchor, readHello), at
+//   - the delivery write of a put-back on the producer's word (bindRestoredAnchor), at
 //     the first hello after a daemon start of a claim restored working, whose start's own ask
 //     serves that hello (askFirst) and is never made.
 //
-// The negative control is the head before this change (9b493e61): each hello disarmed the
-// deadline first, and its failed decision left the view cut with no deadline, so nothing bounded
-// the take while the process lived.
+// If the hello disarms the deadline before attempting the write, the failed decision leaves
+// the view cut with no deadline, so nothing bounds the take while the process lives.
 func TestTakeOverAHelloWhoseDecisionFailsIsRelaunchedUnchargedAtTheHellosDeadline(t *testing.T) {
 	wantRelaunchedUncharged := func(h *takeHarness, number uint64) {
 		h.t.Helper()
@@ -771,10 +764,8 @@ func TestTakeOverAHelloWhoseDecisionFailsIsRelaunchedUnchargedAtTheHellosDeadlin
 //   - with the task finished over HTTP before the deadline, the claim holds no task, and the lane
 //     relaunches it onto the current plugin, as it relaunches any stale claim that holds none.
 //
-// The negative control is the head before this change (26aa05dc), which dated the ask only after
-// the steps that can fail (reconnected): the failed hello left askedAt zero, so the deadline read
-// the whole view as that of a shim that never said hello, and retired the live worker with a
-// launch failure charged and the cause never_reconnected, in both cases.
+// Dating the ask after the writes that can fail leaves askedAt zero on a failed hello. At the
+// deadline both cases retire the live worker with a launch failure and cause never_reconnected.
 func TestTakeOfARestoredStaleClaimWhoseFirstHelloFailedIsLeftToTheStalePluginLaneAtItsDeadline(t *testing.T) {
 	failedHelloThenTheTakesTurn := func(t *testing.T) (*takeHarness, uint64) {
 		t.Helper()
@@ -845,10 +836,9 @@ func TestTakeOfARestoredStaleClaimWhoseFirstHelloFailedIsLeftToTheStalePluginLan
 // unanswered, and nothing is charged as never reconnected. Once the store takes writes again, the
 // claim's next decision writes the take-back and the step (repair).
 //
-// The negative control is the head before this change (26aa05dc), where settle returned the
-// refused write: the hello's decision failed before its row, the view stayed that of a daemon
-// start with no hello, and at the start's deadline the live worker was retired, charged a launch
-// failure with the cause never_reconnected.
+// If settle returns the refused write instead of continuing the hello, helloView never runs.
+// At the daemon start's deadline the test finds the live worker retired with a launch failure
+// and cause never_reconnected.
 func TestTakeToTheLadderOwedAtADaemonStartIsMadeAtAFirstHelloWhoseWriteTheStoreRefuses(t *testing.T) {
 	h := refusedTakeBack(t, 529, false, false)
 	h.restart()

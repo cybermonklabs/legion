@@ -290,9 +290,8 @@ func TestTakeTheSecondWaitGaveBackAsACutTurnKeepsItsNoteThroughALaterLetGo(t *te
 // the view showed every frame of its turns, so the let-go's record says the task's turn was not
 // cut off (EndedWork.TaskTurn). The mark the second wait's take-back left (Machine.cutTurnOf) ends
 // with the acceptance of the task's next take (accept). The claim ran a turn first, so the let-go
-// writes its record. The negative control is the head before this change (3399439b), where only
-// letGo cleared the mark, and the record said the task's turn was cut off for a take that never
-// ran.
+// writes its record. If only letGo clears the cut-turn mark, that record says the second take's
+// turn was cut off even though it never ran.
 func TestTakeAcceptedAgainAfterTheSecondWaitGaveItBackAsACutTurnIsInNoTurnCutOffAtALaterDeath(t *testing.T) {
 	h := boundsHarness(t)
 	h.takeRunsItsOwnTurn("the first task", 1, false)
@@ -321,9 +320,8 @@ func TestTakeAcceptedAgainAfterTheSecondWaitGaveItBackAsACutTurnIsInNoTurnCutOff
 // restored claim's reconnect deadline, a death, or a held stale-plugin relaunch. The let-go's
 // record says the task's turn was cut off (EndedWork.TaskTurn), as it says with no restart
 // between, so the next process takes the task told its turn on it may have run. The claim ran a
-// turn first, so the let-go writes its record. The negative control is the head 4ce1b85d80, where
-// the cut-turn mark (Machine.cutTurnOf) is memory only: the restored machine records no cut turn,
-// the record says the agent was in no turn, and the next take carries no note.
+// turn first, so the let-go writes its record. If the cut-turn mark is memory only, the restored
+// machine records no cut turn, and the next take carries no note.
 func TestTakeTheCutTurnMarkSurvivesADaemonRestartBeforeALaterLetGo(t *testing.T) {
 	takeBacks := []struct {
 		name     string

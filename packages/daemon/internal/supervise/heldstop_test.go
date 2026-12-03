@@ -103,8 +103,7 @@ func (h *takeHarness) wantStoppedCuttingTheTurn(number uint64, kept runtime.Loca
 // once, and the stop runs then, releasing the process and retiring the claim with nothing of the
 // task left to run again.
 //
-// The negative control is e63fe1f5: the stop retires the claim at once, which this test reads at
-// the stop.
+// If the operator's stop bypasses the report hold, the test finds the claim retired at once.
 func TestTakeWhoseTurnEndedHoldsTheOperatorsStopForItsReport(t *testing.T) {
 	h, number := overATakesEndedTurn(t, queuedClaim())
 	kept := h.locator()
@@ -119,15 +118,14 @@ func TestTakeWhoseTurnEndedHoldsTheOperatorsStopForItsReport(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// No report comes before the held repoint's report bound over a whole
-// view (TimerReport): at the bound the task is taken back with the note of a cut turn and
-// the stop then runs, uncharged; a retry of the stopped claim takes the task once, behind that
-// note. The bound is the one armed at the turn's end over a take this daemon accepted; over a take
-// a daemon start restored, which the bound leaves out with nothing held (reportReaches), the held
+// The operator stops a claim whose take's turn ended, and no report comes before the held
+// stop's report deadline over a whole view (TimerReport). At the deadline the task is taken
+// back with the note of a cut turn, and the stop runs uncharged. A retry takes the task once
+// behind that note. The bound starts at turn end for a take this daemon accepted;
+// for a restored take the bound normally does not run without held work (reportReaches), but the held
 // stop counts as held work (workHeld), so the bound arms whole from the stop.
 //
-// The negative control is e63fe1f5: the stop retires the claim at once, which this test reads at
-// the stop.
+// If the operator's stop bypasses the report hold, the test finds the claim retired before the bound.
 func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStopRuns(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -172,8 +170,7 @@ func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStopRuns(t *testing.
 // point, which is held: the case's own stop is not held there because it is not the operator's
 // stop, not because no hold could be made.
 //
-// The negative control is e63fe1f5: every case's control fails there, the operator's stop retiring
-// its claim at once.
+// If the operator's stop bypasses the report hold, every control fails: it retires the claim at once.
 func TestTakeWhoseTurnEndedIsStoppedAtOnceByEveryOtherStop(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -221,9 +218,9 @@ func TestTakeWhoseTurnEndedIsStoppedAtOnceByEveryOtherStop(t *testing.T) {
 // never suspended, nothing charged. The stop ends the claim for good, and its let-go drops the
 // suspension with the process.
 //
-// The negative control is settleThenAfterTurn with its !m.heldStop removed (M-79): the
-// suspension's stop runs at the report, its let-go drops the stop the route answered 202 for, and
-// the claim ends suspended rather than retired.
+// With !m.heldStop removed from settleThenAfterTurn, the suspension runs at the report.
+// Releasing the process drops the stop the route answered 202 for, and the claim ends
+// suspended rather than retired.
 func TestTakeWhoseTurnEndedRunsTheHeldStopBeforeTheSuspensionHeldWithIt(t *testing.T) {
 	h, number := overATakesEndedTurn(t, queuedClaim())
 	kept := h.locator()

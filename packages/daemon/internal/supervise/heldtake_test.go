@@ -48,10 +48,10 @@ func (h *takeHarness) ownTurnFinishes(number, sequence uint64) {
 // The first take after a daemon restarted under a live process, whose given run is the host's
 // own, is put back by that run's report where the report says the take's text was held through
 // it, and the turn-start wait then charges a worker that does not start the take's turn within its
-// bound. Without the word the count, not known, puts nothing back (d7383c99's re-learn rule, which
-// only the report of a take's own turn moves), and the take keeps the run given it until its own
-// turn's report finishes it, inside the bound of the wait for that report, which with nothing held
-// takes it back a whole bound after the run's end (see the TakeBoundedWithNothingHeld tests).
+// bound. Without the held-text report, the count is unknown until the report of the take's
+// own turn (learnTurns), so nothing puts the take back. Its own turn's report finishes it
+// within the report bound. With nothing held, that bound puts the take back a whole bound after
+// the run's end (see the TakeBoundedWithNothingHeld tests).
 // The worker's report that the text was held is
 // read wherever the report lands among the frames of the turns that held the text:
 //
@@ -64,11 +64,9 @@ func (h *takeHarness) ownTurnFinishes(number, sequence uint64) {
 //     (learnTurns), and a later take a run of the host's own meets is given its turn back by the
 //     count alone.
 //
-// The negative control is the head before this change (588c0d55), where no report puts a take
-// back while the count is not known: every case but the one without the word fails where the take
-// is to await its turn again, and the case ahead of the start frame where that start is given the
-// take. The case ahead of the start frame fails too with the pass-over at the start taken out
-// (turnStarted's heldUnrun case).
+// If a report cannot put a take back while the count is unknown, every case with a held-text
+// report fails: the take never waits for its own turn again. If turnStarted also omits the
+// heldUnrun check, a report that precedes the start frame still gives that start the take.
 func TestAReportThatHeldTheTakesTextGivesTheFirstTakeAfterARestartItsTurnBack(t *testing.T) {
 	t.Run("the report behind the given turn's end, then the second wait's bound", func(t *testing.T) {
 		h := restartedUnderALiveProcess(t, nothingMore, withWaits)
@@ -177,9 +175,9 @@ func TestAReportThatHeldTheTakesTextGivesTheFirstTakeAfterARestartItsTurnBack(t 
 //     would be finished by its own report as a turn still to start, whose mark would name it in the
 //     next task's start.
 //
-// Each passes at the head before this change (588c0d55), which reads no word: they pin the guards.
-// They fail where the take is to keep its turn under a word applied with fewer guards: the first
-// two with no check of the starts since the given one (heldUnrun's unrun), which fails the case of
+// Ignoring the held-text report passes these guard cases. Applying it with fewer guards
+// fails where the take must keep its turn:
+// the first two with no check of the starts since the given one (heldUnrun's unrun), which fails the case of
 // two held turns above at its moot step too, the ladder's with a take of a number taken before
 // anchored as a first one (anchorTake's first), the other number's with no check that the word
 // names the pending take, and the reconnect's with no check of the connection.

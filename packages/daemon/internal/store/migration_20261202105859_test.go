@@ -165,7 +165,7 @@ func TestMigrationTaskNumbersWayBackLetsTheReleaseBeforeReadAndReArmsTheFill(t *
 
 // migrateAllButTaskNumbers applies every embedded migration but 20261202105859_task_numbers, in
 // version order: the schema a database holds in the release before this one, whose migrations
-// above it (main's later ones) it already holds.
+// with higher version numbers it already holds.
 func migrateAllButTaskNumbers(t *testing.T, st *Store) {
 	t.Helper()
 	all, err := migrations.All()

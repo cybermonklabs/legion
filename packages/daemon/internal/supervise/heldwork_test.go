@@ -45,10 +45,9 @@ func restoreStaleTake(t *testing.T, set ...func(*Deps)) *takeHarness {
 // says hello is the deadline's own case: no turn's end will come from it, so the held suspension
 // stops the process there, and the task goes back as a cut turn.
 //
-// The negative control is the head before this change (1d8f65eb), where the deadline runs the
-// held suspension with no look at the take: it stops the process in the take's own turn and takes
-// the task back as a cut turn, though that turn runs whole and its report comes, so the task runs
-// again on resume.
+// If the reconnect deadline runs the held suspension without checking the take, it stops the
+// process during the take's own turn. The later report cannot finish the returned task, so the
+// resumed worker runs the task again.
 func TestAReconnectDeadlineLeavesAHeldSuspensionToTheTakesTurnAndReport(t *testing.T) {
 	t.Run("a hello, the ask unanswered, and the take's turn running at the deadline", func(t *testing.T) {
 		h := restoreStaleTake(t)
@@ -185,9 +184,8 @@ func TestTakeOfARestoredStaleClaimInATurnWhoseEndWasLostIsDecidedByTheNextAnswer
 // bound, the worker is charged, the take is taken back with no note, since no turn of it ran, and
 // the pause's stop lands, owing the role a launch for the task it keeps.
 //
-// The negative control is the head before this change (1d8f65eb), whose second wait reads the
-// pause's hold first and arms nothing (claimHold): a stop with no deadline waits for a turn the
-// worker may never start, and the claim stays idle and held while the pause stands.
+// If the pause blocks the second turn-start wait (claimHold), the stop has no deadline. With
+// no turn start, the test finds the claim still idle and held.
 func TestChargeOnceAtTheSecondBoundForAPutBackWhilePausedThenThePausesStopLands(t *testing.T) {
 	h, flag, stops := pauseTakeHarness(t, queuedClaim(), withWaits, currentPlugin)
 	h.manualTakes()

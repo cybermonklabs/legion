@@ -229,12 +229,13 @@ func TestTakeWhoseFinishIsOwedIsFinishedByALaterReportWithAProviderError(t *test
 	}
 }
 
-// The later report's own finish is refused too, and the daemon is restarted
-// before a finish lands; in a second case, three newer reports, of the host's own turns after the
-// take's, land before the restart. While the finish is owed the window keeps the clean report that
-// named the take, as it keeps a report never applied (recordTurnOutcome), and the restored machine
-// reads that report rather than the later provider error's (owedReport): the task is finished
-// once, by that report, nothing goes on the ladder, and no value of it is left to take again.
+// The take's clean report could not finish the task because the store refused its write.
+// The later provider-error report's finish is refused too, and the daemon restarts
+// before a finish lands. In a second case, three reports of the host's later turns land before
+// the restart. While the finish is owed, the window keeps the clean report as it keeps a
+// report never applied (recordTurnOutcome). The restored machine reads the clean report
+// rather than the later provider error (owedReport): the task finishes once, nothing goes
+// on the retry ladder, and no task value is left to take again.
 //
 // The negative control is the commit under this change. With no newer report, the restore read
 // the newest report naming the take, the 429, and took the task to the ladder; with three, the
@@ -279,8 +280,8 @@ func TestTakeWhoseFinishIsOwedAcrossARestartIsFinishedByItsCleanReportNotALaterP
 
 // A take whose finish is owed reads, to every reader of whether the take's turn ran, as a
 // take whose turn ran, since the report that came decides (takesTurnRan, takeAwaitsTurn). Over a
-// take still awaiting its turn — Q1's state, made by hand, since no live
-// order at this head reaches it: a report ahead of its turn's start marks that turn started before
+// take still awaiting its turn — set directly because no event order
+// leaves it in that state: a report ahead of its turn's start marks that turn started before
 // the finish (startedUnseen), a daemon start does the same (NewMachine), and no put-back moves a
 // take whose finish is owed (putBack) —
 //

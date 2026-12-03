@@ -59,10 +59,9 @@ func (h *takeHarness) wantLateReportFinishesOnce(number, sequence uint64) {
 //     the report finishes the task as a turn whose start is still to come (startedUnseen), the mark
 //     it leaves takes that start (Machine.reportedAhead), and the next task's start is its own.
 //
-// The negative controls: the head before this change (4f4e1107), which anchors no restored take,
-// fails each where the take is to await its turn again; and a restored take read only while the
-// machine has seen no turn start since it was built fails the first, whose given run's start this
-// machine saw: its take is never put back.
+// Without an anchor for restored takes, every case fails where the take should wait for its
+// own turn again. Reading the anchor only before the first start frame also fails the first
+// case: the daemon saw the given run's start, and the take is never put back.
 func TestAHeldReportGivesATakeRestoredFromTheStoreItsTurnBack(t *testing.T) {
 	t.Run("a take awaiting its turn, a run of the host's own starting only after the restart", func(t *testing.T) {
 		h, number := takeAcrossARestart(t, nothingMore, withWaits)
@@ -152,13 +151,13 @@ func TestAHeldReportGivesATakeRestoredFromTheStoreItsTurnBack(t *testing.T) {
 //   - a reconnect after the first hello: a frame may have been lost with the first connection, and
 //     the word is not read.
 //
-// Each passes at the head before this change (4f4e1107), which anchors no restored take: they pin
-// the guards. They fail with fewer: the first three with every restored take anchored and read
-// while the machine has seen no start since it was built, the claim idle and its connection the
-// first hello's (the candidate rule), the third alone with the store's record of a turn's end
-// after the accept left out of the anchoring, the fourth with no check of the starts since the
-// given one, and the fifth with no check of the connection, each where the take is to keep its
-// turn. Put back, the second and third cases' late report would read the take's own turn as one
+// All cases pass without restored anchors. They check the guards on those anchors. The first
+// three fail if every restored take is anchored on the first hello with the claim idle and no
+// start yet seen. The third also fails if the store's record of a turn's end
+// after the accept is ignored;
+// the fourth fails with no check of the starts since the given one, and the fifth with no
+// check of the connection. In each, the take should keep its turn. Put back, the second and
+// third cases' late report would read the take's own turn as one
 // still to start (startedUnseen), whose mark then takes the next task's start; and a second wait
 // that ran out before that report landed would take the task back, its turn having run, which the
 // late report then reaches as no take's and finishes nothing.
@@ -240,8 +239,8 @@ func TestAHeldReportPutsBackNoRestoredTakeWhoseOwnTurnMayHaveRun(t *testing.T) {
 //     one the shim closes behind its ack because the backlog dropped frames while the hello waited
 //     for it; the next hello says the backlog dropped frames.
 //
-// The negative control: the head before this change (732f3a96), whose first hello binds the
-// anchor whatever it says and puts the take back, fails each where the take is to keep its turn.
+// If the first hello binds the anchor without checking the backlog, each case puts the take
+// back when it should keep its turn.
 func TestAHeldReportPutsBackNoRestoredTakeOverAReplayThatMayHaveLostFrames(t *testing.T) {
 	droppedHello := func(h *takeHarness) {
 		h.conn.SetStreaming(true)

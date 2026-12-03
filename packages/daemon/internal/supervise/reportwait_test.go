@@ -513,9 +513,8 @@ func runGivenTheTakeUnderHeldWork(t *testing.T, held heldBehindTheTake) (h *take
 //
 // Each runs the task once: one finish, by T's report, and nothing of it taken by the next process.
 //
-// The negative control is 7ade1c0c, where the stale-plugin relaunch's wait for the report, armed
-// at G's end for the stop timeout, takes back as a cut turn the take whose turn T is running, in
-// the first two orders, and the relaunched worker runs the task again.
+// If the stale-plugin relaunch uses the stop timeout from G's end, the first two orders
+// return the take as a cut turn while T runs. The relaunched worker runs the task again.
 func TestHeldWorkOverARunGivenTheTakeRunsAfterTheTakesOwnTurn(t *testing.T) {
 	for _, held := range []heldBehindTheTake{staleRelaunchHeld, daemonSuspensionHeld} {
 		t.Run(held.name+", G's report first", func(t *testing.T) {
@@ -591,9 +590,8 @@ func TestHeldWorkOverARunGivenTheTakeRunsAfterTheTakesOwnTurn(t *testing.T) {
 // lands, or the relaunch runs, and the next
 // process takes the task once, with no note of a cut turn, since no turn of it ran.
 //
-// The negative control is 7ade1c0c, where the put-back leaves the suspension waiting for a report
-// no longer owed (heldForReport), and both holds keep the turn-start wait from arming (claimHold): no
-// bound ever ends them, and the claim stays idle and held.
+// If put-back leaves the report hold set and that hold blocks the turn-start wait (claimHold),
+// no bound ends either hold. The test finds the claim still idle and held.
 func TestAPutBackLeavesHeldWorkToTheTakesTurnOrTheSecondBound(t *testing.T) {
 	for _, held := range []heldBehindTheTake{daemonSuspensionHeld, staleRelaunchHeld} {
 		t.Run(held.name, func(t *testing.T) {
@@ -647,9 +645,9 @@ func TestAPutBackLeavesHeldWorkToTheTakesTurnOrTheSecondBound(t *testing.T) {
 // The wake is a replacement for a stale address, which the pacing parked over the live process
 // before the take's run started (repoint, reserveWake).
 //
-// The negative control is 7ade1c0c: after the put-back no bound ever stops the claim, since the
-// hold keeps the turn-start wait from arming (claimHold); while the take's turn runs, the hold's mark
-// left by the run given the take (heldForReport) spends the wake into the hold.
+// If the hold blocks the turn-start wait after put-back (claimHold), no bound stops the claim.
+// If heldForReport stays set during the take's turn, the wake is spent into the hold rather than
+// run when the turn ends.
 func TestAWakeWhileHeldWorkWaitsOnTheTakeIsSpentIntoTheHoldOutsideATurn(t *testing.T) {
 	delayedUnderAHold := func(t *testing.T) (h *takeHarness, number, g uint64, due time.Time) {
 		t.Helper()

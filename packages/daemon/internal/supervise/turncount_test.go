@@ -129,11 +129,9 @@ func TestAReportOfATakesOwnTurnMakesTheTurnCountKnownAgain(t *testing.T) {
 //     back at once, and the report of the run given the next take gives nothing back. A placement
 //     kept unconfirmed gives that take back.
 //
-// Every case passes at the head before this change (8a51a149) but for its last step, since a
-// count lost there stays lost and no take is given its turn back again; each count placement
-// named above fails its case at the step it names. At the head that placed the count without
-// asking the agent (d7383c99), the case of the report ahead of its start frame fails at its last
-// step, and the case of the agent that does not answer where the next take is given back.
+// If a lost count stays lost until relaunch, every case fails its last step: no take is given
+// its turn back. Placing the count without asking the agent also fails the last step when the
+// report beats its start frame, and wrongly gives back the next take when the agent never answers.
 func TestAReportPlacesNoTurnCountItCannotPlaceForCertain(t *testing.T) {
 	t.Run("a report of a turn that ended before the restart, sent again after it", func(t *testing.T) {
 		h := restartedUnderALiveProcess(t, func(h *takeHarness) {

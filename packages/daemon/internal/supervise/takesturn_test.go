@@ -83,9 +83,8 @@ func TestChargeTheSecondWaitOnATakeAReportGaveItsTurnBack(t *testing.T) {
 // and one after it, as a live worker does across a daemon deploy, and a run of its own (a
 // background job's end, an Envoy turn) starts between the accepted take and the take's own turn.
 //
-// The negative control is the head this test was written at (2a1a0831), where a restart builds
-// the machine with its count not known for the rest of the process's launch generation, whatever
-// the reports say, and notTheTakesTurn then gives no take its turn back.
+// If a restart leaves the count unknown for the life of the process, even after reports arrive,
+// notTheTakesTurn never puts the take back and the second wait never charges it.
 func TestChargeTheSecondWaitOnATakeAReportGaveItsTurnBackAfterADaemonRestart(t *testing.T) {
 	h := waitsHarness(t, currentPlugin)
 	h.manualTakes()

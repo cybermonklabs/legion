@@ -78,8 +78,8 @@ func (h *takeHarness) wantRelaunchedFrom(kept runtime.Locator) {
 // the bound the task is taken back with the note of a cut turn, the relaunch then runs, charged
 // nothing, and the relaunched worker takes the task once, behind that note.
 //
-// The negative control is the merge b031e2e2: the repoint replaces the process at the stale
-// observation, so the claim is launching there, which this test reads before the bound.
+// If a stale-address observation replaces the process without waiting for the report, the
+// test finds the claim launching at the observation, before the bound.
 func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStaleAddressRelaunchRuns(t *testing.T) {
 	h, number, stale := overAStaleAddressAfterItsTurn(t)
 	h.wantReplacementHeld(number, stale, 1, "at the stale observation")
@@ -100,9 +100,8 @@ func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStaleAddressRelaunch
 // does: the report finishes the task once, the replacement runs then, and the relaunched process
 // is given nothing of the task.
 //
-// The negative control is the merge b031e2e2: the wake's turn takes the task back as a cut turn
-// and relaunches at once (launchWake), so the claim is launching at that turn, which this test
-// reads before the report.
+// If launchWake does not wait for the report, it returns the task as a cut turn and relaunches
+// at once. The test finds the claim launching before the report.
 func TestTakeWhoseTurnEndedBeforeADelayedReplacementsTurnHoldsThatReplacementForItsReport(t *testing.T) {
 	for _, delayed := range delayedReplacements {
 		t.Run(delayed.name, func(t *testing.T) {
@@ -146,9 +145,8 @@ func TestTakeWhoseTurnEndedBeforeADelayedReplacementsTurnHoldsThatReplacementFor
 // no report by that deadline the stop runs then, the task taken back with the note of a cut turn,
 // and the resumed process takes it once, behind that note.
 //
-// The negative control is the merge b031e2e2: the repoint over the held suspension takes the task
-// back and suspends the claim at the stale observation (replaceNow, endHeld), which this test reads
-// before the report.
+// If replaceNow runs over the held suspension, endHeld returns the task and suspends the
+// claim at the stale observation, before the report can finish it.
 func TestTakeUnderAHeldSuspensionWaitingForItsReportHoldsAStaleAddressRelaunchWithIt(t *testing.T) {
 	t.Run("then the report", func(t *testing.T) {
 		h, number, stops := heldOverATakesTurn(t)
@@ -184,9 +182,8 @@ func TestTakeUnderAHeldSuspensionWaitingForItsReportHoldsAStaleAddressRelaunchWi
 // the repoint runs then; or at the bound the task is taken back with the note of a cut turn, the
 // repoint runs, and the relaunched worker takes the task once, behind that note.
 //
-// The negative control is the merge b031e2e2: the repoint replaces the process at the stale
-// observation, so the claim is launching there and no bound is armed, which this test reads at the
-// repoint.
+// If the observation replaces the process without waiting for the report, the test finds the
+// claim launching at the repoint with no report bound armed.
 func TestTakeRestoredFromTheStoreIsBoundedByTheReportWaitUnderAHeldStaleAddressRelaunch(t *testing.T) {
 	restoredUnderAStaleAddress := func(t *testing.T) (*takeHarness, uint64, runtime.Locator) {
 		t.Helper()
@@ -241,10 +238,9 @@ func (h *takeHarness) observeMovedDaemonAPI() {
 // repoint; and a repoint of that kind the pacing parked during the take's turn relaunches at its
 // wake's turn though that turn ended in the wait with its report still to come.
 //
-// The negative control is the merge b031e2e2, where runtime.Observation has no DaemonAPIMoved and
-// this test does not build; behind it, the held repoint with the observation's word not read
-// (repoint's held, and the replacement it parks, set for every stale address) holds the relaunch
-// for a report that cannot come, which this test reads at the observation and at the wake's turn.
+// Without runtime.Observation.DaemonAPIMoved the test does not build. Ignoring the field in
+// repoint or in the replacement it parks leaves a report hold for a report that cannot arrive:
+// the claim fails to launch at the stale observation or at the wake's turn.
 func TestTakeWhoseTurnEndedIsRelaunchedAtOnceWhereTheDaemonAPIsAddressMoved(t *testing.T) {
 	t.Run("a repoint after the take's turn ended", func(t *testing.T) {
 		h, number := overATakesEndedTurn(t, queuedClaim())

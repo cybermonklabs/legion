@@ -91,8 +91,8 @@ func (h *takeHarness) cutHello() {
 //     the host's own half a bound later disarms the bound, and its end arms it whole again.
 //
 // Each ends with the take taken back at the bound, its value written again once, and the task run
-// once by the worker's next take. The negative control is the head before this change (dd71399b),
-// whose bound runs only while work is held: the take keeps its turn, and no value is written.
+// once by the worker's next take. If the bound runs only with held work, the take keeps its
+// turn and no value is written.
 func TestTakeBoundedWithNothingHeldAfterADroppedText(t *testing.T) {
 	t.Run("A: a host's start beats the dropped turn's held report", func(t *testing.T) {
 		h := restartedUnderALiveProcess(t, nothingMore, withWaits)
@@ -157,8 +157,7 @@ func TestTakeBoundedWithNothingHeldAfterADroppedText(t *testing.T) {
 // no turn's end after the accept, and the hello says the shim's backlog is whole and its agent
 // answers, so this daemon sees every start since (reportReaches).
 //
-// The negative control is the head before this change (dd71399b), whose bound runs only while
-// work is held: the take keeps its turn, and no value is written.
+// If the bound runs only with held work, the take keeps its turn and no value is written.
 func TestTakeBoundedWithNothingHeldFromTheWorkersFirstActAfterABoot(t *testing.T) {
 	h := newTakeHarnessOf(t, queuedClaim(), currentPlugin, withWaits)
 	h.manualTakes()
@@ -211,8 +210,7 @@ func TestTakeBoundedWithNothingHeldIsFinishedByAReportInsideTheBound(t *testing.
 // nothing held in its reports (an older one, without the field), so no report gives the take its
 // turn back, and the bound takes it back with no charge a whole bound after the given run's end.
 //
-// The negative control is the head before this change (dd71399b), whose bound runs only while
-// work is held: the take keeps its turn until the process's next let-go.
+// If the bound runs only with held work, the take keeps its turn until the next let-go.
 func TestTakeBoundedWithNothingHeldRestoredWhereTheDaemonSeesEveryStart(t *testing.T) {
 	h, number := takeAcrossARestart(t, givenRunRunning, withWaits)
 	h.connectInTurn()

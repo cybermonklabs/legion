@@ -42,10 +42,11 @@ import (
 // (TimerRegistration, reconnectBound), armed whole at the hello and disarmed by the answer or a
 // turn frame: at it the process is relaunched, charged nothing, and the task taken back as a cut
 // turn (reconnectDeadline). The hello marks its view asked and arms that deadline before any step
-// of its decision that can fail (helloView): reading the hello (readHello), whose put-back writes
-// the delivery, and the enrollment (ensureEnrolled), which writes the claim. A decision the store
-// fails there leaves the view bounded, and its deadline is that of a hello that asked, an
-// uncharged relaunch, never the path of a shim that never said hello. Nor does the step before
+// of its decision that can fail (helloView): binding the restored turn count
+// (bindRestoredAnchor), whose put-back writes the delivery, and enrollment (ensureEnrolled),
+// which writes the claim. Between them reconnectTake reads the hello's backlog (readBacklog).
+// A store refusal leaves the view bounded as a hello that asked, so the deadline relaunches
+// without charging the worker as never reconnected. Nor does the step before
 // the row fail it on the store: a provider error's take-back and ladder step that a daemon start
 // owes, made there at the claim's first decision (settle, Machine.ladderOwed), stand in memory
 // when the store refuses their write, which is owed, and the hello's row runs. A later hello is a
@@ -84,10 +85,10 @@ import (
 // (viewAsked) it stays too, and at it the idle worker is relaunched uncharged, unless the
 // connection closes first, whose close over no task disarms it.
 //
-// After a daemon start every claim reconnects with a hello, so a machine NewMachine restores with a
-// process — launching, shim-connected, registered, ready, idle or working — starts with no
-// connection (viewNoHello): a first act that reaches the daemon before the hello over HTTP, a take,
-// a report or the agent's ready, arms none of the three bounds.
+// After a daemon start every claim reconnects with a hello. A machine of a claim the take model
+// keeps (keepsTakeBookkeeping) that NewMachine restores with a process starts at viewNoHello:
+// a take, a report or the agent's ready that reaches the daemon over HTTP before the hello
+// arms none of the three bounds.
 //
 // The agent's ready over HTTP over a view that is not whole keeps the reconnect deadline rather
 // than end it, as the ready ends the registration deadline over a whole one (readyView): nothing
@@ -291,9 +292,9 @@ func (m *Machine) startAskServes() bool {
 }
 
 // helloView opens the view a reconnect hello reads (reconnected, reconnectedMidTurn), before any
-// step of the hello's decision that can fail (readHello, ensureEnrolled), and answers whether a
-// daemon start's own ask serves this hello (startAskServes), read first, from the view as the
-// hello found it. Where that ask is the one of a claim restored holding a take on a stale plugin
+// step of the hello's decision that can fail (bindRestoredAnchor, ensureEnrolled). It reads the
+// old view to decide whether a daemon start's own ask serves this hello (startAskServes).
+// Where that ask is for a claim restored holding a take on a stale plugin
 // (askTurn), it is dated here too (askedAt), though it is made only once those steps are done
 // (askRestoredTurn): a decision that fails between leaves it dated, so the deadline below is read
 // as that ask's bound, which a turn frame does not end (seeView), and at it the stale-plugin lane

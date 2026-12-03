@@ -251,8 +251,8 @@ func TestAnOperatorsDeliveryOverATaskWhoseTurnRanRunsTheDelayedLaunchNow(t *test
 	h.mustTake()
 	h.must(StreamTurnStart{Claim: h.token})
 	// The repoint comes while the take's turn runs, so the pacing parks its launch over the
-	// process; one that came after the turn's end would wait for the turn's report instead (rule
-	// two of T3, holdReplacement) and park nothing.
+	// process. After the turn's end, holdReplacement would wait for the turn's report
+	// instead of parking a launch.
 	h.observe(runtime.StaleAddress)
 	h.wantWaitingWake(WakeLaunch)
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
@@ -565,9 +565,8 @@ func TestATakeBackTheStoreRefusesWhereTheLaunchIsDecidedRetiresNoTask(t *testing
 // though the recheck would refuse a launch. The refusal that changes nothing is for a
 // launch that runs (runParkedLaunchNow). The claim keeps its process and its turn.
 //
-// The negative control is the head before this change (a7d7d94e), whose recheck comes before the
-// re-read of the wake: the operator's task is refused with the recheck's reason over a launch that
-// would not have run, and the wake still waits, which this test reads at the answer and the wake.
+// If the recheck runs before the wake is read again, it refuses the operator's task even though
+// the launch would not run, and leaves the wake waiting.
 func TestAnOperatorsDeliveryOverAnOverturnedRefreshWakeIsQueuedWhereTheLifecycleRefuses(t *testing.T) {
 	const task = "look at the production check"
 	h := pacedTakeHarness(t, wakeRate)

@@ -22,8 +22,8 @@ import (
 // (notTheTakesTurn). Lost, the count reads no report's sequence, and only a report it can place
 // makes it known again (learnTurns): T keeps the take, and T's report finishes the task once.
 //
-// The negative control is the head before this change (1d8f65eb), whose count stays known across
-// the hello: G's late report puts back the take while T runs.
+// If the count stays known across the hello, G's late report puts back the take while T runs.
+// The test then finds no take assigned to T.
 func TestABacklogCutAtAReconnectLosesTheTurnCountSoALateReportKeepsTheTakesTurn(t *testing.T) {
 	h := newTakeHarnessOf(t, queuedClaim(), currentPlugin)
 	h.manualTakes()
@@ -54,9 +54,8 @@ func TestABacklogCutAtAReconnectLosesTheTurnCountSoALateReportKeepsTheTakesTurn(
 // restart. A start of T that does come, behind its report, is read as any other: the task it ran
 // is finished, so it is no task's start, and the next task's start is still its own.
 //
-// The negative control is the head before this change (1d8f65eb), where the mark stands through
-// the hello and takes the next task's start in the first three cases, and names T's task in T's
-// late start in the fourth.
+// If the hello preserves the old mark, it claims the next task's start in the first three
+// cases and names T's task in T's late start in the fourth.
 func TestABacklogCutLeavesNoMarkSoTheNextTakeKeepsItsOwnTurnStart(t *testing.T) {
 	disconnected := func(t *testing.T) (*takeHarness, uint64) {
 		t.Helper()
@@ -111,9 +110,9 @@ func TestABacklogCutLeavesNoMarkSoTheNextTakeKeepsItsOwnTurnStart(t *testing.T) 
 // have run. So does a take whose agent answered nothing since the hello, whatever the hello said:
 // the view is not whole when the relaunch is decided (turnMayHaveRunUnseen).
 //
-// The negative control is the head before this change (1d8f65eb), which gives the take back
-// unstarted after either hello, at the answer and at the deadline alike: the next process runs a
-// task whose turn may have run as one never begun, with no word of it.
+// If the stale-plugin relaunch ignores the backlog cut, it returns the take as unstarted after
+// either hello, at the answer or the deadline. The next process gets no note that the task's
+// turn may have run.
 func TestAStaleRelaunchBehindABacklogCutTakesTheTakeBackAsACutTurn(t *testing.T) {
 	for _, decided := range []struct {
 		name           string

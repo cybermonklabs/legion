@@ -16,9 +16,8 @@ import (
 // finds its process neither retired nor charged.
 //
 // The control is the same close after an answered ask, which arms a whole bound from the close.
-// The negative control is the head this test was written at (b48764f6): closeView keeps the
-// hello's deadline (armReconnectUnlessArmed), and at it reconnectDeadline reads the view closed
-// and retires the process charged, as never reconnected.
+// If closeView keeps the earlier deadline, reconnectDeadline reads a closed view at that
+// deadline and retires the process with a never_reconnected charge.
 func TestACloseAfterAnUnansweredHelloArmsAWholeReconnectBoundFromTheClose(t *testing.T) {
 	for _, answered := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the hello's ask unanswered", true: "the hello's ask answered"}[answered], func(t *testing.T) {
@@ -58,9 +57,8 @@ func TestACloseAfterAnUnansweredHelloArmsAWholeReconnectBoundFromTheClose(t *tes
 // ask went unanswered, and the close then leaves the claim with no reconnect deadline, as a close
 // of a claim holding no task always has.
 //
-// The negative control is the head this test was written at (b48764f6): dropReconnectWithTask
-// keeps the hello's deadline over the unanswered ask, closeView over no task arms and disarms
-// nothing, and at the deadline the live claim holding no task is retired and charged.
+// If closeView leaves the unanswered hello's deadline standing over no pending task, it
+// retires and charges the idle worker at that deadline.
 func TestACloseOverNoTaskAfterAnUnansweredReconnectHelloRetiresNothing(t *testing.T) {
 	h := boundsHarness(t)
 	number := h.takeOf("implement the plan")
@@ -89,11 +87,9 @@ func TestACloseOverNoTaskAfterAnUnansweredReconnectHelloRetiresNothing(t *testin
 // at it the process is relaunched, charged nothing, and the take awaiting its turn is taken back
 // with the note of a cut turn, since that turn may have started while the view was cut.
 //
-// The negative control is the head this test was written at (b48764f6) and the head it was
-// changed at (9b493e61): reconnected disarms the registration deadline first, the claim write
-// fails before askView, the failed decision is dropped, and the view stays cut with no deadline,
-// so at the hello plus the reconnect bound nothing is relaunched and the take still awaits its
-// turn.
+// If reconnected disarms the registration deadline before the claim write and arms its own
+// only after the write succeeds, the refusal leaves no deadline. After a full reconnect bound,
+// the test finds the old process still live and the take still awaiting its turn.
 func TestAReconnectHelloWhoseDecisionFailsOnTheStoreLeavesTheClaimBounded(t *testing.T) {
 	h := waitsHarness(t, currentPlugin)
 	h.withSecrets()

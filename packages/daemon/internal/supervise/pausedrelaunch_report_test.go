@@ -12,14 +12,10 @@ import (
 // holds it (the first case below): the report finishes the task once, and the
 // pause's stop runs then. The relaunched or resumed process must not run the task again.
 //
-// In the second case, the pause's gate
-// holds the parked launch (wakeNow, pauseGate), and its stop (pauseStopDue) suspends the claim with
-// a Deadline of now, so the held suspension's timer fires at once (holdSuspension,
-// suspendAtTimeout) and the task is taken back with the note of a cut turn while its report is
-// still coming; the resume then runs it again. The negative control is the head this test was
-// written at, 087ec137, where the second case fails: a second past the wake's turn the claim is
-// suspended with the task taken back, Interrupted set. The first case passes there, and shows the
-// rule the second breaks.
+// In the second case the pause holds the parked launch, then asks for a stop due now
+// (wakeNow, pauseGate, pauseStopDue). If the suspension uses that deadline for the report wait,
+// a second after the wake the claim is already suspended and the pending task is marked
+// Interrupted. The pause's own stop in the first case still waits for the report.
 func TestTakeWhoseTurnEndedWaitsForItsReportUnderAPausedDelayedRelaunch(t *testing.T) {
 	t.Run("the pause's own stop row", func(t *testing.T) {
 		h, flag, _ := pauseTakeHarness(t, queuedClaim(), pacedDeps(wakeRate), currentPlugin)
