@@ -126,6 +126,53 @@ test("T47: refuses another executable in the fixed directory without changing it
   expect(statSync(other).mode & 0o777).toBe(0o700);
 });
 
+test("T47: refuses an executable from an enabled plugin profile entry without naming its path", () => {
+  const w = world();
+  const packageDir = w.dir("test-profile-package");
+  const bin = path.join(packageDir, "bin");
+  mkdirSync(bin);
+  const other = path.join(bin, "agent-secrets");
+  writeFileSync(other, '#!/bin/sh\n: > "$0.launched"\n', { mode: 0o700 });
+
+  const run = path.dirname(w.cwd);
+  const listing = path.join(run, "plugin-list.json");
+  writeFileSync(
+    listing,
+    JSON.stringify({
+      npm: [
+        {
+          name: "test-profile-package",
+          version: "1.0.0",
+          path: packageDir,
+          enabled: true,
+          manifest: { version: "1.0.0" },
+          enabledFeatures: null,
+        },
+      ],
+      marketplace: [],
+    })
+  );
+  const pane = path.join(run, "pane.env");
+  writeFileSync(pane, `HOME=${w.home}\nPATH=${w.shim}\n`, { mode: 0o600 });
+
+  const result = spawnWithin(
+    { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
+    [process.execPath, "--no-env-file", script, pane, w.shim, w.fixed, w.passwd, listing],
+    { cwd: run, env: { ...bunCacheOff } }
+  );
+  expect({
+    code: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  }).toEqual({
+    code: 1,
+    stdout: "",
+    stderr: "another agent-secrets executable in a plugin bin directory\n",
+  });
+  expect(existsSync(`${other}.launched`)).toBe(false);
+  expect(existsSync(w.marker)).toBe(false);
+});
+
 test.each([
   "AGENT_SECRETS_URL",
   "DISPATCH_TOKEN_BROKER",
