@@ -2,6 +2,7 @@ kind: Changed
 body: |-
   Dispatch CI checks where SQL runs, which module can write each table, and whether new migrations declare an owner and pass Squawk and any required two-build contract tests.
   Dispatch no longer runs the one-time session-title, document-search or embedding-project backfills, and search coverage reports the available counts while the startup recount runs.
+  With the embeddings project-key fill's lease retired, the lease pool holds 31 connections (`store.LeasePoolSize`), so a server opens up to 122 connections to Postgres, and envoy-infra's `dispatchConnectionsPerPod` is 122.
 time: 2026-12-02T23:58:26Z
 custom:
     Issue: INFRA-7373
