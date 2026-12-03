@@ -56,7 +56,7 @@ var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured from, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "c9c6e2ac3b70d2ba1a9dd629f44c3331a0c2b69d"
+	callerAnswersBaseCommit = "83898b67448b5986bb193548eca1a473a2fda594"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
