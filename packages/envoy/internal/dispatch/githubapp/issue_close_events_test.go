@@ -116,14 +116,14 @@ func TestNewestIssueCloseEventSinceReusesTheFirstPage(t *testing.T) {
 				t.Errorf("first page = %q, want implicit page 1", page)
 			}
 			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=2>; rel="last"`, r.Host, linkPath))
-			fmt.Fprintf(w, "[%s]", fixture)
+			_, _ = fmt.Fprintf(w, "[%s]", fixture)
 		case 2:
 			if page := r.URL.Query().Get("page"); page != "2" {
 				t.Errorf("last page = %q, want 2", page)
 			}
 			first := fmt.Sprintf("http://%s%s?page=1", r.Host, linkPath)
 			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="prev", <%s>; rel="first"`, first, first))
-			fmt.Fprint(w, `[{"event":"reopened","created_at":"2026-12-03T03:06:11Z"}]`)
+			_, _ = fmt.Fprint(w, `[{"event":"reopened","created_at":"2026-12-03T03:06:11Z"}]`)
 		default:
 			githubtest.Unexpected(t, w, r)
 		}
