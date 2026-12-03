@@ -59,6 +59,7 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
+import { dialogOpen } from "../shell/useDialog";
 import { useUserPreference } from "../shell/userPreference";
 import {
   announceMove,
@@ -573,14 +574,17 @@ export function IssueBoard({
   // (`useDialog`). The plan's `from` is the element the focus stood on in that card, or the one
   // the question took it from. Another dialog gives a move no focus, and nor does a question that
   // took the focus from the body or from another control. The move reads this as it places the
-  // card - or, for a move whose question closed while its chosen change was out, as the read that
-  // carries the landed change writes the card in its new cell - before the board draws the card
-  // in its new place and so takes the focus off that card. So a move that ends without placing
-  // the card, and without a landed change that read writes in its new cell, takes no focus later,
-  // and nor does a move the rule's dry run checks first, placed once the dry run answers, or a
-  // given-up landing told once that read writes the card in its new cell, where the reader has
-  // moved the focus out of the card by then - a key to another card, a Tab out of the card, a
-  // click, a click on a blank spot that leaves the focus on the body too. A move that takes no
+  // card - or, for a move whose question closed while its chosen change was out, as the first
+  // read after that close writes the card in its new cell - before the board draws the card in
+  // its new place and so takes the focus off that card. Where a read drew the card there before,
+  // the change's landing tells the move after that draw took the card's old node away: the focus
+  // on it, or the question's hand-back to it, fell on the body, and with no dialog open the card
+  // takes the focus at once, as no later draw comes to run the effect. So a move that ends
+  // without placing the card, and without a landed change drawn in its new cell, takes no focus
+  // later, and nor does a move the rule's dry run checks first, placed once the dry run answers,
+  // or a given-up landing told once the card is drawn in its new cell, where the reader has moved
+  // the focus out of the card by then - a key to another card, a Tab out of the card, a click, a
+  // click on a blank spot that leaves the focus on the body too. A move that takes no
   // focus leaves the plan of an earlier move as it is: the effect checks that plan against its
   // own press. The effect runs on the `columns`/`boardLanes` render - the announcement's own
   // render comes first, before the query observer has notified, and would focus the doomed node.
@@ -682,8 +686,9 @@ export function IssueBoard({
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
     // first, after the dry run or a choice of the question; a move whose question closed while its
-    // chosen change was out tells it once the read that carries the landed change writes the card
-    // in its new cell, just before the board draws it. So the announcement reads the position the
+    // chosen change was out tells it once the card is drawn in its new cell, whichever comes
+    // first: the read that writes it there, just before the board draws it, or the change's
+    // landing, where a read drew it there before. So the announcement reads the position the
     // user sees - the optimistic one, or that read's - and, after a choice, each other issue it
     // moved is already in its cell, so the count holds them. A move that ends without placing the
     // card (kept, cancelled or refused) says nothing and takes no focus.
@@ -691,7 +696,7 @@ export function IssueBoard({
     /** Says where the card stands now - its position and count in the visible cell, the one the
      *  user sees, or nothing while it is not in that cell - and, while the focus stands in the
      *  card the press moved, has focus follow the card once the board has drawn it there
-     *  (`focusAfterMove`). */
+     *  (`focusAfterMove`), or at once where the board drew it there already. */
     const placed = () => {
       const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
         (issue) =>
@@ -702,6 +707,20 @@ export function IssueBoard({
       const position = column.findIndex((issue) => issue.key === key);
       if (position !== -1) {
         setAnnouncement(announceMove(key, target.status, position + 1, column.length));
+      }
+      // A given-up landing told once the board has drawn the card in its new cell already: a read
+      // drew it there before the move's question closed, so the change's landing, or a later read
+      // that leaves it there, tells this (`givePlaceUp`), after that draw took the press's card
+      // away. The focus on that card, or the question's hand-back to it, fell on the body, which
+      // no act of the reader's left: the card takes the focus now, where the board drew it, as no
+      // later draw comes to run the effect. Another dialog takes none of it, and a focus the
+      // reader put on another control stays there.
+      if (!pressed.isConnected && focusOnDocument() && !dialogOpen()) {
+        (
+          boardNode(`[data-board-card="${key}"]`) ??
+          boardNode(laneColumnSelector(target.status, laneId))
+        )?.focus();
+        return;
       }
       // Read now, before the query observer notifies the board: the draw that follows takes the
       // focus off the press's card, so after it a focus on the body cannot tell that draw from a

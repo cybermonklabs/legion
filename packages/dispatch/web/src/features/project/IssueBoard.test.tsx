@@ -50,6 +50,7 @@ import { useDialog } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
+import * as boardKeys from "./board-keys";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { markGivenUpPlace, movedOnTheBoard, placeNotKeptMessage } from "./board-place";
@@ -3214,6 +3215,149 @@ test("board: writing - a chosen change refused after its question closed stays o
     ).toBe(refusal.message);
   } finally {
     hook.unmount();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+/** `parentIssues` as Dispatch holds them once CORE-1's chosen change has been made: CORE-1 in In
+ *  progress. */
+const parentMoved: IssueSummary[] = parentIssues.map((entry) =>
+  entry.key === "CORE-1" ? { ...entry, status: "in_progress" } : entry
+);
+
+/** Shift+L on CORE-1 of `parentIssues` on the drawn board, its question answered with Move them
+ *  with it, whose change the row holds: the question stays open while that change is out.
+ *  Answers the card the press moved and the question. */
+async function chooseByKey(
+  user: UserEvent
+): Promise<{ pressed: HTMLElement; question: HTMLElement }> {
+  const board = await screen.findByRole("region", { name: "Project board" });
+  const pressed = within(board).getByRole("article", { name: "CORE-1 Parent" });
+  act(() => pressed.focus());
+  await user.keyboard("{Shift>}L{/Shift}");
+  const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
+  const moveThem = within(question).getByRole("button", { name: "Move them with it" });
+  await waitFor(() => expect(moveThem).toBeEnabled());
+  await user.click(moveThem);
+  await within(question).findByRole("button", { name: "Close" });
+  return { pressed, question };
+}
+
+// Item 25 of plan.md v28: a keyboard move whose question closed while its chosen change was out
+// gives its card the focus once the card is drawn in its new column, whichever comes first: the
+// read that draws it there, or the change's answer. Dispatch can make the change and tell the
+// page's live socket before that answer reaches the page, and the read that event starts then
+// draws the card in In progress first, which takes the card's node in Todo, and the focus on it,
+// away. The wait starts as the question closes, so that read tells the move just before the board
+// draws it, and the focus follows the card; the answer that lands after it tells nothing more.
+// Each tell says where the card stands (`IssueBoard`'s `placed`, `announceMove`), and these rows
+// tell none while the card is out of its new cell, so the sentences said of CORE-1 count them.
+test("board: writing - a keyboard move whose question closed while its chosen change was out keeps the focus in the card where the board's live read draws it in its new column before the change's answer lands", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = patchInFlight();
+  const announced = spyOn(boardKeys, "announceMove");
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const { pressed, question } = await chooseByKey(user);
+    await user.click(within(question).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(pressed).toHaveFocus());
+
+    // Dispatch makes the change and tells the page's live socket: the read that event starts
+    // draws the card in In progress while the change's answer is still out.
+    listIssues.mockResolvedValue(parentMoved);
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      await settle();
+    });
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+    );
+    expect(pressed).not.toBeInTheDocument();
+
+    // The change's answer lands, and so does the read its landing starts.
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await waitFor(() => expect(queryClient.getQueryState(boardListKey)?.fetchStatus).toBe("idle"));
+    await afterFrameAndTasks();
+    expect(
+      boardFocus(),
+      "the focus stayed on the page's body once the change's answer landed after the board's live read had drawn the card in its new column"
+    ).toBe("CORE-1 Parent in in_progress");
+    expect(
+      announced.mock.calls.filter(([key]) => key === "CORE-1"),
+      "the move's hand-off was told other than once"
+    ).toHaveLength(1);
+  } finally {
+    announced.mockRestore();
+    cleanup();
+    patchIssue.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
+
+// The other way round: a read of the board already on the wire as the move was pressed draws the
+// card in In progress while the question is open, so the question gives the focus back to a card
+// that has gone, and the body takes it. Once the question has closed, no read writes the card at
+// another status than the board drew it at: the change's answer is the first to come, and it
+// tells the move, which gives the card the focus where the board drew it. The read that answer's
+// landing starts never answers here, so only the answer can tell the move.
+test("board: writing - a keyboard move whose question closed while its chosen change was out gives the card the focus as the change's answer lands, where a read drew the card in its new column before the question closed", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => write.promise);
+  const patchIssue = patchInFlight();
+  const announced = spyOn(boardKeys, "announceMove");
+  const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, parentIssues);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    // A read of the board goes out before the press, so the move does not hold it back.
+    const early = Promise.withResolvers<IssueSummary[]>();
+    listIssues.mockImplementationOnce(() => early.promise);
+    await act(async () => {
+      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+    });
+    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
+    const { pressed, question } = await chooseByKey(user);
+
+    // Dispatch has made the change by the time it answers that read.
+    await act(async () => {
+      early.resolve(parentMoved);
+      await settle();
+    });
+    const inProgress = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() =>
+      expect(within(inProgress).getByRole("article", { name: "CORE-1 Parent" })).toBeDefined()
+    );
+    expect(pressed).not.toBeInTheDocument();
+    await user.click(within(question).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(boardFocus()).toBe("the body");
+
+    listIssues.mockImplementation(() => new Promise<IssueSummary[]>(() => {}));
+    await act(async () => {
+      write.resolve(fixtureAnswer("changed"));
+      await settle();
+    });
+    await afterFrameAndTasks();
+    expect(
+      boardFocus(),
+      "the focus stayed on the page's body once the change's answer landed after a read had drawn the card in its new column"
+    ).toBe("CORE-1 Parent in in_progress");
+    expect(
+      announced.mock.calls.filter(([key]) => key === "CORE-1"),
+      "the move's hand-off was told other than once"
+    ).toHaveLength(1);
+  } finally {
+    announced.mockRestore();
+    cleanup();
     patchIssue.mockRestore();
     statusChanges.mockRestore();
   }

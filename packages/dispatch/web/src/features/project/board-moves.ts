@@ -67,10 +67,11 @@ type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
  *  (`cardHasParentOrOpenChild`), and at once for a move that leaves the card where it is; once
  *  the rule's dry run answered that it asks nothing; once a choice of the rule's question landed,
  *  with each other issue that choice moved already in its cell; and, for a move whose question
- *  closed while its chosen change was out, once the read that carries the landed change writes
- *  the card in its new cell (`givePlaceUp`, `tellOnceDrawn`). A move that ends with its card not
- *  placed - kept, cancelled, refused before it was placed, or its chosen change refused after its
- *  question closed - does not tell it. A keyboard move says then where the card landed. */
+ *  closed while its chosen change was out, once the card is drawn in its new cell, whichever
+ *  comes first: the first read after that close that writes it there, or the change's landing
+ *  where a read drew it there before (`givePlaceUp`, `tellOnceDrawn`). A move that ends with its
+ *  card not placed - kept, cancelled, refused before it was placed, or its chosen change refused
+ *  after its question closed - does not tell it. A keyboard move says then where the card landed. */
 type OnPlaced = () => void;
 
 /** What the board says of the move of `key` that did not land. One the reader stopped may have
@@ -105,6 +106,15 @@ function withStatusChange(
     const entry = moved.get(issue.key);
     return entry === undefined ? issue : { ...issue, parent: entry.parent, status: entry.status };
   });
+}
+
+/** The status of the card `key` in `issues`; undefined where `issues` is unread or holds no such
+ *  card. */
+function statusIn(
+  issues: readonly IssueSummary[] | undefined,
+  key: string
+): IssueSummary["status"] | undefined {
+  return issues?.find((issue) => issue.key === key)?.status;
 }
 
 /**
@@ -149,8 +159,9 @@ function withStatusChange(
  * has gone. A move of a card the board knew no parent or open child of that Dispatch refuses
  * under the rule asks the same question, at once: the read of the list its refusal starts goes on
  * beside it (`commit`). A move tells its caller once its card stands where the move puts it
- * (`OnPlaced`): one whose question closed while its chosen change was out, once the read that
- * carries the landed change writes the card in its new cell (`tellOnceDrawn`).
+ * (`OnPlaced`): one whose question closed while its chosen change was out, once the card is drawn
+ * in its new cell, whichever comes first: the read that writes it there, or the change's landing
+ * where a read drew it there first (`tellOnceDrawn`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -321,25 +332,43 @@ export function useBoardMoves(
     },
     [place, placedBy, refetch]
   );
-  /** Tells `onPlaced` once a read of the list the board draws writes the card `key` at another
-   *  status than the one it holds there now, or without it: the read that carries a chosen change
-   *  that landed after its question closed (`givePlaceUp`), which draws the card in its new cell.
-   *  A read that answers without that change yet, the card still at its old status, leaves it
-   *  waiting; the list leaving the cache ends the wait, and nothing is told where another person
-   *  than the one who pressed the move (`login`) is signed in by then. The cache tells its
-   *  listeners in the same call as that write, and the board's observers only later, as the batch
-   *  of that write flushes (`notifyManager`), so `onPlaced` reads the focus while the card's old
-   *  element still holds it, and the list with the card in its new cell, as `place` does in one
-   *  tick. A reader who moved the focus off the card by then gets no focus, and a render of the
-   *  board before that read - another card's drag, a change of the filter - uses nothing up: no
-   *  plan of the focus is made before it. */
+  /** Tells `onPlaced` once the card `key` of a move whose question closed while its chosen change
+   *  was out (`givePlaceUp`) is drawn in its new cell, whichever comes first. One is a read of the
+   *  list the board draws that writes the card at another status than `from`, the one it held
+   *  before the move, or without it: the page's live read, which Dispatch can start before the
+   *  change's answer reaches the page, or the read that answer's landing starts. The other is that
+   *  landing (`landing`), where such a read drew the card there before the wait began, as the
+   *  question closed. A read that answers without that change yet, the card still at `from`,
+   *  leaves it waiting. A change that did not land ends the wait, and so do the list leaving the
+   *  cache and another person than the one who pressed the move (`login`) signed in by that
+   *  landing; nothing is told where that person is signed in by the read either, and nothing is
+   *  told twice. The cache tells its listeners in the same call as a read's write, and the board's
+   *  observers only later, as the batch of that write flushes (`notifyManager`), so `onPlaced`
+   *  reads the focus while the card's old element still holds it, and the list with the card in
+   *  its new cell, as `place` does in one tick. Told at the landing, it reads them after the draw
+   *  that took that element away, and the focus on it with it: a keyboard move's `onPlaced` then
+   *  gives the card the focus itself (`IssueBoard`'s `placed`). A reader who moved the focus off
+   *  the card by then gets no focus, and a render of the board before that read - another card's
+   *  drag, a change of the filter - uses nothing up: no plan of the focus is made before it. */
   const tellOnceDrawn = useCallback(
-    (key: string, login: string | undefined, onPlaced: OnPlaced) => {
-      const status = queryClient
-        .getQueryData<IssueSummary[]>(queryKey)
-        ?.find((issue) => issue.key === key)?.status;
+    (
+      key: string,
+      from: IssueSummary["status"] | undefined,
+      landing: Promise<ChosenLanding>,
+      login: string | undefined,
+      onPlaced: OnPlaced
+    ) => {
       const hash = hashKey(queryKey);
-      const stop = queryClient.getQueryCache().subscribe((event) => {
+      let waiting = true;
+      const stop = () => {
+        waiting = false;
+        unsubscribe();
+      };
+      const tell = () => {
+        stop();
+        if (signedInLogin(queryClient) === login) onPlaced();
+      };
+      const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
         if (event.query.queryHash !== hash) return;
         if (event.type === "removed") {
           stop();
@@ -347,9 +376,16 @@ export function useBoardMoves(
         }
         if (event.type !== "updated" || event.action.type !== "success") return;
         const issues: readonly IssueSummary[] | undefined = event.query.state.data;
-        if (issues?.find((issue) => issue.key === key)?.status === status) return;
-        stop();
-        if (signedInLogin(queryClient) === login) onPlaced();
+        if (statusIn(issues, key) !== from) tell();
+      });
+      void landing.then((landed) => {
+        if (!waiting) return;
+        if (landed.kind === "refused" || signedInLogin(queryClient) !== login) {
+          stop();
+          return;
+        }
+        const issues = queryClient.getQueryData<IssueSummary[]>(queryKey);
+        if (issues !== undefined && statusIn(issues, key) !== from) tell();
       });
     },
     [queryClient, queryKey]
@@ -381,25 +417,30 @@ export function useBoardMoves(
   /** Where the question of a move closed while its chosen change was out (`writing`): the change
    *  goes on, and the drop's place is given up, which its mark says (`markGivenUp`). Once the
    *  change lands (`landing`), whose landing starts the lists' read again (`landStatusChange`),
-   *  the card is drawn where Dispatch holds it, and no place is written. The landing only starts
-   *  that read: the read that draws the card in its new column tells `onPlaced` just before the
-   *  board draws it (`tellOnceDrawn`), so the focus follows the card, and a keyboard move says
-   *  where it now stands, as after a landing with the question open. A change that did not land
-   *  is said in its own words. Nothing of the drop is drawn before that landing: the card stands
-   *  where Dispatch holds it. Nothing at all is said where another person than the one who
-   *  pressed the move (`login`) is signed in by then. Not awaited: the move ended as its question
-   *  closed. */
+   *  the card is drawn where Dispatch holds it, and no place is written. The wait for that draw
+   *  starts here, as the question closes, from the card's status before the move (`from`): the
+   *  first read that draws the card in its new column - the page's live read, which Dispatch can
+   *  start before the change's answer comes, or the one the landing starts - tells `onPlaced`
+   *  just before the board draws it, and the landing tells it where a read drew the card there
+   *  before (`tellOnceDrawn`), so the focus follows the card, and a keyboard move says where it
+   *  now stands, as after a landing with the question open. A change that did not land tells
+   *  nothing, and is said in its own words. Nothing of the drop is drawn before that landing: the
+   *  card stands where Dispatch holds it. Nothing at all is said where another person than the one
+   *  who pressed the move (`login`) is signed in by then. Not awaited: the move ended as its
+   *  question closed. */
   const givePlaceUp = useCallback(
     (
       key: string,
+      from: IssueSummary["status"] | undefined,
       landing: Promise<ChosenLanding>,
       login: string | undefined,
       onPlaced?: OnPlaced
     ) => {
+      if (onPlaced !== undefined) tellOnceDrawn(key, from, landing, login, onPlaced);
       void landing.then((landed) => {
-        if (signedInLogin(queryClient) !== login) return;
-        if (landed.kind === "refused") setError(landed.reason);
-        else if (onPlaced !== undefined) tellOnceDrawn(key, login, onPlaced);
+        if (landed.kind === "refused" && signedInLogin(queryClient) === login) {
+          setError(landed.reason);
+        }
       });
     },
     [queryClient, tellOnceDrawn]
@@ -416,11 +457,13 @@ export function useBoardMoves(
       conflict: ApiError,
       onPlaced?: OnPlaced
     ) => {
+      // The card's status before the move, which a place given up waits to see change.
+      const from = statusIn(queryClient.getQueryData<IssueSummary[]>(queryKey), key);
       const end = await ask({ key, status }, conflict, markGivenUp(key, login));
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
-      if (end.kind === "writing") givePlaceUp(key, end.landing, login, onPlaced);
+      if (end.kind === "writing") givePlaceUp(key, from, end.landing, login, onPlaced);
     },
-    [ask, givePlaceUp, markGivenUp, placeAfterChange]
+    [ask, givePlaceUp, markGivenUp, placeAfterChange, queryClient, queryKey]
   );
   /** A move of the status of a card with a parent or an open child, inside the board's scope. */
   const checked = useCallback(
@@ -431,6 +474,8 @@ export function useBoardMoves(
       login: string | undefined,
       onPlaced?: OnPlaced
     ) => {
+      // The card's status before the move, which a place given up waits to see change.
+      const from = statusIn(queryClient.getQueryData<IssueSummary[]>(queryKey), key);
       const end = await move({
         key,
         onGivenUp: markGivenUp(key, login),
@@ -449,9 +494,20 @@ export function useBoardMoves(
       });
       if (end.kind === "refused") setError(moveFailure(end.refusal, key));
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
-      if (end.kind === "writing") givePlaceUp(key, end.landing, login, onPlaced);
+      if (end.kind === "writing") givePlaceUp(key, from, end.landing, login, onPlaced);
     },
-    [asked, givePlaceUp, markGivenUp, move, place, placeAfterChange, placedBy, queryClient, refetch]
+    [
+      asked,
+      givePlaceUp,
+      markGivenUp,
+      move,
+      place,
+      placeAfterChange,
+      placedBy,
+      queryClient,
+      queryKey,
+      refetch,
+    ]
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the
