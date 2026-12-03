@@ -66,6 +66,8 @@ export type SessionContext = {
   readonly setTimeout: (callback: () => void | Promise<void>, delayMs: number) => void;
   /** The host's `ctx.isIdle()`: false while a turn runs. */
   readonly isIdle?: () => boolean;
+  /** The host's prototype method that ends the running turn without changing the session. */
+  readonly abort?: (this: SessionContext) => void | Promise<void>;
   /** The host's side turn (`ctx.runEphemeralTurn`), where it has one. */
   readonly runEphemeralTurn?: HostSessionContext["runEphemeralTurn"];
   /** Whether the host holds a message for the next turn (`ctx.hasPendingMessages()`). */
