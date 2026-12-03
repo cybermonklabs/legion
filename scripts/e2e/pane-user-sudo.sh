@@ -17,6 +17,9 @@
 #     legion.yaml that holds `postgres_dsn`, the operator bearer's file, a NATS seed of the
 #     daemon's own, `~/.pgpass` and `~/.postgresql/postgresql.key`.
 #
+# That box is lib/pane-user-box.sh's, which pane-user-hostile.sh provisions too; this proof adds the
+# pinned jj, which its round-trip row runs.
+#
 # Then, as the daemon user, through scripts/e2e/lib/pane-rig.sh: `legion start` under
 # `runtime: tmux` with `runtime.tmux.pane_user`, a tree's root claim and two worker claims of that
 # tree. Each pane runs a stub Oh My Pi as the pane user, which writes a report of its own user, of
@@ -66,17 +69,12 @@ script=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/pane-rig.sh
 . "$root/scripts/e2e/lib/pane-rig.sh"
+# The accounts, the paths and the names this run makes on the box it runs in (daemon_user,
+# pane_account, pane_group, legion_binary, sudoers_file, sudo_path), the box's provisioning, and
+# the daemon's keys, at pgpass, client_key and nats_seed (pane_user_box_keys).
+# shellcheck source-path=SCRIPTDIR source=lib/pane-user-box.sh
+. "$root/scripts/e2e/lib/pane-user-box.sh"
 
-# The accounts, the paths and the names this run makes on the box it runs in. Each is a plain name
-# of this proof's own: the box is a throwaway container, and none of this names a deployment.
-daemon_user=legiondaemon
-pane_account=legionpane
-pane_group=legionpane
-# legion_binary, not legion_path: the rig's lib/rig.sh defines a legion_path function, which a
-# variable of that name would read as the same thing to a reader of either file.
-legion_binary=/usr/local/bin/legion
-sudoers_file=/etc/sudoers.d/legion-panes
-sudo_path=/usr/bin/sudo
 # The tree, and the three issues of it: the root claim's, and one for each claim a stop is read on.
 tree=PANE-1
 first_issue=PANE-2
@@ -97,30 +95,10 @@ phase=${PANE_USER_SUDO_PHASE:-}
 
 # ---- the box ----------------------------------------------------------------------------------
 
-# provision_the_box does everything this proof needs root for and then becomes the daemon user. It
-# runs apt, writes /etc/sudoers.d and makes accounts, so it refuses a box that is not a container
-# this run may spend.
+# provision_the_box does everything this proof needs root for — the box (pane_user_box_provision)
+# and the jj the round-trip row's workspace act runs — and then becomes the daemon user.
 provision_the_box() {
-  local version password sql ancestor
-  begin provisioning
-  [ "$(id -u)" = 0 ] ||
-    refuse "this proof provisions a whole box — Unix accounts, a sudo rule, a PostgreSQL cluster — so it runs as root in a throwaway container and nowhere else"
-  evidence=${PANE_USER_SUDO_EVIDENCE_DIR:-$(mktemp -d /tmp/pane-user-sudo-evidence.XXXXXXXX)}
-  mkdir -p "$evidence/logs"
-  note "the run's evidence is $evidence"
-
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update >>"$evidence/logs/apt.log" 2>&1 || fail "apt-get update failed; see $evidence/logs/apt.log"
-  # tmux, which the daemon supervises its panes under; sudo, which a pane switches user through;
-  # PostgreSQL, the daemon's store, with the client the run makes its own database with; python3,
-  # which the rig's helpers run, with the YAML reader .github/scripts/ci-tools.sh reads its
-  # manifest with; jq, which scripts/daemon-contract.sh and the rig read JSON with; curl, which
-  # reads the daemon's health and fetches the two tools below; and procps, for the `ps` that reads
-  # whether the pane user has a process left.
-  apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 \
-    python3-yaml jq curl procps ca-certificates >>"$evidence/logs/apt.log" 2>&1 ||
-    fail "the packages this proof needs did not install; see $evidence/logs/apt.log"
-  note "installed $(tmux -V), $(sudo --version | sed -n 1p) and $(psql --version)"
+  pane_user_box_provision pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}"
   # The jj the round-trip row's workspace act runs, as the pane user, at the version CI pins and
   # held to its digest (.github/ci-tools.yaml, the `jj` row). It goes where every user runs it.
   (
@@ -129,176 +107,15 @@ provision_the_box() {
   ) >>"$evidence/logs/jj.log" 2>&1 || fail "the pinned jj did not install; see $evidence/logs/jj.log"
   chmod 0755 /usr/local/bin/jj
   note "installed $(jj --version)"
-
-  # The cluster the packages above made, named by postgresql-common's own tool rather than read
-  # out of /etc/postgresql: it lists the version and the name of every cluster it knows.
-  version=$(pg_lsclusters -h | awk 'NR == 1 { print $1 }')
-  [ -n "$version" ] || fail "postgresql-common lists no cluster, so the packages installed none"
-  # The cluster asks every connection over loopback for a password, which is what makes the
-  # daemon's own ~/.pgpass a key it reads. The `local` line is peer, so the cluster's own superuser
-  # makes the role below without one.
-  cat >"/etc/postgresql/$version/main/pg_hba.conf" <<'EOF'
-local   all   postgres                 peer
-host    all   all        127.0.0.1/32  scram-sha-256
-host    all   all        ::1/128       scram-sha-256
-EOF
-  pg_ctlcluster "$version" main start >>"$evidence/logs/postgres.log" 2>&1 ||
-    fail "the PostgreSQL $version cluster did not start; see $evidence/logs/postgres.log"
-  until_true 60 "the PostgreSQL cluster to be ready" pg_isready -h 127.0.0.1 -p 5432
-
-  # The two accounts, and the daemon user in the pane user's group: a boot under a pane user
-  # refuses unless the daemon is in that group, since every file a pane reads is given to it.
-  groupadd --system "$pane_group" || fail "the pane user's group $pane_group was not made"
-  useradd --create-home --gid "$pane_group" --shell /bin/bash "$pane_account" ||
-    fail "the pane user $pane_account was not made"
-  useradd --create-home --shell /bin/bash "$daemon_user" || fail "the daemon user $daemon_user was not made"
-  usermod --append --groups "$pane_group" "$daemon_user" ||
-    fail "the daemon user $daemon_user was not put in the pane user's group $pane_group"
-  note "the daemon user is $(id "$daemon_user"), and the pane user $(id "$pane_account")"
-
-  # The pane user's Oh My Pi plugins, where the boot gate reads them as that user: an operator
-  # installs them for the pane user, and this run stands in for that install with the two plugin
-  # manifests the rig writes (pane_rig_write_plugin_manifests). The directory is made here, as
-  # root, and given to the daemon user, who writes the manifests; the pane user's home is opened
-  # to its own group, the daemon user among it, for that write, and every file under it stays
-  # readable by the pane user. Nothing else of the pane user's home is the daemon's.
-  pane_home=$(home_of "$pane_account")
-  chmod 0750 "$pane_home" || fail "the pane user's home $pane_home could not be opened to its group"
-  install -d -o "$daemon_user" -g "$pane_group" -m 0755 "$pane_home/.omp" ||
-    fail "the pane user's plugin directory $pane_home/.omp could not be made"
-  note "the pane user's plugin directory is $pane_home/.omp, which the daemon user writes the gate's manifests into"
-
-  password=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
-  sql=$(mktemp /root/pane-user-sudo-sql.XXXXXXXX)
-  # The role the daemon connects as, with a database of its own to connect to; the rig makes the
-  # database it migrates on that server itself. The password reaches psql on its standard input,
-  # so it stands on no command line, and the file it stands in is root's alone and removed here.
-  printf "create role %s login createdb password '%s';\ncreate database %s owner %s;\n" \
-    "$daemon_user" "$password" "$daemon_user" "$daemon_user" >"$sql"
-  su postgres -s /bin/sh -c "psql -v ON_ERROR_STOP=1 -q" <"$sql" >>"$evidence/logs/postgres.log" 2>&1 ||
-    { rm -f "$sql" && fail "the daemon's PostgreSQL role was not made; see $evidence/logs/postgres.log"; }
-  rm -f "$sql"
-  # The operator's own ~/.pgpass, which is how the daemon answers that cluster: the daemon user's,
-  # 0600, and the only place this password is written. The run copies it into the home the daemon
-  # runs under (the_daemons_keys), because this run gives the daemon a home of its own.
-  (umask 077 && printf '127.0.0.1:5432:*:%s:%s\n' "$daemon_user" "$password" \
-    >"$(home_of "$daemon_user")/.pgpass")
-  chown "$daemon_user" "$(home_of "$daemon_user")/.pgpass"
-  note "the cluster asks every loopback connection for a password, the daemon's role is $daemon_user, and its password is in that user's ~/.pgpass alone"
-
-  # The `legion` the sudo rule names: one path, known before the rule is written, which both users
-  # can run. The daemon runs each pane through its own binary (os.Executable), so this is the
-  # binary that rule must admit.
-  go -C "$root/packages/daemon" build -o "$legion_binary" ./cmd/legion >>"$evidence/logs/build.log" 2>&1 ||
-    fail "packages/daemon/cmd/legion did not build; see $evidence/logs/build.log"
-  chmod 0755 "$legion_binary"
-  note "legion is $legion_binary, built from this checkout"
-
-  # The rule as docs/deployment.md tells an operator to write it: this daemon user alone, as the
-  # pane user alone, for this binary's worker-shim alone, with no password asked and with the
-  # environment the daemon computes for the pane user kept (SETENV, which the daemon's `sudo -E`
-  # needs).
-  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *\n' "$daemon_user" "$pane_account" "$legion_binary" \
-    >"$sudoers_file"
-  chmod 0440 "$sudoers_file"
-  visudo -c >>"$evidence/logs/sudoers.log" 2>&1 ||
-    fail "visudo -c refused the rule in $sudoers_file; see $evidence/logs/sudoers.log"
-  note "the sudo rule is: $(cat "$sudoers_file")"
-  note "visudo -c accepts it: $(tail -n 1 "$evidence/logs/sudoers.log")"
-
-  # The daemon user reads the checkout, to build from it and to run the Go rows, so the way down
-  # to it is opened and what it holds is made readable. Nothing of it is made writable.
-  for ancestor in $(ancestors_of "$root"); do
-    chmod a+x "$ancestor" || fail "$ancestor could not be opened for the daemon user to walk through"
-  done
-  chmod -R a+rX "$root" || fail "the checkout could not be made readable to the daemon user"
-  # git refuses a repository another user owns ("dubious ownership") to every command the daemon
-  # user's run makes in it (lib/built-from.sh reads the head it builds from), so the checkout is
-  # named safe for every user of this throwaway box.
-  git config --system --add safe.directory "$root" || fail "the checkout could not be named a safe directory for git"
-  chown -R "$daemon_user" "$evidence" || fail "the evidence directory could not be given to the daemon user"
   pass
 
-  # The rest of the run is the daemon user's. It is exec'd, so this process keeps no privilege of
-  # root's and the run has one last line, which is that run's.
-  exec sudo -n -u "$daemon_user" -H env \
-    PATH="$PATH" \
+  # The rest of the run is the daemon user's.
+  pane_user_box_become_the_daemon_user "$script" \
     PANE_USER_SUDO_PHASE=daemon-user \
-    PANE_USER_SUDO_EVIDENCE_DIR="$evidence" \
-    LEGION_E2E_PG_DSN="postgres://$daemon_user@127.0.0.1:5432/$daemon_user" \
-    bash "$script"
-}
-
-# home_of USER is that Unix user's home directory.
-home_of() { getent passwd "$1" | cut -d: -f6; }
-
-# ancestors_of DIR prints DIR's ancestors below the root directory, so a caller can open the way
-# down to DIR for another user.
-ancestors_of() {
-  local at=$1
-  while [ "$at" != / ] && [ "$(dirname "$at")" != / ]; do
-    at=$(dirname "$at")
-    printf '%s\n' "$at"
-  done
+    PANE_USER_SUDO_EVIDENCE_DIR="$evidence"
 }
 
 # ---- the daemon user's run --------------------------------------------------------------------
-
-# the_daemons_keys puts every key an operator keeps for the daemon where the daemon reads it, each
-# 0600 and this user's: the password file for the cluster that asks for one, the client key libpq
-# falls back to, and the NATS nkey seed that is this daemon's own identity. The daemon names each
-# of them itself (config.DaemonKeyFiles), and a boot under a pane user asks that user whether it
-# can read every one. They stand under the HOME the daemon runs with, which is this run's own,
-# since that is the home `~/.pgpass` and `~/.postgresql/postgresql.key` are read under.
-the_daemons_keys() {
-  local operators_pgpass
-  begin the-daemons-keys
-  pgpass=$daemon_home/.pgpass
-  client_key=$daemon_home/.postgresql/postgresql.key
-  nats_seed=$work/nats-daemon.seed
-  operators_pgpass=$HOME/.pgpass
-  [ -s "$operators_pgpass" ] ||
-    fail "$operators_pgpass holds no password for the cluster, and the provisioning writes it there"
-  (
-    umask 077
-    mkdir -p "$daemon_home/.postgresql"
-    cp "$operators_pgpass" "$pgpass"
-    printf 'the client key of this run, which no pane may read: %s\n' \
-      "$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')" >"$client_key"
-    the_nats_seed >"$nats_seed"
-  )
-  chmod 0600 "$pgpass" "$client_key" "$nats_seed"
-  [ -s "$nats_seed" ] || fail "the daemon's NATS seed was not written"
-  note "the daemon's keys: $(find "$pgpass" "$client_key" "$nats_seed" -printf '%p %M %u; ')"
-  pass
-}
-
-# the_nats_seed prints a NATS nkey user seed, as `nk -gen user` writes one: the seed prefix and
-# the user prefix, 32 random bytes, and the CRC-16 of all of it, base32 without padding (nkeys'
-# EncodeSeed). It is the daemon's own NATS identity, which the NATS this run starts never asks for
-# — the daemon connects to no broker here — and which a pane must not be able to read.
-the_nats_seed() {
-  python3 -c '
-import base64
-import os
-import struct
-
-
-def crc16(data):
-    """The CRC-16 nkeys appends to a seed (CCITT, polynomial 0x1021, starting at zero)."""
-    crc = 0
-    for byte in data:
-        crc ^= byte << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
-
-
-# The two prefix bytes of a user seed: the seed prefix (18 << 3) carrying the top bits of the user
-# prefix (20 << 3), and what is left of that prefix in the next byte.
-raw = bytes([(18 << 3) | ((20 << 3) >> 5), ((20 << 3) & 31) << 3]) + os.urandom(32)
-print(base64.b32encode(raw + struct.pack("<H", crc16(raw))).decode().rstrip("="))'
-}
 
 # every_read_refused REPORT prints each read the pane's stub was asked to make and what came of
 # it, and fails unless every one of them was refused with Permission denied.
@@ -334,12 +151,6 @@ for row in rows:
 sys.exit(0 if read else 1)' "$1"
 }
 
-# gone PID TICKS succeeds once no process runs at PID with the start TICKS, which is the bounded
-# wait a stop is read by. It reads /proc/PID/stat, which every user reads, and never kill -0: a
-# pane's root process is sudo's or the pane user's, and a signal the daemon's user may not send is
-# no evidence that the process is gone.
-gone() { [ "$(proc_start "$1")" != "$2" ]; }
-
 # what_the_stop_left is the stop steps' timeout_hook: the time the stop took, every process of the
 # box with its real and effective user, and each pane of the daemon's tmux server with what its
 # shim printed there, which is the one place a shim under the pane user writes its log.
@@ -358,9 +169,6 @@ what_the_stop_left() {
       grep -v '^$' | sed 's/^/   /'
   done
 }
-
-# no_process_of_the_pane_user succeeds when the pane user has no process left on this box.
-no_process_of_the_pane_user() { ! ps -u "$pane_account" -o pid= >/dev/null 2>&1; }
 
 # the_pane_user_ran_it WHOSE REPORT reads, from one pane's report, that the pane user ran it under
 # that user's own account names, and prints what it read.
@@ -434,28 +242,8 @@ the_go_row() {
 # each of them could read, their stops, and the three Go rows.
 the_run() {
   local report claim token first second started elapsed grace_ms
-  # The container this runs in keeps nothing once it ends, so a run that does not pass prints the
-  # end of each of its logs (pane_rig_cleanup) where the container's own log keeps it.
-  pane_rig_print_logs=1
-  # The daemon's database password stands in its ~/.pgpass, one of the keys the pane user must not
-  # read, and PGPASSWORD would outrank that file: the rig gives the daemon no PGPASSWORD here.
-  pane_rig_keep_pgpassword_out=1
-  pane_rig_setup pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}"
-  # Go keeps its caches under this account's own home, so one build serves the whole run; the
-  # daemon's HOME is this run's own, so the keys it reads under a home — ~/.pgpass and
-  # ~/.postgresql/postgresql.key — are this run's files and not the account's real ones.
-  export GOPATH=$HOME/go GOMODCACHE=$HOME/go/pkg/mod GOCACHE=$HOME/.cache/go-build
-  the_daemons_keys
-  export HOME=$daemon_home
-  pane_rig_legion=$legion_binary
-  pane_rig_settings=(
-    "nats_daemon_nkey_seed_file: $nats_seed"
+  pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \
     "worker_stop_timeout_seconds: $stop_grace"
-  )
-  pane_rig_prerequisites
-  pane_rig_build
-  pane_rig_services
-  pane_rig_daemon "$pane_account"
 
   begin the-panes
   # What every pane's stub is asked to read: each key of the daemon's own, and the daemon's own
@@ -501,7 +289,7 @@ the_run() {
   elapsed=$(($(date +%s%3N) - started))
   # shellcheck disable=SC2034 # until_true (lib/rig.sh) runs it when a wait below gives up
   timeout_hook=what_the_stop_left
-  until_true 60 "the pane of the claim $first to be gone" gone "$first_pane" "$first_start"
+  until_true 60 "the pane of the claim $first to be gone" pane_user_box_gone "$first_pane" "$first_start"
   [ "$elapsed" -lt "$grace_ms" ] ||
     fail "the stop of $first took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace: its agent did not end on the daemon's shutdown frame"
   observed "the stop of $first returned in ${elapsed}ms, inside its ${grace_ms}ms stop grace, and its pane's process $first_pane is gone: the shutdown frame the daemon sent on that claim's connection ended its agent"
@@ -513,7 +301,7 @@ the_run() {
   started=$(date +%s%3N)
   pane_rig_stop "$second"
   elapsed=$(($(date +%s%3N) - started))
-  until_true 60 "the pane of the claim $second to be gone" gone "$second_pane" "$second_start"
+  until_true 60 "the pane of the claim $second to be gone" pane_user_box_gone "$second_pane" "$second_start"
   [ "$elapsed" -ge "$grace_ms" ] ||
     fail "the stop of $second took ${elapsed}ms, less than its ${grace_ms}ms stop grace: its stub was to ignore SIGTERM and the end of its input, so the stop had to kill its pane"
   observed "the stop of $second took ${elapsed}ms, the whole of its ${grace_ms}ms stop grace, and its pane's process $second_pane is gone: its stub ignored SIGTERM and the end of its input, so kill-pane is what ended it"
@@ -522,7 +310,7 @@ the_run() {
   begin the-pane-user-has-nothing-left
   elapsed=
   pane_rig_close "$token"
-  until_true 120 "every process of the pane user $pane_account to be gone" no_process_of_the_pane_user
+  until_true 120 "every process of the pane user $pane_account to be gone" pane_user_box_nothing_left
   observed "with the tree closed, ps -u $pane_account lists no process at all"
   pass
 
@@ -558,8 +346,6 @@ EOF
 }
 
 if [ "$phase" = daemon-user ]; then
-  pane_uid=$(id -u "$pane_account")
-  pane_home=$(home_of "$pane_account")
   the_run
   run_end
 else

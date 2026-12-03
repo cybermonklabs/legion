@@ -554,7 +554,11 @@
     },
     {
       "script": "pane-user-sudo.sh",
-      "needs": "root in a throwaway Linux container: useradd, sudo, tmux, go. It makes Unix accounts, writes a rule into /etc/sudoers.d and starts a PostgreSQL cluster, so it runs on no shared box and in no GitHub-hosted job; it installs tmux, sudo and PostgreSQL itself, builds legion from the checkout at the path its sudo rule names, and runs the daemon, its panes and three Go rows as the daemon user it makes"
+      "needs": "root in a throwaway Linux container: useradd, sudo, tmux, go. It makes Unix accounts, writes a rule into /etc/sudoers.d and starts a PostgreSQL cluster, so it runs on no shared box and in no GitHub-hosted job; it installs tmux, sudo and PostgreSQL itself, builds legion from the checkout at the path its sudo rule names, and runs the daemon, its panes and four Go rows as the daemon user it makes"
+    },
+    {
+      "script": "pane-user-hostile.sh",
+      "needs": "root in a throwaway Linux container, as pane-user-sudo.sh: useradd, sudo, tmux, go. It makes the same Unix accounts, sudo rule and PostgreSQL cluster (lib/pane-user-box.sh), so it runs on no shared box and in no GitHub-hosted job; a pane of the pane user's stops and floods its own user's helpers and plants entries in the state directory, and the run restarts the daemon over them as the daemon user it makes"
     },
     {
       "script": "parked-decision-devbox.sh",

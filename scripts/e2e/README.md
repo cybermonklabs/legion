@@ -94,6 +94,15 @@ Each item below names a script, then what it proves.
   last, the three Go rows that need a real second user and a real sudo, each of which must print `--- PASS`.
   Throwaway container only
 
+- `pane-user-hostile.sh`
+
+  a pane of a deployment whose panes run as a Unix user of their own holds no act of the daemon's past its bound, fills no line of its log and stops no boot:
+  on the box `pane-user-sudo.sh` provisions, a daemon under `runtime.tmux.pane_user` whose worker pane is hostile, its stub planting, as the pane user, a symlink, a directory of its own, an empty `.git` and a `.git` at a name no repository has below `repos/github.com`, and a symlink to a directory of its own at `panes/credentials`;
+  a launch whose gate helper the stub stops with SIGSTOP fails at its gate's bound, the claim's start failure and the daemon's log naming the gate op and the bound, the helper is gone afterwards, the daemon answers `/healthz` and a claims read throughout, and the retry starts its pane;
+  a launch whose gate helper's output the stub floods with long log lines leaves no line of the daemon's log longer than the relay's 4 KiB and the record's own fields, at most a hundred of them relayed and the rest counted in one `dropped_lines` line;
+  with the stub's loop ended, `legion config check` as the daemon user passes the state directory as the pane left it, and a restart boots over it and serves, renaming the symlink at `panes/credentials` aside and naming the entries it passes.
+  Throwaway container only
+
 - `stage4a-sandbox-runtime.sh`
 
   the Agent Sandbox runtime (`internal/runtime/sandbox`) on the production cluster, driven through the Legion daemon's restricted identity and nothing more, every check of the run keeping its sessions in a scratch Postgres of the run's own (`session_store: postgres`;
@@ -1118,8 +1127,36 @@ It takes no secret, and reaches Debian's package archive, the Go module proxy an
 `PANE_USER_SUDO_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report and each Go row's output.
 
 The run has two halves in one file: the provisioning, which needs root, and the run itself, which the first half `exec`s as the daemon user it made, so the proof's last line is that run's.
-That run is the one both pane proofs make ([`lib/pane-rig.sh`](#libpane-rigsh)), with `pane_rig_daemon` told the pane account this half created.
+The box and the start of that run are [`lib/pane-user-box.sh`](#libpane-user-boxsh)'s, which [`pane-user-hostile.sh`](#pane-user-hostilesh) runs on too; this proof adds the pinned jj.
+That run is the one every pane proof makes ([`lib/pane-rig.sh`](#libpane-rigsh)), with `pane_rig_daemon` told the pane account this half created.
 The daemon's `legion` is built at the path the sudo rule names, because that rule is written before the run and can name no path under the run's own directory.
+
+## pane-user-hostile.sh
+
+```sh
+docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie \
+  bash scripts/e2e/pane-user-hostile.sh       # → "pane-user-hostile: PASS", exit 0
+```
+
+Needs what [`pane-user-sudo.sh`](#pane-user-sudosh) needs, root in a throwaway Linux container with Go and this checkout, and nothing else, and provisions the same box ([`lib/pane-user-box.sh`](#libpane-user-boxsh)) without jj.
+It takes no secret, and reaches Debian's package archive and the Go module proxy alone.
+`PANE_USER_HOSTILE_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report, each record the hostile stub wrote, what the planted entries were before and after the restart, and what `legion config check` printed.
+
+One worker claim's pane is hostile ([`pane_rig_hostile`](#libpane-rigsh)): its stub, run as the pane user, plants its entries where the daemon makes and reads directories that user writes, and then acts on each helper `legion worker-shim host gate` of its own user it finds by that process's own `/proc/<pid>/cmdline`, as the run's word says.
+The act the run holds the daemon to is a launch's run of the boot gate as the pane user, whose bound is `slow_command_timeout_seconds` plus the minute `launchProbeSpare` adds (`packages/daemon/internal/daemon/bootgate.go`).
+The run sets `slow_command_timeout_seconds` to 10, and `launchProbeSpare` has no setting, so the stopped launch waits 70 s; a whole run takes about ten minutes, most of them the provisioning.
+While the stub acts, its answer to the gate's load probe comes three seconds late, as a real Oh My Pi's load takes seconds, so the loop finds the helper alive.
+
+The run's `legion.yaml` names no project, so its boot resolves no git and makes neither the credential fix-up of the shared clones nor the backfill, the two boot steps that read a clone's `.git` and its name.
+The empty `.git` and the name no repository has stand below a directory of the pane user's own, which the boot's read for an earlier daemon's clone passes with no word and reads nothing below; the fix-up's and the backfill's passing over such entries are the Go rows' (`clonecredential_paneuser_test.go` and `backfill_paneuser_test.go` in `packages/daemon/internal/daemon`).
+
+| check | what it holds |
+| :--- | :--- |
+| `the-hostile-pane-plants` | the stub runs as the pane user and planted each entry with no error, each owned by the pane user |
+| `a-stopped-gate-helper-holds-its-launch-to-the-bound` | the stub stopped its own user's gate helper, which `ps` shows stopped; the daemon answers `/healthz` and a claims read meanwhile; the launch fails no sooner than the bound, its start failure and a line of the daemon's log naming the gate op and the bound; the helper is gone and no helper of the pane user's stands stopped; the retry, its helper left alone, starts its pane |
+| `a-flooded-gate-helper-fills-no-line-of-the-log` | the stub wrote more than a hundred log lines of 64 KiB filler on the helper's output; the claim's pane starts; of the daemon's log since the flood began, at most a hundred lines carry the flood, each cut with its `cut_bytes`, no line holds more than 4 KiB of the filler or is longer than 8 KiB, and one line's `dropped_lines` counts, with the lines relayed, every line the flood wrote |
+| `a-restart-boots-over-what-the-pane-left` | with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user exits 0; the daemon started again serves; its boot names the symlink at `panes/credentials` it renamed aside and the symlink below the shared clones it passed, and nothing at or below the pane's own directories; the aside name holds the pane's symlink, `panes/credentials` is the daemon's directory, every other entry stands as the pane left it, and a claim spawned after the restart starts its pane |
+| `the-pane-user-has-nothing-left` | once the tree is closed, `ps -u <pane user>` lists nothing |
 
 ## stage3-devbox-workflow.sh
 
