@@ -12,6 +12,19 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
+Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
+One migration may write or alter only tables of its owner, or new tables it creates.
+For each new table, generate its record with `go run ./internal/dispatch/tables/cmd/tables -new -dsn <test database URL>` from `packages/envoy` after applying the migrations to that test database.
+Set the record's owner to the migration's owner, and fill in its class, lifecycle and past-time read treatment.
+
+CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.squawk.toml`, treating the migration as transactional unless it has the first-line marker.
+Put each `-- squawk-ignore` at the affected statement, not at file scope; CI rejects `-- squawk-ignore-file`.
+For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
+Choose a release that no longer needs the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
+The tag must also be an ancestor of CI's comparison base, which is the branch's merge base with `main` by default on a manually started branch run.
+The `dispatch-two-builds` job runs a separate Go two-build test leg pairing this change with each distinct contract release and requires every leg to pass.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
@@ -149,6 +162,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.

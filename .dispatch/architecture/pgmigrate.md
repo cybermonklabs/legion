@@ -4,4 +4,5 @@ parent: envoy
 paths: [packages/envoy/internal/pgmigrate]
 ---
 Dispatch and Cipher share this package for loading and applying ordered Postgres migrations.
-It also holds the commands that inspect migration sets in CI.
+Its `edited-migrations` command checks that a changed migration still accepts its recorded identities and that a new Dispatch up migration has a known owner, valid write targets and valid Squawk contract comments.
+The command supplies CI with the added up files to run through Squawk and the distinct contract tags to run through the Go two-build tests.
