@@ -318,8 +318,9 @@ func isUnowedAppend(ctx context.Context) bool {
 // that would not hold.
 //
 // Order. A transaction that takes both the owner's lock and this lock takes the owner's lock
-// first: the owner's advisory lock (several sorted by lock key), the in-memory writer slot, the
-// copy lock, this lock, and then, with the transaction's writes, the owner row. The durable
+// first: the owner's advisory locks (one statement for each kind, documents, then issues, then
+// projects, each sorted by lock key), the in-memory writer slot, the copy lock, this lock, and
+// then, with the transaction's writes, the owner row. The durable
 // writers - a room's batch of browser updates (AppendRoomFlush), CaptureSnapshot, PruneAfter,
 // and everything else reaching this through withRoomLock - take no owner lock and no owner row
 // at all, only the key share their child inserts take, which is why order alone could never have

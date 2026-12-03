@@ -2065,7 +2065,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Both builds take the same advisory owner lock (`store.LockOwner`) before reading what a write of one issue, document or project decides on, so a writer of either build sees what the other committed.
   A build at owner-lock protocol 1 names that protocol when it publishes its dashboard (`dashboard_builds`) and registers its process (`server_processes`).
   A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
-  The dashboard publish comes before the boot's repairs and background writes and stops a protocol-0 image before it can write; a build started with no web files reaches the refusal at registration instead.
+  The dashboard publish comes before the boot's repairs and background writes, and stops a protocol-0 image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
+  A build started with no web files reaches the refusal at registration instead.
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
   This build takes the `advisorystore` owner locks one kind per statement: documents, then issues, then projects.
   The last release sorts across kinds by hash.

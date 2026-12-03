@@ -7,8 +7,10 @@ body: |-
   its architect, the depth cap and the spec writer before it takes that lock, and reads the
   project's controller row under it only to make an issue P0. The targets its spec cites and
   its advice are read before the lock too, and the work that stays under it goes to Postgres
-  in fewer round trips. An unscoped create in a project that does not exist, under a parent of
-  another project already at the depth cap, now answers the depth 409 before the 404.
+  in fewer round trips. A create into a project that does not exist now answers a refusal
+  of its spec's text (a parse, an ask block, a document limit, a CI check's text or the item
+  cap) before the 404, and, under a parent of another project, the parent's inherited-P0,
+  depth-cap or spec-writer refusal before the 404 too.
 
   Issue boards and the priority list share one rank allocator. The advisory lock registry
   times both rank locks and each kind of owner lock. The rank lock is the last new advisory

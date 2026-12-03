@@ -16,6 +16,8 @@ The address holds the `<issue>/spec` reference key, the issue, project, pending 
 
 Before the transaction, `docs.Service.PrepareIssueSeed` scans the rendered text with `text.PrepareMentions`, even when the seed exceeds the inline block bound.
 Within that bound, `PrepareBlockIndex` also prepares block digests, excerpts, pointer pairs and the blocks that hold each candidate mention.
-Under the project's owner lock, `Reader.ResolveMentions` resolves the candidates for the version's writer without rescanning the text.
-`ResolveBlockTargets` reads pointer targets for validation at the pending address, and `PlanBlocks` compares the prepared block facts and resolved links with the stored index.
+Before the project's owner lock, `ReadIssueSeedReferences` resolves the candidates for the version's writer with `Reader.ResolveMentions`, without rescanning the text.
+Under that lock it reads again only the issues of the create's own project, and their primary specs, that the first read did not find, since one of them can commit before the lock is granted.
+`ResolveBlockTargets` reads pointer targets for validation at the pending address.
+For a new spec no row of its block index can exist yet, so `PlanBlocks` plans the prepared block facts and resolved links against an empty index and reads no stored one; it reads only the block parents, by address, in one batch with those remaining targets.
 The write phase records the resulting edges in the same transaction as the new issue and spec.
