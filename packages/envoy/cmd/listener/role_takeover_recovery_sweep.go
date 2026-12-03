@@ -113,6 +113,10 @@ func (s takeoverRecoverySubjectScan) has(subject string) bool {
 	return ok
 }
 
+func takeoverRecoveryScanHasCapacity(stream *nats.StreamInfo) bool {
+	return stream.Config.MaxConsumers <= 0 || stream.Config.MaxConsumers-stream.State.Consumers > 4
+}
+
 // scanTakeoverRecoverySubjects asks the server for the last header of every subject in subjects.
 // It creates at most one fixed-name consumer and leaves that consumer to the server's inactivity
 // cleanup. A changed stream, consumer, or partial pull preserves positive headers but proves no
@@ -131,7 +135,7 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 	if err != nil {
 		return result, fmt.Errorf("read stream before recovery subject scan: %w", err)
 	}
-	if before.Config.MaxConsumers > 0 && before.Config.MaxConsumers-before.State.Consumers <= 4 {
+	if !takeoverRecoveryScanHasCapacity(before) {
 		return result, nil
 	}
 	if !budget.take() || !budget.take() {

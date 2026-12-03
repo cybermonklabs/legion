@@ -23,12 +23,18 @@ func TestTakeoverRecoveryRequestBudgetChargesBeforeEachRequest(t *testing.T) {
 	if budget.take() {
 		t.Fatal("the recovery request budget admitted a request past its limit")
 	}
-	if got := budget.used(); got != takeoverRecoveryRequestLimit {
-		t.Fatalf("the recovery request budget used %d requests, want %d", got, takeoverRecoveryRequestLimit)
+	if got := budget.used(); got != 1024 {
+		t.Fatalf("the recovery request budget used %d requests, want 1024", got)
+	}
+	if takeoverRecoveryRequestLimit != 1024 || takeoverRecoveryFormerHolderLimit != 200 {
+		t.Fatalf("the recovery limits are requests=%d reads=%d, want 1024 and 200", takeoverRecoveryRequestLimit, takeoverRecoveryFormerHolderLimit)
 	}
 }
 
 func TestTakeoverRecoveryScanRotatesAtTwoBatches(t *testing.T) {
+	if takeoverRecoveryScanBatchLimit != 1024 || takeoverRecoveryScanBatchesPerPass != 2 {
+		t.Fatalf("the recovery scan limits are batch=%d batches=%d, want 1024 and 2", takeoverRecoveryScanBatchLimit, takeoverRecoveryScanBatchesPerPass)
+	}
 	subjects := make([]string, 2*takeoverRecoveryScanBatchLimit+3)
 	for i := range subjects {
 		subjects[i] = fmt.Sprintf("agent.%04d", i)
@@ -125,5 +131,26 @@ func TestTakeoverClaimDrainLeavesPostHourRecordForScheduledSweep(t *testing.T) {
 	got = claimDrainTakeoverRecords(cfg, []bus.StoredTakeoverRecord{postHour, underHour})
 	if len(got) != 2 {
 		t.Fatalf("the claim drain records before the first hour are %+v, want both records", got)
+	}
+}
+
+func TestTakeoverRecoveryScanLeavesFourConsumerSlotsFree(t *testing.T) {
+	for _, row := range []struct {
+		name         string
+		maxConsumers int
+		consumers    int
+		want         bool
+	}{
+		{"unlimited stream", 0, 24000, true},
+		{"five free slots", 24, 19, true},
+		{"four free slots", 24, 20, false},
+		{"over capacity", 24, 25, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stream := &nats.StreamInfo{Config: nats.StreamConfig{MaxConsumers: row.maxConsumers}, State: nats.StreamState{Consumers: row.consumers}}
+			if got := takeoverRecoveryScanHasCapacity(stream); got != row.want {
+				t.Fatalf("scan capacity at max_consumers=%d consumers=%d is %t, want %t", row.maxConsumers, row.consumers, got, row.want)
+			}
+		})
 	}
 }
