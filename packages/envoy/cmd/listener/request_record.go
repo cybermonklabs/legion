@@ -110,10 +110,12 @@ const (
 	// outcomePrivateProjectsUnconfirmed is a publish of a topic that names a project, or a send
 	// that names a project or comes from a token held to one, answered 503
 	// private_projects_unconfirmed while the listener's view of envoy_private_projects answers
-	// that project unknown (refuseUnknown, private_projects.go), or a send or publish on a broker
-	// token that names a person whose limitation the view cannot tell (apiAuth, apiauth.go). It is
-	// not outcomeBusUnavailable: nothing was asked of the bus, and an operator reading the record
-	// looks at the view.
+	// that project unknown (refuseUnknown, private_projects.go); a send or publish on a broker
+	// token that names a person whose limitation the view cannot tell (apiAuth, apiauth.go); and a
+	// send or publish with no broker token that acts as a source_session whose registration lists a
+	// project the view answers unknown (sessionRefusal.refuse, brokerauth.go). It is not
+	// outcomeBusUnavailable: the view, not the bus, decided the answer, and an operator reading the
+	// record looks at the view.
 	outcomePrivateProjectsUnconfirmed requestOutcome = "private_projects_unconfirmed"
 )
 

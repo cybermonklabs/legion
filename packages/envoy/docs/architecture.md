@@ -390,7 +390,7 @@ The `event_id` of an accepted repeat is the stored copy's, whatever its answer c
 The `holder` field names a holder where the role topic resolved one.
 The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
 `bus_unavailable`, `stream_full`, `stored_copy_unreadable`, `earlier_attempt_in_process`,
-`subject_not_deployed` and `sender_rate_limited`, plus `no_live_session` for send,
+`subject_not_deployed`, `sender_rate_limited`, `not_in_project` and `private_projects_unconfirmed`, plus `no_live_session` for send,
 `session_stopped` for a
 `connected_only` send whose target is stopped, `capability_refused` for send and a role send,
 `publish_denied` for send and publish alike, since a publish on either transport can be denied,
@@ -413,6 +413,7 @@ Responses before the message handler name no admitting credential or verified pr
 | `auth_unavailable` | 503 when the listener cannot complete credential verification |
 | `auth_rate_limited` | 429 when the broker token check reaches its rate limit |
 | `starting` | 503 from the closed startup gate, which also logs the refusal separately |
+| `private_projects_unconfirmed` | 503 when a broker token names a person whose limitation the view of `envoy_private_projects` cannot tell yet |
 | `pre_handler_response` | Any other status before the handler, recorded without assigning an authentication failure |
 
 The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
