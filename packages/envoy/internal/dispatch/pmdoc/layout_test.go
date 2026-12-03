@@ -599,7 +599,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 		tally.count("several", false, ok)
 	}
 	tally.documents = 1
-	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), layout.Blocks(), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
+	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
 	assertMostTextEditsSplice(t, tally)
 }
 
@@ -921,8 +921,8 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	if err != nil || markdown != wantMarkdown || !reflect.DeepEqual(offsets, wantOffsets) {
 		t.Fatalf("RenderWithLayout differs from RenderWithBlockOffsets: %v", err)
 	}
-	if layout.Blocks() != 5 {
-		t.Errorf("Blocks() = %d, want 5", layout.Blocks())
+	if len(layout.ends) != 5 {
+		t.Errorf("the layout records the ends of %d top-level blocks, want 5", len(layout.ends))
 	}
 	for index, end := range layout.ends {
 		if start := layout.start(index); markdown[int(end):int(end)+1] != "\n" || index > 0 && markdown[start-2:start] != "\n\n" {

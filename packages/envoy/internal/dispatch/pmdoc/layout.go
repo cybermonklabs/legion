@@ -63,11 +63,6 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 	return r.b.String(), r.blockOffsets, r.layout, nil
 }
 
-// Blocks is how many top-level blocks the layout's document holds.
-func (l *Layout) Blocks() int {
-	return len(l.ends)
-}
-
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.
 func newLayout(blocks int) *Layout {
 	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
@@ -112,7 +107,9 @@ func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCod
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
 		!blankEmptyCode && spanCells == maxSpanCells && r.spanBudget > 0
 	for index, block := range written.Children {
-		l.flags[index] |= holdsFlags(block)
+		if holdsFootnoteDefinition(block) {
+			l.flags[index] |= blockHoldsFootnoteDefinition
+		}
 	}
 }
 
@@ -132,7 +129,7 @@ const askBlockType = "ask"
 
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over
 // the blocks of a document descends into it: text holds none. WalkAskBlocks, HoldsAskBlock and
-// holdsFlags walk by this one rule.
+// holdsFootnoteDefinition walk by this one rule.
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
 }
@@ -176,20 +173,19 @@ func HoldsAskBlock(node *Node) bool {
 	return false
 }
 
-// holdsFlags reports whether block holds a footnote definition, itself included, walking as
-// WalkAskBlocks walks (holdsBlocks). asWritten keeps every node that is not inline, so the tree as
-// read and as written answer alike.
-func holdsFlags(block *Node) blockFlags {
-	var flags blockFlags
+// holdsFootnoteDefinition reports whether block holds a footnote definition, itself included,
+// stopping at the first it finds. It descends as holdsBlocks says. asWritten keeps every node that
+// is not inline, so the tree as read and as written answer alike.
+func holdsFootnoteDefinition(block *Node) bool {
 	if block.Type == "footnote_definition" {
-		flags |= blockHoldsFootnoteDefinition
+		return true
 	}
 	for _, child := range block.Children {
-		if holdsBlocks(child) {
-			flags |= holdsFlags(child)
+		if holdsBlocks(child) && holdsFootnoteDefinition(child) {
+			return true
 		}
 	}
-	return flags
+	return false
 }
 
 // carriesNothingPastABlock reports whether r, between two top-level blocks, carries nothing into the
@@ -557,8 +553,7 @@ func (s *splicer) render(old int) bool {
 	if err != nil || node == nil || !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
 		return false
 	}
-	holds := holdsFlags(node)
-	if holds&blockHoldsFootnoteDefinition != 0 {
+	if holdsFootnoteDefinition(node) {
 		return false
 	}
 	written := asWritten(node)
@@ -580,7 +575,7 @@ func (s *splicer) render(old int) bool {
 	if r.err != nil || r.wroteBlankEmptyCode || r.spanBudget <= 0 || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 {
 		return false
 	}
-	flags := class | holds
+	flags := class
 	if other {
 		flags |= blockOtherListMarker
 	}

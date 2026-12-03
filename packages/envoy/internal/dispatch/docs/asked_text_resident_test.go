@@ -1,12 +1,12 @@
 package docs
 
 // TestAskedTextOfAResidentRoomMatchesTheBase holds what the text routes answer for a resident room
-// whose document holds ask blocks (TextWithAsks, KeptText) against the base's answers, which the
-// tests-first commit recorded under testdata/asked_text with the flag -record-asked-text on a tree
-// with the base's production code. The head reads an ask-holding document's tree under the
-// live-document read on each call rather than from a tree its resident entry keeps, and must answer
-// exactly as the base did. The one assertion that needs a seam only the head has finds it by
-// reflection (headMethod), so this file names no identifier the base lacks.
+// whose document holds ask blocks (TextWithAsks, KeptText) against the base's answers under
+// testdata/asked_text, recorded on a tree with the base's production code (recordAskedText). The
+// head reads an ask-holding document's tree under the live-document read on each call rather than
+// from a tree its resident entry keeps, and must answer exactly as the base did. The one assertion
+// that needs a seam only the head has finds it by reflection (headMethod), so this file names no
+// identifier the base lacks.
 
 import (
 	"bytes"
