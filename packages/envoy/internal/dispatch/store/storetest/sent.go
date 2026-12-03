@@ -1,15 +1,19 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -19,8 +23,8 @@ import (
 // connection out (pgconn.PgConn.Ping): a comment, which reads and writes nothing.
 const PoolPing = "-- ping"
 
-// SentStatements records every statement the server ran or refused on the connections of the store
-// SentStore opens. It reads the bytes each connection writes and the server's answers on the same
+// SentStatements records the statements the server runs on the connections SentStore opens,
+// including those that fail. It reads the bytes each connection writes and the answers on the same
 // connection, so a statement shows whatever sent it: a query, a batch or pipeline, a statement
 // prepared and then run by its name, a portal bound in one round trip and run in a later one, or a
 // call on the pgconn under a pgx connection. A pgx tracer sees only some of these: a QueryTracer
@@ -31,10 +35,16 @@ const PoolPing = "-- ping"
 // the server says it ran it: an Execute of a portal on its CommandComplete, EmptyQueryResponse or
 // PortalSuspended, with the SQL and values the portal was bound with; each statement of a simple
 // query on its CommandComplete or EmptyQueryResponse; a function call on its result. A statement
-// the server answers with an error is recorded as Failed, once; the messages the server then
-// discards, up to the next Sync, have no effect. A FATAL or PANIC error ends the connection: the
-// server answers nothing after it, and nothing after it is read. A Bind that no Execute follows
-// runs nothing and records nothing.
+// the server answers with an error during Execute, a simple query or a function call is recorded
+// as Failed, once. A Bind that no Execute follows runs nothing and adds nothing to Statements.
+// The messages the server discards, up to the next Sync, have no effect. A FATAL or PANIC error
+// ends the connection: the server answers nothing after it, and nothing after it is read.
+//
+// RoundTrips records exchanges in ReadyForQuery order, including startup as a separate exchange.
+// Each entry names its connection and startup application_name, has the statements run in it
+// with their DataRow counts and largest column sizes, and names the Parse, Describe and Close
+// effects the server acknowledged. It also records refusals at Parse, Describe and Bind, which
+// are not executed statements.
 //
 // Its boundary is the store's own connections: those of its pool, the lease and listener
 // connections opened from its configuration, and any connection opened from a copy of that
@@ -42,20 +52,55 @@ const PoolPing = "-- ping"
 // opens itself from a connection string dials past it, and what that connection sends is not
 // recorded.
 type SentStatements struct {
-	mu    sync.Mutex
-	sent  []SentStatement
-	blind []string
+	mu             sync.Mutex
+	sent           []SentStatement
+	trips          []RoundTrip
+	blind          []string
+	nextConnection int
 }
 
-// SentStatement is one statement the server ran or refused (SentStatements). Failed is whether the
-// server answered it with an error, which Code holds: a statement refused before it ran, or one
-// that failed while it ran.
+// RoundTripKind identifies which PostgreSQL message begins or ends an exchange.
+type RoundTripKind string
+
+const (
+	RoundTripStartup  RoundTripKind = "startup"
+	RoundTripSync     RoundTripKind = "sync"
+	RoundTripSimple   RoundTripKind = "simple"
+	RoundTripFunction RoundTripKind = "function"
+)
+
+// RoundTrip is one connection's exchange, ended by the server's ReadyForQuery.
+type RoundTrip struct {
+	Kind            RoundTripKind
+	Connection      int
+	ApplicationName string
+	Statements      []SentStatement
+	// Prepared holds SQL in acknowledgement order. A statement prepared and described
+	// in the same exchange appears only once.
+	Prepared []string
+	Closes   int // Number of CloseComplete answers.
+	Refused  []RefusedStatement
+}
+
+// RefusedStatement is a Parse, Describe or Bind the server refused before it could execute.
+// SQL is empty if the named statement or portal was not known. Code is the SQLSTATE.
+type RefusedStatement struct {
+	SQL   string
+	Phase string
+	Code  string
+}
+
+// SentStatement is a statement the server ran or an Execute, simple query or function call it
+// answered with an error. Code holds the SQLSTATE of a failure.
 type SentStatement struct {
-	SQL     string
-	Failed  bool
-	Code    string
-	formats []int16
-	values  [][]byte
+	SQL            string
+	Failed         bool
+	Code           string
+	Rows           int // Number of DataRow answers, even for a statement that later fails.
+	MaxColumnBytes int // Largest non-null column value in any of those rows, in wire bytes.
+	oids           []uint32
+	formats        []int16
+	values         [][]byte
 }
 
 // Text is the index'th value bound to s, as text: a text value's bytes are the same in either
@@ -84,6 +129,66 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 	return number, err == nil
 }
 
+// Some clients (including pgx's Exec mode) send neither a parameter OID nor a statement
+// Describe. For a text Bind in that case, an explicit $n::text[] or $n::uuid[] cast gives
+// the type. Braces alone cannot distinguish an array from a scalar string.
+var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
+
+// Strings reads the index'th bound value as a one-dimensional text[] or uuid[]. It returns
+// false for NULL, a multidimensional array, an array containing NULL, or a value whose
+// array type is not known.
+func (s SentStatement) Strings(index int) ([]string, bool) {
+	if index < 0 || index >= len(s.values) || s.values[index] == nil {
+		return nil, false
+	}
+	value, format := s.values[index], s.format(index)
+	var oid uint32
+	if index < len(s.oids) {
+		oid = s.oids[index]
+	}
+	if oid == 0 {
+		switch format {
+		case pgtype.BinaryFormatCode:
+			// The binary array header identifies the element type.
+			if len(value) >= 12 {
+				switch binary.BigEndian.Uint32(value[8:12]) {
+				case pgtype.TextOID:
+					oid = pgtype.TextArrayOID
+				case pgtype.UUIDOID:
+					oid = pgtype.UUIDArrayOID
+				}
+			}
+		case pgtype.TextFormatCode:
+			number := strconv.Itoa(index + 1)
+			for _, match := range sentArrayCast.FindAllStringSubmatch(s.SQL, -1) {
+				if match[1] == number {
+					oid = pgtype.TextArrayOID
+					break
+				}
+			}
+		}
+	}
+	if oid != pgtype.TextArrayOID && oid != pgtype.UUIDArrayOID {
+		return nil, false
+	}
+	if format == pgtype.TextFormatCode {
+		// Both types have the same text array syntax. Keep the UUID strings as sent.
+		oid = pgtype.TextArrayOID
+	}
+	var array pgtype.Array[pgtype.Text]
+	if err := pgtype.NewMap().Scan(oid, format, value, &array); err != nil || len(array.Dims) > 1 {
+		return nil, false
+	}
+	result := make([]string, len(array.Elements))
+	for i, element := range array.Elements {
+		if !element.Valid {
+			return nil, false
+		}
+		result[i] = element.String
+	}
+	return result, true
+}
+
 // format is the format code of s's index'th value: none given is text for every value, and one
 // given is for every value.
 func (s SentStatement) format(index int) int16 {
@@ -106,12 +211,26 @@ func (r *SentStatements) Statements() []SentStatement {
 	return append([]SentStatement(nil), r.sent...)
 }
 
+// RoundTrips is every completed exchange, in the order the recorder read their ReadyForQuery.
+func (r *SentStatements) RoundTrips() []RoundTrip {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	trips := slices.Clone(r.trips)
+	for i := range trips {
+		trip := &trips[i]
+		trip.Statements = slices.Clone(trip.Statements)
+		trip.Prepared = slices.Clone(trip.Prepared)
+		trip.Refused = slices.Clone(trip.Refused)
+	}
+	return trips
+}
+
 // Blind is each thing the recorder could not read: a connection that asked for encryption, a
 // message it could not decode, or an answer of the server it could not pair with what the
 // connection sent - a statement run from a portal or prepared statement it never saw made, an
 // answer nothing sent asked for. A connection it could not read it reads no further. A test that
-// reads Statements must fail on any of them, since a statement the recorder could not read may be
-// the one the test looks for.
+// reads Statements or RoundTrips must fail on any of them, since a message the recorder could
+// not read may be the one the test looks for.
 func (r *SentStatements) Blind() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -130,14 +249,29 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Unlock()
 }
 
+// SentStoreOption configures the recorded pool.
+type SentStoreOption func(*pgxpool.Config)
+
+// SentStoreWithMaxConns sets the recorded pool's maximum number of connections.
+func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
+	return func(config *pgxpool.Config) {
+		config.MaxConns = maxConns
+		config.MinConns = min(config.MinConns, maxConns)
+		config.MinIdleConns = min(config.MinIdleConns, maxConns)
+	}
+}
+
 // SentStore is a store on database's database whose every connection records what it sends in
 // sent: the pool's connections, and the lease and listener connections opened from its
 // configuration (store.Pool.Leases, store.Pool.Listener). It opens no encrypted connection, since
 // sent could not read one: a server that requires encryption refuses the connection, and the test
 // fails rather than reading nothing.
-func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
+func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
 	return &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {
+		for _, option := range options {
+			option(config)
+		}
 		config.ConnConfig.TLSConfig = nil
 		for _, fallback := range config.ConnConfig.Fallbacks {
 			fallback.TLSConfig = nil
@@ -183,6 +317,7 @@ type sent struct {
 	statement string
 	// query is a Parse's SQL or a simple query's text.
 	query string
+	oids  []uint32
 	// object is a Close's or a Describe's object type: 'S' a statement, 'P' a portal.
 	object  byte
 	formats []int16
@@ -193,6 +328,17 @@ type sent struct {
 	// for its ReadyForQuery: an error after it, such as the FATAL that ends the connection, records
 	// it no second time.
 	refused bool
+}
+
+type sentPrepared struct {
+	query string
+	oids  []uint32
+	id    uint64
+}
+
+type sentPortal struct {
+	SentStatement
+	preparedID uint64
 }
 
 // sendingConn is a connection whose writes and reads its SentStatements reads. written and
@@ -206,22 +352,34 @@ type sent struct {
 // could not read (lose), or one the server ended with a FATAL error (refused).
 type sendingConn struct {
 	net.Conn
-	recorder   *SentStatements
-	mu         sync.Mutex
-	written    []byte
-	answered   []byte
-	started    bool
-	greeted    bool
-	lost       bool
-	waiting    []sent
-	discarding bool
-	copying    bool
-	prepared   map[string]string
-	portals    map[string]SentStatement
+	recorder       *SentStatements
+	mu             sync.Mutex
+	written        []byte
+	answered       []byte
+	started        bool
+	greeted        bool
+	lost           bool
+	waiting        []sent
+	discarding     bool
+	copying        bool
+	prepared       map[string]sentPrepared
+	portals        map[string]sentPortal
+	trip           RoundTrip
+	rows           int // DataRow answers to the statement at the head of waiting.
+	maxColumn      int
+	nextPreparedID uint64
+	listedPrepared []uint64
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
-	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+	recorder.mu.Lock()
+	recorder.nextConnection++
+	number := recorder.nextConnection
+	recorder.mu.Unlock()
+	return &sendingConn{
+		Conn: conn, recorder: recorder, prepared: map[string]sentPrepared{}, portals: map[string]sentPortal{},
+		trip: RoundTrip{Connection: number},
+	}
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -267,6 +425,21 @@ func (c *sendingConn) readWritten(p []byte) {
 			case cancelRequestCode:
 			default:
 				c.started = true
+				parameters := c.written[startupHeaderBytes:length]
+				for len(parameters) > 1 {
+					key, rest, ok := bytes.Cut(parameters, []byte{0})
+					if !ok {
+						break
+					}
+					value, rest, ok := bytes.Cut(rest, []byte{0})
+					if !ok {
+						break
+					}
+					if string(key) == "application_name" {
+						c.trip.ApplicationName = string(value)
+					}
+					parameters = rest
+				}
 			}
 			c.written = c.written[length:]
 			continue
@@ -363,7 +536,7 @@ func (c *sendingConn) sentMessage(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("a Parse that does not decode: %v", err))
 			return
 		}
-		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query})
+		c.waiting = append(c.waiting, sent{kind: kind, name: parse.Name, query: parse.Query, oids: parse.ParameterOIDs})
 	case 'B':
 		var bind pgproto3.Bind
 		if err := bind.Decode(body); err != nil {
@@ -442,6 +615,7 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	if !c.greeted {
 		if kind == 'Z' {
 			c.greeted = true
+			c.endTrip(RoundTripStartup)
 		}
 		return
 	}
@@ -461,15 +635,20 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 	case kind == 'Z':
 		c.readyForQuery(body)
 	case kind == '1' && head.kind == 'P':
-		c.prepared[head.name] = head.query
+		c.nextPreparedID++
+		c.prepared[head.name] = sentPrepared{query: head.query, oids: head.oids, id: c.nextPreparedID}
+		c.listPrepared(head.query, c.nextPreparedID)
 		c.done()
 	case kind == '2' && head.kind == 'B':
-		query, known := c.prepared[head.statement]
+		statement, known := c.prepared[head.statement]
 		if !known {
 			c.lose(fmt.Sprintf("a BindComplete for the statement %q, which the server never acknowledged preparing", head.statement))
 			return
 		}
-		c.portals[head.name] = SentStatement{SQL: query, formats: head.formats, values: head.values}
+		c.portals[head.name] = sentPortal{
+			SentStatement: SentStatement{SQL: statement.query, oids: statement.oids, formats: head.formats, values: head.values},
+			preparedID:    statement.id,
+		}
 		c.done()
 	case kind == '3' && head.kind == 'C':
 		if head.object == 'S' {
@@ -477,9 +656,22 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		} else {
 			delete(c.portals, head.name)
 		}
+		c.trip.Closes++
 		c.done()
 	case kind == 't' && head.kind == 'D' && head.object == 'S':
+		var params pgproto3.ParameterDescription
+		if err := params.Decode(body); err != nil {
+			c.lose(fmt.Sprintf("a ParameterDescription that does not decode: %v", err))
+			return
+		}
+		if statement, known := c.prepared[head.name]; known {
+			statement.oids = params.ParameterOIDs
+			c.prepared[head.name] = statement
+		}
 	case (kind == 'T' || kind == 'n') && head.kind == 'D':
+		if query, id := c.described(head); id != 0 && !slices.Contains(c.listedPrepared, id) {
+			c.listPrepared(query, id)
+		}
 		c.done()
 	case (kind == 'C' || kind == 'I' || kind == 's') && head.kind == 'E':
 		portal, bound := c.portals[head.name]
@@ -487,19 +679,81 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			c.lose(fmt.Sprintf("the server ran the portal %q, which it never acknowledged binding", head.name))
 			return
 		}
-		c.recorder.record(portal)
+		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
-		c.recorder.record(SentStatement{SQL: head.query})
+		c.record(SentStatement{SQL: head.query})
 	case kind == 'V' && head.kind == 'F':
-		c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
+		c.record(SentStatement{SQL: functionCallSQL(head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
-	case (kind == 'D' || kind == 'H' || kind == 'W' || kind == 'd' || kind == 'c') && (head.kind == 'E' || head.kind == 'Q'):
+	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
+		c.dataRow(body)
+	case (kind == 'H' || kind == 'W' || kind == 'd' || kind == 'c') && (head.kind == 'E' || head.kind == 'Q'):
 	case kind == 'T' && head.kind == 'Q':
 	default:
 		c.lose(fmt.Sprintf("a %q message from the server, which the %q waiting for an answer does not expect", kind, head.kind))
 	}
+}
+
+func functionCallSQL(oid uint32) string {
+	return fmt.Sprintf("a call of the function with object id %d", oid)
+}
+
+func (c *sendingConn) described(message *sent) (string, uint64) {
+	if message.object == 'S' {
+		statement := c.prepared[message.name]
+		return statement.query, statement.id
+	}
+	portal := c.portals[message.name]
+	return portal.SQL, portal.preparedID
+}
+
+func (c *sendingConn) listPrepared(sql string, id uint64) {
+	c.trip.Prepared = append(c.trip.Prepared, sql)
+	c.listedPrepared = append(c.listedPrepared, id)
+}
+
+// dataRow measures the contents of a DataRow without retaining or copying column values.
+func (c *sendingConn) dataRow(body []byte) {
+	if len(body) >= 2 {
+		columns := int(binary.BigEndian.Uint16(body))
+		body = body[2:]
+		longest := 0
+		for ; columns > 0 && len(body) >= 4; columns-- {
+			length := int(int32(binary.BigEndian.Uint32(body)))
+			body = body[4:]
+			if length < -1 || length > len(body) {
+				break
+			}
+			if length >= 0 {
+				longest = max(longest, length)
+				body = body[length:]
+			}
+		}
+		if columns == 0 && len(body) == 0 {
+			c.rows++
+			c.maxColumn = max(c.maxColumn, longest)
+			return
+		}
+	}
+	c.lose("a DataRow whose column lengths do not match its body")
+}
+
+func (c *sendingConn) record(statement SentStatement) {
+	statement.Rows, statement.MaxColumnBytes = c.rows, c.maxColumn
+	c.rows, c.maxColumn = 0, 0
+	c.recorder.record(statement)
+	c.trip.Statements = append(c.trip.Statements, statement)
+}
+
+func (c *sendingConn) endTrip(kind RoundTripKind) {
+	c.trip.Kind = kind
+	c.recorder.mu.Lock()
+	c.recorder.trips = append(c.recorder.trips, c.trip)
+	c.recorder.mu.Unlock()
+	c.trip = RoundTrip{Connection: c.trip.Connection, ApplicationName: c.trip.ApplicationName}
+	c.listedPrepared = c.listedPrepared[:0]
 }
 
 // done drops the oldest message waiting, which its answer has ended.
@@ -588,18 +842,27 @@ func (c *sendingConn) refused(body []byte) {
 		head := &c.waiting[0]
 		switch head.kind {
 		case 'Q':
-			c.recorder.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'F':
-			c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: functionCallSQL(head.function), Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'E':
-			statement, bound := c.portals[head.name]
+			portal, bound := c.portals[head.name]
+			statement := portal.SentStatement
 			if !bound {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
 			statement.Failed, statement.Code = true, refusal.Code
-			c.recorder.record(statement)
+			c.record(statement)
+		case 'P':
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: "parse", Code: refusal.Code})
+		case 'D':
+			query, _ := c.described(head)
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: query, Phase: "describe", Code: refusal.Code})
+		case 'B':
+			statement := c.prepared[head.statement]
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: statement.query, Phase: "bind", Code: refusal.Code})
 		}
 	}
 	if ends {
@@ -632,6 +895,14 @@ func (c *sendingConn) readyForQuery(body []byte) {
 		return
 	}
 	c.done()
+	switch head.kind {
+	case 'S':
+		c.endTrip(RoundTripSync)
+	case 'Q':
+		c.endTrip(RoundTripSimple)
+	case 'F':
+		c.endTrip(RoundTripFunction)
+	}
 	if head.kind == 'Q' {
 		delete(c.prepared, "")
 		delete(c.portals, "")

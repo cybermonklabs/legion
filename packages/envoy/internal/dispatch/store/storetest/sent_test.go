@@ -12,7 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -899,6 +902,304 @@ func TestSentStatementsCountAStatementAFatalErrorEnds(t *testing.T) {
 				if statement.Failed && (statement.SQL != scenario.query || statement.Code != "57P01") {
 					t.Errorf("recorded the refusal of %q with the code %s, want the query's, with 57P01", statement.SQL, statement.Code)
 				}
+			}
+		})
+	}
+}
+
+func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := Open(t)
+	acquire := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
+		t.Helper()
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("acquire recorded connection: %v", err)
+		}
+		t.Cleanup(conn.Release)
+		return conn
+	}
+	batch := func(t *testing.T, conn *pgx.Conn, queries []string, middle any, code string) {
+		t.Helper()
+		var batch pgx.Batch
+		batch.Queue(queries[0], 1)
+		batch.Queue(queries[1], middle)
+		batch.Queue(queries[2], 3)
+		err := conn.SendBatch(ctx, &batch).Close()
+		var pgErr *pgconn.PgError
+		if (code == "" && err != nil) || (code != "" && (!errors.As(err, &pgErr) || pgErr.Code != code)) {
+			t.Fatalf("send batch %q: got %v, want SQLSTATE %q (empty means success)", queries, err, code)
+		}
+	}
+	type action func(*testing.T, *pgxpool.Conn, *store.Pool, *SentStatements)
+	send := func(queries []string, middle any, code string) action {
+		return func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
+			batch(t, conn.Conn(), queries, middle, code)
+		}
+	}
+	selectOne := func(t *testing.T, conn *pgx.Conn) {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow(ctx, "select 1", pgx.QueryExecModeSimpleProtocol).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("select 1: got %d (%v), want 1", n, err)
+		}
+	}
+	warmBatch := wantTrip{kind: RoundTripSync, executed: batchSQL}
+	prepareBatch := wantTrip{kind: RoundTripSync, prepared: batchSQL}
+	simpleRead := wantTrip{kind: RoundTripSimple, executed: []string{"select 1"}}
+	badBind := []string{batchFirst, bindRefused, batchSkipped}
+	badExecute := []string{batchFirst, executeFails, batchSkipped}
+	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: "bind", Code: "22012"}}}
+	for _, tc := range []struct {
+		name       string
+		ping       bool
+		setup, run action
+		want       []wantTrip
+	}{
+		{name: "warm batch", want: []wantTrip{warmBatch},
+			setup: send(batchSQL, "a", ""), run: send(batchSQL, "a", "")},
+		{name: "new connection", want: []wantTrip{prepareBatch, warmBatch}, run: send(batchSQL, "a", "")},
+		{name: "unprepared QueryRow", want: []wantTrip{
+			{kind: RoundTripSync, prepared: []string{unpreparedRead}},
+			{kind: RoundTripSync, executed: []string{unpreparedRead}},
+		}, run: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
+			var n int
+			if err := conn.QueryRow(ctx, unpreparedRead, 21).Scan(&n); err != nil || n != 42 {
+				t.Fatalf("unprepared QueryRow: got %d (%v), want 42", n, err)
+			}
+		}},
+		{name: "simple query", want: []wantTrip{simpleRead},
+			run: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
+				selectOne(t, conn.Conn())
+			}},
+		{name: "Describe of already prepared statements", want: []wantTrip{{kind: RoundTripSync, prepared: []string{batchFirst, batchFirst}}},
+			setup: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
+				for _, name := range []string{"first", "second"} {
+					if _, err := conn.Conn().Prepare(ctx, name, batchFirst); err != nil {
+						t.Fatalf("prepare %s: %v", name, err)
+					}
+				}
+			},
+			run: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
+				frontend := conn.Conn().PgConn().Frontend()
+				for _, name := range []string{"first", "first", "second"} {
+					frontend.Send(&pgproto3.Describe{ObjectType: 'S', Name: name})
+				}
+				frontend.Send(&pgproto3.Sync{})
+				if err := frontend.Flush(); err != nil {
+					t.Fatalf("flush Describes: %v", err)
+				}
+				drain(t, frontend, false)
+			}},
+		{name: "refused Bind", want: []wantTrip{{kind: RoundTripSync, prepared: badBind}, bindFailure}, run: send(badBind, 0, "22012")},
+		{name: "failed Execute", want: []wantTrip{
+			{kind: RoundTripSync, prepared: badExecute},
+			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", "22012"}},
+		}, run: send(badExecute, 3, "22012")},
+		{name: "interleaved connections", want: []wantTrip{
+			{kind: RoundTripStartup}, simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
+		}, run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, sent *SentStatements) {
+			other := acquire(t, pool).Conn()
+			trip, statement := len(sent.RoundTrips()), len(sent.Statements())
+			frontend := conn.Conn().PgConn().Frontend()
+			frontend.Send(&pgproto3.Parse{Query: batchFirst})
+			frontend.Send(&pgproto3.Bind{Parameters: [][]byte{[]byte("1")}})
+			frontend.Send(&pgproto3.Execute{})
+			frontend.Send(&pgproto3.Flush{})
+			if err := frontend.Flush(); err != nil {
+				t.Fatalf("flush before Sync: %v", err)
+			}
+			for {
+				message, err := frontend.Receive()
+				if err != nil {
+					t.Fatalf("receive before Sync: %v", err)
+				}
+				switch message := message.(type) {
+				case *pgproto3.CommandComplete:
+				case *pgproto3.ErrorResponse:
+					t.Fatalf("server refused the first connection: %s %s", message.Code, message.Message)
+				default:
+					continue
+				}
+				break
+			}
+			if len(sent.RoundTrips()) != trip || len(sent.Statements()) != statement+1 {
+				t.Fatal("the first statement completed before Sync, but its exchange must still be open")
+			}
+			selectOne(t, other)
+			frontend.Send(&pgproto3.Sync{})
+			if err := frontend.Flush(); err != nil {
+				t.Fatalf("send Sync: %v", err)
+			}
+			drain(t, frontend, false)
+			selectOne(t, other)
+			trips := sent.RoundTrips()
+			if len(trips) != trip+3 || trip < 2 {
+				t.Fatalf("got exchanges %+v, want two startups followed by three queries", trips)
+			}
+			first, second := trips[trip-2].Connection, trips[trip-1].Connection
+			if first == second || trips[trip].Connection != second || trips[trip+1].Connection != first || trips[trip+2].Connection != second {
+				t.Fatalf("connections in ReadyForQuery order: %+v, want %d, %d, %d", trips[trip:], second, first, second)
+			}
+		}},
+		{name: "pool idle check", ping: true, want: []wantTrip{{kind: RoundTripSimple, executed: []string{PoolPing}}},
+			run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, _ *SentStatements) {
+				previous := conn.Conn()
+				conn.Release()
+				if got := acquire(t, pool).Conn(); got != previous {
+					t.Fatal("the idle check did not acquire the connection just released")
+				}
+			}},
+		{name: "close after failed batch", want: []wantTrip{
+			{kind: RoundTripSync, closes: 3}, {kind: RoundTripSync, prepared: badBind}, bindFailure,
+		}, setup: send(badBind, 0, "22012"), run: send(badBind, 0, "22012")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := &SentStatements{}
+			ping := false
+			recorded := SentStore(t, database, sent, SentStoreWithMaxConns(2), func(config *pgxpool.Config) {
+				config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return ping }
+			})
+			pool := recorded.Pool
+			if got := pool.Config().MaxConns; got != 2 {
+				t.Fatalf("recorded pool has MaxConns %d, want 2", got)
+			}
+			conn := acquire(t, pool)
+			if tc.setup != nil {
+				tc.setup(t, conn, pool, sent)
+			}
+			before, beforeStatement := len(sent.RoundTrips()), len(sent.Statements())
+			ping = tc.ping
+			tc.run(t, conn, pool, sent)
+			trips := sent.RoundTrips()
+			if len(trips)-before != len(tc.want) {
+				t.Fatalf("exchanges after %d: got %+v, want %+v", before, trips, tc.want)
+			}
+			for i, want := range tc.want {
+				checkTrip(t, 0, i, trips[before+i], want)
+			}
+			if blind := sent.Blind(); len(blind) != 0 {
+				t.Fatalf("the recorder could not read %v", blind)
+			}
+			if tc.name == "refused Bind" || tc.name == "close after failed batch" {
+				if got := sent.Statements()[beforeStatement:]; len(got) != 1 || got[0].SQL != batchFirst || got[0].Failed {
+					t.Fatalf("Statements after Bind refusal: got %+v, want only %q", got, batchFirst)
+				}
+			}
+		})
+	}
+}
+
+func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
+	ctx := testwait.Context(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, Open(t), sent, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["application_name"] = "a"
+	})
+	if _, err := recorded.Pool.Exec(ctx, "set application_name to 'not-the-startup-name'"); err != nil {
+		t.Fatal(err)
+	}
+	config := recorded.Pool.Config().ConnConfig
+	config.RuntimeParams["application_name"] = "b"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "select 1"); err != nil {
+		t.Fatal(err)
+	}
+	trips := sent.RoundTrips()
+	if len(trips) != 4 {
+		t.Fatalf("exchanges: %+v, want one startup and query per connection", trips)
+	}
+	for i, name := range []string{"a", "b"} {
+		startup, query := trips[2*i], trips[2*i+1]
+		if startup.Kind != RoundTripStartup || startup.ApplicationName != name || query.ApplicationName != name || startup.Connection != query.Connection {
+			t.Fatalf("application %q: got startup %+v and query %+v", name, startup, query)
+		}
+	}
+	if trips[0].Connection == trips[2].Connection || len(sent.Blind()) != 0 {
+		t.Fatalf("got connection numbers %d and %d, blind %v; want distinct connections and no blind messages", trips[0].Connection, trips[2].Connection, sent.Blind())
+	}
+}
+
+func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testing.T) {
+	ctx := testwait.Context(t)
+	sent := &SentStatements{}
+	recorded := SentStore(t, Open(t), sent)
+	const query = "select repeat('s', n), case when n = 2 then repeat('é', 632) || 'x' end from generate_series(1, $1::int) n"
+	// The result has a NULL and the longest value in the second column, and that value has
+	// 633 characters but 1,265 bytes.
+	conn, err := recorded.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeCacheStatement, pgx.QueryExecModeSimpleProtocol} {
+		before := len(sent.Statements())
+		if _, err := conn.Exec(ctx, query, mode, 3); err != nil {
+			t.Fatalf("%v: %v", mode, err)
+		}
+		got := sent.Statements()[before:]
+		if len(got) != 1 || got[0].Rows != 3 || got[0].MaxColumnBytes != 1265 {
+			t.Fatalf("%v: got %+v, want one statement with 3 rows and a 1,265-byte column", mode, got)
+		}
+		trips := sent.RoundTrips()
+		last := trips[len(trips)-1].Statements
+		if len(last) != 1 || last[0].Rows != 3 || last[0].MaxColumnBytes != 1265 {
+			t.Fatalf("%v: last exchange executed %+v, want one statement with 3 rows and a 1,265-byte column", mode, last)
+		}
+	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("the recorder could not read %v", blind)
+	}
+}
+
+func TestSentStatementStringsReadsABoundArray(t *testing.T) {
+	ctx := testwait.Context(t)
+	database := Open(t)
+	rawIDs := make([][16]byte, len(ids))
+	for i, id := range ids {
+		var uuid pgtype.UUID
+		if err := uuid.Scan(id); err != nil {
+			t.Fatal(err)
+		}
+		rawIDs[i] = uuid.Bytes
+	}
+	for _, tc := range []struct {
+		name, sql string
+		mode      pgx.QueryExecMode
+		arg       any
+		want      []string
+		format    int16
+	}{
+		{"binary text array", textArrayRead, pgx.QueryExecModeCacheStatement, words, words, 1},
+		{"text text array", textArrayRead, pgx.QueryExecModeExec, words, words, 0},
+		{"binary UUID array", uuidArrayRead, pgx.QueryExecModeCacheStatement, rawIDs, ids, 1},
+		{"text UUID array with Describe", uuidArrayRead, pgx.QueryExecModeCacheStatement, ids, ids, 0},
+		{"text UUID array without Describe", uuidArrayRead, pgx.QueryExecModeExec, ids, ids, 0},
+		{"empty text array", textArrayRead, pgx.QueryExecModeCacheStatement, []string{}, []string{}, 1},
+		{"scalar text with braces", "select length($1::text)", pgx.QueryExecModeExec, "{a,b}", nil, 0},
+		{"multidimensional text array", textArrayRead, pgx.QueryExecModeCacheStatement, [][]string{{"a"}, {"b"}}, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := &SentStatements{}
+			recorded := SentStore(t, database, sent)
+			var n int
+			if err := recorded.Pool.QueryRow(ctx, tc.sql, tc.mode, tc.arg).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			statements := sent.Statements()
+			if len(statements) != 1 || len(sent.Blind()) != 0 {
+				t.Fatalf("got %+v, blind %v; want one statement and no blind messages", statements, sent.Blind())
+			}
+			got, ok := statements[0].Strings(0)
+			if ok != (tc.want != nil) || !slices.Equal(got, tc.want) || statements[0].format(0) != tc.format {
+				t.Fatalf("Strings(0) = %q (%v) in format %d; want %q (%v) in format %d", got, ok, statements[0].format(0), tc.want, tc.want != nil, tc.format)
+			}
+			if _, ok := statements[0].Strings(1); ok {
+				t.Fatal("Strings(1) read an argument that was not bound")
 			}
 		})
 	}
