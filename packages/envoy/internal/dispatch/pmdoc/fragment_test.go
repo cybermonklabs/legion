@@ -209,7 +209,7 @@ func TestACutReadsABackslashBeforeADelimiterAsCommonMarkDoes(t *testing.T) {
 }
 
 // U+E000 and U+E001, the first sentinel pair ts_headline writes around what a search matched
-// (sentinelPairLateralSQL in internal/dispatch/api/search.go), and CORE-1 as it marks a search
+// (searchSentinelLateralSQL in internal/dispatch/api/search.go), and CORE-1 as it marks a search
 // for CORE-1: word by word (webMarkedCore1).
 const (
 	snippetStart = "\uE000"
