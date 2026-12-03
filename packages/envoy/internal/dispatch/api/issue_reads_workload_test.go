@@ -68,12 +68,7 @@ func queryKeysOf(t *testing.T, variant, form string) []string {
 	if err != nil {
 		t.Fatalf("%s: the form %q is no query: %v", variant, form, err)
 	}
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
+	return slices.Sorted(maps.Keys(values))
 }
 
 // includesOf is the members a form's include= names.

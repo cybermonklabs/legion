@@ -487,6 +487,12 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			return err
 		})
 	})
+	family("OutgoingRows", func(recorder *recordingQueryer, record recordCall) {
+		record("OutgoingRows", "OutgoingRows of a document", func() error {
+			_, err := OutgoingRows(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			return err
+		})
+	})
 	// Each kind ResolvePrefix answers is its own statement, a pinned block's included; a prefix
 	// nothing carries is its one no-match signal and no failure of the read.
 	family("ResolvePrefix", func(recorder *recordingQueryer, record recordCall) {

@@ -61,14 +61,28 @@ func FillVersionCounts(ctx context.Context, pool *Pool) (int64, error) {
 // comes after after (every id where after is nil), returning the number of rows it wrote and the
 // last id the batch read, "" when no null artifact follows after.
 func fillVersionCountsBatch(ctx context.Context, pool *Pool, after *string) (int64, string, error) {
-	listed, err := pool.Query(ctx, `
-		select id::text
-		  from artifacts
-		 where version_count is null
-		   and ($2::uuid is null or id > $2::uuid)
-		 order by id
-		 limit $1
-	`, VersionCountFillBatch, after)
+	var (
+		listed pgx.Rows
+		err    error
+	)
+	if after == nil {
+		listed, err = pool.Query(ctx, `
+			select id::text
+			  from artifacts
+			 where version_count is null
+			 order by id
+			 limit $1
+		`, VersionCountFillBatch)
+	} else {
+		listed, err = pool.Query(ctx, `
+			select id::text
+			  from artifacts
+			 where version_count is null
+			   and id > $1::uuid
+			 order by id
+			 limit $2
+		`, *after, VersionCountFillBatch)
+	}
 	if err != nil {
 		return 0, "", fmt.Errorf("read a batch of unfilled artifacts: %w", err)
 	}

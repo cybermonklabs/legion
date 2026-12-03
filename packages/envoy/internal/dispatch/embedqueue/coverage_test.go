@@ -63,6 +63,13 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+// syncVersionCountsSQL repairs artifacts.version_count after trigger-off test seeding, matching
+// what a restore or loader closes with.
+const syncVersionCountsSQL = `
+	update artifacts a
+	   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+	 where a.version_count is distinct from (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)`
+
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the
 // setting a logical-replication apply or a restore runs under: no ordinary trigger fires for what
 // fn writes, the embedding triggers included, exactly as for content written before 0073-0077.
@@ -83,10 +90,7 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 		}
 	}()
 	fn(conn)
-	mustExec(t, conn, `
-		update artifacts a
-		   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-		 where a.version_count is distinct from (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)`)
+	mustExec(t, conn, syncVersionCountsSQL)
 }
 
 // withTableTriggersOff runs fn in one transaction that disables every user trigger of table
@@ -108,10 +112,7 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 	mustExec(t, tx, "alter table "+table+" disable trigger user")
 	fn(tx)
 	if table == "artifacts" || table == "artifact_versions" {
-		mustExec(t, tx, `
-			update artifacts a
-			   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-			 where a.version_count is distinct from (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)`)
+		mustExec(t, tx, syncVersionCountsSQL)
 	}
 	mustExec(t, tx, "alter table "+table+" enable trigger user")
 	if err := tx.Commit(ctx); err != nil {

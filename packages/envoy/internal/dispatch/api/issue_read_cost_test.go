@@ -39,6 +39,7 @@ type seededCostIssue struct {
 	shape      issueReadCostShape
 	key        string
 	deepestID  string
+	citerID    string
 	cutAtV990  time.Time
 	cutRFC3339 string
 }
@@ -220,6 +221,25 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		insert into refs (from_kind, from_id, to_kind, to_id)
 		select 'comment', id::text, 'issue', $3 from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
+	// One citing document on hostKey mentioning issueKey/spec so GET
+	// /api/v2/artifacts/{id}/references?direction=out exercises a cited document whose version
+	// history grows across shapes without altering issueKey's own document count.
+	var citerID string
+	if err := tx.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+		values ($1, $2, 'citer', 'citer.md', 'doc', false, $3::jsonb, $4)
+		returning id::text
+	`, hostKey, shape.project, actor, base).Scan(&citerID); err != nil {
+		t.Fatalf("seed %s (citer document): %v", shape.name, err)
+	}
+	exec("citer version", `
+		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
+		values ($1::uuid, 1, $2, 'text/markdown', jsonb_build_array($3::jsonb), 'Version 1', true, $4)
+	`, citerID, "See dispatch://"+issueKey+"/artifact/spec.\n", actor, base)
+	exec("citer outgoing ref", `
+		insert into refs (from_kind, from_id, to_kind, to_id)
+		values ('artifact', $1, 'artifact', $2)
+	`, citerID, issueKey+"/spec")
 
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit seed %s: %v", shape.name, err)
@@ -230,6 +250,7 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		shape:      shape,
 		key:        issueKey,
 		deepestID:  deepestID,
+		citerID:    citerID,
 		cutAtV990:  cut,
 		cutRFC3339: cut.UTC().Format(time.RFC3339Nano),
 	}
@@ -438,6 +459,41 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			path:            func(in seededCostIssue) string { return "/api/v2/issues/" + in.key + "/artifacts" },
 			v2:              true,
 			maxVersionStats: listedDocsBound,
+		},
+		{
+			name: "v2 outgoing references",
+			path: func(in seededCostIssue) string {
+				return "/api/v2/artifacts/" + in.citerID + "/references?direction=out"
+			},
+			v2:              true,
+			maxVersionStats: oneDocBound,
+			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
+				t.Helper()
+				var listed struct {
+					Items []struct {
+						Kind     string          `json:"kind"`
+						ToID     string          `json:"to_id"`
+						Artifact json.RawMessage `json:"artifact"`
+					} `json:"items"`
+				}
+				if err := json.Unmarshal(body, &listed); err != nil {
+					t.Fatalf("%s: decode outgoing references: %v", issue.shape.name, err)
+				}
+				if len(listed.Items) != 1 || listed.Items[0].Kind != "artifact" || listed.Items[0].ToID != issue.key+"/spec" {
+					t.Fatalf("%s: outgoing references = %+v, want one edge to %s/spec", issue.shape.name, listed.Items, issue.key)
+				}
+				var row map[string]json.RawMessage
+				if err := json.Unmarshal(listed.Items[0].Artifact, &row); err != nil {
+					t.Fatalf("%s: decode cited artifact row: %v", issue.shape.name, err)
+				}
+				facts := newestVersionFactsOf(t, row)
+				if facts.Count == nil || *facts.Count != issue.shape.deepestVersions {
+					t.Errorf("%s: cited artifact version_count = %v, want %d", issue.shape.name, facts.Count, issue.shape.deepestVersions)
+				}
+				if facts.Number == nil || *facts.Number != issue.shape.deepestVersions {
+					t.Errorf("%s: cited artifact latest_version = %v, want %d", issue.shape.name, facts.Number, issue.shape.deepestVersions)
+				}
+			},
 		},
 		{
 			name:            "v1 version 1 JSON",

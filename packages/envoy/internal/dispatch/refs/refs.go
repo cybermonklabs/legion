@@ -911,3 +911,72 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 	}
 	return outgoing, nil
 }
+
+// OutgoingRows is Outgoing without the artifact_versions join or version columns: the same edges,
+// order, visibility and de-duplication by to_id, with each resolved Artifact holding its own row
+// alone (Versions nil), for callers that read heads separately (listArtifactReferencesV2).
+func OutgoingRows(ctx context.Context, q Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
+	rows, err := q.Query(ctx, `
+		select e.to_kind, e.to_id,
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
+		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch')
+		from graph_edges e
+		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
+		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
+		where e.from_kind = 'artifact' and e.from_id = $1 and e.kind = 'mentions' and e.to_kind = any($2)
+		  and e.to_kind not in `+itemBlockKinds+`
+		  and (e.to_kind <> 'block' or d.node_id is not null)
+		  and `+VisibleKind("artifact", `(select s.ref_key from artifacts s where s.id = $1::text::uuid)`, "$3")+`
+		  and `+VisibleEnd("e.to_kind", "e.to_id", true, "$3")+`
+		  and (e.to_kind <> 'block' or `+VisibleKind("artifact", "a.ref_key", "$3")+`)
+		order by e.to_kind, e.to_id
+	`, artifactID, nodeKinds, VisibilityArg(who))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	outgoing := []model.OutgoingReference{}
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var reference model.OutgoingReference
+		var artifactIDValue *string
+		var artifact model.Artifact
+		var createdBy []byte
+		if err := rows.Scan(
+			&reference.Kind,
+			&reference.ToID,
+			&artifactIDValue,
+			&artifact.IssueKey,
+			&artifact.Project,
+			&artifact.SessionID,
+			&artifact.RefKey,
+			&artifact.Slug,
+			&artifact.Name,
+			&artifact.Kind,
+			&artifact.Primary,
+			&createdBy,
+			&artifact.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if artifactIDValue == nil {
+			outgoing = append(outgoing, reference)
+			continue
+		}
+		if _, found := seen[reference.ToID]; found {
+			continue
+		}
+		artifact.ID = *artifactIDValue
+		if err := json.Unmarshal(createdBy, &artifact.CreatedBy); err != nil {
+			return nil, fmt.Errorf("decode artifact author: %w", err)
+		}
+		reference.Artifact = &artifact
+		seen[reference.ToID] = struct{}{}
+		outgoing = append(outgoing, reference)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return outgoing, nil
+}

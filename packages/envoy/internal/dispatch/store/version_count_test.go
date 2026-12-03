@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fillVersionCounts is the boot fill Task 2 adds as store.FillVersionCounts(ctx, pool).
-// Task 2 wires this package-level seam to FillVersionCounts.
-var fillVersionCounts = FillVersionCounts
-
 // versionCountRow reads an artifact's kept version_count alongside its live count(*) from
 // artifact_versions.
 func versionCountRow(t *testing.T, ctx context.Context, q interface {
@@ -85,8 +81,7 @@ func seedVersionCountArtifact(t *testing.T, ctx context.Context, s *Store, proje
 // TestTheVersionCountEqualsTheLiveCountAfterEveryWriter holds P7 over every writer of
 // artifact_versions: after each writer's SQL runs, artifacts.version_count equals count(*),
 // including updates that must leave the count unchanged, a pre-migration document filled by the
-// boot fill, a trigger-off sparse import (versions 1 and 3 => count 2, not 3), and a trigger-off
-// load adding a first version to an artifact created with triggers on.
+// boot fill, and a version written or deleted on an unfilled pre-migration document.
 func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,8 +272,8 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if _, err := s.Pool.Exec(ctx, `update artifacts set version_count = null where id = $1::uuid`, id); err != nil {
 			t.Fatalf("set version_count null as pre-migration state: %v", err)
 		}
-		if _, err := fillVersionCounts(ctx, s.Pool); err != nil {
-			t.Fatalf("fillVersionCounts: %v", err)
+		if _, err := FillVersionCounts(ctx, s.Pool); err != nil {
+			t.Fatalf("FillVersionCounts: %v", err)
 		}
 		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after fill", 3)
 	})
@@ -300,92 +295,6 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 			t.Fatalf("delete version 4: %v", err)
 		}
 		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after a version deleted before the fill reached it", 3)
-	})
-
-	t.Run("trigger-off sparse import", func(t *testing.T) {
-		tx, err := s.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin sparse import: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `alter table artifacts disable trigger user`); err != nil {
-			t.Fatalf("disable artifacts triggers: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `alter table artifact_versions disable trigger user`); err != nil {
-			t.Fatalf("disable artifact_versions triggers: %v", err)
-		}
-		var id string
-		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, ref_key)
-			values ($1, $2, 'sparse-import', 'sparse-import.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb, $1 || '/sparse-import')
-			returning id::text
-		`, issueKey, project).Scan(&id); err != nil {
-			t.Fatalf("insert sparse artifact: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors, named)
-			values ($1::uuid, 1, '# v1', '[]'::jsonb, true),
-			       ($1::uuid, 3, '# v3', '[]'::jsonb, false)
-		`, id); err != nil {
-			t.Fatalf("insert sparse versions 1 and 3: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			update artifacts a
-			set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-			where a.id = $1::uuid
-		`, id); err != nil {
-			t.Fatalf("set closing count on sparse import: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `alter table artifact_versions enable trigger user`); err != nil {
-			t.Fatalf("enable artifact_versions triggers: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `alter table artifacts enable trigger user`); err != nil {
-			t.Fatalf("enable artifacts triggers: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit sparse import: %v", err)
-		}
-		// Count must be 2 (the row count), never 3 (the newest version number).
-		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after trigger-off sparse import (1 and 3)", 2)
-	})
-
-	t.Run("trigger-off first version on trigger-on artifact", func(t *testing.T) {
-		id := seedVersionCountArtifact(t, ctx, s, project, issueKey, "trig-on-then-off", "doc", false)
-		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "newly created with triggers on", 0)
-
-		tx, err := s.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin trigger-off version load: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `alter table artifact_versions disable trigger user`); err != nil {
-			t.Fatalf("disable artifact_versions triggers: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors, named)
-			values ($1::uuid, 1, '# loaded with triggers off', '[]'::jsonb, true)
-		`, id); err != nil {
-			t.Fatalf("insert first version with triggers off: %v", err)
-		}
-		// Before the closing count update, stored version_count is still 0 while live count(*) is 1.
-		keptMid, liveMid := versionCountRow(t, ctx, tx, id)
-		if keptMid == nil || *keptMid != 0 || liveMid != 1 {
-			t.Fatalf("mid-load before closing count: kept=%v live=%d, want kept=0 live=1", keptMid, liveMid)
-		}
-		if _, err := tx.Exec(ctx, `
-			update artifacts a
-			set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-			where a.id = $1::uuid
-		`, id); err != nil {
-			t.Fatalf("closing count update: %v", err)
-		}
-		if _, err := tx.Exec(ctx, `alter table artifact_versions enable trigger user`); err != nil {
-			t.Fatalf("enable artifact_versions triggers: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit trigger-off version load: %v", err)
-		}
-		requireVersionCountEqualsLive(t, ctx, s.Pool, id, "after trigger-off load closing count", 1)
 	})
 }
 
@@ -473,7 +382,7 @@ func TestAVersionWrittenDuringTheFillIsCountedOnce(t *testing.T) {
 			var wg sync.WaitGroup
 			t.Cleanup(wg.Wait)
 			wg.Go(func() {
-				_, err := fillVersionCounts(ctx, s.Pool)
+				_, err := FillVersionCounts(ctx, s.Pool)
 				fillDone <- err
 			})
 			testwait.Until(t, "the fill's update to wait on the written row, or the fill to end", func() (string, bool) {
@@ -490,8 +399,8 @@ func TestAVersionWrittenDuringTheFillIsCountedOnce(t *testing.T) {
 			} else if err := writer.Rollback(ctx); err != nil {
 				t.Fatalf("roll back writer: %v", err)
 			}
-			if err := testwait.Receive(t, "fillVersionCounts", fillDone); err != nil {
-				t.Fatalf("fillVersionCounts: %v", err)
+			if err := testwait.Receive(t, "FillVersionCounts", fillDone); err != nil {
+				t.Fatalf("FillVersionCounts: %v", err)
 			}
 			requireVersionCountEqualsLive(t, ctx, s.Pool, id, row.name, row.want)
 			requireVersionCountEqualsLive(t, ctx, s.Pool, other, "the other artifact of the batch", 1)
@@ -629,8 +538,8 @@ func TestNoArtifactIsLeftWithAWrongVersionCount(t *testing.T) {
 			[]string{empty, single, five, sparse}); err != nil {
 			t.Fatalf("clear version_count for boot fill: %v", err)
 		}
-		if _, err := fillVersionCounts(ctx, s.Pool); err != nil {
-			t.Fatalf("fillVersionCounts: %v", err)
+		if _, err := FillVersionCounts(ctx, s.Pool); err != nil {
+			t.Fatalf("FillVersionCounts: %v", err)
 		}
 		assertNoWrongVersionCount(t, ctx, s, "boot fill")
 	})

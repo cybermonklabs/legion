@@ -94,7 +94,6 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 		agentFile string
 		wantCount int
 		wantMax   int
-		setNull   bool
 	}
 
 	cases := []caseDocs{
@@ -115,13 +114,12 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 			wantMax:   3,
 		},
 		{
-			name:      "row with version_count set null",
+			name:      "row with version_count set null (sparse versions 1 and 3)",
 			issueDoc:  insertArtifact(&issue.Key, "VCRD", "", "null-doc", "doc"),
 			projDoc:   insertArtifact(nil, "VCRD", "", "proj-null", "doc"),
 			agentFile: insertArtifact(nil, "", sessionID, "agent-null", "file"),
-			wantCount: 5,
-			wantMax:   5,
-			setNull:   true,
+			wantCount: 2,
+			wantMax:   3,
 		},
 	}
 
@@ -133,9 +131,9 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	seedSparseVersions(cases[1].projDoc, "doc")
 	seedSparseVersions(cases[1].agentFile, "file")
 
-	seedDenseVersions(cases[2].issueDoc, "doc", 5)
-	seedDenseVersions(cases[2].projDoc, "doc", 5)
-	seedDenseVersions(cases[2].agentFile, "file", 5)
+	seedSparseVersions(cases[2].issueDoc, "doc")
+	seedSparseVersions(cases[2].projDoc, "doc")
+	seedSparseVersions(cases[2].agentFile, "file")
 
 	// Cite all three issue documents from both a citing document (outgoing references) and a
 	// citing issue's comment (issue reference rows).
@@ -144,8 +142,7 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	citingDoc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citing.md", citationBody).Artifact.ID
 	createReferenceAPIComment(t, handler, citingIssue.Key, citationBody)
 
-	// Explicitly set version_count = null on the null-case artifacts (fails at main where the
-	// column does not exist yet).
+	// Explicitly set version_count = null on the null-case artifacts.
 	if _, err := database.Pool.Exec(ctx, `
 		update artifacts set version_count = null where id = any($1::uuid[])
 	`, []string{cases[2].issueDoc, cases[2].projDoc, cases[2].agentFile}); err != nil {

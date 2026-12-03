@@ -866,15 +866,14 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 	query := v2Query[artifactReferencesV2Query](r)
 	var items []artifactReferenceV2
 	if query.Direction == "out" {
-		outgoing, err := refs.Outgoing(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.ID)
+		outgoing, err := refs.OutgoingRows(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.ID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A cited document's row takes its head (artifactHeadsStatement), never the versions
-		// refs.Outgoing's left join reads with it, which answer a document with no version as one
-		// numbered 0: /api/v1/artifacts/{id}/references answers that as it stands, and the head
-		// answers it as no newest version and the count 0.
+		// refs.OutgoingRows reads each cited document's own row without joining artifact_versions,
+		// and readArtifactHeads reads each cited document's newest version and kept count by one
+		// index probe.
 		cited := make([]string, 0, len(outgoing))
 		for _, edge := range outgoing {
 			if edge.Artifact != nil {
@@ -1006,17 +1005,21 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
-	artifact, err := loadArtifactRowByID(ctx, pool, r.PathValue("id"))
+	parsed, err := parseArtifactID(r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var total int
+	artifact, err := scanArtifactOrNotFound(pool.QueryRow(ctx, `
+		select `+docs.ArtifactColumns+`, `+keptVersionCount+`
+		from artifacts a where a.id = $1
+	`, parsed), &total)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	query := v2Query[artifactVersionsV2Query](r)
-	var total int
-	if err := pool.QueryRow(ctx, `select `+keptVersionCount+` from artifacts a where a.id = $1`, artifact.ID).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the artifact's versions: %w", err))
-		return
-	}
 	rows, err := pool.Query(ctx, `
 		select `+versionColumns+`
 		from artifact_versions v where v.artifact_id = $1

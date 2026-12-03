@@ -1657,21 +1657,19 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var content []byte
 	var contentType, sha *string
 	var size *int64
+	var newer bool
 	if err := pool.QueryRow(ctx, `
-		select content, mime, sha256, size from artifact_versions where artifact_id = $1 and number = $2
-	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size); err != nil {
+		select content, mime, sha256, size, `+newerVersionProbe+`
+		from artifact_versions where artifact_id = $1 and number = $2
+	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
 		refuse(err)
 		return
 	}
-	filename, err := s.versionName(ctx, artifact, false, number)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	filename := versionNameFor(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
-// newerVersionStatement answers whether the artifact $1 holds a version numbered above $2, by one
+// newerVersionProbe answers whether the artifact $1 holds a version numbered above $2, by one
 // probe of artifact_versions' (artifact_id, number) index: at the present it reads the next
 // version by number and stops there. At a cut the versions are those made at or before it
 // (asof.Bind puts the shadow of artifact_versions in the table's place), so the same probe walks
@@ -1680,10 +1678,11 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 // `exists (...)`: Postgres drops an order and a limit inside exists, and where it expects many
 // versions above $2 it may answer one by a scan of the whole table, which the order by number,
 // the index's own, rules out.
-const newerVersionStatement = `
-		select (select v.number from artifact_versions v where v.artifact_id = $1 and v.number > $2
-			order by v.number limit 1) is not null
-	`
+const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
+
+// newerVersionStatement is newerVersionProbe as a standalone statement for a Markdown download
+// (versionName).
+const newerVersionStatement = `select ` + newerVersionProbe
 
 // versionName is the name version number of artifact saves under (versionFilename), markdown for a
 // version that stores Markdown: the artifact's name as this read finds it, so a renamed document
@@ -1696,11 +1695,15 @@ func (s *server) versionName(ctx context.Context, artifact model.Artifact, markd
 	if err := s.deps.Store.Pool.QueryRow(ctx, newerVersionStatement, artifact.ID, number).Scan(&newer); err != nil {
 		return "", fmt.Errorf("read whether a newer version follows: %w", err)
 	}
+	return versionNameFor(artifact.Name, markdown, number, newer), nil
+}
+
+func versionNameFor(name string, markdown bool, number int, newer bool) string {
 	latest := number
 	if newer {
 		latest = number + 1
 	}
-	return versionFilename(artifact.Name, markdown, number, latest), nil
+	return versionFilename(name, markdown, number, latest)
 }
 
 // versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
@@ -2449,20 +2452,28 @@ type artifactLookup func(ctx context.Context, q queryer, key string) (model.Arti
 // slug, an issue's or a project's document by its slug or filename, whichever the route's row names
 // as the owner a slug is read among (routeRow.DocumentOwner), or an artifact by its id.
 func (s *server) loadArtifactForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
-	return s.artifactForRequest(ctx, q, r, s.loadArtifactByRefKey, s.loadArtifact)
+	return s.artifactForRequest(ctx, q, r, s.loadArtifactByRefKey, s.loadArtifact,
+		func(matched model.Artifact) (model.Artifact, error) { return s.loadArtifact(ctx, q, matched.ID) })
 }
 
 // loadArtifactRowForRequest is loadArtifactForRequest's artifact as its row alone, without its
 // versions and its approval (loadArtifactRowByRefKey, loadArtifactRowByID), for a read that answers
 // neither: the text routes (getArtifactText) and the version routes (getArtifactVersion).
 func (s *server) loadArtifactRowForRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, error) {
-	return s.artifactForRequest(ctx, q, r, loadArtifactRowByRefKey, loadArtifactRowByID)
+	return s.artifactForRequest(ctx, q, r, loadArtifactRowByRefKey, loadArtifactRowByID,
+		func(matched model.Artifact) (model.Artifact, error) { return matched, nil })
 }
 
 // artifactForRequest finds the artifact the request's path names as loadArtifactForRequest says,
-// reading it by byRefKey where the path names it by its owner and its slug and by byID where it
-// names its id or the document's file name.
-func (s *server) artifactForRequest(ctx context.Context, q queryer, r *http.Request, byRefKey, byID artifactLookup) (model.Artifact, error) {
+// reading it by byRefKey where the path names it by its owner and its slug, by byID where it
+// names its id, and through onMatch where a filename fallback matched one document row.
+func (s *server) artifactForRequest(
+	ctx context.Context,
+	q queryer,
+	r *http.Request,
+	byRefKey, byID artifactLookup,
+	onMatch func(matched model.Artifact) (model.Artifact, error),
+) (model.Artifact, error) {
 	if r.PathValue("session_id") != "" {
 		return s.loadAgentArtifact(ctx, q, r, byRefKey)
 	}
@@ -2483,9 +2494,9 @@ func (s *server) artifactForRequest(ctx context.Context, q queryer, r *http.Requ
 	default:
 		return model.Artifact{}, fmt.Errorf("%s reads a document by its path's {key} and the row names no owner of its documents (routeRow.DocumentOwner)", r.Pattern)
 	}
-	return resolveDocumentReference(ctx, s, q, target, r.PathValue("slug"),
+	return resolveDocumentReferenceMatch(ctx, s, q, target, r.PathValue("slug"),
 		func(refKey string) (model.Artifact, error) { return byRefKey(ctx, q, refKey) },
-		func(id string) (model.Artifact, error) { return byID(ctx, q, id) },
+		onMatch,
 	)
 }
 
@@ -2513,6 +2524,20 @@ func resolveDocumentReference[T any](
 	byRefKey func(refKey string) (T, error),
 	byID func(id string) (T, error),
 ) (T, error) {
+	return resolveDocumentReferenceMatch(ctx, s, q, target, reference, byRefKey, func(matched model.Artifact) (T, error) {
+		return byID(matched.ID)
+	})
+}
+
+func resolveDocumentReferenceMatch[T any](
+	ctx context.Context,
+	s *server,
+	q queryer,
+	target artifactTarget,
+	reference string,
+	byRefKey func(refKey string) (T, error),
+	onMatch func(matched model.Artifact) (T, error),
+) (T, error) {
 	found, err := byRefKey(target.refPrefix() + "/" + reference)
 	if err == nil || !isArtifactNotFound(err) {
 		return found, err
@@ -2532,7 +2557,7 @@ func resolveDocumentReference[T any](
 	case 0:
 		return none, documentReferenceError(contextAPIVersion(ctx), target, reference, documents)
 	case 1:
-		return byID(matches[0].ID)
+		return onMatch(matches[0])
 	default:
 		return none, ambiguousDocumentReferenceError(target, reference, matches)
 	}
@@ -2775,8 +2800,8 @@ func (s *server) loadArtifactRow(ctx context.Context, q queryer, row pgx.Row) (m
 // answers for a row that is not there, the one these routes' ID names. It is the step
 // both reads of an artifact share: the one that goes on to carry the versions and the approval
 // (loadArtifactRow) and the one that takes the row alone (loadArtifactRowByID).
-func scanArtifactOrNotFound(row pgx.Row) (model.Artifact, error) {
-	artifact, err := docs.ScanArtifact(row)
+func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
+	artifact, err := docs.ScanArtifact(row, extra...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, errorf(apicode.ArtifactNotFound, "artifact not found")
 	}
