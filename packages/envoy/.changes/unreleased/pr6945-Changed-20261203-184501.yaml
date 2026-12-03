@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Dispatch's `/api/v2` agents (`GET /api/v2/agents`), marks (`GET /api/v2/me/marks`) and comment
+  (`GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments`) lists each read
+  at most one page in SQL through indexes rather than reading the whole list into Go, backed by
+  trigger-maintained tables and columns filled in short committed batches at boot before the server
+  listens: `agent_activity`, `agent_roster` and `agent_roster_state` (`20261203100856` through
+  `20261203101214`, `store.FillAgentProjection`); `user_agent_unread` (`20261203134314` through
+  `20261203134318`, `store.FillUserAgentUnread`); `comments.anchor_artifact_id` (`20261203150208`,
+  `20261203150231`, `store.FillCommentAnchorArtifacts`); and the concurrent indexes
+  `user_agent_thread_dismissed_login_message` (`20261203134319`), `comments_artifact_created`
+  (`20261203145435`) and `comments_issue_anchor_artifact_created` (`20261203150312`). `GET
+  /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer
+  accepted by the request could not be stored rather than paging an older roster. `GET
+  /api/v1/agents` and `GET /api/v1/me/agents/state` read `agent_activity` and `user_agent_unread`
+  while keeping their `/api/v1` response bytes unchanged, and `/api/v1` comment lists stay
+  unchanged.
+time: 2026-12-03T18:45:01Z
+custom:
+  Issue: pr6945
