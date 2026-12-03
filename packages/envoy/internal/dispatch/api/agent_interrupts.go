@@ -114,30 +114,54 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	wait, cancelWait := clock.WithDeadline(ctx, deadline)
 	defer cancelWait()
 
-	late := detachedFrom(ctx)
+	late, cancelLate := context.WithCancel(detachedFrom(ctx))
+	stopCancelLate := context.AfterFunc(s.lifetime, cancelLate)
+	if s.lifetime.Err() != nil {
+		cancelLate()
+	}
+	// The cutoff limits collection. An accepted late write has its own limit.
 	cutoff := deadline.Add(lateStopAnswerWindow)
 	reply, cancelReply := clock.WithDeadline(late, cutoff)
 	type result struct {
 		frame agentstream.Frame
 		err   error
 	}
-	// The worker hands the answer to the HTTP handler only while it is waiting.
-	// After the deadline the worker owns the answer, including any withdrawal write.
+	// NATS can block without a context. Only the coordinator that can write
+	// withdrawals counts toward shutdown, and transport can finish after it exits.
+	transport := make(chan result, 1)
+	// An unbuffered handoff gives the HTTP handler ownership only if it is
+	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
 	s.detached.goDetached(func() {
+		defer stopCancelLate()
+		defer cancelLate()
 		defer cancelReply()
-		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		var answer result
+		select {
+		case answer = <-transport:
+		case <-reply.Done():
+			return
+		}
+		if reply.Err() != nil {
+			return
+		}
 		if wait.Err() == nil && clock.Now().Before(deadline) {
 			select {
-			case answers <- result{frame, err}:
+			case answers <- answer:
+				return
+			case <-reply.Done():
 				return
 			case <-wait.Done():
 			}
 		}
-		if err == nil && reply.Err() == nil {
-			s.recordLateAgentStop(late, actor, sessionID, turnID, frame, started, cutoff)
+		if answer.err == nil && reply.Err() == nil && s.lifetime.Err() == nil {
+			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, started, cutoff)
 		}
 	})
+	go func() {
+		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		transport <- result{frame, err}
+	}()
 	select {
 	case answer := <-answers:
 		return answer.frame, answer.err

@@ -83,7 +83,9 @@ On timeout, a request already in flight may still stop the named turn.
 On `stopped`, Dispatch sets nullable `message_deliveries.withdrawn_at` on the latest attempt to this session for each withdrawn message, never on an attempt to another session.
 For an in-time answer, Dispatch commits the changes before returning `200`.
 `withdrawn` lists the messages whose attempt to this session has a withdrawal after the commit.
-After a timeout, Dispatch can record withdrawals from a valid answer for one more minute without changing the `409`.
+While serving, Dispatch can accept a valid answer for up to one minute after a timeout and record its withdrawals.
+Shutdown cancels that late work.
+A late answer does not change the `409`.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 
 Both OpenAPI documents describe `MessageDelivery.withdrawn_at` as an optional timestamp.

@@ -29,7 +29,9 @@ See [Contracts](contracts.md#agent-stream-stop-protocol) for the wire limits and
 The session's transcript stays on its host. Dispatch stores only the withdrawal on its own delivery record.
 For each reported withdrawal, it sets `message_deliveries.withdrawn_at` on the latest attempt to the stopped session, never on an attempt to another session.
 The database column is null on attempts a stop did not withdraw. An attempt already marked withdrawn produces no new write or event.
-Dispatch commits the marks before answering `200`. It also accepts a valid late answer for one minute after the initial wait.
+Dispatch commits the marks before answering `200`.
+While serving, Dispatch accepts a valid late answer for up to one minute after the initial wait.
+Shutdown cancels late collection and recording.
 Dispatch records withdrawals and logs a late answer separately, without changing the HTTP reply.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 Dispatch keeps the event in the log and the browser feed. Envoy does not deliver it.

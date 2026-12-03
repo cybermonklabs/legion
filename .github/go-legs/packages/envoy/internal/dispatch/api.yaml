@@ -288,6 +288,7 @@
   - TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession
   - TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage
   - TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners
+  - TestShutdownEndsPendingLateStopWork
   - TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked
   - TestTheStopAnswersOnlyAfterTheWithdrawalCommits
   - TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits

@@ -6280,8 +6280,9 @@ A previously marked attempt still appears in the answer but receives no new writ
 No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
 A timeout warns that the turn may still stop.
 Dispatch cannot recall a publish already in progress.
-Dispatch records withdrawals from a valid late reply for one minute after the five-second wait, without changing the HTTP reply.
-The late work outlives the request, has its own bounded write, and is logged separately from the HTTP result.
+While serving, Dispatch accepts a valid late reply for up to one minute after the five-second wait without changing the HTTP reply.
+The late wait, withdrawal write and registry lookup outlive the request but stop on server shutdown.
+Dispatch gives the withdrawal write its own deadline and logs late replies separately from the HTTP result.
 An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -216,19 +217,19 @@ func (s interruptSource) Interrupt(send, reply context.Context, session, turn st
 	return s.answer(send, reply, session, turn)
 }
 
-// observedControlCheck reports the expiration check immediately before the NATS
-// call the test is holding. That check must pass before the test moves the clock.
+// observedControlCheck runs the test hook after Err reads the context and
+// before it returns the result to the relay.
 type observedControlCheck struct {
 	context.Context
 	calls     atomic.Int32
 	checkedAt int32
-	checked   chan<- error
+	checked   func(error)
 }
 
 func (c *observedControlCheck) Err() error {
 	err := c.Context.Err()
 	if c.calls.Add(1) == c.checkedAt {
-		c.checked <- err
+		c.checked(err)
 	}
 	return err
 }
@@ -264,6 +265,19 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	t.Parallel()
 	uri, _, seeds := agentstreamtest.Hub(t, interruptTestSession)
 	control := stopControlSubscription(t, uri, seeds[interruptTestSession])
+	type controlResult struct {
+		message *natsgo.Msg
+		err     error
+	}
+	firstControl := make(chan controlResult, 1)
+	go func() {
+		msg, err := control.NextMsgWithContext(t.Context())
+		// A leaked Stop must finish transport too, so the fence can show it.
+		if err == nil && msg.Reply != "" {
+			err = msg.Respond([]byte(`{"v":1,"outcome":"nothing_to_stop"}`))
+		}
+		firstControl <- controlResult{msg, err}
+	}()
 	hold := testnats.StartHandshakeHold(t, uri)
 	conn, err := natsgo.Connect(hold.URL(), natsgo.UserInfo("dispatch", "dispatch"), natsgo.ReconnectBufSize(-1))
 	if err != nil {
@@ -271,16 +285,34 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	relay := agentstream.NewNATS(conn)
-	stopStarted := make(chan error, 1)
+	type lockResult struct {
+		release func()
+		err     error
+	}
+	stopLocked := make(chan lockResult)
+	stopTransportReturned := make(chan struct{})
 	source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
-		return relay.Interrupt(&observedControlCheck{Context: send, checkedAt: 1, checked: stopStarted}, reply, session, turn)
+		defer close(stopTransportReturned)
+		// Stop's third check comes after IsConnected, just before ChanSubscribe.
+		view := &observedControlCheck{Context: send, checkedAt: 3, checked: func(err error) {
+			result := lockResult{err: err}
+			if err == nil {
+				result.release, result.err = hold.TakeWriteLock(conn)
+			}
+			select {
+			case stopLocked <- result:
+			case <-t.Context().Done():
+				if result.release != nil {
+					result.release()
+				}
+			}
+		}}
+		return relay.Interrupt(view, reply, session, turn)
 	}}
 	fake := clocktest.New(time.Now())
 	start := fake.Now()
 	stopDeadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake})
-	release := hold.HoldWriteLockUnfrozen(t, conn)
-	defer release()
 	defer fake.Set(stopDeadline.Add(lateStopAnswerWindow))
 
 	request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "expired"}, "alice")
@@ -290,9 +322,11 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 		defer close(stopReturned)
 		handler.ServeHTTP(response, request)
 	}()
-	if err := testwait.Receive(t, "Stop's first expiration check", stopStarted); err != nil {
-		t.Fatalf("Stop's send context expired before the test moved the clock: %v", err)
+	held := testwait.Receive(t, "Stop to take the NATS lock before ChanSubscribe", stopLocked)
+	if held.err != nil {
+		t.Fatalf("lock NATS at Stop's pre-subscribe check: %v", held.err)
 	}
+	defer held.release()
 
 	replayCtx, cancelReplay := fake.WithTimeout(t.Context(), agentStreamReplayTimeout)
 	defer cancelReplay()
@@ -304,7 +338,9 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	replayReturned := make(chan replayResult, 1)
 	go func() {
 		// Replay skips the status read. Its second check is just before ChanSubscribe.
-		view := &observedControlCheck{Context: replayCtx, checkedAt: 2, checked: replayStarted}
+		view := &observedControlCheck{Context: replayCtx, checkedAt: 2, checked: func(err error) {
+			replayStarted <- err
+		}}
 		frame, err := relay.Replay(view, otherInterruptTestSession)
 		replayReturned <- replayResult{frame, err}
 	}()
@@ -321,21 +357,89 @@ func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
 	testwait.Receive(t, "the Stop HTTP refusal while NATS is locked", stopReturned)
 	expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
 	testnats.RequireLockHeld(t, conn)
-	release()
+	held.release()
+	testwait.Receive(t, "Stop's NATS transport to return after release", stopTransportReturned)
 	awaitStopWork(t, served)
 
-	// The Stop worker has finished. Publish on the same connection and subject,
-	// so an expired interrupt would precede this fence on the session's subscription.
+	// Publish on the same connection and subject after the transport returns.
+	// An expired interrupt would precede this fence on the session's subscription.
 	const fence = "after the expired Stop worker"
 	if err := conn.Publish(contracts.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
 		t.Fatal(err)
 	}
-	msg, err := control.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("read the ordered control fence: %v", err)
+	got := testwait.Receive(t, "the first control message on the ordered subscription", firstControl)
+	if got.err != nil {
+		t.Fatalf("read the ordered control fence: %v", got.err)
 	}
-	if string(msg.Data) != fence {
-		t.Fatalf("first control message = %q, want the fence and no interrupt", msg.Data)
+	if string(got.message.Data) != fence {
+		t.Fatalf("first control message = %q, want the fence and no interrupt", got.message.Data)
+	}
+}
+
+func TestShutdownEndsPendingLateStopWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		stalled bool
+	}{
+		{"waiting for a reply", false},
+		{"transport stalled", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				lifetime, shutdown := context.WithCancel(t.Context())
+				defer shutdown()
+				fake := clocktest.New(time.Now())
+				start := fake.Now()
+				deadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+				defer fake.Set(deadline.Add(lateStopAnswerWindow))
+				releaseTransport := make(chan struct{})
+				defer close(releaseTransport)
+				pending := make(chan context.Context, 1)
+				source := interruptSource{Source: agentstream.NewMemory(), answer: func(_, reply context.Context, _, _ string) (agentstream.Frame, error) {
+					pending <- reply
+					if row.stalled {
+						// A NATS connection call cannot observe reply cancellation.
+						<-releaseTransport
+					}
+					<-reply.Done()
+					return nil, reply.Err()
+				}}
+				served := register(http.NewServeMux(), lifetime, Deps{AgentStream: source, Clock: fake})
+				outcome := make(chan error, 1)
+				go func() {
+					_, err := served.waitForAgentStop(t.Context(), model.Actor{}, interruptTestSession, "pending", start)
+					outcome <- err
+				}()
+				reply := testwait.Receive(t, "the pending Stop's reply context", pending)
+				fake.Set(deadline)
+				if err := testwait.Receive(t, "the Stop wait's deadline", outcome); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Stop wait error = %v, want deadline exceeded", err)
+				}
+
+				waited := make(chan struct{})
+				go func() {
+					defer close(waited)
+					served.waitBackground()
+				}()
+				synctest.Wait()
+				select {
+				case <-waited:
+					t.Fatal("the background wait returned with a pending Stop")
+				default:
+				}
+				shutdown()
+				synctest.Wait()
+				select {
+				case <-waited:
+				default:
+					t.Fatal("the background wait held for a pending Stop after lifetime cancellation")
+				}
+				if err := reply.Err(); !errors.Is(err, context.Canceled) {
+					t.Fatalf("late reply context error = %v, want cancellation before the cutoff", err)
+				}
+			})
+		})
 	}
 }
 
