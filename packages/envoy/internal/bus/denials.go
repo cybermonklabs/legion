@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -22,6 +23,27 @@ import (
 // double quote or a backslash reaches the text escaped, and is recorded under the name the
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
+
+// unloggedPublishRefusals is the nats.Option WithPublishRefusalsUnlogged adds to a client's
+// connections: the server's refusal of a publish goes to record, the client's async error callback
+// (onAsyncError), which records it for the publish that drew it, and not to the callback options
+// sets before it, which logs each refusal at ERROR and then records it the same way. Every other
+// error the connection reports goes to that callback as it would without the option.
+func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
+	return func(o *nats.Options) error {
+		logged := o.AsyncErrorCB
+		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+			if sub == nil && errors.Is(err, nats.ErrPermissionViolation) && publishRefusal.MatchString(err.Error()) {
+				record(nc, err)
+				return
+			}
+			if logged != nil {
+				logged(nc, sub, err)
+			}
+		}
+		return nil
+	}
+}
 
 // RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
 // (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an

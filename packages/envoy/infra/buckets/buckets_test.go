@@ -28,8 +28,7 @@ import (
 
 // world is what the fake kubectl and ssh answer: the pods the API lists, each node's runtime list
 // (or the error reading it), and each host query's output, this machine's (--this-machine, run
-// through sh) under the key here. hostAnswers is consumed in order, so a test can make the second
-// proof differ from the first.
+// through sh) under the key here. hostAnswers is consumed in order, one answer a query.
 type world struct {
 	pods        string
 	nodes       string
@@ -159,17 +158,12 @@ func runCommand(t *testing.T, w *world, client *http.Client, args ...string) (in
 
 func created(t *testing.T, js natsgo.JetStreamContext, bucket string) time.Time {
 	t.Helper()
-	info, err := js.StreamInfo("KV_" + bucket)
-	if err != nil {
-		t.Fatalf("read %s: %v", bucket, err)
-	}
-	return info.Created
+	return streamOf(t, js, bucket).Created
 }
 
-// Every writer proven ended, recreate deletes the bucket and creates it again with its copied
-// configuration: a new stream with the session bucket's age. The kubelet's runtime list of every
-// node is read, and the host query is taken twice, before the delete and before the create.
-func TestRecreateOnceEveryWriterIsProvenEnded(t *testing.T) {
+// Every writer proven ended, check says so and changes nothing. The kubelet's runtime list of every
+// node is read, and the host query is taken once.
+func TestCheckOnceEveryWriterIsProvenEnded(t *testing.T) {
 	uri, js := server(t)
 	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
 	if _, err := js.CreateKeyValue(&config); err != nil {
@@ -177,17 +171,13 @@ func TestRecreateOnceEveryWriterIsProvenEnded(t *testing.T) {
 	}
 	before := created(t, js, bus.SessionBucket)
 	w := &world{pods: noPods, nodes: "node-a node-b", running: map[string]string{"node-a": noPods, "node-b": noPods},
-		hostAnswers: map[string][]string{"box-1": {clean(212), clean(213)}}}
-	code, stdout, stderr := runCommand(t, w, nil, "recreate", "--nats", uri, "--bucket", bus.SessionBucket, "--kube-context", "prod", "--host", "box-1")
-	if code != 0 {
-		t.Fatalf("recreate = %d\n%s%s", code, stdout, stderr)
+		hostAnswers: map[string][]string{"box-1": {clean(212)}}}
+	code, stdout, stderr := runCommand(t, w, nil, "check", "--nats", uri, "--bucket", bus.SessionBucket, "--kube-context", "prod", "--host", "box-1")
+	if code != 0 || !strings.Contains(stdout, "proven: no writer of the buckets runs") {
+		t.Fatalf("check = %d\n%s%s", code, stdout, stderr)
 	}
-	info, err := js.StreamInfo("KV_" + bus.SessionBucket)
-	if err != nil {
-		t.Fatalf("read the recreated bucket: %v", err)
-	}
-	if !info.Created.After(before) || info.Config.MaxAge != bus.SessionBucketMaxAge {
-		t.Fatalf("the bucket after recreate: created %s (before %s), max age %s; want a new stream with %s", info.Created, before, info.Config.MaxAge, bus.SessionBucketMaxAge)
+	if after := created(t, js, bus.SessionBucket); !after.Equal(before) {
+		t.Fatalf("check changed the bucket: created %s, was %s", after, before)
 	}
 	for _, call := range []string{"kubectl --context prod --request-timeout=45s get --raw /api/v1/nodes/node-a/proxy/runningpods/", "kubectl --context prod --request-timeout=45s get --raw /api/v1/nodes/node-b/proxy/runningpods/"} {
 		if !strings.Contains(strings.Join(w.calls, "\n"), call) {
@@ -195,7 +185,7 @@ func TestRecreateOnceEveryWriterIsProvenEnded(t *testing.T) {
 		}
 	}
 	if len(w.hostAnswers["box-1"]) != 0 {
-		t.Fatalf("the host was queried %d times, want twice", 2-len(w.hostAnswers["box-1"]))
+		t.Fatal("the host was never queried")
 	}
 }
 
@@ -240,7 +230,7 @@ func TestEveryWriterNotProvenEndedRefuses(t *testing.T) {
 				t.Fatalf("create the bucket: %v", err)
 			}
 			before := created(t, js, bus.InterestBucket)
-			args := []string{"recreate", "--nats", uri, "--bucket", bus.InterestBucket, "--kube-context", "prod", "--host", "box-1"}
+			args := []string{"check", "--nats", uri, "--bucket", bus.InterestBucket, "--kube-context", "prod", "--host", "box-1"}
 			if c.connz != "" {
 				monitor := census(c.connz)
 				t.Cleanup(monitor.Close)
@@ -251,43 +241,29 @@ func TestEveryWriterNotProvenEndedRefuses(t *testing.T) {
 			}
 			code, stdout, stderr := runCommand(t, &c.world, nil, args...)
 			if code != 1 || !strings.Contains(stderr, "refused") || !strings.Contains(stderr, c.blocked) {
-				t.Fatalf("recreate = %d, want 1 refused naming %q\n%s%s", code, c.blocked, stdout, stderr)
+				t.Fatalf("check = %d, want 1 refused naming %q\n%s%s", code, c.blocked, stdout, stderr)
 			}
 			if after := created(t, js, bus.InterestBucket); !after.Equal(before) {
-				t.Fatalf("a refused recreate changed the bucket: created %s, was %s", after, before)
+				t.Fatalf("a refused check changed the bucket: created %s, was %s", after, before)
 			}
 		})
 	}
 }
 
-// A writer that starts between the proof before the delete and the proof before the create may
-// have written to the deleted bucket, so the bucket is left deleted and nothing is created: the
-// operator stops it and runs create.
-func TestRecreateLeavesTheBucketDeletedWhenAWriterStartsBetweenItsProofs(t *testing.T) {
-	uri, js := server(t)
-	config, _ := bus.CopiedBucketConfig(bus.RoleClaimBucket, 1)
-	if _, err := js.CreateKeyValue(&config); err != nil {
-		t.Fatalf("create the bucket: %v", err)
-	}
-	w := &world{hostAnswers: map[string][]string{"box-1": {clean(150), "77 envoy-listener\nprocesses=151\n" + hostQueryDone + "\n"}}}
-	code, stdout, stderr := runCommand(t, w, nil, "recreate", "--nats", uri, "--bucket", bus.RoleClaimBucket, "--host", "box-1")
-	if code != 1 || !strings.Contains(stdout, "deleted "+bus.RoleClaimBucket) || !strings.Contains(stderr, "the buckets are deleted and not created") {
-		t.Fatalf("recreate = %d\n%s%s", code, stdout, stderr)
-	}
-	if _, err := js.KeyValue(bus.RoleClaimBucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
-		t.Fatalf("the bucket after a refused create: %v, want it missing", err)
-	}
-}
-
-// A first deployment's server holds no notification stream and no bucket, and create makes every
-// copied bucket with its configuration once the inventory is proven; a server a listener has
-// connected to holds the stream, and --first-deployment refuses it.
-func TestFirstDeploymentCreatesEveryBucketOnlyOnAServerNoWriterReached(t *testing.T) {
+// A first deployment's server holds no notification stream and no bucket: check --first-deployment
+// proves it beside the inventory, and create then makes every copied bucket with its
+// configuration. A server a listener has connected to holds the stream, and --first-deployment
+// refuses it.
+func TestFirstDeploymentProvesOnlyAServerNoWriterReached(t *testing.T) {
 	uri, js := server(t)
 	w := &world{hostAnswers: map[string][]string{"box-1": {clean(150), clean(150)}}}
-	code, stdout, stderr := runCommand(t, w, nil, "create", "--nats", uri, "--first-deployment", "--host", "box-1", "--replicas", "1")
+	code, stdout, stderr := runCommand(t, w, nil, "check", "--nats", uri, "--first-deployment", "--host", "box-1")
+	if code != 0 || !strings.Contains(stdout, "proven: the server holds no notification stream and no copied bucket") {
+		t.Fatalf("check --first-deployment = %d\n%s%s", code, stdout, stderr)
+	}
+	code, stdout, stderr = runCommand(t, &world{}, nil, "create", "--nats", uri, "--replicas", "1")
 	if code != 0 {
-		t.Fatalf("create --first-deployment = %d\n%s%s", code, stdout, stderr)
+		t.Fatalf("create after the proof = %d\n%s%s", code, stdout, stderr)
 	}
 	for _, bucket := range bus.CopiedBuckets() {
 		want, _ := bus.CopiedBucketConfig(bucket, 1)
@@ -300,15 +276,9 @@ func TestFirstDeploymentCreatesEveryBucketOnlyOnAServerNoWriterReached(t *testin
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}); err != nil {
 		t.Fatalf("add the notification stream, as a listener's first connect does: %v", err)
 	}
-	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
-		t.Fatalf("delete a bucket: %v", err)
-	}
-	code, stdout, stderr = runCommand(t, w, nil, "create", "--nats", uri, "--first-deployment", "--host", "box-1")
+	code, stdout, stderr = runCommand(t, w, nil, "check", "--nats", uri, "--first-deployment", "--host", "box-1")
 	if code != 1 || !strings.Contains(stderr, "the server holds "+bus.Stream) {
-		t.Fatalf("create --first-deployment on a server a writer reached = %d\n%s%s", code, stdout, stderr)
-	}
-	if _, err := js.KeyValue(bus.SessionBucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
-		t.Fatalf("the refused create made the bucket: %v", err)
+		t.Fatalf("check --first-deployment on a server a writer reached = %d\n%s%s", code, stdout, stderr)
 	}
 }
 
@@ -333,16 +303,15 @@ func bucketFlags(buckets ...string) []string {
 	return flags
 }
 
-// A writer of the buckets "runs" on every place named, and a create whose buckets all exist still
-// exits 0: it changes nothing, so it runs no proof - the fake runner records no call - says that
-// every bucket exists, and leaves each as it was. That holds for the four buckets a listener with
-// no GitHub route copies, the single-node compose file's, named with --bucket, and for every
-// copied bucket, named by none. At 036c9e7a60 the create took the proof and refused, exit 1.
+// A create whose buckets all exist with their own configuration exits 0: it changes nothing, runs
+// no proof (noProof fails the test if any part of one runs), says that each bucket is present, and
+// leaves each as it was. That holds for the four buckets a listener with no GitHub route copies,
+// the single-node compose file's, named with --bucket, and for every copied bucket, named by none.
 func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
 	uri, js := server(t)
 	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
 	makeBuckets(t, js, single...)
-	writer := "4242 envoy-listener\nprocesses=180\n" + hostQueryDone + "\n"
 	for _, c := range []struct {
 		name    string
 		make    []string
@@ -355,14 +324,14 @@ func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			makeBuckets(t, js, c.make...)
 			before := map[string]time.Time{}
+			want := ""
 			for _, bucket := range c.buckets {
 				before[bucket] = created(t, js, bucket)
+				want += bucket + " present at 1 copies with its own configuration: left as it is\n"
 			}
-			w := &world{hostAnswers: map[string][]string{"box-1": {writer}, here: {writer}}}
-			code, stdout, stderr := runCommand(t, w, nil, append([]string{"create", "--nats", uri, "--host", "box-1", "--this-machine"}, c.flags...)...)
-			want := "every bucket named exists (" + strings.Join(c.buckets, ", ") + "): nothing to create, so no writer proof is taken\n"
-			if code != 0 || stdout != want || len(w.calls) != 0 {
-				t.Fatalf("create with every bucket there while a writer runs = %d, calls %q, want 0, no call and %q\n%s%s", code, w.calls, want, stdout, stderr)
+			code, stdout, stderr := runCreate(t, append([]string{"create", "--nats", uri}, c.flags...)...)
+			if code != 0 || stdout != want {
+				t.Fatalf("create with every bucket there = %d, want 0 and\n%s\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 			}
 			for bucket, at := range before {
 				if after := created(t, js, bucket); !after.Equal(at) {
@@ -373,65 +342,28 @@ func TestACreateWithEveryBucketThereTakesNoProof(t *testing.T) {
 	}
 }
 
-// A create with one named bucket missing takes the whole proof: while a writer runs it refuses
-// naming it and makes nothing, and once none runs it makes the missing bucket alone. The control
-// is the same writer once every bucket exists: that create exits 0 with no proof, so the refusal
-// was the missing bucket's (at 036c9e7a60 the control fails, refused). --first-deployment, which
-// says the server holds no bucket, keeps its proof with every bucket there, and refuses.
-func TestACreateWithABucketMissingTakesTheProof(t *testing.T) {
-	uri, js := server(t)
-	single := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.KnownSessionBucket}
-	makeBuckets(t, js, bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket)
-	writer := "4242 envoy-listener\nprocesses=180\n" + hostQueryDone + "\n"
-	args := append([]string{"create", "--nats", uri, "--host", "box-1"}, bucketFlags(single...)...)
-
-	w := &world{hostAnswers: map[string][]string{"box-1": {writer}}}
-	code, stdout, stderr := runCommand(t, w, nil, args...)
-	if code != 1 || !strings.Contains(stderr, "blocked: host box-1: process 4242 envoy-listener runs") || len(w.calls) != 1 {
-		t.Fatalf("create with %s missing while a writer runs = %d, calls %q, want refused by the proof\n%s%s", bus.KnownSessionBucket, code, w.calls, stdout, stderr)
-	}
-	if _, err := js.KeyValue(bus.KnownSessionBucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
-		t.Fatalf("the refused create made %s: %v", bus.KnownSessionBucket, err)
-	}
-
-	w = &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
-	code, stdout, stderr = runCommand(t, w, nil, args...)
-	if code != 0 || !strings.Contains(stdout, "created "+bus.KnownSessionBucket+" (1 copies)") || !strings.Contains(stdout, bus.SessionBucket+" exists; left as it is") || len(w.calls) != 1 {
-		t.Fatalf("create with %s missing and no writer = %d, calls %q, want it created after the proof\n%s%s", bus.KnownSessionBucket, code, w.calls, stdout, stderr)
-	}
-
-	w = &world{hostAnswers: map[string][]string{"box-1": {writer}}}
-	if code, stdout, stderr := runCommand(t, w, nil, args...); code != 0 || len(w.calls) != 0 {
-		t.Fatalf("control: create with every bucket there while the writer runs = %d, calls %q, want 0 with no proof\n%s%s", code, w.calls, stdout, stderr)
-	}
-
-	w = &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
-	code, stdout, stderr = runCommand(t, w, nil, append(args, "--first-deployment")...)
-	if code != 1 || !strings.Contains(stderr, "--first-deployment: the server holds KV_") || len(w.calls) != 1 {
-		t.Fatalf("create --first-deployment with every bucket there = %d, calls %q, want its proof taken and refused\n%s%s", code, w.calls, stdout, stderr)
-	}
-}
-
-// No inventory is a usage error, with --first-deployment as without it: an empty server is no
-// proof that no writer runs (a hub on a new disk is empty while its old clients still run), so
-// nothing would be proven. At 7b262c2e0a --first-deployment alone was accepted and created the
-// buckets with no writer proof. --this-machine alone is an inventory, of the machine the command
-// runs on; at 1160350af8 it was no flag at all.
+// No inventory is a usage error for check, with --first-deployment as without it: an empty server
+// is no proof that no writer runs (a hub on a new disk is empty while its old clients still run),
+// so nothing would be proven. --this-machine alone is an inventory, of the machine the command
+// runs on.
 func TestTheCommandNeedsAnInventory(t *testing.T) {
-	for _, args := range [][]string{{"create", "--nats", "nats://127.0.0.1:1"}, {"create", "--nats", "nats://127.0.0.1:1", "--first-deployment"}} {
+	for _, args := range [][]string{
+		{"check", "--nats", "nats://127.0.0.1:1"},
+		{"check", "--nats", "nats://127.0.0.1:1", "--first-deployment"},
+	} {
 		code, _, stderr := runCommand(t, &world{}, nil, args...)
 		if code != 2 || !strings.Contains(stderr, "name every place a writer of the deployment runs") {
 			t.Fatalf("%v with no inventory = %d: %s", args, code, stderr)
 		}
 	}
-	code, _, stderr := runCommand(t, &world{}, nil, "recreate", "--nats", "nats://127.0.0.1:1", "--host", "box-1", "--bucket", "legion_agents")
+	code, _, stderr := runCommand(t, &world{}, nil, "check", "--nats", "nats://127.0.0.1:1", "--host", "box-1", "--bucket", "legion_agents")
 	if code != 2 || !strings.Contains(stderr, "legion_agents is no bucket a listener copies") {
-		t.Fatalf("recreate of a bucket no listener copies = %d: %s", code, stderr)
+		t.Fatalf("check of a bucket no listener copies = %d: %s", code, stderr)
 	}
 	// --this-machine names a place: the run goes on to connect, and fails there, at a closed port.
-	code, _, stderr = runCommand(t, &world{}, nil, "create", "--nats", "nats://127.0.0.1:1", "--this-machine")
+	code, _, stderr = runCommand(t, &world{}, nil, "check", "--nats", "nats://127.0.0.1:1", "--this-machine")
 	if code != 1 || !strings.Contains(stderr, "connect to nats://127.0.0.1:1") {
-		t.Fatalf("create --this-machine = %d, want past the inventory check and refused at the connect: %s", code, stderr)
+		t.Fatalf("check --this-machine = %d, want past the inventory check and refused at the connect: %s", code, stderr)
 	}
 }
 
@@ -451,8 +383,9 @@ func fixtureSecret(tag string) string {
 // command refuses each before any dial, the last naming the white space. One with no user info that
 // nats.go cannot parse, such as a port that is no number, passes those refusals and fails nats.go's
 // parse with that *url.Error, which the command prints as the first's fixed text. The command
-// reaches nats.go with any URL, since it sets bus.AllowRemoteEnvVar. Both connects, the normal
-// path's and --break-glass's, print the same text for each: no part of the URL, not even the host.
+// reaches nats.go with any URL, since it sets bus.AllowRemoteEnvVar. Check, create and
+// break-glass create print the same text for each: no part of the URL, not even the host.
+// Only check takes --this-machine.
 // At ff9c03a4a0 the two URLs that parse printed `lookup <the credential's head>: no such host`, and
 // at 1b40766dfc a URL with white space at either end was tried ten times, a second apart, and then
 // refused with the first's text, which does not name the white space.
@@ -473,17 +406,18 @@ func TestAConnectToAURLThatDoesNotParsePrintsNoPartOfIt(t *testing.T) {
 		{"no user info and a port that is no number, which nats.go's parse refuses", "nats://db.example:4x22", unreadable, nil},
 	} {
 		for _, args := range [][]string{
-			{"create", "--nats", c.url, "--this-machine"},
+			{"check", "--nats", c.url, "--this-machine"},
+			{"create", "--nats", c.url},
 			{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--nats", c.url},
 		} {
 			code, stdout, stderr := runCommand(t, &world{}, nil, args...)
 			if code != 1 || !strings.Contains(stderr, c.want) {
-				t.Errorf("%s, %s = %d, want 1 and %q\n%s%s", c.name, args[1], code, c.want, stdout, stderr)
+				t.Errorf("%s, %s %s = %d, want 1 and %q\n%s%s", c.name, args[0], args[1], code, c.want, stdout, stderr)
 			}
 			for _, part := range append(c.secrets, "db.example") {
 				if strings.Contains(stdout+stderr, part) {
 					tag, _, _ := strings.Cut(part, "+")
-					t.Errorf("%s, %s printed the URL's %s:\n%s%s", c.name, args[1], tag, stdout, stderr)
+					t.Errorf("%s, %s %s printed the URL's %s:\n%s%s", c.name, args[0], args[1], tag, stdout, stderr)
 				}
 			}
 		}
@@ -614,9 +548,8 @@ func TestAUserGrantedOnlyTheCommandsInboxRunsIt(t *testing.T) {
 		t.Fatal("control: the user got a JetStream answer on the default _INBOX prefix, so its grant does not restrict replies")
 	}
 
-	w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
-	code, stdout, stderr := runCommand(t, w, nil, "create", "--nats", uri, "--bucket", bus.SessionBucket, "--host", "box-1")
-	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket) {
+	code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--bucket", bus.SessionBucket)
+	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix) {
 		t.Fatalf("create as a user granted only %s.> = %d\n%s%s", InboxPrefix, code, stdout, stderr)
 	}
 }
@@ -639,12 +572,29 @@ func grantConfig(t *testing.T, public string, publish, subscribe []string, unres
 }
 
 // A NATS user granted exactly Grant() - the deployment's buckets user - runs every step the command
-// has, against a real server, with no refusal: create --first-deployment, check, recreate and
-// create. The control removes one subject at a time from the grant and runs the step that needs
-// it, which is refused, and the test names the subject. At 7b262c2e0a no such grant existed, and
-// the command's default _INBOX prefix was refused by any user granted its own inbox alone.
+// has, and the restore after check, against a real server, with no refusal: check
+// --first-deployment, create, check, the restore of each copied bucket as `nats stream restore
+// --inbox-prefix=_INBOX_envoy_buckets` runs it (restoreAs), and create again. check takes the
+// inventory (--host box-1), and create none. recreate refuses before it connects
+// (recreateRefusal), so it is no step here.
+//
+// Both directions are proven. The controls remove one subject at a time from the grant and run the
+// step that needs it, which the server refuses, exit 1. And every subject Grant() holds is one the
+// steps send: an operator's connection with no echo watches every $JS.API and $JS.SNAPSHOT subject
+// a client publishes to, so it sees the granted user's requests alone, and a granted subject no
+// request matches fails the row naming it.
 func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
+	t.Setenv(bus.ReplicasEnvVar, "")
+	// A control's refused create or read is sent again until refusalWait (untilGranted): a second
+	// here, not 180.
+	shortenRefusalWait(t, time.Second, 100*time.Millisecond)
 	publish, subscribe := Grant()
+	withInventory := func(args ...string) []string {
+		if args[0] == "create" {
+			return args
+		}
+		return append(args, "--host", "box-1")
+	}
 	run := func(t *testing.T, publish []string, args ...string) (int, string) {
 		t.Helper()
 		seed, public := testnats.User(t)
@@ -655,25 +605,92 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 			answers = append(answers, clean(150))
 		}
 		w := &world{hostAnswers: map[string][]string{"box-1": answers}}
-		code, stdout, stderr := runCommand(t, w, nil, append(append([]string{}, args...), "--nats", uri, "--host", "box-1")...)
+		code, stdout, stderr := runCommand(t, w, nil, withInventory(append(append([]string{}, args...), "--nats", uri)...)...)
 		return code, stdout + stderr
 	}
+	// sent is each $JS.API and $JS.SNAPSHOT subject the granted user published to in the run of
+	// every step, as the operator's watch saw it.
+	var sent []string
 	t.Run("every step with the whole grant", func(t *testing.T) {
 		seed, public := testnats.User(t)
-		_, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe), []string{"-js"}, false)
+		operatorSeed, operator := testnats.User(t)
+		_, uri := testnats.StartConfig(t, grantConfig(t, public, publish, subscribe, operator), []string{"-js"}, false)
+		watcher, err := testnats.ConnectSeed(t, uri, operatorSeed, natsgo.NoEcho())
+		if err != nil {
+			t.Fatalf("connect as the operator: %v", err)
+		}
+		defer watcher.Close()
+		var watches []*natsgo.Subscription
+		for _, subjects := range []string{"$JS.API.>", "$JS.SNAPSHOT.>"} {
+			watch, err := watcher.SubscribeSync(subjects)
+			if err != nil {
+				t.Fatalf("watch %s: %v", subjects, err)
+			}
+			watches = append(watches, watch)
+		}
+		if err := watcher.Flush(); err != nil {
+			t.Fatalf("flush the operator's watch: %v", err)
+		}
 		t.Setenv("NATS_NKEY_SEED", seed)
-		for _, args := range [][]string{
-			{"create", "--first-deployment"},
-			{"check"},
-			{"recreate", "--bucket", bus.SessionBucket},
-			{"create"},
-		} {
+		step := func(args ...string) {
+			t.Helper()
 			w := &world{hostAnswers: map[string][]string{"box-1": {clean(150), clean(150)}}}
-			code, stdout, stderr := runCommand(t, w, nil, append(append([]string{}, args...), "--nats", uri, "--host", "box-1")...)
+			code, stdout, stderr := runCommand(t, w, nil, withInventory(append(append([]string{}, args...), "--nats", uri)...)...)
 			if code != 0 {
 				t.Fatalf("%v as a user granted exactly Grant() = %d:\n%s%s", args, code, stdout, stderr)
 			}
 		}
+		step("check", "--first-deployment")
+		step("create")
+		step("check")
+		// The restore after check: the operator takes each copied bucket's snapshot and deletes the
+		// bucket, and the granted user restores it.
+		operatorJS, err := watcher.JetStream()
+		if err != nil {
+			t.Fatalf("the operator's jetstream: %v", err)
+		}
+		user, err := testnats.ConnectSeed(t, uri, seed, natsgo.CustomInboxPrefix(InboxPrefix))
+		if err != nil {
+			t.Fatalf("connect as the granted user: %v", err)
+		}
+		defer user.Close()
+		for _, bucket := range bus.CopiedBuckets() {
+			stream := "KV_" + bucket
+			config, state, data := snapshotOf(t, watcher, stream)
+			if err := operatorJS.DeleteStream(stream); err != nil {
+				t.Fatalf("delete %s before its restore: %v", stream, err)
+			}
+			if err := restoreAs(user, stream, config, state, data); err != nil {
+				t.Fatalf("the restore of %s as a user granted exactly Grant(): %v", stream, err)
+			}
+		}
+		step("create")
+		if err := user.Flush(); err != nil {
+			t.Fatalf("flush the granted user: %v", err)
+		}
+		if err := watcher.Flush(); err != nil {
+			t.Fatalf("flush the operator's watch: %v", err)
+		}
+		for _, watch := range watches {
+			for {
+				msg, err := watch.NextMsg(100 * time.Millisecond)
+				if err != nil {
+					break
+				}
+				sent = append(sent, msg.Subject)
+			}
+		}
+	})
+	t.Run("every subject of the grant is one a step sends", func(t *testing.T) {
+		if len(sent) == 0 {
+			t.Fatal("UNKNOWN: the watch saw no request of the steps, so nothing was compared")
+		}
+		for _, granted := range publish {
+			if !slices.ContainsFunc(sent, func(subject string) bool { return bus.SubjectContains(granted, subject) }) {
+				t.Errorf("Grant() holds %s, which no step sends", granted)
+			}
+		}
+		t.Logf("compared the %d subjects Grant() publishes to with the %d requests the steps sent", len(publish), len(sent))
 	})
 	for _, c := range []struct {
 		subject string
@@ -681,16 +698,15 @@ func TestAUserGrantedExactlyTheCommandsGrantRunsEveryStep(t *testing.T) {
 	}{
 		{"$JS.API.STREAM.CREATE.KV_" + bus.SessionBucket, []string{"create", "--bucket", bus.SessionBucket}},
 		{"$JS.API.STREAM.INFO.KV_" + bus.SessionBucket, []string{"create", "--bucket", bus.SessionBucket}},
-		{"$JS.API.STREAM.DELETE.KV_" + bus.SessionBucket, []string{"recreate", "--bucket", bus.SessionBucket}},
-		{"$JS.API.STREAM.INFO." + bus.Stream, []string{"create", "--first-deployment", "--bucket", bus.SessionBucket}},
+		{"$JS.API.STREAM.INFO." + bus.Stream, []string{"check", "--first-deployment", "--bucket", bus.SessionBucket}},
 	} {
 		t.Run("control without "+c.subject, func(t *testing.T) {
 			without := slices.DeleteFunc(slices.Clone(publish), func(subject string) bool { return subject == c.subject })
 			if len(without) != len(publish)-1 {
 				t.Fatalf("%s is not in Grant()", c.subject)
 			}
-			if code, output := run(t, without, c.args...); code == 0 {
-				t.Fatalf("%v as a user granted Grant() without %s = 0, want refused:\n%s", c.args, c.subject, output)
+			if code, output := run(t, without, c.args...); code != 1 {
+				t.Fatalf("%v as a user granted Grant() without %s = %d, want refused, 1:\n%s", c.args, c.subject, code, output)
 			}
 		})
 	}
@@ -798,11 +814,10 @@ func ownProcesses(own func() []*exec.Cmd) Runner {
 	}
 }
 
-// Every run but a break-glass create prints the best-effort warning first, on standard error,
-// whatever it then does: a run whose proof holds, a refused one, a usage error. A break-glass
-// create takes no proof, and TestBreakGlassCreatesAMissingBucketAsAListenersUser asserts it prints
-// no warning. At 7b262c2e0a no run printed it.
-func TestEveryRunPrintsTheBestEffortWarning(t *testing.T) {
+// Every check prints the best-effort warning first, on standard error, whatever it then does: a
+// run whose proof holds, a refused one, a usage error. create takes no proof and prints none, its
+// own usage errors included, and recreate prints its refusal alone.
+func TestEveryCheckPrintsTheBestEffortWarning(t *testing.T) {
 	uri, _ := server(t)
 	for _, c := range []struct {
 		name  string
@@ -812,19 +827,28 @@ func TestEveryRunPrintsTheBestEffortWarning(t *testing.T) {
 	}{
 		{"a proof that holds", &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}, []string{"check", "--nats", uri, "--host", "box-1"}, 0},
 		{"a refused run", &world{hostAnswers: map[string][]string{"box-1": {"7 envoy-listener\nprocesses=150\n" + hostQueryDone + "\n"}}}, []string{"check", "--nats", uri, "--host", "box-1"}, 1},
-		{"a usage error", &world{}, []string{"create", "--nats", uri}, 2},
+		{"a usage error", &world{}, []string{"check", "--nats", uri, "--bucket", bus.SessionBucket}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			code, _, stderr := runCommand(t, c.world, nil, c.args...)
 			if code != c.code || !strings.HasPrefix(stderr, bestEffortWarning) {
 				t.Fatalf("%v = %d, want %d with the warning first on standard error:\n%s", c.args, code, c.code, stderr)
 			}
-			for _, way := range []string{"an omitted host or dev box", "a renamed binary", "a writer that starts between the final scan and the create", "an unheld restore", "confirm on each host that it has ended"} {
+			for _, way := range []string{"an omitted host or dev box", "a renamed binary", "an unheld restore", "confirm on each host that it has ended"} {
 				if !strings.Contains(stderr, way) {
 					t.Fatalf("the warning does not name %q:\n%s", way, stderr)
 				}
 			}
 		})
+	}
+	for _, args := range [][]string{
+		{"create", "--nats", uri, "--bucket", bus.SessionBucket},
+		{"create", "--nats", uri, "--host", "box-1"},
+		{"recreate", "--nats", uri, "--host", "box-1", "--bucket", bus.SessionBucket},
+	} {
+		if _, _, stderr := runCreate(t, args...); strings.Contains(stderr, "WARNING: this proof is best effort") {
+			t.Errorf("%v printed the best-effort warning, which tells the operator to stop every listener:\n%s", args, stderr)
+		}
 	}
 }
 
@@ -851,75 +875,39 @@ func TestTheUsageListsEveryFlag(t *testing.T) {
 }
 
 // BEST EFFORT - INVERT WHEN THE SERVER-SIDE HOLD LEAVES NO WRITER A CONNECTION. A
-// writer on a host the operator did not name gets past the check: the command creates the bucket
+// writer on a host the operator did not name gets past the check: check proves that no writer runs
 // while it runs. Today's outcome, asserted so that the hold, which excludes every writer at the
 // server whatever host it runs on, has to invert it. The same writer named with --host refuses, so
 // the pass is not vacuous.
 func TestBestEffortProofMissesAWriterOnAnOmittedHostUntilTheServerSideHoldLands(t *testing.T) {
-	uri, js := server(t)
+	uri, _ := server(t)
 	writer := "4242 envoy-listener\nprocesses=180\n" + hostQueryDone + "\n"
 	named := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}, "dev-box": {writer}}}
-	if code, _, stderr := runCommand(t, named, nil, "create", "--nats", uri, "--host", "box-1", "--host", "dev-box", "--bucket", bus.SessionBucket); code != 1 || !strings.Contains(stderr, "host dev-box: process 4242 envoy-listener runs") {
-		t.Fatalf("control: create with the writer's host named = %d, want refused naming it:\n%s", code, stderr)
+	if code, _, stderr := runCommand(t, named, nil, "check", "--nats", uri, "--host", "box-1", "--host", "dev-box", "--bucket", bus.SessionBucket); code != 1 || !strings.Contains(stderr, "host dev-box: process 4242 envoy-listener runs") {
+		t.Fatalf("control: check with the writer's host named = %d, want refused naming it:\n%s", code, stderr)
 	}
 	omitted := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}, "dev-box": {writer}}}
-	code, stdout, stderr := runCommand(t, omitted, nil, "create", "--nats", uri, "--host", "box-1", "--bucket", bus.SessionBucket)
-	if code != 0 || !strings.Contains(stdout, "created "+bus.SessionBucket) {
-		t.Fatalf("create with the writer's host omitted = %d, want today's best-effort outcome, the bucket created:\n%s%s", code, stdout, stderr)
-	}
-	if _, err := js.KeyValue(bus.SessionBucket); err != nil {
-		t.Fatalf("the bucket after the create: %v", err)
+	code, stdout, stderr := runCommand(t, omitted, nil, "check", "--nats", uri, "--host", "box-1", "--bucket", bus.SessionBucket)
+	if code != 0 || !strings.Contains(stdout, "proven: no writer of the buckets runs") {
+		t.Fatalf("check with the writer's host omitted = %d, want today's best-effort outcome, proven:\n%s%s", code, stdout, stderr)
 	}
 }
 
 // BEST EFFORT - INVERT WHEN THE SERVER-SIDE HOLD LEAVES NO WRITER A CONNECTION. A
-// writer whose binary was renamed gets past the host check, which reads process names: the command
-// creates the bucket while the renamed writer runs on the named host. The hold refuses and kicks
-// its connection whatever its name. The stand-in runs throughout, so the pass is not vacuous.
+// writer whose binary was renamed gets past the host check, which reads process names: check
+// proves that no writer runs while the renamed writer runs on the named host. The hold refuses and
+// kicks its connection whatever its name. The stand-in runs throughout, so the pass is not vacuous.
 func TestBestEffortProofMissesARenamedBinaryUntilTheServerSideHoldLands(t *testing.T) {
-	uri, js := server(t)
+	uri, _ := server(t)
 	renamed := startStandIn(t, "renamed-writer")
 	var stdout, stderr bytes.Buffer
-	code := command(context.Background(), []string{"create", "--nats", uri, "--host", "this-machine", "--ssh", localSSH(t), "--bucket", bus.SessionBucket}, &stdout, &stderr,
+	code := command(context.Background(), []string{"check", "--nats", uri, "--host", "this-machine", "--ssh", localSSH(t), "--bucket", bus.SessionBucket}, &stdout, &stderr,
 		ownProcesses(func() []*exec.Cmd { return []*exec.Cmd{renamed} }), http.DefaultClient)
 	if !running(renamed, "renamed-writer") {
 		t.Fatal("the renamed stand-in ended during the proof, so the test proves nothing")
 	}
-	if code != 0 {
-		t.Fatalf("create while a renamed writer runs = %d, want today's best-effort outcome, the bucket created:\n%s%s", code, stdout.String(), stderr.String())
-	}
-	if _, err := js.KeyValue(bus.SessionBucket); err != nil {
-		t.Fatalf("the bucket after the create: %v", err)
-	}
-}
-
-// BEST EFFORT - INVERT WHEN THE SERVER-SIDE HOLD LEAVES NO WRITER A CONNECTION. A
-// writer that starts after the final scan and before the create gets past the check: here it starts
-// the moment the host query returns clean, and the command still creates the bucket. The hold, kept
-// from the check through the change, refuses its connection. The writer runs when the create
-// completes, so the pass is not vacuous.
-func TestBestEffortProofMissesAWriterStartedAfterTheFinalScanUntilTheServerSideHoldLands(t *testing.T) {
-	uri, js := server(t)
-	ssh := localSSH(t)
-	var writer *exec.Cmd
-	judged := ownProcesses(func() []*exec.Cmd { return []*exec.Cmd{writer} })
-	run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		out, err := judged(ctx, name, args...)
-		if name == ssh && writer == nil {
-			writer = startStandIn(t, "envoy-listener")
-		}
-		return out, err
-	}
-	var stdout, stderr bytes.Buffer
-	code := command(context.Background(), []string{"create", "--nats", uri, "--host", "this-machine", "--ssh", ssh, "--bucket", bus.SessionBucket}, &stdout, &stderr, run, http.DefaultClient)
-	if writer == nil || !running(writer, "envoy-listener") {
-		t.Fatal("no writer started after the scan, so the test proves nothing")
-	}
-	if code != 0 {
-		t.Fatalf("create with a writer started after the final scan = %d, want today's best-effort outcome, the bucket created:\n%s%s", code, stdout.String(), stderr.String())
-	}
-	if _, err := js.KeyValue(bus.SessionBucket); err != nil {
-		t.Fatalf("the bucket after the create: %v", err)
+	if code != 0 || !strings.Contains(stdout.String(), "proven: no writer of the buckets runs") {
+		t.Fatalf("check while a renamed writer runs = %d, want today's best-effort outcome, proven:\n%s%s", code, stdout.String(), stderr.String())
 	}
 }
 
@@ -959,16 +947,7 @@ func listenerUsers(t *testing.T) (config, seed string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	_, watcher := testnats.User(t)
-	grant := core.ListenerHostPermissions("gke")
-	everything := core.Rules{Allow: []string{">"}}
-	config, err := core.Authorization{Users: []core.User{
-		{Name: "gke", NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
-		{Name: "watcher", NKey: watcher, Publish: &everything, Subscribe: &everything},
-	}, NoAuthUser: "watcher"}.Render(nil)
-	if err != nil {
-		t.Fatalf("render the hub's users: %v", err)
-	}
-	return config, seed
+	return gkeUsers(t, public, watcher), seed
 }
 
 // listenerUserServer starts a NATS server with listenerUsers' users, and returns its URL and the
@@ -1066,7 +1045,7 @@ func TestNoLineTheCommandWritesCarriesTheURLsCredential(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket},
-		{"create", "--host", "box-1"},
+		{"create"},
 	} {
 		code, stdout, stderr := runCommand(t, &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}, nil, append(args, "--nats", "user:"+secret+"@127.0.0.1:1")...)
 		if code != 1 || !strings.Contains(stderr, "connect to nats://127.0.0.1:1:") {
@@ -1139,9 +1118,6 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 		t.Run(fmt.Sprintf("%s=%q %v", bus.ReplicasEnvVar, c.env, c.args), func(t *testing.T) {
 			t.Setenv(bus.ReplicasEnvVar, c.env)
 			args := append([]string{"create", "--nats", nowhere}, c.args...)
-			if !slices.Contains(c.args, "--break-glass") {
-				args = append(args, "--host", "box-1")
-			}
 			w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
 			code, stdout, stderr := runCommand(t, w, nil, args...)
 			if code != 2 || !strings.Contains(stderr, c.says) || !strings.Contains(stderr, "from 1 to 5") || len(w.calls) != 0 {
@@ -1170,10 +1146,10 @@ func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 		buckets  []string
 		copies   int
 	}{
-		{"control: neither setting", "", []string{"create", "--host", "box-1", "--bucket", bus.SessionBucket}, []string{bus.SessionBucket}, 1},
-		{"--replicas 3", "", []string{"create", "--host", "box-1", "--replicas", "3", "--bucket", bus.InterestBucket, "--bucket", bus.RoleClaimBucket},
+		{"control: neither setting", "", []string{"create", "--bucket", bus.SessionBucket}, []string{bus.SessionBucket}, 1},
+		{"--replicas 3", "", []string{"create", "--replicas", "3", "--bucket", bus.InterestBucket, "--bucket", bus.RoleClaimBucket},
 			[]string{bus.InterestBucket, bus.RoleClaimBucket}, 3},
-		{"ENVOY_NATS_REPLICAS=3", "3", []string{"create", "--host", "box-1", "--bucket", bus.KnownSessionBucket}, []string{bus.KnownSessionBucket}, 3},
+		{"ENVOY_NATS_REPLICAS=3", "3", []string{"create", "--bucket", bus.KnownSessionBucket}, []string{bus.KnownSessionBucket}, 3},
 		{"--break-glass at ENVOY_NATS_REPLICAS=3", "3", []string{"create", "--break-glass", "--operator", "op", "--bucket", bus.CIStateBucket}, []string{bus.CIStateBucket}, 3},
 	} {
 		t.Setenv(bus.ReplicasEnvVar, step.replicas)
@@ -1209,7 +1185,7 @@ func TestABucketNamedTwiceIsOneBucket(t *testing.T) {
 	requests := watchStreamRequests(t, watcher)
 	stream := "KV_" + bus.SessionBucket
 	code, stdout, stderr := runCommand(t, &world{}, nil, "create", "--break-glass", "--operator", "op", "--bucket", bus.SessionBucket, "--bucket", bus.SessionBucket, "--nats", uri)
-	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)\n" || strings.Count(stderr, "break-glass: operator op creates") != 1 {
+	if code != 0 || stdout != "created "+bus.SessionBucket+" (1 copies)"+uncertainCreateSuffix || strings.Count(stderr, "break-glass: operator op creates") != 1 {
 		t.Fatalf("create --break-glass with %s named twice = %d, want it created and logged once\n%s%s", bus.SessionBucket, code, stdout, stderr)
 	}
 	// The run's read, the create's own lookup, the create, the lookup after it and the handle open,

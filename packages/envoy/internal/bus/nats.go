@@ -66,6 +66,7 @@ type connectOpts struct {
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
+	publishRefusalsUnlogged     bool
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -376,6 +377,18 @@ func WithInboxPrefix(prefix string) DialOption {
 // $JS.API. is taken by the JetStream API as a request of the account's.
 func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
+}
+
+// WithPublishRefusalsUnlogged has the client's connections log no line for the server's refusal of
+// a publish (`Permissions Violation for Publish to "<subject>"`), which every other client logs at
+// ERROR once for each refused message (options' async error callback, unloggedPublishRefusals).
+// The refusal is still recorded for the publish that drew it, which answers ErrPublishDenied
+// naming it (recordPublishDenial), so it is for a client that reports each refusal from that answer
+// itself: `envoy-infra buckets create` sends a refused request again for a bounded wait
+// (refusalWait in infra/buckets) and says so once. A refusal of a subscription, and every other
+// error a connection reports, is logged as every client logs it.
+func WithPublishRefusalsUnlogged() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
 }
 
 // WithCredentialWait has the constructor's start (Connect's or ConnectOwningStream's) wait out a
@@ -1084,6 +1097,10 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}
+	if opts.publishRefusalsUnlogged {
+		// In connectionSettings, so every connection the client dials takes it, a replacement too.
+		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
+	}
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
@@ -1165,7 +1182,7 @@ func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	return JetStreamOn(nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {

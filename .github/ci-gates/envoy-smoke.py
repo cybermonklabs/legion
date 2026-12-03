@@ -35,8 +35,8 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
      f"{at('envoy-smoke', 'Report what the live tests ran on')} run it"),
     (f"{ENVOY}/docker/Dockerfile", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds it (its `file:`), and "
                                    f"{at('envoy-smoke', BASE_IMAGES_STEP)} reads its FROM lines"),
-    (".dockerignore", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds with `context: .`, so the root .dockerignore "
-                      "decides which of the files below reach any COPY of that Dockerfile"),
+    (f"{ENVOY}/docker/Dockerfile.dockerignore", f"{at('envoy-smoke', SMOKE_IMAGE_STEP)} builds with `context: .`, and BuildKit "
+                                               "reads this file beside the Dockerfile in place of the root .dockerignore"),
     (".bun-version", "`packages/envoy/docker/Dockerfile#COPY .bun-version .bun-version`, and the RUN right after it holds the web stage's own Bun to it"),
     ("package.json", "`packages/envoy/docker/Dockerfile#COPY package.json bun.lock ./`"),
     ("bun.lock", "`packages/envoy/docker/Dockerfile#COPY package.json bun.lock ./`"),
@@ -53,16 +53,20 @@ GATE = gate("envoy_smoke", "envoy-smoke", runs=[
     ("packages/dispatch/**", "`packages/envoy/docker/Dockerfile#COPY packages/dispatch/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/dispatch packages/dispatch` and `packages/envoy/docker/Dockerfile#RUN bun run build:web` copies the manifest and then the package, which it runs build:web in"),
     ("packages/proof-editor/**", "`packages/envoy/docker/Dockerfile#COPY packages/proof-editor/package.json`, `packages/envoy/docker/Dockerfile#COPY packages/proof-editor/proof-sdk-*.tgz` and `packages/envoy/docker/Dockerfile#COPY packages/proof-editor packages/proof-editor` copies the manifest, the upstream tarball and then the package, which the SPA build aliases"),
     ("scripts/third-party-notices.ts", "`packages/envoy/docker/Dockerfile#COPY scripts/third-party-notices.ts`, which the SPA build writes its notices with"),
-    ("scripts/go-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#COPY scripts/go-third-party-notices.sh`, `packages/envoy/docker/Dockerfile#RUN go-third-party-notices.sh --install` and `packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/go-notices` copies it and runs it twice"),
+    ("scripts/go-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#COPY scripts/go-third-party-notices.sh`, "
+                                         "`packages/envoy/docker/Dockerfile#RUN go-third-party-notices.sh --install`, "
+                                         "`packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/go-notices` and "
+                                         "`packages/envoy/docker/Dockerfile#go-third-party-notices.sh /tmp/infra-notices` copy and run it"),
     ("scripts/assemble-third-party-notices.sh", "`packages/envoy/docker/Dockerfile#scripts/assemble-third-party-notices.sh /usr/local/bin/` and `packages/envoy/docker/Dockerfile#assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES` copies it and runs it"),
     # The image's Go stage copies the Envoy module whole
     # (`packages/envoy/docker/Dockerfile#COPY packages/envoy ./`), and the held-port image's build
     # copies it whole with the envoy-infra module under it
     # (`packages/envoy/infra/host/heldportwrapper/Dockerfile#COPY packages/envoy /src/packages/envoy`).
-    # Each reads every file of it but what its
-    # .dockerignore drops: test files, internal/integration, internal/smoke (the smoke step
-    # compiles that one), deploy and the changelog fragments, and infra for the first. No go
-    # command of this gate reaches most of those files, so rule 9 of check-ci-filters.sh reads
+    # Each reads every file of it but what its .dockerignore drops: test files,
+    # internal/integration, internal/smoke (the smoke step compiles that one), deploy and the
+    # changelog fragments. The Envoy image keeps the infra module and workspace files and the
+    # Go sources it uses to build envoy-infra (`packages/envoy/docker/Dockerfile#go build -ldflags "$build" -o /out/envoy-infra`).
+    # No go command of this gate reaches most of those files, so rule 9 of check-ci-filters.sh reads
     # the filter's module pattern as matching unread files without these rows, while
     # check-image-trigger-paths.sh refuses the filter without it: the read is the image
     # builds', and this is where the two checks meet. listenerwire's envelope_generated.go is

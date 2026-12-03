@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -106,12 +108,11 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 // A create-only open whose create the server answers "stream name already in use" - another client
 // made the bucket between its lookup and its create, with another configuration - answers
 // ErrBucketExists named for the create, at once, with no handle: it neither waits a member out
-// for that bucket nor opens it. The member here answers the lookup, and the create's read of the
-// stream after that answer (createBucketStream), as one that has not applied the other client's
-// create does, and sends the create to the server, which answers it as the cluster does
-// (behindMember). The control is CreateCopiedBucket with the same member, which waits the member
-// out and opens the bucket. A member whose misses were not all taken would hold nothing: the open
-// never met the member behind.
+// for that bucket nor opens it, and reads the stream no further (addBucketStream). The member here
+// answers the lookup as one that has not applied the other client's create does, and sends the
+// create to the server, which answers it as the cluster does (behindMember). The control is
+// CreateCopiedBucket with the same member, which waits the member out and opens the bucket. A
+// member whose misses were not all taken would hold nothing: the open never met the member behind.
 func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -125,9 +126,9 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 		t.Fatalf("create the bucket another client made: %v", err)
 	}
 
-	// The lookup and the create's read of the stream.
+	// The lookup.
 	member := &behindMember{JetStreamContext: js}
-	member.misses.Store(2)
+	member.misses.Store(1)
 	start := time.Now()
 	kv, err := CreateMissingCopiedBucket(t.Context(), conn, member, SessionBucket, 1)
 	waited := time.Since(start)
@@ -153,6 +154,83 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	}
 	if left := control.misses.Load(); left != 0 {
 		t.Fatalf("control: the member was behind for %d reads CreateCopiedBucket never made", left)
+	}
+}
+
+// serverBefore211 answers each read of a stream (StreamInfo) as a nats-server before 2.11 does,
+// with the stream's configuration and no metadata of the server's own (_nats.ver, _nats.level,
+// _nats.req.level), and passes every other request to its member.
+type serverBefore211 struct{ *behindMember }
+
+func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	info, err := s.behindMember.StreamInfo(stream, opts...)
+	if info != nil {
+		info.Config.Metadata = nil
+	}
+	return info, err
+}
+
+// A create-only open updates no stream its create finds in use, whatever configuration the server
+// reports for it. Another client made the session bucket, between the open's lookup (which the
+// member misses, behindMember) and its create, with the discard policy and direct get of a KV made
+// before nats-server 2.7.2 and 2.9, and the server answers each read of the stream with no metadata
+// of its own, as one before 2.11 does (serverBefore211). The open answers ErrBucketExists named for
+// the create, sends the stream its create alone and leaves the bucket as the other client made it.
+// The control is the normal path's step on the same answers (createBucketStream), which reads the
+// stream, finds it equal to its own but for those two settings, and updates it. On nats-server
+// 2.15.1's own answers, which carry that metadata, the normal path sends no update either.
+func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.T) {
+	t.Parallel()
+	stream := "KV_" + SessionBucket
+	_, uri := testnats.Start(t)
+	conn, js := serverJetStream(t, uri)
+	config, _ := CopiedBucketConfig(SessionBucket, 1)
+	if _, err := js.CreateKeyValue(&config); err != nil {
+		t.Fatalf("create the bucket another client made: %v", err)
+	}
+	made, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read the bucket: %v", err)
+	}
+	legacy := made.Config
+	legacy.Discard, legacy.AllowDirect = nats.DiscardOld, false
+	if _, err := js.UpdateStream(&legacy); err != nil {
+		t.Fatalf("give the bucket an old discard policy and no direct get: %v", err)
+	}
+	before, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read the bucket: %v", err)
+	}
+	writes := testnats.WatchStreamWrites(t, uri)
+
+	// The lookup.
+	member := &behindMember{JetStreamContext: js}
+	member.misses.Store(1)
+	kv, err := CreateMissingCopiedBucket(t.Context(), conn, serverBefore211{member}, SessionBucket, 1)
+	if !errors.Is(err, ErrBucketExists) || !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || !strings.Contains(err.Error(), stream+" create") || kv.Opened() {
+		t.Fatalf("a create-only open whose create finds the stream in use, on a server answering no metadata = %v (handle opened: %t), want ErrBucketExists named for the create and no handle", err, kv.Opened())
+	}
+	if got := writes.Take(t); len(got) != 1 || got[0] != "$JS.API.STREAM.CREATE."+stream {
+		t.Fatalf("the create-only open sent %v, want its create alone", got)
+	}
+	after, err := js.StreamInfo(stream)
+	if err != nil || !reflect.DeepEqual(after.Config, before.Config) {
+		t.Fatalf("the bucket after the create-only open: %v, %+v; want it as the other client made it, %+v", err, after, before)
+	}
+	if left := member.misses.Load(); left != 0 {
+		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
+	}
+
+	// The control: the normal path's step on the same answers updates the stream.
+	control := serverBefore211{&behindMember{JetStreamContext: js}}
+	if _, err := createBucketStream(t.Context(), conn, control, &config); err != nil {
+		t.Fatalf("control: the normal path's create on a server answering no metadata = %v, want the stream updated", err)
+	}
+	if got := writes.Take(t); len(got) != 2 || got[1] != "$JS.API.STREAM.UPDATE."+stream {
+		t.Fatalf("control: the normal path's create sent %v, want its create and the update", got)
+	}
+	if updated, err := js.StreamInfo(stream); err != nil || updated.Config.Discard != nats.DiscardNew || !updated.Config.AllowDirect {
+		t.Fatalf("control: the bucket after the normal path's create: %v, %+v; want discard new and direct get", err, updated)
 	}
 }
 
@@ -186,6 +264,109 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	}
 }
 
+// A create-only open whose context ends while its account info is in flight sends no create once
+// that request is answered. The relay holds the open's $JS.API.INFO, the first request of its
+// create, and the context is cancelled: the open answers at once (Bounded), leaving its create
+// running on a goroutine of its own. The held request is then written to the server, which answers
+// it, and that create reads its context before the STREAM.CREATE (addBucketStream) and sends none,
+// so the server sees no create and holds no bucket. The test waits for that goroutine to end
+// (createGoroutines), not a fixed time, before it reads what the create sent: with the read
+// replaced by a 3 s sleep, the STREAM.CREATE goes out once the sleep ends and the test sees it.
+// Before the release it checks that a goroutine of the open runs addBucketStream, so the wait is
+// not a wait for nothing. The test is not parallel: while it runs, every test that calls t.Parallel
+// is paused. The control is the same hold released with the context live: the create goes on and
+// makes the bucket.
+func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
+	// Not parallel: it reads every goroutine of the process (goroutinetest.Running), and every other
+	// create of a bucket runs addBucketStream too.
+	stream := "KV_" + SessionBucket
+	// A server of the test's own, so no other test's account info rides the relay's subject.
+	_, uri := testnats.Start(t)
+	relay := startUnansweredRelayOn(t, uri, accountInfoSubject())
+	conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()))
+	writes := testnats.WatchStreamWrites(t, uri)
+	watch := testnats.Connect(t, uri)
+	t.Cleanup(watch.Close)
+	infos, err := watch.SubscribeSync(accountInfoSubject())
+	if err == nil {
+		err = watch.Flush()
+	}
+	if err != nil {
+		t.Fatalf("watch the account infos the server receives: %v", err)
+	}
+	// open starts the create-only open with the account info held, and returns once the relay
+	// holds it.
+	open := func(ctx context.Context, release <-chan struct{}) <-chan error {
+		relay.holdNext(release)
+		answer := make(chan error, 1)
+		go func() {
+			_, err := CreateMissingCopiedBucket(ctx, conn, js, SessionBucket, 1)
+			answer <- err
+		}()
+		for deadline := time.Now().Add(30 * time.Second); relay.sent() == 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the open sent no account info in 30 s")
+			}
+		}
+		return answer
+	}
+
+	before := goroutinetest.Running(createInBus)
+	ctx, cancel := context.WithCancel(t.Context())
+	release := make(chan struct{})
+	answer := open(ctx, release)
+	// The create the open leaves running once its context ends: each goroutine running the create
+	// step now that did not before the open. Goroutine ids are never reused.
+	var ours []uint64
+	for _, id := range goroutinetest.Running(createInBus) {
+		if !slices.Contains(before, id) {
+			ours = append(ours, id)
+		}
+	}
+	if len(ours) == 0 {
+		close(release)
+		t.Fatalf("no goroutine of the open runs addBucketStream while its account info is held, so the wait for the create to end would wait for nothing")
+	}
+	cancel()
+	select {
+	case err := <-answer:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the open whose context ended with its account info held = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatalf("the open had not answered 5 s after its context ended, with its account info held")
+	}
+	close(release)
+	if _, err := infos.NextMsg(30 * time.Second); err != nil {
+		t.Fatalf("the held account info did not reach the server in 30 s after its release: %v", err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); slices.ContainsFunc(ours, goroutinetest.Live); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the create the open left running (goroutines %v) still ran 30 s after its held account info was released", ours)
+		}
+	}
+	if got := writes.Take(t); len(got) != 0 {
+		t.Fatalf("the open whose context ended sent %v after its held account info was answered, want no create", got)
+	}
+	if _, err := js.StreamInfo(stream); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("%s after the cancelled open: %v, want it absent", stream, err)
+	}
+
+	release = make(chan struct{})
+	answer = open(t.Context(), release)
+	close(release)
+	if err := <-answer; err != nil {
+		t.Fatalf("control: the open whose held account info was released with its context live = %v, want the bucket made", err)
+	}
+	if got := writes.Take(t); len(got) != 1 || got[0] != "$JS.API.STREAM.CREATE."+stream {
+		t.Fatalf("control: the open sent %v, want its create alone", got)
+	}
+}
+
+// createInBus is a bucket's create step, addBucketStream, as a goroutine's trace names it.
+const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
+
 // A create-only open answers with a handle only once the member answering has applied its create
 // (awaitBucketApplied): a clustered create is answered once the metadata group commits it, and a
 // member that has not applied it yet answers a read of the bucket's stream "stream not found"
@@ -214,5 +395,22 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	}
 	if _, err := kv.ReadStreamState(context.Background()); err != nil {
 		t.Fatalf("read the bucket's stream through the handle: %v", err)
+	}
+}
+
+// Every bucket a listener copies has the stream its create makes (CopiedBucketStreamConfig), at
+// any copies and on any server version, and a bucket no listener copies has none.
+func TestEveryCopiedBucketHasAStreamConfig(t *testing.T) {
+	t.Parallel()
+	for _, bucket := range CopiedBuckets() {
+		for _, version := range []string{"2.6.2", "2.15.1"} {
+			stream, ok := CopiedBucketStreamConfig(bucket, 3, version)
+			if !ok || stream.Name != "KV_"+bucket || stream.Replicas != 3 {
+				t.Errorf("CopiedBucketStreamConfig(%s, 3, %s) = %+v, %t; want the bucket's stream at three copies", bucket, version, stream, ok)
+			}
+		}
+	}
+	if stream, ok := CopiedBucketStreamConfig("envoy_not_copied", 1, "2.15.1"); ok {
+		t.Errorf("CopiedBucketStreamConfig of a bucket no listener copies = %+v, want none", stream)
 	}
 }

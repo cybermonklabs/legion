@@ -768,7 +768,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | How often the listener deletes the stream consumers of sessions that read `gone`, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and one that simply ended — its pane closed, its box rebooted — deregisters nothing, so this sweep is what frees the slot it holds, within one pass of the session's record leaving the `envoy_sessions` bucket ([Messages a session missed](#messages-a-session-missed)). A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on the listener task that holds its machine's durable binding; the rest wait for the next pass. |
 | `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
-| `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. Unset, the listener leaves an existing bucket as it is, and creates a missing one at `2h`, an hour past the default gone horizon. A bucket an older listener created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
+| `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. No listener creates the bucket: `envoy-infra buckets create` makes it at `2h`, an hour past the default gone horizon ([Running Envoy on one machine](#running-envoy-on-one-machine)). Set, the listener applies this age to the bucket at its start and on every pass of its session reaper; unset, it leaves the bucket's age as it is. A bucket an older build created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
 | `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. A session on a host user that it shares with the host's listener can still have a message stored under that lane, by a stream update that adds a subject transform, since that user keeps the stream's update. A session the auth service admits holds no stream update. For the host's sessions the gap stays open until dispatch://INFRA-840. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | Required with `github`: the webhook secret. |
 | `ENVOY_REVIEWER_APP_ID` | The former name of `ENVOY_VERDICT_APP_ID`, read only while that is unset or blank. A value of it that is not a GitHub App id is logged at WARN and matches no App. |
@@ -1114,12 +1114,12 @@ machine can read and send messages through it: run it on a machine whose users y
 
 You need Linux with Docker Engine and the Compose plugin (`docker compose version` answers), and a
 checkout of this repository. The NATS and listener images are public. The `buckets` service runs
-`envoy-infra`, which the published image does not carry, so `up` builds its image from the
-checkout, on the pinned Go image from `ghcr.io` with the Go modules from `proxy.golang.org`. The
-services listen on `4222` (NATS), `8222` (NATS monitoring) and `9020` (the listener). When
-something else on the machine uses one, move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`,
-`ENVOY_LISTENER_PORT`) and use that port wherever a command or the `envoy.json` below names the
-default.
+`envoy-infra`, which the Envoy image carries only from the release that added it, and the tag you
+set may name an older one, so `up` builds its image from the checkout, on the pinned Go image from
+`ghcr.io` with the Go modules from `proxy.golang.org`. The services listen on `4222` (NATS),
+`8222` (NATS monitoring) and `9020` (the listener). When something else on the machine uses one,
+move it in `.env` (`NATS_PORT`, `NATS_MONITOR_PORT`, `ENVOY_LISTENER_PORT`) and use that port
+wherever a command or the `envoy.json` below names the default.
 
 The file pins nats-server 2.15.1 by digest: the release Envoy's own tests run their embedded server
 on, and the one an earlier file's store was measured to open on (below). It needs a 2.15 release
@@ -1215,36 +1215,29 @@ candidates. The 2.15.1 this file pins is past all of them; a machine still on an
 
 No listener creates a key-value bucket it keeps a copy of: a bucket deleted and created again
 under a running listener loses every write the deleted one acknowledged. Only
-`envoy-infra buckets create` makes one, once it has checked that no listener runs, and a listener
-that starts with one missing waits, answering `/healthz` `503` `waiting` and every route `503`
+`envoy-infra buckets create` makes one, and it makes only a bucket that is absent, which holds no
+write to lose, so it needs no listener stopped. A listener that starts with one missing waits,
+answering `/healthz` `503` `waiting` and every route `503`
 ([Health and readiness](#health-and-readiness)), but for `envoy_known_sessions`, which it serves
 without. The `buckets` service runs that command for the
 four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
-`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). Its check is
-`--this-machine`: it reads the name of every process on the machine and refuses while one runs as
-`envoy-listener` or `listener`, and it reads the NATS server's open connections for a listener's
-(`--connz`). The service runs with `pid: host`, which is what lets it read the machine's processes
-rather than only its own container's; without it the check would find no listener and prove
-nothing.
+`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`).
 
-Every `up` runs `buckets` again, an upgrade's included. When every bucket exists it changes
-nothing, takes no check and exits 0, and its log (`docker compose -f single-node.compose.yml logs
-buckets`) says `every bucket named exists (...): nothing to create, so no writer proof is taken`,
-so `up -d --wait` goes on while the listener serves. When a bucket is missing, such as one deleted
-by hand under the running listener, `buckets` refuses while the listener runs, and `up` fails with
-`service "buckets" didn't complete successfully: exit 1`. Its log names the listener:
+Every `up` runs `buckets` again, an upgrade's included. A bucket that is there at one copy with its
+own configuration is left as it is, and its log (`docker compose -f single-node.compose.yml logs
+buckets`) says `envoy_sessions present at 1 copies with its own configuration: left as it is`. A
+missing bucket, such as one deleted by hand under the running listener, is made while the listener
+runs. On this standalone server the log says
+`created envoy_sessions (1 copies), unless another client created it at the same moment`.
+The server answers two equal creates the same, so the log cannot say which run made the bucket.
+The listener serves its writes again once it reads the bucket back. Either way `up -d --wait`
+goes on. A bucket there at other copies or with another configuration fails `buckets`, changing
+nothing, and `up` fails with
+`service "buckets" didn't complete successfully: exit 1`. Its log names each difference:
 
 ```text
-envoy-infra buckets create: refused: a writer of the buckets may still run, and a bucket created under it loses every write the deleted one acknowledged
-  blocked: this machine: process 65543 envoy-listener runs
-  blocked: connz http://127.0.0.1:8222: connection "envoy-role-lane" from 127.0.0.1:37246 as "" is open
-```
-
-Stop the listener, then run `up` again, which makes the missing bucket and starts the listener:
-
-```sh
-docker compose -f single-node.compose.yml stop listener
-docker compose -f single-node.compose.yml up -d --wait
+envoy-infra buckets create: refused: a bucket named is there with other copies or another configuration than its own at 1 copies, and is left as it is; nothing is created
+  differs: KV_envoy_sessions: history 2, want 1
 ```
 
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
