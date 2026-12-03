@@ -3320,10 +3320,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// session, and the start waits for none of them.
 	//
 	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
-	// the merge can close the issue, unless it went into a known non-default branch (closeMerged,
-	// mergedIntoNonDefaultBase), in which case the issue stays in merging until a person or the
-	// architect writes done and ends the standing step. The close is closeMergedTelling's rather
-	// than a second transition's because a merged issue's close waits for the issues beneath it
+	// the merge can close the issue, unless it was recorded as a merge into another issue's
+	// branch. Then the issue stays in merging until a person or the architect writes done
+	// and ends the standing step. closeMergedTelling does
+	// the close rather than a second transition because it waits for the issues beneath it
 	// still in the workflow (for a root, the rest of its tree). An issue that arrives there and
 	// waits must be told why: the notice its architect got at the merge could not say it, since the
 	// issue was elsewhere then. The move reads merging's rule (record.MergedInMerging) at the phase it enters.
@@ -3357,6 +3357,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if mergedAlready {
+		if pr.MergedIntoIssueBase {
+			return nil
+		}
 		return e.closeMergedTelling(ctx, tx, issue, pr)
 	}
 	if row.To == phase.Done {
@@ -3813,22 +3816,15 @@ func phaseRowIn(ctx context.Context, store record.Store, tx pgx.Tx, issue string
 }
 
 // workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
-// phases rows in tx (workerClaimOf over the engine's store): what the engine tells a role's worker
-// reaches that agent, a keyed agent on a step of another role included. Where the role's row runs
-// no step of the plan, it is the role's own token.
+// phases rows in tx under issue's project token (record.ReadWorkerClaim over the engine's store):
+// what the engine tells a role's worker reaches that agent, a keyed agent on a step of another role
+// included. Where the role's row runs no step of the plan, it is the role's own token.
 func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	return workerClaimOf(ctx, e.store, tx, issue, role)
-}
-
-// workerClaimOf is the claim of the agent that works role's step of issue now, read through phases
-// in tx under issue's project token (record.ReadWorkerClaim): Engine.workerClaim's read, and
-// askAgain's, which the daemon's executor reaches without an engine (MergeForwardAskEnded).
-func workerClaimOf(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return record.ReadWorkerClaim(ctx, phases, tx, project, issue.Key, role)
+	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
 }
 
 // stepWorkers is one read of an issue's phases rows under its project token, what
@@ -3872,11 +3868,13 @@ func (w stepWorkers) row(role claim.Role) record.PhaseRow {
 	return row
 }
 
-// issueForBranch is the issue whose branch (claim.IssueBranch) branch is, when it is recorded on
-// repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo), compared as
-// sameRepository compares two names — without case, as GitHub compares names, and a configured
-// rename's two names as one repository: a pull request on legion/<KEY> in another repository is
-// never <KEY>'s.
+// issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
+// (claim.IssueBranch) and each task's branch (claim.TaskBranch) are the issue's, whether or not a
+// task of its plan holds that branch now, which pullRequestOpened judges. It answers the issue
+// when it is recorded on repo, as its record keeps GitHub's spelling (record.Issue.GitHubRepo),
+// compared as sameRepository compares two names — without case, as GitHub compares names, and a
+// configured rename's two names as one repository: a pull request on legion/<KEY> or
+// legion/<KEY>.<slug> in another repository is never <KEY>'s.
 func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch string) (*record.Issue, error) {
 	key, ok := claim.BranchIssue(branch)
 	if !ok {
