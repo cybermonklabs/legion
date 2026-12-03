@@ -28,7 +28,10 @@ type handoffBodies struct {
 // handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
-// and nil where they would take the answer past its limit (getHandoffBodies).
+// and it is nil for a caller that sent no `Dispatch-Trees: 1` and for an entry whose body draws
+// no text at all, a null body among them (shapeHandoffBody). An entry whose trees would take the
+// answer past its limit is not answered: it and the ids after it are left for a later request
+// (answerHandoffBodies), so no entry here carries a body with the trees of it missing.
 type handoffBody struct {
 	ID         string                       `json:"id"`
 	Body       *string                      `json:"body"`

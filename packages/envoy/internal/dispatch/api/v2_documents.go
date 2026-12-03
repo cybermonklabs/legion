@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // The refusals of the objects a document route's path names (dispatch://INFRA-4071/spec R7).
@@ -811,12 +812,15 @@ type artifactReferencesV2Query struct {
 type artifactReferenceV2 struct {
 	Kind string `json:"kind"`
 	// ID, IssueKey, Project, Excerpt and RefKey are the citing item's, on an item citing the
-	// document.
-	ID       string  `json:"id,omitempty"`
-	IssueKey *string `json:"issue_key,omitempty"`
-	Project  string  `json:"project,omitempty"`
-	Excerpt  string  `json:"excerpt,omitempty"`
-	RefKey   string  `json:"ref_key,omitempty"`
+	// document. ExcerptTree is the tree Excerpt is shown as, for a caller that sent
+	// `Dispatch-Trees: 1`, as the referenced_by row of GET /api/v1/artifacts/{id}/references
+	// carries it (model.ReferencedBy.ExcerptTree).
+	ID          string            `json:"id,omitempty"`
+	IssueKey    *string           `json:"issue_key,omitempty"`
+	Project     string            `json:"project,omitempty"`
+	Excerpt     string            `json:"excerpt,omitempty"`
+	ExcerptTree model.DisplayTree `json:"excerpt_tree,omitempty"`
+	RefKey      string            `json:"ref_key,omitempty"`
 	// ToID is the cited item's id, and Artifact the cited document's row where it is one, on an
 	// item the document cites.
 	ToID     string      `json:"to_id,omitempty"`
@@ -863,7 +867,20 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	WriteJSON(w, http.StatusOK, pageOf(items, query.pageQuery))
+	listed := pageOf(items, query.pageQuery)
+	// Each backlink's excerpt is a cut of the citing item's text - the head of that text or of
+	// the block holding the mention - which no writer stores a tree of, so it is read where it
+	// stands (shapeBuilt) and in the mode of the item it was cut from, the kind the row names, as
+	// GET /api/v1/artifacts/{id}/references reads it (registerBacklinkExcerpts). The page is cut
+	// first, so an excerpt the page leaves out is read for nothing; an outgoing row carries no
+	// excerpt and is read for nothing either (textIn, which registers no empty text).
+	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+		for index := range listed.Items {
+			row := &listed.Items[index]
+			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
+		}
+	})
+	WriteJSON(w, http.StatusOK, listed)
 }
 
 // citedArtifactV2 is the row of a document an item cites, as refs.Outgoing reads it. That read

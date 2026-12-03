@@ -754,9 +754,14 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// line, for the caller that asked for the trees. The Inbox draws both through the one
 	// renderer every body is drawn with (web/src/features/inbox/ThreadTitle.tsx), so the reading
 	// goes out beside each and no browser parses it. Both are read in the mode of the text they
-	// were cut from (texttrees.ModeOfKind), an Agent row's subject and reply being an agent's
-	// comments. A subject is the thread root's first line cut by refs.FirstLine and the reply's
-	// line is a cut of the reply's own text, neither of which any writer stores a tree of, so
+	// were cut from (texttrees.ModeOfKind). The subject is the thread root's first line: an ask's
+	// question, read in the latest mode as every ask's text is, or a post's body, read in the
+	// body mode, an Agent row's root being an agent's comment. The reply is the newest write
+	// somebody else made, which is either the ask's own answer (answerReplyRows, kind answer),
+	// read in the latest mode too, or a post of the thread, read in the body mode: a message
+	// under a message row and a comment under every other, an ask's thread holding comments and
+	// an Agent row's reply being an agent's comment. Both are cuts - the subject by
+	// refs.FirstLine, the line of the reply's own text - which no writer stores a tree of, so
 	// each is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
@@ -765,9 +770,15 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
-			mode := texttrees.ModeOfKind(kind)
-			reader.textIn(mode, &row.SubjectTree, row.Subject)
-			reader.textIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
+			line := "comment"
+			switch {
+			case row.Reply.Kind == "answer":
+				line = "answer"
+			case kind == "message":
+				line = "message"
+			}
+			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
+			reader.textIn(texttrees.ModeOfKind(line), &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	return response, nil

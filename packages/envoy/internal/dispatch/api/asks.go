@@ -939,8 +939,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	response.Count = len(response.Asks)
 	openAsksAtTheCut(r.Context(), asks)
-	// The questions are registered after the cut has taken out what the records at the cut do
-	// not give, so a question the answer leaves out carries no tree either.
+	// Every ask here is open at the cut, where the record gives its wording, so the cut leaves
+	// out no question (openAsksAtTheCut) and each question is registered, tree and text alike.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range asks {
 		reader.text(&asks[index].QuestionTree, asks[index].Question)

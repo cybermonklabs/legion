@@ -107,12 +107,24 @@ func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
 }
 
 // replyRowMode and replyLineMode are the modes of the subject of one row of the caller's replies
-// read and of the first line of the reply under it: the mode of the row's own kind, an Agent
-// row's texts being an agent's comments (readMyReplies). The line stands inside the reply, so its
-// row is the object above it.
+// read and of the first line of the reply under it. The subject is the first line of the thread's
+// root, read in the mode of the row's own kind, an Agent row's texts being an agent's comments
+// (readMyReplies). The reply is the ask's own answer, read in the latest mode as every ask's text
+// is, or a post of the thread, whose line is a cut of a body - a message under a message row and
+// a comment under every other, an ask's thread holding comments and an Agent row's reply being an
+// agent's comment - and the reply says which it is (model.MyReplyReply.Kind). The line stands
+// inside the reply, so its row is the object above it.
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
 
-func replyLineMode(above, _ map[string]any) pmdoc.DisplayMode { return rowKindMode(above) }
+func replyLineMode(above, holder map[string]any) pmdoc.DisplayMode {
+	if memberString(holder, "kind") == "answer" {
+		return pmdoc.DisplayLatest
+	}
+	if memberString(above, "kind") == "message" {
+		return texttrees.ModeOfKind("message")
+	}
+	return texttrees.ModeOfKind("comment")
+}
 
 // rowKindMode is the mode readMyReplies reads one row's texts in: the mode of its kind, with an
 // Agent row's kind read as the comment kind its texts are.
@@ -173,11 +185,13 @@ func descriptionAct(holder map[string]any) bool {
 	return field == "description"
 }
 
-// storedTextRegistry is every stored text an answer of this API can carry, as the plan of
-// dispatch://INFRA-7366 lists it, with the two entries the registry's own check adds
-// (TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader, its last step): a
-// reference row's name and a batched reference read's text, each of which already carries a
-// `_tree` sibling on a route's response type.
+// storedTextRegistry is every stored text an answer of this API can carry, with the two entries
+// the registry's own check adds
+// (TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader, its last step): the name
+// of a reference row, on the row the issue references read answers (model.ReferenceLink.Name) and
+// on /api/v1's own shaped row (referenceLinkRead.Name), each of which already carries a `_tree`
+// sibling on a route's response type. The one tree field that check meets with no text beside it,
+// model.ReferenceTarget.TextTree, stands in treesWithNoTextBeside instead.
 var storedTextRegistry = []storedTextField{
 	// A comment's body and a reply's, and the bodies a correction kept, each read in the body
 	// mode its writer stored (storeBodyDisplayTrees).
@@ -203,7 +217,9 @@ var storedTextRegistry = []storedTextField{
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
 	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
 	{model.MyAnswerRow{}, "Question", treeSibling, nil, "the caller's answer history", nil},
-	{model.SessionAnswer{}, "Text", treeSibling, nil, "the session answers reads", nil},
+	// An item of a session's answers is an ask's answer, a comment's body, a message's body or a
+	// decline, so its text is read in the mode of the item's own kind.
+	{model.SessionAnswer{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
 	{model.SessionAnswer{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
 	{model.SessionAnswerAsk{}, "Question", treeSibling, nil, "the session answers reads", nil},
 	{model.TextAsk{}, "Answer", treeSibling, nil, "the text reads' asks", nil},
@@ -236,6 +252,7 @@ var storedTextRegistry = []storedTextField{
 	{model.BlockPin{}, "Text", treeSibling, pinnedNodeMode, "the references reads", nil},
 	{model.GraphExcerpt{}, "Text", treeSibling, edgeExcerptMode, "the references reads", nil},
 	{model.ReferencedBy{}, "Excerpt", treeSibling, kindMode, "the artifact references reads", nil},
+	{artifactReferenceV2{}, "Excerpt", treeSibling, kindMode, "GET /api/v2/artifacts/{id}/references", nil},
 	// The two the registry's own check adds: a reference row's name already carries a `_tree`
 	// sibling, on the row of the issue references read (model.ReferenceLink, which /api/v2's row
 	// embeds) and on /api/v1's own shaped row, which declares the row's members itself.
@@ -548,6 +565,10 @@ var storedTextReads = map[string]storedTextRead{
 	// An ask is answered or resolved and never both, so the read of one ask reads each.
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+	// The backlinks of the spec, which carry an excerpt of the item citing it: the drive reads
+	// the other direction, the items the document cites, whose rows carry none.
+	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
+		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
 }
 
 // routeNamed is the route of the table that name spells ("<METHOD> <pattern>", as this file keys
@@ -1652,9 +1673,11 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	w.values["resolvedAsk"] = resolved.ID
 
 	// The person the reads are sent as answers an ask of her own with words, and writes in its
-	// thread, which her answer history reads.
+	// thread, which her answer history reads. The ask is hers to be written in again: a write of
+	// somebody else's in its thread is the reply of her Inbox row for it (seedFooterBodies).
 	hers := decodeBody[model.Ask](t, write("an ask the person answers with words", http.MethodPost,
 		"/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which **row** does the page draw first?"}, http.StatusCreated))
+	w.values["personsAsk"] = hers.ID
 	w.as(t, drivePerson, http.MethodPost, "/api/v1/asks/"+hers.ID+"/answer",
 		map[string]any{"text": "The **first** row of the page.", "expected_edited_at": nil}, http.StatusOK)
 	w.as(t, drivePerson, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
@@ -1718,16 +1741,21 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 // them is a different tree in the two modes.
 const agentFooter = ` <!-- legion: {"session":"s","phase":"p"} -->`
 
-// seedFooterBodies writes a comment, a message, a broadcast, a reply and a kept body that end
-// with that footer. Every other text this seed writes reads alike in both modes, so these are
-// what hold the reads to the mode: a field read in the mode its text is not read in answers a
-// tree the rule above does not match, and fails naming itself.
+// seedFooterBodies writes a comment, a message, a broadcast, a reply, a kept body, a session
+// answer and an Inbox row's reply that end with that footer. Every other text this seed writes
+// reads alike in both modes, so these are what hold the reads to the mode: a field read in the
+// mode its text is not read in answers a tree the rule above does not match, and fails naming
+// itself.
 //
 // The comment is P's, so her page's rows carry a title that holds the footer (personNode), and it
 // is corrected, so the kept body its history and corrections reads answer holds one as well. The
 // reply answers the remark's block, the message and the broadcast are read by the lists of each,
-// and the last comment names the spec whole, so the spec's backlinks answer an excerpt holding
-// the footer (model.ReferencedBy).
+// and the comment naming the spec whole makes the spec's backlinks answer an excerpt holding the
+// footer (model.ReferencedBy, and the v2 references read's own row). P's note in the thread of
+// the ask S asked is delivered to S as a follower of that ask, so S's answers read answers an
+// item of kind comment whose text holds the footer; and the note somebody else writes in the
+// thread of the ask P answered is the reply of her Inbox row for that ask, an ask row whose
+// reply is a comment and not the ask's answer (model.MyReplyReply).
 func (w *driveWorld) seedFooterBodies(
 	t *testing.T,
 	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
@@ -1752,6 +1780,13 @@ func (w *driveWorld) seedFooterBodies(
 	write("a comment naming the spec whole and ending with the agent's footer", http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments",
 		map[string]any{"body": "The spec at dispatch://" + issue + "/spec, signed." + agentFooter}, http.StatusCreated)
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body": "P writes in the session's ask, signed." + agentFooter, "ask_id": w.values["followedAsk"],
+	}, http.StatusCreated)
+	write("a note in the thread of the ask P answered, ending with the agent's footer", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A note on her answered ask, signed." + agentFooter, "ask_id": w.values["personsAsk"]},
+		http.StatusCreated)
 }
 
 // The three ask blocks this seed writes, each a question with two options carrying descriptions

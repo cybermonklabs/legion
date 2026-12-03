@@ -121,12 +121,16 @@ func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool)
 
 // sessionAnswersAtTheCut names what an agent's answers at a cut leave out of each of items, the
 // answer's items in its order: the question of the ask that an item is on (an answer, a decline,
-// or a reply in the ask's thread), where the ask's wording at the cut no record gives (reason E,
-// asof.AsksWordingUnknownStatement). The asks shadow gives the wording of the ask's newest event at
-// the cut, which a restore changed with no event at a time no record gives. One statement reads
-// every ask of the items, and none is sent where no item is on an ask. A request at no cut leaves
-// out nothing and sends no statement.
-func (s *server) sessionAnswersAtTheCut(ctx context.Context, items []model.SessionAnswer) error {
+// or a reply in the ask's thread), and the tree of that question where the answer carries display
+// trees (trees), where the ask's wording at the cut no record gives (reason E,
+// asof.AsksWordingUnknownStatement). The tree goes out with the question, as it does wherever a
+// cut leaves a wording out (leaveOutAskWording): the read registers it from the wording the asks
+// shadow gives, which is the wording of the ask's newest event at the cut, so an answer that kept
+// it would draw the question the records do not give. The asks shadow gives that wording, which a
+// restore changed with no event at a time no record gives. One statement reads every ask of the
+// items, and none is sent where no item is on an ask. A request at no cut leaves out nothing and
+// sends no statement.
+func (s *server) sessionAnswersAtTheCut(ctx context.Context, items []model.SessionAnswer, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
@@ -151,6 +155,9 @@ func (s *server) sessionAnswersAtTheCut(ctx context.Context, items []model.Sessi
 	for index := range items {
 		if ask := items[index].Ask; ask != nil && wordingUnknown[ask.ID] {
 			leaveOut(ctx, at(index)+"/ask/question")
+			if trees {
+				leaveOut(ctx, at(index)+"/ask/question_tree")
+			}
 		}
 	}
 	return nil

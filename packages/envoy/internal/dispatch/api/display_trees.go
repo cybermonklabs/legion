@@ -161,9 +161,6 @@ type askOptionRead struct {
 	DescriptionTree model.DisplayTree `json:"description_tree,omitempty"`
 }
 
-// (model.AskResolutionWithTree is why an ask no longer needs an answer, with the tree of that
-// reason: the shape every read of a resolution answers, an ask read's and a search hit's alike.)
-
 // askEditPreviousRead is the content an ask had before an edit, with its question's and its
 // options' trees.
 type askEditPreviousRead struct {
