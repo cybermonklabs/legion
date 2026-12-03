@@ -196,5 +196,13 @@ func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {
 		if want := i < 2; err != nil || told != want {
 			t.Fatalf("decline %d for %s queued a notice = %t, %v; want %t", i, token, told, err, want)
 		}
+		wantNamed := token
+		if i == 0 {
+			wantNamed = ""
+		}
+		var named claim.Token
+		if err := rig.pool.QueryRow(ctx, `select claim from idle_release_declines where issue = $1`, rig.issue.Key).Scan(&named); err != nil || named != wantNamed {
+			t.Fatalf("decline %d names %q, %v; want %q", i, named, err, wantNamed)
+		}
 	}
 }

@@ -1,9 +1,12 @@
 -- 20261128145838_idle_decline_claim.up.sql — record the claim told about unpushed work.
--- Existing declines record no recipient. A failed read preserves the last successful recipient.
+-- An empty claim is the role's own token. Existing declines take that default, so a read of the
+-- same work for the role's own claim after the upgrade does not tell it again.
+-- A failed read preserves the last successful recipient.
 --
 -- Stop every daemon using the database before applying the way back.
--- The way back drops the recipient and version. It keeps the work and the hold.
--- The next successful read after rolling forward can repeat the notice.
+-- The way back drops the claim column and version row. It keeps the work and the hold.
+-- A roll-forward still recognizes the role's own claim; a keyed recipient that the rollback
+-- forgot can be told again.
 --
 -- begin;
 -- alter table idle_release_declines drop column if exists claim;

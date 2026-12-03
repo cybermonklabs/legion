@@ -714,6 +714,13 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // controller is therefore a row whose told pod the controller was told of, which internal/daemon's
 // podHolds.keptForWaitingLaunch reads before it opens no round over the pod.
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
+	var named claim.Token
+	if decline.Claim != "" {
+		var err error
+		if named, err = decline.Claim.NamedForRole(project, issue, decline.Role); err != nil {
+			return false, err
+		}
+	}
 	const startedRow = `(select coalesce(max(last_start_row), 0) from claims where project = $1 and issue = $2)`
 	// told is a Kept decline whose pod the architect was already told of (told_pod), or, for the
 	// controller's decline, whose pod and reason the controller was already told of.
@@ -734,7 +741,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	if !unread {
 		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6 and claim = $7
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(decline.Claim)).Scan(&same)
+			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named)).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
@@ -762,7 +769,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 		if tells {
 			if _, err := tx.Exec(ctx, `update idle_release_declines set role = $3, declined_at = $4, claim = $5
-				where project = $1 and issue = $2`, project, issue, string(decline.Role), decline.At, string(decline.Claim)); err != nil {
+				where project = $1 and issue = $2`, project, issue, string(decline.Role), decline.At, string(named)); err != nil {
 				return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 			}
 		}
@@ -781,7 +788,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid, claim = excluded.claim`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed,
-			decline.PodUID, string(decline.Claim)); err != nil {
+			decline.PodUID, string(named)); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	}

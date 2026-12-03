@@ -681,16 +681,12 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 			continue
 		}
 		found.yet(keyTwoRoles, t.ID, func() string {
-			quotedRoles := make([]string, min(len(kr.roles), MostReasons))
-			for i := range quotedRoles {
-				quotedRoles[i] = quoted(kr.roles[i])
-			}
-			rolesText := wordList(quotedRoles)
-			if left := len(kr.roles) - MostReasons; left > 0 {
-				rolesText = fmt.Sprintf("%s and %d more", strings.Join(quotedRoles, ", "), left)
+			// The reason is the last reader of these role names.
+			for i, role := range kr.roles {
+				kr.roles[i] = quoted(role)
 			}
 			return fmt.Sprintf("task %s runs the key %s on the roles %s, at steps %s.",
-				t.ID, quoted(key), rolesText, listedWords(kr.steps))
+				t.ID, quoted(key), listedWords(kr.roles), listedWords(kr.steps))
 		})
 	}
 	if implementerAt == 0 {

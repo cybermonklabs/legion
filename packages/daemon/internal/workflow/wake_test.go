@@ -606,8 +606,8 @@ func TestAListenerReadyReportIsRecordedAndWakesNothing(t *testing.T) {
 func armBackstop(t *testing.T, pool *pgxpool.Pool, role claim.Role, due time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `insert into pod_wake_backstops (project, issue, role, claim, release_id, due_at)
-		values ($3, 'LEGION-208', $1, $4, 0, $2) returning id`, string(role), due, wakeProjectToken(t), wakeToken(t, role)).Scan(&id); err != nil {
+	if err := pool.QueryRow(context.Background(), `insert into pod_wake_backstops (project, issue, role, release_id, due_at)
+		values ($3, 'LEGION-208', $1, 0, $2) returning id`, string(role), due, wakeProjectToken(t)).Scan(&id); err != nil {
 		t.Fatalf("arm the %s backstop: %v", role, err)
 	}
 	return id
@@ -647,8 +647,8 @@ func TestABackstopReadTwiceFiresOnce(t *testing.T) {
 func armBackstopArmedAt(t *testing.T, pool *pgxpool.Pool, role claim.Role, armed, due time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `insert into pod_wake_backstops (project, issue, role, claim, release_id, armed_at, due_at)
-		values ($4, 'LEGION-208', $1, $5, 0, $2, $3) returning id`, string(role), armed, due, wakeProjectToken(t), wakeToken(t, role)).Scan(&id); err != nil {
+	if err := pool.QueryRow(context.Background(), `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)
+		values ($4, 'LEGION-208', $1, 0, $2, $3) returning id`, string(role), armed, due, wakeProjectToken(t)).Scan(&id); err != nil {
 		t.Fatalf("arm the %s backstop: %v", role, err)
 	}
 	return id

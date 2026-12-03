@@ -432,6 +432,31 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 	}
 }
 
+func TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
+		stepped: now, started: now})
+	other, err := claim.AgentToken("legion", r.issue.Key, "architect-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putOwnerClaim(t, r.st, other, r.issue.Tree, r.issue.Key, supervise.StateSuspended, supervise.SuspendedByReleased, "ses-other")
+	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: "legion", Issue: r.issue.Key,
+		Claim: other, Role: claim.RoleArchitect, ArmedAt: now, DueAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err := r.st.ReleasedOwnersWithNoBackstop(r.ctx, "legion"); err != nil ||
+		!slices.Equal(missing, []store.ReleasedOwner{{Issue: r.issue.Key, Token: r.token}}) {
+		t.Fatalf("owners with no backstop = %+v, %v; want only %s", missing, err, r.token)
+	}
+	r.exec(`insert into pod_wake_backstops (project, issue, role, due_at) values ('legion', $1, 'architect', $2)`,
+		r.issue.Key, now.Add(time.Hour))
+	if missing, err := r.st.ReleasedOwnersWithNoBackstop(r.ctx, "legion"); err != nil || len(missing) != 0 {
+		t.Fatalf("owners with no backstop after the old writer's arm = %+v, %v; want none", missing, err)
+	}
+}
+
 // An owner's launch tells its acceptance again only to a session that was not told it. The mark
 // of whom the owner-step reached (record.Store.MarkOwnerStepTold, which the outbox writes at the
 // publish by ownerToldMark) names the owner's session ses-owner at launch 1. Then:

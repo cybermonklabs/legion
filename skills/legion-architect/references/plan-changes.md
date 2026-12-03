@@ -14,7 +14,8 @@ Your role prompt says what `stop_task` does, what holds a stopped task and what 
 - A later version that changes only the text or the `size` of a running task is taken, and the task goes on at its step.
   Any other change of a running task needs `stop_task` first.
 
-- A later version keeps the key rule of `skill://legion-architect/references/plan.md`: as in `planner:a implementer:a tester reviewer`, a tester or reviewer step that reads the work of a task gets a key that no implementation step of that task holds; Legion does not check it.
+- A later version keeps the key rules of `skill://legion-architect/references/plan.md`: as in `implementer:a tester reviewer`, a key in this release names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out yet.`).
+  A tester or reviewer step that reads the work of a task gets a key that no implementation step of that task holds.
   This release stores each key and the name of its agent, but still runs each step in the agent of its role.
 
 - A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role.

@@ -937,10 +937,12 @@ export function createLegionTool(deps: {
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
         "in it and before each `tester`, `reviewer` or `acceptance:owner` step; a step may carry a key after its role, as in " +
-        "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
-        "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
-        "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
+        "`implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
+        "acceptance carries `owner` and no other, and any other role any key but `owner` or none. " +
+        "In this release a key names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles " +
+        "(PLAN_REFUSED, with a reason that ends `This release of Legion does not carry it out yet.`). " +
+        "A `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
+        "holds, since an agent passes no work that it wrote. This release stores " +
         "each key and the name of its agent, a key keeping the name " +
         "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
         "task that names none runs the project's default steps, and Legion runs the retro and the merge itself. Give it before the issue's " +

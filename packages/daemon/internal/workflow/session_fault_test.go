@@ -19,8 +19,13 @@ import (
 
 func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
+	seedSessionIssue(t, pool, key, phase.Testing)
+}
+
+func seedSessionIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) {
+	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+		Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U", HandedOver: true})
 }
 
 // seedSessionPlan assigns agent names by the same rule as the daemon's plan writer.
@@ -49,6 +54,7 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		steps  []string
+		at     phase.Phase
 		fact   intake.SessionLost
 		kind   string
 		says   []string
@@ -74,6 +80,20 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"It is running a fresh agent",
 			},
 			denies: []string{"The tester of", "Each later step"},
+		},
+		{
+			name:  "gone of a keyed implementer in retro",
+			steps: []string{"implementer:a", "tester", "reviewer"},
+			at:    phase.Retro,
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleImplementer, Cause: "gone", Session: "ses-abc",
+				Detail: "the session ses-abc this claim recorded is in no session store the runtime could resume it from"},
+			kind: "session-lost",
+			says: []string{
+				"ses-abc",
+				"The agent implementer of LEGION-209 lost the session it recorded",
+				"It is running a fresh agent",
+			},
+			denies: []string{"step", "The implementer of"},
 		},
 		{
 			name: "not-resumed-by-id",
@@ -108,12 +128,16 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedTestingIssue(t, pool, "LEGION-209")
+			at := row.at
+			if at == "" {
+				at = phase.Testing
+			}
+			seedSessionIssue(t, pool, row.fact.Issue, at)
 			if len(row.steps) > 0 {
 				seedSessionPlan(t, pool, row.fact.Issue, row.steps...)
 			}
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
+			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:"+string(row.fact.Role)+":3", row.fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the forgotten session: %v", err)
 			}

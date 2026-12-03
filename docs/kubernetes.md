@@ -5412,13 +5412,14 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261127204213_design_gate_verdict, of dispatch://INFRA-6065, adds ten columns of `design_gates`, each null on every row it finds but `carried`, which it sets true on each copy of a gate a hand-over carried at its root's current generation and false on every other row, the check `design_gates_verdict_check` and the table `design_gate_verdict_boots`, empty, and touches none of the six, so the block holds over it and leaves the columns and the table standing, which the earlier release names in no statement; its way back, which runs for the project that rolls back, with that project's daemon stopped, before the earlier image starts, first ends each basis below the latest version on a row of that project that owes its digest, then puts that project's rows in version mode with the columns cleared, and drops nothing and deletes no version row, so the daemons of this release that serve other projects from the same database go on ([Rolling back the release whose design gate follows Dispatch's approval verdict](#rolling-back-the-release-whose-design-gate-follows-dispatchs-approval-verdict)).
 20261128145833_plan_step_agent adds `plan_steps.agent`, the name of each step's agent, which every plan write of the release that names each step's agent fills, names the agent of every step it finds, each step with no key for its role and the owner's step with none, and touches none of the six, so the block holds over it; a rollback past it runs the way back in its own header first, with every daemon of the database stopped, which drops the column and deletes its version row, so that the roll-forward adds the column again and names every step again: the release before writes no name, so a step it stores over the column would be left with none.
 
-20261128145835_pod_wake_backstop_claim adds `pod_wake_backstops.claim` and replaces the unique index on open backstops by role with one by claim.
-It fills existing rows with the role's own token and touches none of the phase-entry block's six tables.
+20261128145835_pod_wake_backstop_claim adds `pod_wake_backstops.claim` and keys open backstops by project, issue, role and claim.
+An empty claim means the role's own claim, so existing backstops keep working and a daemon of the previous release can still arm backstops for different roles of the same issue on the same database.
+The migration touches none of the phase-entry block's six tables.
 Stop all daemons that use the database before running the way back in the migration header.
 The way back keeps only the newest open backstop of each role, restores the role index, and removes the column and version row.
 
 20261128145838_idle_decline_claim adds `idle_release_declines.claim` to record the recipient of a workspace decline.
-Existing rows retain their work and have no recorded recipient.
+An empty claim means the role's own claim, so the upgrade keeps existing declines and a later read of the same work for that claim does not send another notice.
 The migration touches none of the phase-entry block's six tables.
 With all daemons that use the database stopped, run the way back in the header.
 It drops the column and version row and keeps the work and hold.

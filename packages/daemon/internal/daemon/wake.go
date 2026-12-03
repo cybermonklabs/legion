@@ -697,7 +697,7 @@ func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail st
 // closed every resume left open before it (store.CloseOpenResumes), so an open resume here is
 // such a wake.
 func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
-	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue.Key, ""); err != nil {
+	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue.Key, "", ""); err != nil {
 		return err
 	}
 	if r.backstop <= 0 {
@@ -980,11 +980,11 @@ func (r *outbox) getsBackstop(ctx context.Context, tx pgx.Tx, at phase.Phase, ge
 // (newOutbox), so this is the test that builds a runner by hand for a path of its own, as the
 // zero clock and the zero design gate are; such a runner has released no pod, so there is
 // nothing of a release to take over.
-func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.Token) {
+func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.Token, role claim.Role) {
 	if r.trees == nil {
 		return
 	}
-	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue, token); err != nil {
+	if err := r.trees.CancelPodBackstopsOf(ctx, r.project, issue, token, role); err != nil {
 		r.log.Warn("wake: could not forget the wakes of a pod another path took over", "issue", issue, "claim", token, "error", err)
 	}
 }
@@ -998,7 +998,7 @@ func (r *outbox) takeOverRelease(ctx context.Context, issue string, token claim.
 // keep the delete of the disks' record. A linger and a park keep both, because their issue comes
 // back. A runner with no tree store does nothing, as takeOverRelease says.
 func (r *outbox) forgetIdleRelease(ctx context.Context, issue string) {
-	r.takeOverRelease(ctx, issue, "")
+	r.takeOverRelease(ctx, issue, "", "")
 	if r.trees == nil {
 		return
 	}

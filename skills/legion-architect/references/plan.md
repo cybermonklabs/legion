@@ -25,9 +25,8 @@ writes it for them. For each step, a fresh agent or the agent of an earlier step
 - Give the block `size`, the task's estimate: its expected working time, in minutes or hours (`45m`, `2h`, `1h30m`), never in days.
   A change of `size` alone changes no task.
 
-- To record that one agent works several steps, give each the same key after its role: `steps="planner:a implementer:a tester reviewer"`.
+- A step may carry a key after its role, as in `steps="implementer:a tester reviewer"`: in this release it names the agent of its step, and this release refuses a key whose steps in one task are of two or more roles (`PLAN_REFUSED`, with a reason that ends `This release of Legion does not carry it out yet.`).
   A tester or reviewer step that reads the work of a task gets a key that no implementation step of its task holds: an agent passes no work it wrote.
-  That rule is yours to keep: Legion does not check it.
   A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
   Any key but `owner` may stand on any role but `acceptance`, and `owner` on `acceptance` alone.
   A key keeps the name it held in an earlier version, and any other agent takes the name of its first step's role (`skill://legion-architect/references/plan-changes.md` says what that refuses).

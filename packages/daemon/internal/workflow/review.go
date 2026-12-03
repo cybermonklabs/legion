@@ -957,12 +957,11 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (
 // reviewersClaim is the claim of the worker on issue's reviewer's step (stepWorker) and the
 // session the claims record holds for it (record.Store.ClaimSession), the session of that claim's
 // current launch: the one reading of who issue's reviewer is, for every judgement of a review-App
-// review (byReviewer). The claim is the one the reviewer's row names where the row runs a step of
-// the plan (record.WorkerClaim) — enter writes record.PhaseRow.Claim at each worker's entry — and
-// the reviewer role's own token where the row names none (such as a row written before entries
-// recorded a claim, a row with no step, or an issue with no plan rows), so a review of round 1 is
-// judged on the claim the daemon starts the reviewer under. The session is "" when
-// the claim has no row or records none: the outbox makes the claim with none, and only the
+// review (byReviewer). enter writes record.PhaseRow.Claim at the worker's entry, before its
+// first review. The claim is the one that row names if it runs a step of the plan and holds a
+// claim of the issue's project (record.RowWorkerClaim). A row with no StepTask or no claim
+// reads as the reviewer's own token. The session is "" when the claim has no row or records
+// none: the outbox makes the claim with none, and only the
 // registration of the reviewer's agent writes one.
 // An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {

@@ -2049,8 +2049,9 @@ func missingList(list []record.VolumeMissing) string {
 // carry no detail; they name the session the claim forgot (intake.SessionLost.Session), which the
 // agent's registration chose, quoted the same way.
 //
-// A lost session of a keyed claim names the agent and its step. Only the current plan can
-// identify a keyed agent: a token named for its role can belong to a keyed or an unkeyed step.
+// A lost session of a keyed claim names the agent, and names its step only while it works that
+// step. Only the current plan can identify a keyed agent: a token named for its role can belong
+// to a keyed or an unkeyed step.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -2068,7 +2069,13 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 				return intake.Result{}, err
 			}
 			if w.keyedAgent(agent) {
-				subject = fmt.Sprintf("The agent %s of %s, on its %s step,", agent, issue.Key, fact.Role)
+				subject = fmt.Sprintf("The agent %s of %s", agent, issue.Key)
+				if place, ok := w.PlaceOf(issue.Phase); ok {
+					step, found := record.StepAt(w.Steps, place)
+					if found && step.Role == string(fact.Role) && step.AgentKey != "" && step.AgentName() == agent {
+						subject += fmt.Sprintf(", on its %s step,", fact.Role)
+					}
+				}
 				runner = "The agent " + string(agent)
 			}
 		}

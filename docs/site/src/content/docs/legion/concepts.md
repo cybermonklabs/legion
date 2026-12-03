@@ -232,14 +232,16 @@ some of `planner implementer tester reviewer acceptance:owner`, in the order the
 with `implementer` among them and before each `tester`, `reviewer` and `acceptance:owner` step,
 since each of those reads the pull request the implementer opens,
 where `acceptance:owner` is the architect's own acceptance in `accepting`.
-Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`,
-which records that one agent works the steps of that key.
+Any other step may carry a key after its role, as in `implementer:a tester reviewer`, which in this
+release names the agent of its step. This release refuses a key whose steps in one task are of two
+or more roles (`PLAN_REFUSED`, with a reason that ends
+`This release of Legion does not carry it out yet.`).
 A key holds lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes.
-To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that
-no step of the type implementation in that task holds, since an agent passes no work that it
-wrote: that rule is the owner's to keep, and Legion does not check it. This release stores each
-key and the name of its agent, but still runs each step in the
-agent of its role. A key keeps the name it held in an earlier version, and any other agent takes
+To a `tester` or `reviewer` step that reads the work of a task, the owner gives a key that no step
+of the type implementation in that task holds, since an agent passes no work that it wrote. This
+release stores each key and the name of its agent, but still runs each step in the agent of its
+role.
+A key keeps the name it held in an earlier version, and any other agent takes
 the name of its first step's role, so a later version that needs a name another agent or key
 holds is refused. The owner writes
 the plan as the issue's `plan.md` document, with one `plan_task` block such as

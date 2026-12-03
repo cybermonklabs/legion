@@ -123,12 +123,8 @@ func pnArmBackstop(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 	if err != nil {
 		t.Fatalf("project token of %s: %v", testProject, err)
 	}
-	token, err := claim.NewToken(project, key, role)
-	if err != nil {
-		t.Fatalf("claim token of %s's %s: %v", key, role, err)
-	}
-	if _, err := pool.Exec(context.Background(), `insert into pod_wake_backstops (project, issue, role, claim, release_id, due_at)
-		values ($1, $2, $3, $4, 0, $5)`, project, key, string(role), token, due); err != nil {
+	if _, err := pool.Exec(context.Background(), `insert into pod_wake_backstops (project, issue, role, release_id, due_at)
+		values ($1, $2, $3, 0, $4)`, project, key, string(role), due); err != nil {
 		t.Fatalf("arm the %s backstop of %s: %v", role, key, err)
 	}
 }

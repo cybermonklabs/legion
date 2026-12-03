@@ -1687,14 +1687,7 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 	if !claim.IsIssueKey(issue) {
 		return "", nil
 	}
-	own, err := claim.NewToken(project, issue, role)
-	if err != nil {
-		return "", err
-	}
-	if token == own {
-		return "", nil
-	}
-	return token, nil
+	return token.NamedForRole(project, issue, role)
 }
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
