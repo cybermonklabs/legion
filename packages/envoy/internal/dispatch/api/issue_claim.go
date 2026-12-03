@@ -730,6 +730,10 @@ func (s *server) claimCycle(
 	if applied.event.ID != 0 {
 		s.publish(r.Context(), applied.event)
 	}
+	if err := leaveOutHiddenParents(r.Context(), s.deps.Store.Pool, &applied.issue.Parent); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 

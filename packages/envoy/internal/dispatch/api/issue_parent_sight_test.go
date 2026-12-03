@@ -1,0 +1,235 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// parentSightWorld is a row-security server whose public issues stand under, wait on and take
+// their priority through issues of the private project rlsHush, which rlsMember does not see and
+// rlsOwner does. Every link is written while rlsHush is still public, then rlsHush is made private.
+type parentSightWorld struct {
+	*rlsServer
+	// hiddenParent is an rlsHush issue that states priority 1; root an rlsOpen issue that states
+	// priority 2; hiddenMiddle an rlsHush issue under root.
+	hiddenParent, root, hiddenMiddle string
+	// child is an rlsList issue under hiddenParent, attached to the component "platform" of
+	// rlsList's architecture; leaf an rlsOpen issue under hiddenMiddle; blocked an rlsOpen issue
+	// blocked by hiddenParent and by root.
+	child, leaf, blocked string
+}
+
+// newParentSightWorld builds the world on a database of its own.
+func newParentSightWorld(t *testing.T) *parentSightWorld {
+	t.Helper()
+	database := storetest.Open(t)
+	seedRLSPeople(t, database)
+	w := &parentSightWorld{rlsServer: newRLSServer(t, database, rlsServerConfig{})}
+	for _, project := range []string{rlsOpen, rlsHush, rlsList} {
+		w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
+	}
+	for _, statement := range []string{
+		`insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+			values ('LIST', 1, 'example/architecture', 'main', 1, '{"kind":"system","id":"test"}')`,
+		`insert into architecture_snapshots (id, project_key, commit, files) values (904, 'LIST', 'c1', '{}')`,
+		`insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
+			('LIST', 'platform', 'The platform', '', null, 904, 1)`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("seed the component model: %v", err)
+		}
+	}
+	file := func(project, title string, links map[string]any) string {
+		t.Helper()
+		key := createdIssue(t, "file "+title, w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": title, "force": true,
+		})).Key
+		if links != nil {
+			w.asOK(t, rlsOwner, http.MethodPatch, "/api/v1/issues/"+key, links, http.StatusOK)
+		}
+		return key
+	}
+	w.hiddenParent = file(rlsHush, "The hidden parent", map[string]any{"priority": 1})
+	w.root = file(rlsOpen, "The visible root", map[string]any{"priority": 2})
+	w.hiddenMiddle = file(rlsHush, "The hidden middle", map[string]any{"parent": w.root})
+	w.child = file(rlsList, "The child of the hidden parent", map[string]any{
+		"parent": w.hiddenParent, "components": map[string]any{"mode": "explicit", "ids": []string{"platform"}},
+	})
+	w.leaf = file(rlsOpen, "The child of the hidden middle", map[string]any{"parent": w.hiddenMiddle})
+	w.blocked = file(rlsOpen, "The issue the hidden parent blocks", map[string]any{"blocked_by": []string{w.hiddenParent, w.root}})
+	makeRLSPrivate(t, database, w.deps.Events, rlsHush)
+	return w
+}
+
+// answer is what login's request answers, decoded, failing t unless its status is 200.
+func (w *parentSightWorld) answer(t *testing.T, login, method, target string, body any) any {
+	t.Helper()
+	response := w.asOK(t, login, method, target, body, http.StatusOK)
+	var decoded any
+	if err := json.Unmarshal(response.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("%s %s as %s: decode %s: %v", method, target, login, response.Body.String(), err)
+	}
+	return decoded
+}
+
+// sightField is the value at path in value, a decoded JSON value: each step a member name, or, in
+// a list, "key=<k>" for the element whose key member is k, or a decimal index. It is nil where a
+// step finds nothing.
+func sightField(value any, path ...string) any {
+	for _, step := range path {
+		switch node := value.(type) {
+		case map[string]any:
+			value = node[step]
+		case []any:
+			value = nil
+			for index, element := range node {
+				object, _ := element.(map[string]any)
+				if step == fmt.Sprint(index) || (object != nil && step == "key="+fmt.Sprint(object["key"])) {
+					value = element
+					break
+				}
+			}
+		default:
+			return nil
+		}
+	}
+	return value
+}
+
+// sightKeys is the sorted keys of the objects of list, a decoded JSON list, or nil for no list.
+func sightKeys(list any) any {
+	elements, ok := list.([]any)
+	if !ok {
+		return nil
+	}
+	keys := []string{}
+	for _, element := range elements {
+		keys = append(keys, fmt.Sprint(sightField(element, "key")))
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// jsonKeys is keys as a decoded JSON list holds them.
+func jsonKeys(keys ...string) []any {
+	list := []any{}
+	for _, key := range keys {
+		list = append(list, key)
+	}
+	return list
+}
+
+// An issue a reader may read whose parent, blocker or priority source is an issue the reader may
+// not read reads as it would where that issue does not exist: the parent null, the blocker left
+// out of blocked_by, resolved_priority and priority_from null where the priority comes from the
+// hidden issue or from an issue above it; and a listing filtered by the hidden parent lists and
+// counts nothing. One row per field and route family; rlsOwner, who reads the hidden project, is
+// answered each field as stored. The parent rows are held by the answers' own mask
+// (issue_parent_sight.go); the blocker and priority rows by row security, which the reads run
+// under, and are rows here so a change that read either around it is caught.
+func TestAnIssueReadNamesNoIssueItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	w := newParentSightWorld(t)
+	parent := func(path ...string) func(any) any {
+		return func(answer any) any { return sightField(answer, append(path, "parent")...) }
+	}
+	field := func(path ...string) func(any) any {
+		return func(answer any) any { return sightField(answer, path...) }
+	}
+	hp, child := w.hiddenParent, w.child
+	rows := []struct {
+		name           string
+		method, target string
+		body           any
+		read           func(any) any
+		member, owner  any
+	}{
+		{"GET /api/v1/issues/{key}: parent", http.MethodGet, "/api/v1/issues/" + child, nil, parent(), nil, hp},
+		{"GET /api/v2/issues/{key}: parent", http.MethodGet, "/api/v2/issues/" + child + "?exclude=artifacts", nil, parent(), nil, hp},
+		{"GET /api/v1/issues: parent", http.MethodGet, "/api/v1/issues?project=" + rlsList, nil, parent("key=" + child), nil, hp},
+		{"GET /api/v2/issues: parent", http.MethodGet, "/api/v2/issues?project=" + rlsList, nil, parent("items", "key="+child), nil, hp},
+		{"GET /api/v1/issues?parent=: the rows", http.MethodGet, "/api/v1/issues?parent=" + hp, nil,
+			func(answer any) any { return sightKeys(answer) }, []string{}, []string{child}},
+		{"GET /api/v1/issues?parent=&limit=: the count", http.MethodGet, "/api/v1/issues?limit=50&parent=" + hp, nil, field("total"), 0.0, 1.0},
+		{"GET /api/v2/issues?parent=: the rows", http.MethodGet, "/api/v2/issues?parent=" + hp, nil,
+			func(answer any) any { return sightKeys(sightField(answer, "items")) }, []string{}, []string{child}},
+		{"GET /api/v2/issues?parent=: the count", http.MethodGet, "/api/v2/issues?parent=" + hp, nil, field("total"), 0.0, 1.0},
+		{"GET /api/v1/projects/{key}/architecture: parent", http.MethodGet, "/api/v1/projects/" + rlsList + "/architecture", nil,
+			parent("components", "0", "issues", "key="+child), nil, hp},
+		{"PATCH /api/v1/issues/{key}: parent", http.MethodPatch, "/api/v1/issues/" + child, map[string]any{"title": "Retitled through v1"}, parent(), nil, hp},
+		{"PATCH /api/v2/issues/{key}: parent", http.MethodPatch, "/api/v2/issues/" + child, map[string]any{"title": "Retitled through v2"}, parent(), nil, hp},
+		{"POST /api/v1/issues/{key}/claim: parent", http.MethodPost, "/api/v1/issues/" + child + "/claim", map[string]any{}, parent(), nil, hp},
+		{"DELETE /api/v1/issues/{key}/claim: parent", http.MethodDelete, "/api/v1/issues/" + child + "/claim", nil, parent(), nil, hp},
+		{"PUT /api/v2/issues/{key}/claim: parent", http.MethodPut, "/api/v2/issues/" + child + "/claim", map[string]any{}, parent(), nil, hp},
+		{"DELETE /api/v2/issues/{key}/claim: parent", http.MethodDelete, "/api/v2/issues/" + child + "/claim", nil, parent(), nil, hp},
+		// The real change first, to todo, which leaves the child where its dry run to backlog is a
+		// change for each reader; a dry run answers what the call answers with the parent status
+		// rule on, which refuses a child in work under a parent that is not.
+		{"POST /api/v1/issues/{key}/status-change: the issue's parent", http.MethodPost, "/api/v1/issues/" + child + "/status-change",
+			map[string]any{"status": "todo"}, parent("issue"), nil, hp},
+		{"POST /api/v1/issues/{key}/status-change, a dry run: the issue's parent", http.MethodPost, "/api/v1/issues/" + child + "/status-change",
+			map[string]any{"status": "backlog", "dry_run": true}, parent("issue"), nil, hp},
+		{"POST /api/v1/issues/{key}/status-change, a dry run: the entry's parent", http.MethodPost, "/api/v1/issues/" + child + "/status-change",
+			map[string]any{"status": "backlog", "dry_run": true}, parent("changed", "0"), nil, hp},
+		{"GET /api/v1/issues/{key}: blocked_by", http.MethodGet, "/api/v1/issues/" + w.blocked, nil, field("blocked_by"), jsonKeys(w.root), jsonKeys(hp, w.root)},
+		{"GET /api/v1/issues: blocked_by", http.MethodGet, "/api/v1/issues?project=" + rlsOpen, nil, field("key="+w.blocked, "blocked_by"), jsonKeys(w.root), jsonKeys(hp, w.root)},
+		{"GET /api/v1/issues/{key}: priority_from, from the hidden parent", http.MethodGet, "/api/v1/issues/" + child, nil, field("priority_from"), nil, hp},
+		{"GET /api/v1/issues/{key}: resolved_priority, from the hidden parent", http.MethodGet, "/api/v1/issues/" + child, nil, field("resolved_priority"), nil, 1.0},
+		{"GET /api/v1/issues/{key}: priority_from, from above the hidden middle", http.MethodGet, "/api/v1/issues/" + w.leaf, nil, field("priority_from"), nil, w.root},
+		{"GET /api/v1/issues: resolved_priority, from above the hidden middle", http.MethodGet, "/api/v1/issues?project=" + rlsOpen, nil,
+			field("key="+w.leaf, "resolved_priority"), nil, 2.0},
+	}
+	// Each reader runs every row in turn, rlsMember first, so a claim is released before the
+	// other reader claims.
+	for _, reader := range []string{rlsMember, rlsOwner} {
+		for _, row := range rows {
+			want := row.member
+			if reader == rlsOwner {
+				want = row.owner
+			}
+			if got := row.read(w.answer(t, reader, row.method, row.target, row.body)); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, read by %s: got %#v, want %#v", row.name, reader, got, want)
+			}
+		}
+	}
+}
+
+// A write of an issue whose parent or a blocker is an issue its writer may not read keeps that
+// link where the write does not name the field. A write that names parent runs as it does where
+// no hidden parent stands, and one that names blocked_by replaces the blockers its writer sees and
+// keeps each hidden one, since a client sends back the whole list it read (dispatch://INFRA-7328/comment/a3969a12-a285-4e22-ae5a-46b8fa171a7c):
+// rlsMember retitles the rlsList issue under the hidden parent and the rlsOpen issue the hidden
+// parent blocks, and rlsOwner reads both links still stored; then rlsMember clears the parent and
+// names a blocked_by of none, and rlsOwner reads the parent gone and the hidden blocker alone left.
+func TestAWriteKeepsAHiddenLinkItDoesNotName(t *testing.T) {
+	t.Parallel()
+	w := newParentSightWorld(t)
+	stored := func(key, member string) any {
+		t.Helper()
+		return sightField(w.answer(t, rlsOwner, http.MethodGet, "/api/v1/issues/"+key, nil), member)
+	}
+	rows := []struct {
+		name        string
+		key         string
+		body        map[string]any
+		member      string
+		wantsStored any
+	}{
+		{"a retitle keeps the hidden parent", w.child, map[string]any{"title": "Retitled by a reader of LIST"}, "parent", w.hiddenParent},
+		{"a retitle keeps the hidden blocker", w.blocked, map[string]any{"title": "Retitled by a reader of OPEN"}, "blocked_by", jsonKeys(w.hiddenParent, w.root)},
+		{"a parent of null clears the hidden parent", w.child, map[string]any{"parent": nil}, "parent", nil},
+		{"a blocked_by of none removes the blocker its writer sees and keeps the hidden blocker", w.blocked, map[string]any{"blocked_by": []string{}}, "blocked_by", jsonKeys(w.hiddenParent)},
+	}
+	for _, row := range rows {
+		w.asOK(t, rlsMember, http.MethodPatch, "/api/v1/issues/"+row.key, row.body, http.StatusOK)
+		if got := stored(row.key, row.member); !reflect.DeepEqual(got, row.wantsStored) {
+			t.Errorf("%s: %s of %s reads %#v to %s, want %#v", row.name, row.member, row.key, got, rlsOwner, row.wantsStored)
+		}
+	}
+}

@@ -880,6 +880,10 @@ func (s *server) respondWithExistingExternalIssue(
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := leaveOutHiddenParents(r.Context(), adviceReadTx, &existing.Parent); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)

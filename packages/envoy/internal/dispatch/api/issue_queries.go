@@ -1111,7 +1111,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
-	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
+	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, parent)
 	if !ok {
 		return
 	}
@@ -1131,12 +1131,16 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // readIssueListing is the listing both versions of GET issues read once each has parsed its
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
-// row otherwise - each routed row's reach read from the Envoy roster, and the rows whose route
-// does not stand in routeStatus left out where the request names one. A route_status read cuts
-// its page itself from what is left, since that filter runs here, after the read. It writes a
-// refusal itself and answers false.
+// row otherwise - each with a parent the request's viewer may not read answered as null, each
+// routed row's reach read from the Envoy roster, and the rows whose route does not stand in
+// routeStatus left out where the request names one. parent is the request's ?parent= filter, ""
+// for none: one that names an issue the viewer may not read matches no issue, as one that names
+// a key no issue holds does, so the listing answers none and counts none. The one statement that
+// asks which parents the viewer may not read asks of it too (readerHiddenIssues). A route_status
+// read cuts its page itself from what is left, since that filter runs here, after the read. It
+// writes a refusal itself and answers false.
 func (s *server) readIssueListing(
-	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string,
+	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus, parent string,
 ) ([]model.IssueSummary, int, bool) {
 	var issues []model.IssueSummary
 	total := 0
@@ -1147,6 +1151,10 @@ func (s *server) readIssueListing(
 		issues, err = s.scanIssueSummaries(r.Context(), listQuery, arguments)
 	}
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, 0, false
+	}
+	if issues, total, err = s.leaveOutHiddenListingParents(r.Context(), issues, total, parent); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, 0, false
 	}
@@ -1196,6 +1204,40 @@ func (s *server) readIssueListing(
 		})
 	}
 	return issues, total, true
+}
+
+// leaveOutHiddenListingParents is issues, a listing's rows, and total, its count, as the request's
+// viewer reads them (readIssueListing): each parent the viewer may not read null, and no row and a
+// count of 0 where parent, the listing's ?parent= filter, names an issue the viewer may not read,
+// since every row such a filter matched stands under that issue. One statement asks of every row's
+// parent and of the filter's (hiddenIssuesOf), and a viewer that reads every issue is asked
+// nothing.
+func (s *server) leaveOutHiddenListingParents(ctx context.Context, issues []model.IssueSummary, total int, parent string) ([]model.IssueSummary, int, error) {
+	if readerReadsEveryIssue(ctx) {
+		return issues, total, nil
+	}
+	keys := make([]string, 0, len(issues)+1)
+	if parent != "" {
+		keys = append(keys, parent)
+	}
+	for _, issue := range issues {
+		if issue.Parent != nil {
+			keys = append(keys, *issue.Parent)
+		}
+	}
+	hidden, err := hiddenIssuesOf(ctx, s.deps.Store.Pool, keys)
+	if err != nil {
+		return nil, 0, err
+	}
+	if parent != "" && hidden[parent] {
+		return []model.IssueSummary{}, 0, nil
+	}
+	for index := range issues {
+		if issues[index].Parent != nil && hidden[*issues[index].Parent] {
+			issues[index].Parent = nil
+		}
+	}
+	return issues, total, nil
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
@@ -1587,6 +1629,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	if missing {
 		return issueRead{}, pgx.ErrNoRows
+	}
+	// The batch is closed, so this read takes the connection it gave back (getIssue says why
+	// nothing may read while a batch is open).
+	if err := leaveOutHiddenParents(ctx, s.deps.Store.Pool, &read.issue.Parent); err != nil {
+		return issueRead{}, err
 	}
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]

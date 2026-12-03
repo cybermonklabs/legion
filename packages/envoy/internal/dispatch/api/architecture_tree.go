@@ -187,7 +187,9 @@ var treeIssuesQuery = `
 	`
 
 // loadTreeIssues reads every issue of the project — icebox and closed included — with its
-// effective attachment resolved, in the issue list's order (lifecycle status, then rank).
+// effective attachment resolved, in the issue list's order (lifecycle status, then rank), each
+// parent the request's viewer may not read answered as null (leaveOutHiddenParents), once the
+// rows are closed, in one statement for the whole tree.
 func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue, error) {
 	rows, err := q.Query(ctx, treeIssuesQuery, project)
 	if err != nil {
@@ -209,7 +211,18 @@ func loadTreeIssues(ctx context.Context, q queryer, project string) ([]treeIssue
 		issue.Components = components.resolve(issue.Key)
 		issues = append(issues, issue)
 	}
-	return issues, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	parents := make([]**string, len(issues))
+	for index := range issues {
+		parents[index] = &issues[index].Parent
+	}
+	if err := leaveOutHiddenParents(ctx, q, parents...); err != nil {
+		return nil, err
+	}
+	return issues, nil
 }
 
 // attachTreeIssues joins every issue's effective set to the component containment closure

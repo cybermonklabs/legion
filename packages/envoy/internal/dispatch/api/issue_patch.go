@@ -80,7 +80,9 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 
 // patchIssueAs serves the plain issue PATCH of both versions through writeIssue; the status-change
 // form of PATCH /api/v2/issues/{key} goes to changeIssueStatusFrom. Only /api/v2 takes
-// design_gates alongside the other issue fields.
+// design_gates alongside the other issue fields. It answers the issue as the caller may read it: a
+// parent the caller may not read answers null, though the write keeps it stored where the body
+// does not name parent (issue_parent_sight.go).
 func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input updateIssueInput, gates []issueDesignGate) {
 	writer, err := s.requestWriter(r, input.Actor)
 	if err != nil {
@@ -96,6 +98,10 @@ func (s *server) patchIssueAs(w http.ResponseWriter, r *http.Request, input upda
 		adviceRoute: routeName(r.Context()),
 	})
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := leaveOutHiddenParents(r.Context(), s.deps.Store.Pool, &written.issue.Parent); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

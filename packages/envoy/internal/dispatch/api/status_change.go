@@ -117,6 +117,25 @@ func answeredStatusChangeEntry(issue model.Issue, previousLastSeq int) statusCha
 	return statusChangeEntry{Key: issue.Key, Status: issue.Status, Parent: issue.Parent, PreviousLastSeq: previousLastSeq, Issue: &issue}
 }
 
+// leaveOutHiddenParents answers each parent the answer names that the request's viewer may not
+// read as null, asking which in one statement through q (the package's leaveOutHiddenParents):
+// the issue's, and each entry's and its issue's.
+func (answer *statusChangeAnswer) leaveOutHiddenParents(ctx context.Context, q queryer) error {
+	if readerReadsEveryIssue(ctx) {
+		return nil
+	}
+	parents := make([]**string, 0, 1+2*len(answer.Changed))
+	parents = append(parents, &answer.Issue.Parent)
+	for index := range answer.Changed {
+		entry := &answer.Changed[index]
+		parents = append(parents, &entry.Parent)
+		if entry.Issue != nil {
+			parents = append(parents, &entry.Issue.Parent)
+		}
+	}
+	return leaveOutHiddenParents(ctx, q, parents...)
+}
+
 // statusChangeRefusal is every refusal of the route but 409 PARENT_STATUS_CONFLICT, the handler's
 // and its request key's (refuseStatusChangeKey): its code and its message, and the entries of the
 // writes that committed before it, [] when none did. Every other layer's refusal on the route reads
@@ -219,7 +238,12 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = plan.conflict
 	}
 	if err == nil && change.dryRun {
-		WriteJSON(w, http.StatusOK, plan.dryRunAnswer())
+		answer := plan.dryRunAnswer()
+		if err := answer.leaveOutHiddenParents(ctx, s.deps.Store.Pool); err != nil {
+			s.writeStatusChangeRefusal(w, r, err, none)
+			return
+		}
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	var ran []statusChangeEntry
@@ -680,11 +704,17 @@ func (run *statusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 		changed = append(changed, run.resumed.Changed...)
 	}
 	changed = append(changed, ran...)
-	if err != nil {
-		s.writeStatusChangeRefusal(w, r, err, changed)
+	answer := statusChangeAnswer{Issue: issue, Changed: changed}
+	// A refusal lists what the call changed too, so both answers read as the caller may see them.
+	if maskErr := answer.leaveOutHiddenParents(r.Context(), s.deps.Store.Pool); maskErr != nil {
+		s.writeHandlerError(w, r, maskErr)
 		return
 	}
-	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: issue, Changed: changed})
+	if err != nil {
+		s.writeStatusChangeRefusal(w, r, err, answer.Changed)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // namedIssue is the answer's issue, the named issue as its own step answered it, as the

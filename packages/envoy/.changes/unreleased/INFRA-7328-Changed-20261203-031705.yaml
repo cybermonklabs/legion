@@ -18,6 +18,10 @@ body: |-
   an event that names such an issue reads as it would where that issue did not exist, in the event
   logs, the issue feeds and the live socket (a `child.*` or `result.*` event about it is not
   served; a `parent` reads `null`, and its key leaves `ancestors`, `blocked_by` and `forced.past`);
+  an issue whose parent is such an issue reads `parent: null` in the issue reads, the listings, the
+  architecture tree and the answers of the writes of both versions, and a listing filtered by
+  `?parent=` of such an issue lists none and counts 0, while a write keeps a hidden parent it does
+  not name and each hidden blocker, a `blocked_by` it names included;
   the App's installation on a repository the caller may not see reads `installed: false`; and a
   person no `people` row holds reads as a full member in every arm of the access rule. A write of
   a session group that holds a session its writer may not see, its delete included, answers `409

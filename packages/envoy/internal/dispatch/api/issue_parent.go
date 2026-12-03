@@ -654,7 +654,11 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // wait, and the walk below (assertNoWaitPath, which reads as the owner) is what refuses a ring,
 // between projects as inside one, through an issue the request's viewer does not see as through
 // any other. A target the viewer does not see answers as a target that does not exist
-// (blockedByNotFound, issueProject).
+// (blockedByNotFound, issueProject). The list replaces the stored blockers the viewer sees, and
+// keeps each one it does not see: the delete runs under the request's viewer, whose row security
+// leaves a link to a hidden blocker standing, since a client writes back the list it read and
+// must not cut a link its writer cannot see (dispatch://INFRA-7328/comment/a3969a12-a285-4e22-ae5a-46b8fa171a7c).
+// A person who sees both issues removes such a blocker (issue_parent_sight.go).
 //
 // caller is the one project the request's credential names, empty for a credential that names
 // none (callerProject). A credential that names one project links a target of every project
