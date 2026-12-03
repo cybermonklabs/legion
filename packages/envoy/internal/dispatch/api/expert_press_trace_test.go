@@ -2,14 +2,19 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -26,38 +31,18 @@ import (
 // TestExpertPressRouteTrace reports a small-fixture baseline. It is not a production
 // latency check. Compare statement shapes, counts and response bytes on the same case.
 func TestExpertPressRouteTrace(t *testing.T) {
-	listener, sends := newBroadcastListener(t, agentSessions)
 	database := storetest.Open(t)
-	tracer := expertPressTracer{}
-	// The server fixture opens its traced pool after it receives its identity. Put the
-	// cookie's session lookups on a traced pool on the same database too.
-	sessions := store.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
-	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
-	if err != nil {
-		t.Fatalf("establish cookie session: %v", err)
-	}
-	seedPeople(t, database, signedInLogin)
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(signedInLogin, generation, testSigningKey, true))
-	if err != nil {
-		t.Fatalf("parse session cookie: %v", err)
-	}
-	handler, _, _ := newTestServer(t, testServerOptions{
-		store:    database,
-		tracer:   tracer,
-		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-		envoyURL: listener.URL,
-		settle:   time.Hour,
-	})
+	rig := newExpertPressRig(t, database, agentSessions)
 	// Reuse the issue and comment setup requests, but authenticate them with the same
 	// real cookie as the measured browser requests.
 	setup := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("X-Dispatch-User")
-		r.AddCookie(cookie)
-		handler.ServeHTTP(w, r)
+		r.AddCookie(rig.cookie)
+		rig.handler.ServeHTTP(w, r)
 	})
 	commentBody := unshownText("A **stored** comment for the expert press trace.")
 	issueKey := commentingIssue(t, setup, "PRESS", commentBody)
-	askID := openAskAs(t, handler, issueKey, "s1", "Proceed with the **sample**?")
+	askID := openAskAs(t, rig.handler, issueKey, "s1", "Proceed with the **sample**?")
 
 	// No GET has filled the list cache. The seed write does not fill the process tree
 	// cache, but it stores the tree in Postgres. Remove that row for a cold tree read too.
@@ -66,73 +51,179 @@ func TestExpertPressRouteTrace(t *testing.T) {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}
 
+	reads, writes := expertPressCases(issueKey, askID, "Yes")
+	for _, tc := range reads {
+		if tc.treePath == expertPressCommentsTree {
+			tc.name += "-cold"
+		}
+		if !t.Run(tc.name, func(t *testing.T) {
+			response := rig.request(t, tc)
+			if _, present := valueAt(t, response, tc.treePath); present == tc.bearer {
+				t.Errorf("%s present=%v, want %v", tc.treePath, present, !tc.bearer)
+			}
+		}) {
+			return
+		}
+	}
+	for _, tc := range writes {
+		t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
+	}
+	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, "s1") })
+}
+
+const (
+	expertPressSendName     = "cookie-keyed-send"
+	expertPressCommentsTree = "0.body_tree"
+)
+
+type expertPressCase struct {
+	name, method, path string
+	body               any
+	status             int
+	bearer             bool
+	treePath           string
+}
+
+func expertPressCases(issueKey, askID, option string) (reads, writes []expertPressCase) {
 	askPath := "/api/v1/asks/" + askID
 	commentsPath := "/api/v1/issues/" + issueKey + "/comments"
-	for _, tc := range []struct {
-		name, method, path string
-		body               any
-		status             int
-		bearer             bool
-		treePath           string
-		observeListener    bool
-	}{
+	answer := map[string]any{"text": "Proceed with the sample."}
+	if option != "" {
+		answer["selected"] = []string{option}
+	}
+	reads = []expertPressCase{
 		{name: "cookie-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, treePath: "ask.question_tree"},
 		{name: "bearer-get-ask", method: http.MethodGet, path: askPath, status: http.StatusOK, bearer: true, treePath: "ask.question_tree"},
-		{name: "cookie-post-answer", method: http.MethodPost, path: askPath + "/answer", status: http.StatusOK,
-			body: map[string]any{"selected": []string{"Yes"}, "text": "Proceed with the sample."}},
-		{name: "cookie-get-comments-cold", method: http.MethodGet, path: commentsPath, status: http.StatusOK, treePath: "0.body_tree"},
+		{name: "cookie-get-comments", method: http.MethodGet, path: commentsPath, status: http.StatusOK, treePath: expertPressCommentsTree},
+	}
+	writes = []expertPressCase{
+		{name: "cookie-post-answer", method: http.MethodPost, path: askPath + "/answer", status: http.StatusOK, body: answer},
 		{name: "cookie-post-comment", method: http.MethodPost, path: commentsPath, status: http.StatusCreated,
 			body: map[string]string{"body": "A **new** comment for the expert press trace."}},
-		{name: "cookie-keyed-send", method: http.MethodPost, path: "/api/v1/agents/s1/messages", status: http.StatusCreated,
-			body: map[string]string{"body": "Please check the sample.", "delivery": "steer"}, observeListener: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			request := newDispatchRequest(t, tc.method, tc.path, tc.body, "")
-			if tc.bearer {
-				request.Header.Set("Authorization", "Bearer agent-token")
-			} else {
-				request.AddCookie(cookie)
-				request.Header.Set(displayTreesHeader, "1")
-				if tc.method == http.MethodPost {
-					request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
-					request.Header.Set(contracts.IdempotencyKeyHeader, "press-trace-"+tc.name)
-				}
-			}
+	}
+	return reads, writes
+}
 
-			trace := &expertPressRequestTrace{}
-			ctx := context.WithValue(request.Context(), expertPressTraceKey{}, trace)
-			if tc.observeListener {
-				ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
-					GetConn: trace.listenerRequestStarted, GotFirstResponseByte: trace.listenerFirstByte,
-				})
-			}
-			request = request.WithContext(ctx)
-			response := httptest.NewRecorder()
-			started := time.Now()
-			handler.ServeHTTP(response, request)
-			elapsed := time.Since(started)
-			trace.log(t, request, response, started, elapsed)
+type expertPressRig struct {
+	database    *store.Store
+	handler     http.Handler
+	cookie      *http.Cookie
+	sends       *broadcastListener
+	sendTrace   expertPressRequestTrace // One Send per rig, the only listener request we time.
+	responseDir string
+}
 
-			if response.Code != tc.status {
-				t.Fatalf("status=%d, want %d: %s", response.Code, tc.status, response.Body.String())
-			}
-			if tc.treePath != "" {
-				wantTrees := !tc.bearer
-				if _, present := valueAt(t, response, tc.treePath); present != wantTrees {
-					t.Errorf("%s present=%v, want %v", tc.treePath, present, wantTrees)
-				}
-			}
-			if tc.observeListener {
-				message := decodeBody[model.Message](t, response)
-				if len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
-					t.Fatalf("deliveries=%#v, want one sent attempt", message.Deliveries)
-				}
-				if got := sends.targets(); !equalStrings(got, []string{"s1"}) {
-					t.Errorf("fake listener sends=%v, want [s1]", got)
-				}
-			}
+func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string) *expertPressRig {
+	t.Helper()
+	rig := &expertPressRig{database: database}
+	listener, sends := newBroadcastListener(t, sessionsJSON, rig.sendTrace.listenerRequestReceived)
+	rig.sends = sends
+	tracer := expertPressTracer{}
+	// Trace the cookie's lookup pool as well as the server's traced pool.
+	sessions := store.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
+	if err != nil {
+		t.Fatalf("establish cookie session: %v", err)
+	}
+	seedPeople(t, database, signedInLogin)
+	rig.cookie, err = http.ParseSetCookie(auth.IssueSessionCookie(signedInLogin, generation, testSigningKey, true))
+	if err != nil {
+		t.Fatalf("parse session cookie: %v", err)
+	}
+	rig.handler, _, _ = newTestServer(t, testServerOptions{
+		store:    database,
+		tracer:   tracer,
+		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		envoyURL: listener.URL,
+		settle:   time.Hour,
+	})
+	return rig
+}
+
+func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, tc.method, tc.path, tc.body, "")
+	if tc.bearer {
+		request.Header.Set("Authorization", "Bearer agent-token")
+	} else {
+		request.AddCookie(rig.cookie)
+		request.Header.Set(displayTreesHeader, "1")
+		if tc.method == http.MethodPost {
+			request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		}
+	}
+
+	trace := &expertPressRequestTrace{}
+	ctx := t.Context()
+	observeListener := tc.name == expertPressSendName
+	if observeListener {
+		trace = &rig.sendTrace
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			GetConn: trace.listenerRequestStarted, GotFirstResponseByte: trace.listenerFirstByte,
 		})
 	}
+	request = request.WithContext(context.WithValue(ctx, expertPressTraceKey{}, trace))
+	response := httptest.NewRecorder()
+	started := time.Now()
+	rig.handler.ServeHTTP(response, request)
+	elapsed := time.Since(started)
+	trace.log(t, request, response, started, elapsed, observeListener)
+
+	body := response.Body.Bytes()
+	if rig.responseDir != "" {
+		path := filepath.Join(rig.responseDir, tc.name+".json")
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			t.Fatalf("save response bytes: %v", err)
+		}
+		t.Logf("raw_response=%s", path)
+	}
+	if response.Code != tc.status {
+		snippet := body[:min(512, len(body))]
+		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)
+	}
+	return response
+}
+
+func (rig *expertPressRig) send(t *testing.T, sessionID string) {
+	t.Helper()
+	response := rig.request(t, expertPressCase{
+		name: expertPressSendName, method: http.MethodPost, path: "/api/v1/agents/" + sessionID + "/messages",
+		status: http.StatusCreated, body: map[string]string{"body": "Please check the sample.", "delivery": "steer"},
+	})
+	message := decodeExpertPressBody[model.Message](t, response)
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("response attempts=%d, want 1", len(message.Deliveries))
+	}
+	attempt := message.Deliveries[0]
+	if attempt.Attempt != 1 || attempt.SessionID != sessionID || attempt.State != "sent" {
+		t.Fatalf("response attempt=%d session=%q state=%q, want 1 %q sent", attempt.Attempt, attempt.SessionID, attempt.State, sessionID)
+	}
+	if got := rig.sends.targets(); !equalStrings(got, []string{sessionID}) {
+		t.Fatalf("fake listener sends=%v, want [%s]", got, sessionID)
+	}
+	var attempts, sent int
+	err := rig.database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (
+			where attempt = 1 and state = 'sent' and session_id = $2 and envelope_id = $3)
+		from message_deliveries where message_id = $1
+	`, message.ID, sessionID, "envelope-"+sessionID).Scan(&attempts, &sent)
+	if err != nil {
+		t.Fatalf("read stored Send attempts: %v", err)
+	}
+	if attempts != 1 || sent != 1 {
+		t.Fatalf("stored Send attempts=%d sent_to_fake=%d, want 1 and 1", attempts, sent)
+	}
+	t.Logf("attempt=1 state=sent target=%s fake_send_posts=1", sessionID)
+}
+
+func decodeExpertPressBody[T any](t *testing.T, response *httptest.ResponseRecorder) T {
+	t.Helper()
+	var value T
+	if err := json.Unmarshal(response.Body.Bytes(), &value); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	return value
 }
 
 type expertPressTraceKey struct{}
@@ -150,6 +241,7 @@ type expertPressEvent struct {
 	sql     string
 	start   time.Time
 	elapsed time.Duration
+	pid     uint32
 	failed  bool
 }
 
@@ -158,6 +250,7 @@ type expertPressRequestTrace struct {
 	mu           sync.Mutex
 	events       []expertPressEvent
 	listenerFrom time.Time
+	listenerName string
 }
 
 // The tracer shares no state between requests or pools. The marker selects the six
@@ -191,7 +284,7 @@ func (expertPressTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	if span, ok := ctx.Value(expertPressQuery).(expertPressSpan); ok {
 		span.trace.statementCounter.TraceQueryEnd(ctx, conn, data)
-		span.record(expertPressQuery, span.sql, data.Err)
+		span.record(expertPressQuery, span.sql, conn, data.Err)
 	}
 }
 
@@ -209,14 +302,14 @@ func (expertPressTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, da
 		span.trace.statementCounter.TraceBatchQuery(ctx, conn, data)
 		// pgx consumes the results in order. This is cumulative from batch start,
 		// including any earlier results and client work, not a server time per query.
-		span.record("db_batch_statement_cumulative", data.SQL, data.Err)
+		span.record("db_batch_statement_cumulative", data.SQL, conn, data.Err)
 	}
 }
 
 func (expertPressTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	if span, ok := ctx.Value(expertPressBatch).(expertPressSpan); ok {
 		span.trace.statementCounter.TraceBatchEnd(ctx, conn, data)
-		span.record(expertPressBatch, "", data.Err)
+		span.record(expertPressBatch, "", conn, data.Err)
 	}
 }
 
@@ -229,15 +322,21 @@ func (expertPressTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool,
 
 func (expertPressTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	if span, ok := ctx.Value(expertPressAcquire).(expertPressSpan); ok {
-		span.record(expertPressAcquire, "", data.Err)
+		span.record(expertPressAcquire, "", data.Conn, data.Err)
 	}
 }
 
-func (span expertPressSpan) record(kind expertPressSpanKind, sql string, err error) {
+func (span expertPressSpan) record(kind expertPressSpanKind, sql string, conn *pgx.Conn, err error) {
 	elapsed := time.Since(span.start)
+	var pid uint32
+	if conn != nil {
+		pid = conn.PgConn().PID()
+	}
 	span.trace.mu.Lock()
 	defer span.trace.mu.Unlock()
-	span.trace.events = append(span.trace.events, expertPressEvent{kind, sql, span.start, elapsed, err != nil})
+	span.trace.events = append(span.trace.events, expertPressEvent{
+		kind: kind, sql: sql, start: span.start, elapsed: elapsed, pid: pid, failed: err != nil,
+	})
 }
 
 // The direct Send's listener calls are sequential. These hooks measure the real
@@ -247,6 +346,18 @@ func (trace *expertPressRequestTrace) listenerRequestStarted(_ string) {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	trace.listenerFrom = time.Now()
+	trace.listenerName = ""
+}
+
+// The fixture receives each request after GetConn and before the first byte. The
+// intercept only names the call; the existing fake serves it.
+func (trace *expertPressRequestTrace) listenerRequestReceived(_ http.ResponseWriter, r *http.Request) bool {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if !trace.listenerFrom.IsZero() {
+		trace.listenerName = r.Method + " " + r.URL.Path
+	}
+	return false
 }
 
 func (trace *expertPressRequestTrace) listenerFirstByte() {
@@ -255,36 +366,78 @@ func (trace *expertPressRequestTrace) listenerFirstByte() {
 	defer trace.mu.Unlock()
 	if start := trace.listenerFrom; !start.IsZero() {
 		trace.events = append(trace.events, expertPressEvent{
-			kind: "fake_listener_client_to_first_byte", start: start, elapsed: now.Sub(start),
+			kind: "fake_listener_client_to_first_byte", sql: trace.listenerName, start: start, elapsed: now.Sub(start),
 		})
 		trace.listenerFrom = time.Time{}
 	}
 }
 
-func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration) {
+func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration, observeListener bool) {
 	t.Helper()
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	var dbElapsed, acquireElapsed time.Duration
+	var calls int
 	for _, event := range trace.events {
 		switch event.kind {
 		case expertPressQuery, expertPressBatch:
 			dbElapsed += event.elapsed
+			calls++
 		case expertPressAcquire:
 			acquireElapsed += event.elapsed
 		}
 	}
 	// These are sums of client-side spans, which can overlap. Count a batch's span
 	// once in the sum. Query spans include consumption of rows, not just server work.
-	t.Logf("%s %s status=%d bytes=%d handler_elapsed=%s statements=%d db_client_elapsed_sum=%s db_pool_acquire_elapsed_sum=%s",
-		request.Method, request.URL.Path, response.Code, response.Body.Len(), elapsed, trace.mark(), dbElapsed, acquireElapsed)
+	t.Logf("%s %s status=%d bytes=%d sha256=%x handler_started_utc=%s handler_elapsed=%s statements=%d db_client_calls=%d db_client_elapsed_sum=%s db_pool_acquire_elapsed_sum=%s",
+		request.Method, request.URL.Path, response.Code, response.Body.Len(), sha256.Sum256(response.Body.Bytes()),
+		started.UTC().Format(time.RFC3339Nano), elapsed, trace.mark(), calls, dbElapsed, acquireElapsed)
 	for _, event := range trace.events {
-		if event.sql != "" {
-			t.Logf("%s offset=%s elapsed=%s failed=%t sql=%q", event.kind, event.start.Sub(started), event.elapsed, event.failed,
-				strings.Join(strings.Fields(event.sql), " "))
-		} else {
-			t.Logf("%s offset=%s elapsed=%s failed=%t", event.kind, event.start.Sub(started), event.elapsed, event.failed)
+		offset := event.start.Sub(started)
+		switch {
+		case event.kind == "fake_listener_client_to_first_byte":
+			t.Logf("%s offset=%s elapsed=%s request=%q", event.kind, offset, event.elapsed, event.sql)
+		case event.sql != "":
+			t.Logf("%s offset=%s elapsed=%s failed=%t backend_pid=%d sql=%q", event.kind, offset, event.elapsed, event.failed,
+				event.pid, strings.Join(strings.Fields(event.sql), " "))
+		default:
+			t.Logf("%s offset=%s elapsed=%s failed=%t backend_pid=%d", event.kind, offset, event.elapsed, event.failed, event.pid)
 		}
 	}
-	t.Logf("response_body=%q", response.Body.String())
+	if observeListener {
+		trace.logFirstAttempt(t, started)
+	}
+}
+
+// Bound the first attempt on the baseline path from the pending route lookup to
+// completion of the settlement COMMIT on the UPDATE's connection. This includes
+// both listener calls, Dispatch work and database waits, not receipt by an agent.
+// A path with different SQL markers should not manufacture the same measurement.
+func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time.Time) {
+	t.Helper()
+	var from time.Time
+	var settlePID uint32
+	var sawSend bool
+	for _, event := range trace.events {
+		if event.failed {
+			continue
+		}
+		if event.kind == "fake_listener_client_to_first_byte" && event.sql == "POST /v1/messages/send" {
+			sawSend = true
+		}
+		if event.kind != expertPressQuery {
+			continue
+		}
+		switch sql := strings.TrimSpace(event.sql); {
+		case from.IsZero() && strings.HasPrefix(sql, "select session_id from message_deliveries"):
+			from = event.start
+		case sawSend && strings.HasPrefix(sql, "update message_deliveries set envelope_id"):
+			settlePID = event.pid
+		case !from.IsZero() && settlePID != 0 && event.pid == settlePID && sql == "commit":
+			t.Logf("first_attempt_client_bounds offset=%s elapsed=%s start=pending_route_lookup_start end=settle_commit_end settle_backend_pid=%d",
+				from.Sub(started), event.start.Add(event.elapsed).Sub(from), settlePID)
+			return
+		}
+	}
+	t.Log("first_attempt_client_bounds unavailable: pending route lookup, fake send POST or settlement commit marker not found")
 }

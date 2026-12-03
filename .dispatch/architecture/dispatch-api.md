@@ -213,3 +213,8 @@ On `PATCH /api/v2/issues/{key}`, `statusChangeInput` (`v2_issues.go`) refuses `d
 Every issue read and listing statement (`issueRowSelect`, `issueSummaryColumns` in `issue_queries.go`, over the listing's `issueListRowColumns`, which carry `i.due_date`) selects `to_char(i.due_date, 'YYYY-MM-DD')` and scans it into `DueDate`.
 `rawFieldSchemas` (`openapi_tables.go`) describes `due_date` on the create and PATCH bodies of `/api/v1` and `/api/v2` with the nullable `openAPIDay` fragment (`type: string`, `format: date`, `pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$`).
 A row of `rawFieldSchemas` is keyed by the struct that declares the field, and serves every body that embeds that struct, as `patchIssueV2Input` embeds `updateIssueInput` and `answerAskStateInput` embeds `answerAskInput`.
+
+`TestExpertPressRoutesOnSeededCorpus` exercises the same six request cases as `TestExpertPressRouteTrace` on a disposable clone of the expert-press database seed.
+Both use the existing PostgreSQL statement counter on the pools that serve the route and resolve the browser session.
+The trace separates waits for a connection from database calls and distinguishes the fake listener's registry read from its Send call.
+The test checks that Send returns a settled attempt and that the attempt is stored; it does not measure receipt by a real agent.
