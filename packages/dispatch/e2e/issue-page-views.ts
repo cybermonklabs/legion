@@ -3139,9 +3139,13 @@ function recordActsInPage(): void {
     },
     load: () => structuredClone(load),
     quiet: (ms) => performance.now() - changedAt >= ms,
+    // The load's record is read once it is stopped, so its observers are taken out with what
+    // they hold: on a page that stays busy, a long task after the load's end still came in, and
+    // two reads a poll apart never agreed (`coldLoad`).
     stop: () => {
       for (const { observer, take } of observers) {
         for (const entry of observer.takeRecords()) take(entry);
+        observer.disconnect();
       }
       loadOpen = false;
     },
