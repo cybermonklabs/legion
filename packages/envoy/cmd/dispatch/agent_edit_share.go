@@ -1,0 +1,730 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/agentedits"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// agentEditShareLabel is the label every line of this command's output stands under, as `census`
+// and `stored-order` write theirs.
+const agentEditShareLabel = "agent-edit-share"
+
+// The bounds the measurement reads a request's states between (dispatch://INFRA-7453, the plan's
+// section 18).
+const (
+	// agentEditClockSkew widens each end of a request's span, for the clock difference between
+	// the pod that wrote the line and the database that stamped the rows.
+	agentEditClockSkew = 2 * time.Second
+	// agentEditVersionBound is how far before a request a version that commits after it can be
+	// dated: a version takes its transaction's start, a keyed write runs at most
+	// keyedHandlerLimit (10 minutes) and keyedBookkeeping (10 s) past its client, so the state
+	// the request read is at or after the last version this far before its span.
+	agentEditVersionBound = 10*time.Minute + 10*time.Second
+	// agentEditStoreBound is how long after a request an update a room held unstored can be
+	// written, the collection's margin: a no-op edit stores none of the updates it saw, and
+	// another process can write a version at an older cursor before they are stored.
+	agentEditStoreBound = 15 * time.Minute
+	// agentEditLineBound is the server's bound on a keyed write (keyedHandlerLimit and
+	// keyedBookkeeping), which is how far outside the window a line of a request that meets it
+	// can lie, and how long a write line may run before the run says so: a write without a key
+	// has no server bound, so a line that ran longer makes an unseen longer one plausible.
+	agentEditLineBound = 10 * time.Minute
+	// agentEditLineMargin is how far outside the window the lines are read, the same bound
+	// rounded to the quarter hour the filter writes.
+	agentEditLineMargin = 15 * time.Minute
+	// agentEditShareBound is the share of flagged agent edits the check passes at or below.
+	agentEditShareBound = 0.10
+)
+
+// agentEditRoutes are the four agent edit routes, each named by the route pattern the mux mounted
+// and the access log writes (api/going_catalogue.go's rows, in the table's own order). A request
+// of an id route names its document in its path; a slug route's does not (agentEditDocument).
+var agentEditRoutes = []string{
+	"/api/v1/issues/{key}/artifacts/{slug}/edits",
+	"/api/v1/projects/{key}/artifacts/{slug}/edits",
+	"/api/v1/artifacts/{id}/edits",
+	"/api/v2/artifacts/{id}/edits",
+}
+
+// agentEditIDRoutes are the agent edit routes whose path names the document edited.
+var agentEditIDRoutes = []string{"/api/v1/artifacts/{id}/edits", "/api/v2/artifacts/{id}/edits"}
+
+// agentEditPathKinds are the paths an agent edit takes, which the tally counts the edits of.
+var agentEditPathKinds = []string{"warm", "cold"}
+
+// agentEditVerbatimCause is the cause pmdoc.VerbatimTextCause answers for a block holding text
+// the renderer writes as it stands: the one cause the measurement's share is of, and the cause a
+// whole render names on an agent edit's line where its document holds such text.
+const agentEditVerbatimCause = "verbatim text"
+
+// agentEditResidue is what the measurement cannot see, which the output names after the verdict
+// so the post of a run carries it (the architect's round-86 and round-88 decisions). Each is rare
+// and nothing stored can close it.
+var agentEditResidue = []string{
+	"a write transaction open longer than 10 minutes 10 seconds whose request's line ran no longer than 10 minutes",
+	"a settlement, which is no request and writes no line of its own",
+	"an update a room held unstored longer than 15 minutes after the request that saw it",
+	"a change one process saw that another process's stored change masked before it was stored",
+}
+
+// agentEditSettlementDuration is what the output says of the longest settlement of the window.
+// No line, counter or row of this build records how long a settlement ran: the settlement's lines
+// name its errors, its shutdown and its resumption alone (docs/service.go:1497-1591, :1935-2326,
+// docs/settlement.go:458, docs/resume.go:49, :117), and no column of the store holds a duration.
+// A build that comes to record one reads it here and posts the longest.
+const agentEditSettlementDuration = "no log of the server records a settlement's duration"
+
+// agentEditShare is `envoy-dispatch agent-edit-share`, the measurement of Verification document
+// v19's `c-edit-cost` (dispatch://INFRA-7453, the plan's section 18): the share of a day's agent
+// edits whose document held, at the edit, text that the seventh case of R1 names - the text the
+// layout flags with pmdoc.VerbatimTextCause, which makes an edit render the document whole.
+//
+// It reads DATABASE_URL and the access log's lines on stdin, one line per entry, and writes
+// nothing. Of each line it keeps what the measurement counts and no caller (agentedits), and of
+// each edit line in the window it reads the states its request could have seen - every stored
+// state between the last version dated before the span and the newest update stored after it
+// (docs.TreesAtVersions) - and flags each with the layout's own function. It prints counts,
+// shares and a verdict, and never a document's text, a path, an id or a caller.
+//
+// `--from <RFC 3339> --hours <n>` is the window measured. `--print-filter` prints the `gcloud
+// logging read` filter of that window's lines and reads nothing, so the call that pipes it into
+// `gcloud` and the command that reads the lines bound the range once. `--tally` reads the
+// `dispatch: agent edit` lines instead and prints what `c-production` counts.
+//
+// Its exit status is the verdict's: 0 `pass`, where the high share is at most 10%; 1 `fail`,
+// where the low share is above 10%; 3 `inconclusive`, otherwise and wherever a write line read
+// ran longer than the server's bound on a keyed write; and 2 where it could not run.
+func agentEditShare(ctx context.Context, args []string, databaseURL string, in io.Reader, out io.Writer) int {
+	flags := flag.NewFlagSet(agentEditShareLabel, flag.ContinueOnError)
+	flags.SetOutput(out)
+	from := flags.String("from", "", "an RFC 3339 time: the start of the day measured")
+	hours := flags.Int("hours", 0, "how many hours the window runs")
+	printFilter := flags.Bool("print-filter", false, "print the `gcloud logging read` filter of the window's lines and read nothing")
+	tally := flags.Bool("tally", false, "count the `dispatch: agent edit` lines on stdin in place of the access log's")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	if flags.NArg() > 0 {
+		fmt.Fprintf(out, "%s: %q is no argument of this command\n", agentEditShareLabel, flags.Arg(0))
+		return 2
+	}
+	if *tally {
+		if *printFilter || *from != "" || *hours != 0 {
+			fmt.Fprintf(out, "%s: --tally counts the lines it is given and takes no window\n", agentEditShareLabel)
+			return 2
+		}
+		return agentEditTally(in, out)
+	}
+	window, ok := readAgentEditWindow(*from, *hours, out)
+	if !ok {
+		return 2
+	}
+	if *printFilter {
+		fmt.Fprintln(out, agentEditFilter(window))
+		return 0
+	}
+	if strings.TrimSpace(databaseURL) == "" {
+		fmt.Fprintf(out, "%s: DATABASE_URL names no database to read the documents' states from\n", agentEditShareLabel)
+		return 2
+	}
+	measured := newAgentEditMeasurement(window)
+	if err := agentedits.Read(in, measured.take); err != nil {
+		fmt.Fprintf(out, "%s: %v\n", agentEditShareLabel, err)
+		return 2
+	}
+	// One connection, no pool: the read login's limit is two, and every statement reads one
+	// document's rows for one range (pgx.Connect, the plan's section 18).
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		fmt.Fprintf(out, "%s: open the database: %v\n", agentEditShareLabel, err)
+		return 2
+	}
+	defer conn.Close(ctx)
+	if err := measured.classify(ctx, conn); err != nil {
+		fmt.Fprintf(out, "%s: %v\n", agentEditShareLabel, err)
+		return 2
+	}
+	return measured.report(out)
+}
+
+// agentEditWindow is the day measured.
+type agentEditWindow struct {
+	from, to time.Time
+	hours    int
+}
+
+// readAgentEditWindow is the window --from and --hours name, or a refusal on out.
+func readAgentEditWindow(from string, hours int, out io.Writer) (agentEditWindow, bool) {
+	start, err := time.Parse(time.RFC3339, from)
+	if err != nil {
+		fmt.Fprintf(out, "%s: --from takes an RFC 3339 time\n", agentEditShareLabel)
+		return agentEditWindow{}, false
+	}
+	if hours <= 0 {
+		fmt.Fprintf(out, "%s: --hours takes the hours the window runs, above zero\n", agentEditShareLabel)
+		return agentEditWindow{}, false
+	}
+	return agentEditWindow{from: start, to: start.Add(time.Duration(hours) * time.Hour), hours: hours}, true
+}
+
+// agentEditFilter is the `gcloud logging read` filter of the lines the measurement reads: the
+// `dispatch: request` lines of the writes of Dispatch's own container, from agentEditLineMargin
+// before the window to the same after it, since a keyed write's line is written when its handler
+// returns, which can be that far past its client.
+func agentEditFilter(window agentEditWindow) string {
+	methods := make([]string, 0, 4)
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		methods = append(methods, fmt.Sprintf(`textPayload:"msg=\"%s\" method=%s"`, accesslog.Message, method))
+	}
+	return fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" `+
+		`AND resource.labels.container_name="envoy-dispatch" AND (%s) AND timestamp>=%q AND timestamp<%q`,
+		strings.Join(methods, " OR "),
+		window.from.Add(-agentEditLineMargin).UTC().Format(time.RFC3339),
+		window.to.Add(agentEditLineMargin).UTC().Format(time.RFC3339))
+}
+
+// The reasons a request's class is unknown, in the order the output names them: a request
+// uncertain for more than one counts under the first of them.
+type agentEditReason int
+
+const (
+	// agentEditStatesDiffer is a request whose states hold a flagged one and an unflagged one:
+	// which of them it read is unknown.
+	agentEditStatesDiffer agentEditReason = iota
+	// agentEditUnknownState is a state the command cannot flag: one read back from a version's
+	// markdown, whose parse is not the tree the renderer wrote, and one no fold reaches.
+	agentEditUnknownState
+	// agentEditNoState is a request whose document the store holds no state of.
+	agentEditNoState
+	// agentEditCallerKind is a caller kind other than `session`: a person's call, a personal
+	// token's and the shared token's may not be an agent's edit.
+	agentEditCallerKind
+	// agentEditNon200 is a line whose status is a server error or 499: a commit error leaves the
+	// outcome unknown, and a committed edit can write no version.
+	agentEditNon200
+	// agentEditReference is a slug route's request, whose document is unknown whatever it
+	// resolves to today: a rename changes a filename and keeps the slug.
+	agentEditReference
+	agentEditReasons
+)
+
+// agentEditReasonNames name the reasons on the output's `uncertain` line, in their own order.
+var agentEditReasonNames = [agentEditReasons]string{
+	"states_differ", "unknown_state", "no_state", "caller_kind", "non_200", "reference",
+}
+
+// agentEditRequest is one agent edit of the window: the line's facts the measurement keeps, and
+// what reading its document's states made of it.
+type agentEditRequest struct {
+	// document is the id an id route's path names, and empty for a slug route's request.
+	document string
+	// start and end are the request's span, each end widened by agentEditClockSkew.
+	start, end time.Time
+	status     int
+	callerKind string
+	// reasons are why the request's class is unknown; a request with none is flagged or not.
+	reasons [agentEditReasons]bool
+	flagged bool
+	// causes are the causes the request's flagged states hold, each once.
+	causes []string
+}
+
+// uncertain reports whether anything left the request's class unknown.
+func (r *agentEditRequest) uncertain() bool {
+	return slices.Contains(r.reasons[:], true)
+}
+
+// reason is the first reason the request is uncertain, which it counts under.
+func (r *agentEditRequest) reason() agentEditReason {
+	return agentEditReason(slices.Index(r.reasons[:], true))
+}
+
+// agentEditMeasurement is a run's reading of the lines and the states behind them.
+type agentEditMeasurement struct {
+	window agentEditWindow
+	// The lines read, by kind.
+	linesRead, requestLines, otherLines int
+	// The request lines, by whether they are edit lines, and the edit lines by the window.
+	editLines, otherRequestLines int
+	inWindow, outsideWindow      int
+	// otherRoutes counts the lines of another route ending in `/edits`, counted by route alone:
+	// a POST of a route that is no agent edit route and whose path ends in an edit's. They are
+	// no edit lines, so they stand in otherRequestLines with every other route's requests, and
+	// this count is over every one read, whatever the window: its route is all the measurement
+	// reads of it.
+	otherRoutes int
+	routeLines  map[string]int
+	statusLines map[int]int
+	longestEdit time.Duration
+	// pastTheBound is whether a write line read ran longer than the server's bound on a keyed
+	// write, which makes the day inconclusive.
+	pastTheBound bool
+	requests     []agentEditRequest
+}
+
+func newAgentEditMeasurement(window agentEditWindow) *agentEditMeasurement {
+	return &agentEditMeasurement{window: window, routeLines: map[string]int{}, statusLines: map[int]int{}}
+}
+
+// take reads one line of the access log into the measurement: it counts the line by kind, keeps
+// the window's edit lines, and keeps of every other write line its elapsed alone, for the bound
+// below which the lines read are all the window's writes.
+func (m *agentEditMeasurement) take(line agentedits.Line) {
+	m.linesRead++
+	if line.Message != accesslog.Message {
+		m.otherLines++
+		return
+	}
+	m.requestLines++
+	if line.Elapsed() > agentEditLineBound {
+		m.pastTheBound = true
+	}
+	if line.Method != http.MethodPost || !slices.Contains(agentEditRoutes, line.Route) {
+		if line.Method == http.MethodPost && strings.HasSuffix(line.Route, "/edits") {
+			m.otherRoutes++
+		}
+		m.otherRequestLines++
+		return
+	}
+	m.editLines++
+	start := line.At.Add(-line.Elapsed()).Add(-agentEditClockSkew)
+	end := line.At.Add(agentEditClockSkew)
+	if end.Before(m.window.from) || start.After(m.window.to) {
+		m.outsideWindow++
+		return
+	}
+	m.inWindow++
+	m.routeLines[line.Route]++
+	m.statusLines[line.Status]++
+	m.longestEdit = max(m.longestEdit, line.Elapsed())
+	if !agentEdit(line.Status) {
+		return
+	}
+	m.requests = append(m.requests, agentEditRequest{
+		document: agentEditDocument(line), start: start, end: end,
+		status: line.Status, callerKind: line.CallerKind,
+	})
+}
+
+// agentEdit reports whether an edit line of that status is an agent edit: a success, and a
+// server error or a client that closed, whose outcome no stored row proves or disproves. Any
+// other status is a refusal, whose transaction rolled back.
+func agentEdit(status int) bool {
+	return status == http.StatusOK || status >= http.StatusInternalServerError || status == accesslog.StatusClientClosed
+}
+
+// agentEditDocument is the document an id route's path names, and the empty string for a slug
+// route's path, whose document is unknown. A path that names no document id is empty too.
+func agentEditDocument(line agentedits.Line) string {
+	if !slices.Contains(agentEditIDRoutes, line.Route) {
+		return ""
+	}
+	path := strings.TrimSuffix(line.Path, "/edits")
+	id, err := uuid.Parse(path[strings.LastIndexByte(path, '/')+1:])
+	if err != nil {
+		return ""
+	}
+	return id.String()
+}
+
+// agentEditDB is what a run reads the documents through: one connection, which both the history
+// reads and docs.TreesAtVersions take.
+type agentEditDB interface {
+	docs.StoredOrderDB
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// classify reads the states of every request's document and flags each request by them. A
+// request of a slug route, and one whose path names no document, is read from the line alone.
+func (m *agentEditMeasurement) classify(ctx context.Context, db agentEditDB) error {
+	ofDocument := make(map[string][]int)
+	for at := range m.requests {
+		request := &m.requests[at]
+		if request.callerKind != accesslog.KindSession {
+			request.reasons[agentEditCallerKind] = true
+		}
+		if request.status != http.StatusOK {
+			request.reasons[agentEditNon200] = true
+		}
+		if request.document == "" {
+			request.reasons[agentEditReference] = true
+			continue
+		}
+		ofDocument[request.document] = append(ofDocument[request.document], at)
+	}
+	for _, document := range slices.Sorted(maps.Keys(ofDocument)) {
+		if err := m.classifyDocument(ctx, db, document, ofDocument[document]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// classifyDocument reads one document's states once for every request of it: the history bounds
+// each request's cursors, and the fold of all of them together answers each state's tree.
+func (m *agentEditMeasurement) classifyDocument(ctx context.Context, db agentEditDB, document string, requests []int) error {
+	history, err := readAgentEditHistory(ctx, db, document)
+	if err != nil {
+		return err
+	}
+	asked := make(map[int64]bool)
+	cursors := make([][]int64, len(requests))
+	for index, at := range requests {
+		cursors[index] = history.cursors(m.requests[at])
+		for _, cursor := range cursors[index] {
+			asked[cursor] = true
+		}
+	}
+	states := make(map[int64]agentEditState, len(asked))
+	if len(asked) > 0 {
+		read, err := docs.TreesAtVersions(ctx, db, document, slices.Sorted(maps.Keys(asked)))
+		if err != nil {
+			return err
+		}
+		for _, state := range read {
+			states[state.Cursor] = agentEditFlag(state)
+		}
+	}
+	for index, at := range requests {
+		m.requests[at].flag(cursors[index], states)
+	}
+	return nil
+}
+
+// agentEditState is one stored state as the measurement reads it: whether its flag is known, the
+// flag, and the causes the flag stands on.
+type agentEditState struct {
+	known   bool
+	flagged bool
+	causes  []string
+}
+
+// agentEditFlag flags one stored state with the function the layout's record calls, over each
+// top-level block: a state is flagged where any block holds text the renderer writes as it
+// stands. A state read back from a version's markdown has no flag of its own, whatever its parse
+// shows: a later front-matter node never parses back, and a parse can add a flag the live tree
+// did not hold. A state with no tree has none either.
+func agentEditFlag(state docs.StoredTree) agentEditState {
+	if state.Tree == nil || state.FromMarkdown {
+		return agentEditState{}
+	}
+	flag := agentEditState{known: true}
+	for at, block := range state.Tree.Children {
+		cause := pmdoc.VerbatimTextCause(block, at == 0)
+		if cause == "" || slices.Contains(flag.causes, cause) {
+			continue
+		}
+		flag.flagged = true
+		flag.causes = append(flag.causes, cause)
+	}
+	return flag
+}
+
+// flag classifies one request by the states it could have read: flagged where every one of them
+// is flagged, not flagged where every one is folded from the stored updates and unflagged, and
+// uncertain in every other case.
+func (r *agentEditRequest) flag(cursors []int64, states map[int64]agentEditState) {
+	if len(cursors) == 0 {
+		r.reasons[agentEditNoState] = true
+		return
+	}
+	flagged, unflagged, unknown := 0, 0, 0
+	for _, cursor := range cursors {
+		state := states[cursor]
+		switch {
+		case !state.known:
+			unknown++
+		case state.flagged:
+			flagged++
+			for _, cause := range state.causes {
+				if !slices.Contains(r.causes, cause) {
+					r.causes = append(r.causes, cause)
+				}
+			}
+		default:
+			unflagged++
+		}
+	}
+	if unknown > 0 {
+		r.reasons[agentEditUnknownState] = true
+	}
+	if flagged > 0 && unflagged > 0 {
+		r.reasons[agentEditStatesDiffer] = true
+	}
+	r.flagged = !r.uncertain() && flagged > 0
+}
+
+// agentEditVersion is one version of a document as the measurement reads it: when its transaction
+// started, and the stored update it records.
+type agentEditVersion struct {
+	cursor    int64
+	createdAt time.Time
+}
+
+// agentEditUpdate is one stored update: its version, the cursor a state stands at, and when the
+// flush stored it.
+type agentEditUpdate struct {
+	version   int64
+	createdAt time.Time
+}
+
+// agentEditHistory is what one document's rows say of the states a request could have read: the
+// versions' times and cursors, the stored updates' times, and the base, the oldest update
+// retained, below which a compaction has folded the history away.
+type agentEditHistory struct {
+	base     int64
+	versions []agentEditVersion
+	updates  []agentEditUpdate
+}
+
+// readAgentEditHistory reads one document's versions and stored updates, their times and their
+// cursors alone: no markdown and no update leaves the database here, and each statement reads one
+// document's rows.
+func readAgentEditHistory(ctx context.Context, db agentEditDB, document string) (agentEditHistory, error) {
+	var history agentEditHistory
+	versions, err := db.Query(ctx, `
+		select doc_update_version, created_at from artifact_versions where artifact_id = $1 order by number
+	`, document)
+	if err != nil {
+		return history, fmt.Errorf("read a document's versions: %w", err)
+	}
+	for versions.Next() {
+		var version agentEditVersion
+		if err := versions.Scan(&version.cursor, &version.createdAt); err != nil {
+			versions.Close()
+			return history, fmt.Errorf("scan a document's version: %w", err)
+		}
+		history.versions = append(history.versions, version)
+	}
+	versions.Close()
+	if err := versions.Err(); err != nil {
+		return history, fmt.Errorf("read a document's versions: %w", err)
+	}
+	updates, err := db.Query(ctx, `
+		select version, created_at from doc_updates where artifact_id = $1 order by version
+	`, document)
+	if err != nil {
+		return history, fmt.Errorf("read a document's stored updates: %w", err)
+	}
+	defer updates.Close()
+	for updates.Next() {
+		var update agentEditUpdate
+		if err := updates.Scan(&update.version, &update.createdAt); err != nil {
+			return history, fmt.Errorf("scan a document's stored update: %w", err)
+		}
+		history.updates = append(history.updates, update)
+	}
+	if err := updates.Err(); err != nil {
+		return history, fmt.Errorf("read a document's stored updates: %w", err)
+	}
+	if len(history.updates) > 0 {
+		history.base = history.updates[0].version
+	}
+	return history, nil
+}
+
+// cursors are the stored states the request could have read: the before boundary, the last
+// version dated at or before the span's start less agentEditVersionBound, or the document's first
+// stored update where there is none; every stored update between that cursor and the after
+// boundary, the newest update stored at or before the span's end plus agentEditStoreBound; and
+// every version recorded between the two, whose own cursor a compaction can have folded past.
+func (h agentEditHistory) cursors(request agentEditRequest) []int64 {
+	before := h.base
+	var dated time.Time
+	for _, version := range h.versions {
+		if version.cursor == 0 || version.createdAt.After(request.start.Add(-agentEditVersionBound)) {
+			continue
+		}
+		if dated.IsZero() || !version.createdAt.Before(dated) {
+			before, dated = version.cursor, version.createdAt
+		}
+	}
+	if before == 0 {
+		return nil
+	}
+	var after int64
+	for _, update := range h.updates {
+		if !update.createdAt.After(request.end.Add(agentEditStoreBound)) {
+			after = update.version
+		}
+	}
+	cursors := []int64{before}
+	for _, update := range h.updates {
+		if update.version > before && update.version <= after {
+			cursors = append(cursors, update.version)
+		}
+	}
+	for _, version := range h.versions {
+		if version.cursor > before && version.cursor <= after && !slices.Contains(cursors, version.cursor) {
+			cursors = append(cursors, version.cursor)
+		}
+	}
+	return cursors
+}
+
+// report prints what the run measured, one line per fact, and answers the verdict's exit status.
+// No line holds a document's text, a path, an id or a caller.
+func (m *agentEditMeasurement) report(out io.Writer) int {
+	fmt.Fprintf(out, "%s: window from=%s to=%s hours=%d\n", agentEditShareLabel,
+		m.window.from.Format(time.RFC3339), m.window.to.Format(time.RFC3339), m.window.hours)
+	fmt.Fprintf(out, "%s: lines read=%d requests=%d other=%d\n", agentEditShareLabel, m.linesRead, m.requestLines, m.otherLines)
+	fmt.Fprintf(out, "%s: request lines edits=%d other=%d\n", agentEditShareLabel, m.editLines, m.otherRequestLines)
+	fmt.Fprintf(out, "%s: edit lines in_window=%d outside_window=%d other_routes=%d\n", agentEditShareLabel,
+		m.inWindow, m.outsideWindow, m.otherRoutes)
+	for _, route := range agentEditRoutes {
+		if lines := m.routeLines[route]; lines > 0 {
+			fmt.Fprintf(out, "%s: route %s lines=%d\n", agentEditShareLabel, route, lines)
+		}
+	}
+	for _, status := range slices.Sorted(maps.Keys(m.statusLines)) {
+		fmt.Fprintf(out, "%s: status %d lines=%d\n", agentEditShareLabel, status, m.statusLines[status])
+	}
+
+	var flagged, notFlagged, uncertain int
+	var reasons [agentEditReasons]int
+	causes := map[string]int{}
+	var causeOrder []string
+	documents, flaggedDocuments, uncertainDocuments := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	references := 0
+	for at := range m.requests {
+		request := &m.requests[at]
+		switch {
+		case request.uncertain():
+			uncertain++
+			reasons[request.reason()]++
+		case request.flagged:
+			flagged++
+		default:
+			notFlagged++
+		}
+		if request.flagged {
+			for _, cause := range request.causes {
+				if causes[cause] == 0 {
+					causeOrder = append(causeOrder, cause)
+				}
+				causes[cause]++
+			}
+		}
+		if request.document == "" {
+			references++
+			continue
+		}
+		documents[request.document] = true
+		switch {
+		case request.flagged:
+			flaggedDocuments[request.document] = true
+			uncertainDocuments[request.document] = true
+		case request.uncertain():
+			uncertainDocuments[request.document] = true
+		}
+	}
+	agentEdits := flagged + notFlagged + uncertain
+	low, high := agentEditShareOf(flagged, agentEdits), agentEditShareOf(flagged+uncertain, agentEdits)
+
+	fmt.Fprintf(out, "%s: agent edits=%d flagged=%d not_flagged=%d uncertain=%d\n", agentEditShareLabel,
+		agentEdits, flagged, notFlagged, uncertain)
+	counted := make([]string, 0, agentEditReasons)
+	for reason, name := range agentEditReasonNames {
+		counted = append(counted, fmt.Sprintf("%s=%d", name, reasons[reason]))
+	}
+	fmt.Fprintf(out, "%s: uncertain %s\n", agentEditShareLabel, strings.Join(counted, " "))
+	fmt.Fprintf(out, "%s: share low=%.2f high=%.2f\n", agentEditShareLabel, low, high)
+	for _, cause := range causeOrder {
+		fmt.Fprintf(out, "%s: cause %q flagged=%d\n", agentEditShareLabel, cause, causes[cause])
+	}
+	fmt.Fprintf(out, "%s: documents edited low=%d high=%d\n", agentEditShareLabel, len(documents), len(documents)+references)
+	fmt.Fprintf(out, "%s: flagged documents low=%d high=%d\n", agentEditShareLabel,
+		len(flaggedDocuments), len(uncertainDocuments)+references)
+	fmt.Fprintf(out, "%s: longest edit line elapsed_ms=%d\n", agentEditShareLabel, m.longestEdit.Milliseconds())
+
+	verdict, code := "pass", 0
+	switch {
+	case m.pastTheBound:
+		verdict, code = "inconclusive", 3
+	case low > agentEditShareBound:
+		verdict, code = "fail", 1
+	case high > agentEditShareBound:
+		verdict, code = "inconclusive", 3
+	}
+	fmt.Fprintf(out, "%s: verdict %s\n", agentEditShareLabel, verdict)
+	for _, residue := range agentEditResidue {
+		fmt.Fprintf(out, "%s: residue %s\n", agentEditShareLabel, residue)
+	}
+	fmt.Fprintf(out, "%s: residue settlement duration: %s\n", agentEditShareLabel, agentEditSettlementDuration)
+	return code
+}
+
+// agentEditShareOf is part over whole, and zero where nothing was counted.
+func agentEditShareOf(part, whole int) float64 {
+	if whole == 0 {
+		return 0
+	}
+	return float64(part) / float64(whole)
+}
+
+// agentEditTally is `agent-edit-share --tally`: the `dispatch: agent edit` lines of the serving
+// pods, of which it keeps the `path` and the `whole_causes` alone, counted as `c-production`
+// counts them (dispatch://INFRA-7453, the plan's section 18). It prints the agent edits, the
+// edits by path, the edits by each cause of a whole render - an edit whose line names two causes
+// counted once under each - and the share with the cause the seventh case of R1 names, whose
+// denominator counts each edit once. It opens no database and prints nothing else.
+func agentEditTally(in io.Reader, out io.Writer) int {
+	edits, verbatim := 0, 0
+	paths, causes := map[string]int{}, map[string]int{}
+	var pathOrder, causeOrder []string
+	var held []string
+	if err := agentedits.Read(in, func(line agentedits.Line) {
+		if line.Message != agentedits.AgentEditMessage {
+			return
+		}
+		edits++
+		if paths[line.Path] == 0 && !slices.Contains(agentEditPathKinds, line.Path) {
+			pathOrder = append(pathOrder, line.Path)
+		}
+		paths[line.Path]++
+		held = held[:0]
+		for cause := range strings.SplitSeq(line.WholeCauses, ",") {
+			if cause = strings.TrimSpace(cause); cause == "" || slices.Contains(held, cause) {
+				continue
+			}
+			held = append(held, cause)
+			if causes[cause] == 0 {
+				causeOrder = append(causeOrder, cause)
+			}
+			causes[cause]++
+		}
+		if slices.Contains(held, agentEditVerbatimCause) {
+			verbatim++
+		}
+	}); err != nil {
+		fmt.Fprintf(out, "%s: %v\n", agentEditShareLabel, err)
+		return 2
+	}
+	fmt.Fprintf(out, "%s: agent edits=%d\n", agentEditShareLabel, edits)
+	counted := make([]string, 0, len(agentEditPathKinds)+len(pathOrder))
+	for _, path := range append(slices.Clone(agentEditPathKinds), pathOrder...) {
+		counted = append(counted, fmt.Sprintf("%s=%d", path, paths[path]))
+	}
+	fmt.Fprintf(out, "%s: path %s\n", agentEditShareLabel, strings.Join(counted, " "))
+	for _, cause := range causeOrder {
+		fmt.Fprintf(out, "%s: cause %q edits=%d\n", agentEditShareLabel, cause, causes[cause])
+	}
+	fmt.Fprintf(out, "%s: share cause %q=%.2f\n", agentEditShareLabel, agentEditVerbatimCause,
+		agentEditShareOf(verbatim, edits))
+	return 0
+}
