@@ -1956,7 +1956,12 @@ The block's `allow` list narrows what reaches Dispatch by method and path prefix
 /api/v1/artifacts/`, `POST /api/v1/asks/` and the like), so a request under one of those prefixes
 that is no approve route, a document's comment or an ask's decline among them, reaches Dispatch,
 and Dispatch refuses it; a request under no prefix, an issue's comment or any `GET`, is refused at
-the proxy before any token is minted for it. `dispatch review` sends a person's review this way.
+the proxy before any token is minted for it.
+
+`dispatch review` sends the review straight to Dispatch when the box sign-in's token holds `approve`.
+Every other box sign-in uses Cipher's proxy when the broker serves the approve capability.
+If the broker does not serve the capability, it refuses the placeholder trade, and the client sends no review.
+The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
 
 What the command gets is the placeholder and the way to spend it. `agent-secrets NAME[=VARIABLE] --
 command` puts each placeholder in every variable the release names for its kind and in the variable

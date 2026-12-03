@@ -119,7 +119,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a clear of its tree's generation", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, forgetNothing)
+			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
 			must(t, err)
 		}, marks: true},
 		{name: "a clear that deletes a gate alone", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {

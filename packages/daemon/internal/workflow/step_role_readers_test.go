@@ -17,7 +17,8 @@ import (
 )
 
 // deploymentChecker is a role the deployment defines: no phase of Legion's is its, so a step of
-// it runs as the phase step, and the plan rows name it as the issue's running role (StepRole).
+// it runs as the phase step, and the plan rows name it as the role of the issue's running step
+// (record.Issue.Running).
 const deploymentChecker claim.Role = "checker"
 
 // standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
@@ -36,15 +37,23 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 		return record.NewStore().MoveTask(t.Context(), tx, issue.Key, issue.Generation, "a",
 			record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 	})
-	issue.StepRole = deploymentChecker
+	issue.Running = checkerRunning(issue)
 	return issue
 }
 
+// checkerRunning is the running steps of issue, standing at step or held from it, as the store
+// reads them from the plan rows standAtStep writes (record.RunningOf): the checker's step 2 of
+// task a.
+func checkerRunning(issue record.Issue) []record.RunningStep {
+	return record.RunningOf(issue, true, []pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
+}
+
 // An issue whose running step is of a role the deployment defines stands at step, which no role
-// of Legion's works, so each path that brings a worker back to its work reads the role with the
-// issue (OpenRoleOf, Issue.RoleAt): the ready of a claim (readyWorkerTask), the boot's resume by
-// rule (booted, through suspendedPhaseOwners), the silence repair (workerSilent, through
-// phaseWorkerRecord and unpromptedPhaseWorker) and the CI settlement's wake of a released pod
+// of Legion's works, so each path that brings a worker back to its work reads the role of the
+// running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
+// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
+// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
+// settlement's wake of a released pod
 // (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
 // which no role works, so none of them gives the checker anything. Stranded reads the phase the
 // hold took the issue from, so it names a failed checker on a held issue as on one at step: only
@@ -142,9 +151,10 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 
 	t.Run("Stranded", func(t *testing.T) {
 		atStep := strandedIssue("LEGION-30", "LEGION-30", phase.Step)
-		atStep.StepRole = deploymentChecker
+		atStep.Running = checkerRunning(atStep)
 		heldFromStep := strandedIssue("LEGION-31", "LEGION-31", phase.Held)
-		heldFromStep.Hold, heldFromStep.StepRole = &record.Hold{From: phase.Step}, deploymentChecker
+		heldFromStep.Hold = &record.Hold{From: phase.Step}
+		heldFromStep.Running = checkerRunning(heldFromStep)
 		failedAtStep := strandedClaim(t, "LEGION-30", "LEGION-30", deploymentChecker, supervise.StateFailed)
 		failedHeld := strandedClaim(t, "LEGION-31", "LEGION-31", deploymentChecker, supervise.StateFailed)
 		claims := []supervise.Claim{failedAtStep, failedHeld}
