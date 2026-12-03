@@ -404,6 +404,29 @@ func TestMemoryGuardAfterAGiveUpEndsTheAgentWhereNoCommandGrewAndNotAnAgentUnder
 	}
 }
 
+// The second choice goes before the third: where what the guard may end holds less than the floor
+// at the step, a command that grew by 1% of the limit since the give-up is ended before a role's
+// agent that grew by the floor since the stay's base scan, since R7 ends the agent only where no
+// process it may end grew by the step. The tester's agent grew by the floor, 400 MiB, and the
+// command pid 301 by 60 MiB: the guard ends pid 301 by the rule of what grew since the give-up, and
+// not the agent, which costs its role's turn.
+func TestMemoryGuardAfterAGiveUpEndsTheCommandThatGrewOnePercentBeforeAGrownAgent(t *testing.T) {
+	pod := newFakePod(t)
+	pod.setLimit(strconv.FormatUint(stepLimit, 10))
+	tester, grower := agentProcess(100, 1500*mib), stepCommand(301, 50*mib)
+	pod.add(tester, fakeProcess{pid: 300, ppid: 100, args: []string{"sleep", "600"}, anon: 200 * mib}, grower)
+	h := agentHarness(t, pod, map[int]Class{100: agentOf("tester")}, "tester")
+	baseStay(h)
+	readAndTick(h, 3500*mib)
+	requireGaveUp(h, reasonNothingToEnd)
+	pod.resize(&tester, 1500*mib+400*mib)
+	pod.resize(&grower, 50*mib+60*mib)
+
+	readAndTick(h, 3500*mib+oneStep)
+	h.requireKilled(301)
+	requireSinceStopKill(h, 0, 301, 110*mib, 3500*mib+oneStep)
+}
+
 // A rise in which only spared memory grows gives the rise up again at each step, under the stopped
 // line's present bound, and each step is measured from the last. The give-up writes its stopped
 // line, left_out=0, and its scan's processes line, trigger stopped; the agent, which the guard
