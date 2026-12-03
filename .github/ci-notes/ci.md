@@ -1134,9 +1134,8 @@ files. The job still selects Markdown its other reads name: tests' `//ci:reads` 
 the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
 files `check-ci-filters.sh`'s rule 15 holds the job to.
 `.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
-every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
-`internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
-reads names does not start the shared race job.
+every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md`.
+A change to only a Markdown file that none of these reads names does not start the shared race job.
 
 The computed filter includes the Go test files the job compiles and the tagged
 `listener_server_change` soak test that rule 15 holds it to. No bun_install anchor:

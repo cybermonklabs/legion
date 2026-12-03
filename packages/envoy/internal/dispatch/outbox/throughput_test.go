@@ -639,7 +639,8 @@ func (r *throughputRig) roleArrivals() []int64 {
 //
 // The verdict is how many sends the outbox holds outstanding at once. The gate releases answers
 // at minOutstanding, regardless of machine load. The rate and drain time are logged on the proxy
-// clock for each case. They are not wall-time measurements or verdicts (see THROUGHPUT.md).
+// clock for each case. They are not wall-time measurements or verdicts. For historical
+// wall-time measurements, see dispatch://INFRA-514/artifact/outbox-throughput-2026-10-27-md.
 //
 // The burst cases put a batch of messages on one issue, the shape whose events share every
 // destination, so each destination takes them one round trip after another, and log the drain
