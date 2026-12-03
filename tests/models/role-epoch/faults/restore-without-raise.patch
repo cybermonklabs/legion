@@ -1,0 +1,12 @@
+# restore-without-raise: a restore after which Envoy serves the restored claims with no raise violates epochNeverRepeatsOrFalls.
+--- a/tests/models/role-epoch/role_epoch.qnt
++++ b/tests/models/role-epoch/role_epoch.qnt
+@@ -249,7 +249,7 @@ module role_epoch {
+     pastEveryEpoch <= MAX_CLOCK,
+     store' = backup,
+     backup' = backup,
+-    phase' = RESTORED,
++    phase' = SERVING,
+     raises' = raises,
+     given' = given,
+     answered' = answered,

@@ -6,6 +6,12 @@ packages/envoy
 packages/envoy/go.mod
 packages/envoy/internal/cipher/proxyrules/**
 packages/envoy/internal/fold/**
+packages/envoy/internal/store/reaper.go
+packages/envoy/internal/store/role_claim.go
+packages/envoy/internal/store/role_release.go
+packages/envoy/internal/store/role_renewal.go
+packages/envoy/internal/store/roles.go
 packages/envoy/modelreplay/fixturelock/**
+packages/envoy/modelreplay/roleepoch/**
 packages/envoy/scripts/airlock-lean-axioms.sh
 tools/go.mod

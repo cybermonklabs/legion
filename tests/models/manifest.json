@@ -43,6 +43,67 @@
       "inputs": []
     },
     {
+      "id": "role-epoch",
+      "kind": "quint",
+      "protocol": "This model covers the holder epoch of Envoy's role claims and how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it.",
+      "owner": "INFRA-7348",
+      "dir": "tests/models/role-epoch",
+      "code": [
+        "packages/envoy/internal/store/roles.go",
+        "packages/envoy/internal/store/role_claim.go",
+        "packages/envoy/internal/store/role_renewal.go",
+        "packages/envoy/internal/store/role_release.go",
+        "packages/envoy/internal/store/reaper.go"
+      ],
+      "quint": { "main": "role_epoch.qnt", "module": "role_epoch", "tests": ["role_epoch.qnt"] },
+      "properties": [
+        { "name": "noFormerHolderAfterTheNewHoldersFirstCommit", "kind": "hold" },
+        { "name": "noFormerHolderAtAnEnvoyRouteAfterTheAnswer", "kind": "hold" },
+        { "name": "epochNeverRepeatsOrFalls", "kind": "hold" },
+        { "name": "holderChanged", "kind": "witness" },
+        { "name": "restoredAndRaised", "kind": "witness" },
+        { "name": "refusedByTheEpochItRead", "kind": "witness" },
+        { "name": "formerHolderCommitsInsideOneRead", "kind": "witness" },
+        { "name": "epochCodeAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./modelreplay/roleepoch",
+          "run": "^TestTheRoleEpochCodeFollowsTheOneHolderModel$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "destination-skips-check",
+          "patch": "tests/models/role-epoch/faults/destination-skips-check.patch",
+          "violates": "noFormerHolderAfterTheNewHoldersFirstCommit"
+        },
+        {
+          "name": "destination-keeps-stale-epoch",
+          "patch": "tests/models/role-epoch/faults/destination-keeps-stale-epoch.patch",
+          "violates": "noFormerHolderAfterTheNewHoldersFirstCommit"
+        },
+        {
+          "name": "restore-without-raise",
+          "patch": "tests/models/role-epoch/faults/restore-without-raise.patch",
+          "violates": "epochNeverRepeatsOrFalls"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x7348", "samples": 10000, "steps": 30 }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "airlock",
       "kind": "lean",
       "protocol": "The Cipher airlock model covers when the broker proxy forwards a secret and how it rewrites the request.",
