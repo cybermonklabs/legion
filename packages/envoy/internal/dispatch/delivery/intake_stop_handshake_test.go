@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -60,12 +59,12 @@ type stopRow struct {
 // runs on a fake clock of the row's (stopRow.clock), and its calls wait for NATS on the clock the
 // row's tuning names (stopRow.callClock): a fake of the row's own for a row that asserts the
 // give-up, which set it first (fakeCallClock), and which only that row moves (stopPassingWaits,
-// passCallWait). options are the client's own beyond that, such as its logger (bus.WithLogger).
-func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage), createDurable bool, options ...bus.ConnectOption) *stopRow {
+// passCallWait).
+func startStopRow(t *testing.T, key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage), createDurable bool) *stopRow {
 	t.Helper()
 	server, uri := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, uri)
-	client := reconnectTestClient(t, hold.URL(), append([]bus.ConnectOption{bus.WithPromptReconnect()}, options...)...)
+	client := reconnectTestClient(t, hold.URL(), bus.WithPromptReconnect())
 	// Registered after the client's close, so they run before it: nats.go's Close waits for its
 	// connection lock, which a held handshake or a held write holds.
 	t.Cleanup(hold.Restore)
@@ -356,17 +355,18 @@ func (r *stopRow) reconnect(t *testing.T) {
 //     then drains on the reconnected link, under a context that never ends, and waits for the
 //     handler; the drain's watch reads that session live at the client's late report of the
 //     disconnect, and waits for nats.go's lock at its report of the reconnect, so the drain goes
-//     on. The row's logger keeps the reconnect callback at its line (envoy nats reconnected), which
-//     the callback writes once it has read the server's URL under nats.go's lock, until a write
-//     holds that lock; the callback then waits for it as it reads nats.go's reconnect count
-//     (bus.Client.onReconnect, nats.Conn.Stats), with the client's lock free, so a call that takes
-//     the client's lock (bus.Client.Connection) answers meanwhile. A call of the client's then takes
-//     the client's lock and keeps it while it waits for nats.go's, as it reads the connection's
-//     status (bus.Client.ResendRefusedCore). Once the handler returns, the stop's wait for its drain
-//     reads the connection within callNATS, where the read waits for the client's lock, and the stop
-//     returns once the row moves the call clock past that read's wait and then the unsubscribe's,
-//     while the write still holds nats.go's lock. The row reads the goroutines it watches by their
-//     own ids (goroutineTrace), so no other test's goroutine reads as one of them.
+//     on. The row keeps the reconnect callback at its start, ahead of the bus's handler
+//     (SetReconnectHandler), until a write holds nats.go's lock; the bus's handler then waits for it
+//     as it reads the server's URL (nats.Conn.ConnectedUrl), before it reports the reconnect, or the
+//     reconnect count (bus.Client.countConnectionEvent, nats.Conn.Stats), before it takes the
+//     client's lock, so the client's lock is free and a call that takes it (bus.Client.Connection)
+//     answers meanwhile. A call of the client's then takes the client's lock and keeps it while it
+//     waits for nats.go's, as it reads the connection's status (bus.Client.ResendRefusedCore). Once
+//     the handler returns, the stop's wait for its drain reads the connection within callNATS, where
+//     the read waits for the client's lock, and the stop returns once the row moves the call clock
+//     past that read's wait and then the unsubscribe's, while the write still holds nats.go's lock.
+//     The row reads the goroutines it watches by their own ids (goroutineTrace), so no other test's
+//     goroutine reads as one of them.
 //
 // The negative control is the stop as it was (DrainSubscription, the hand-backs and Unsubscribe
 // inside the once with no bound): no StopDelivering answers within the attempt or while the write is
@@ -375,13 +375,13 @@ func (r *stopRow) reconnect(t *testing.T) {
 // answer begun before the stop with no bound, in the fifth to seventh; a hand-back published inline,
 // in the ninth; a wait for the drain that reads nothing of the connection, in the tenth; a stop that
 // sets stopping only after its give-up is armed, in the eleventh, whose woken handler publishes the
-// hand-back the stop withholds; and two in the twelfth: a reconnect callback that reads nats.go's
-// reconnect count with the client's lock held (bus.Client.onReconnect), where the client's
-// Connection waits for that lock until the write is let go, and the row fails at the shared wait's
-// give-up, naming that call; and a drain wait that takes the channel of the client's next
-// connection event outside callNATS (bus.Client.ConnectionChanged), where the stop's own goroutine
-// waits for the client's lock, which ResendRefusedCore holds until the write is let go, and the row
-// fails by name with that goroutine's trace. A callNATS that waits on the real clock
+// hand-back the stop withholds; and in the twelfth a drain wait that takes the channel of the
+// client's next connection event outside callNATS (bus.Client.ConnectionChanged), where the stop's
+// own goroutine waits for the client's lock, which ResendRefusedCore holds until the write is let
+// go, and the row fails by name with that goroutine's trace. The reconnect count read with the
+// client's lock held is internal/bus's row, TestACountedConnectionEventReadsTheReconnectCountWithTheClientsLockFree:
+// the bus's handler waits for nats.go's lock at the server's URL first, so no row here reaches that
+// read while a write holds the lock. A callNATS that waits on the real clock
 // (time.NewTimer) arms no wait on the fake, and fails each subtest that waits for one
 // (passCallWait) by name; one that waits for its call's answer once its wait has fired never
 // returns while the lock is held, and fails each subtest whose stop meets the lock by name
@@ -601,23 +601,15 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 
 	t.Run("a drain wait the reconnect callback holds", func(t *testing.T) {
 		fakeCallClock(t)
-		// The client's reconnect callback writes its line (envoy nats reconnected) once it has read
-		// the server's URL under nats.go's lock (nats.Conn.ConnectedUrl), and then reports the
-		// reconnect and reads nats.go's reconnect count under that lock (bus.Client.onReconnect,
-		// nats.Conn.Stats). The row's logger keeps the callback at that line until the row lets it
-		// go on.
+		// The client's reconnect callback (the bus's ReconnectedCB) reads the server's URL under
+		// nats.go's lock (nats.Conn.ConnectedUrl) and then reports the reconnect, and it writes its
+		// line (envoy nats reconnected) on a goroutine of the line writer's own, after it returns.
+		// The row holds the callback at its start, ahead of the bus's handler, until it lets it go
+		// on (SetReconnectHandler).
 		reconnecting := make(chan uint64, 1)
 		goOnReconnecting := make(chan struct{})
 		var parking, goingOn sync.Once
 		letReconnectGoOn := func() { goingOn.Do(func() { close(goOnReconnecting) }) }
-		logger := slog.New(recordHook(func(record slog.Record) {
-			if record.Message == "envoy nats reconnected" {
-				parking.Do(func() {
-					reconnecting <- goroutinetest.ID()
-					<-goOnReconnecting
-				})
-			}
-		}))
 		// The first message's handler runs until the row lets it return, so the stop waits for it
 		// once it has drained; the second stays in the subscription's callback while it is keyed, so
 		// the drain cannot end.
@@ -642,7 +634,7 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			default:
 			}
 			<-finish
-		}, true, bus.WithLogger(logger))
+		}, true)
 		// Registered after the client's close, so it runs before it: the callback the row keeps
 		// holds nats.go's callback goroutine, which runs the close's own callback after it.
 		t.Cleanup(letReconnectGoOn)
@@ -650,7 +642,8 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		// holds the disconnect's, the bus's (bus.Client.onDisconnect), so the reconnect's waits
 		// behind it, and the client reports no connection event until the row lets it go on. The
 		// cleanup that lets it go runs before the client's close too, whose own callback, which the
-		// close waits for, runs after the disconnect's.
+		// close waits for, runs after the disconnect's. The row holds the reconnect's at its start the
+		// same way, ahead of the bus's handler.
 		disconnected := make(chan struct{}, 1)
 		goOnDisconnected := make(chan struct{})
 		var holding, reporting sync.Once
@@ -664,6 +657,16 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			})
 			if busDisconnected != nil {
 				busDisconnected(nc, err)
+			}
+		})
+		busReconnected := row.conn.ReconnectHandler()
+		row.conn.SetReconnectHandler(func(nc *natsgo.Conn) {
+			parking.Do(func() {
+				reconnecting <- goroutinetest.ID()
+				<-goOnReconnecting
+			})
+			if busReconnected != nil {
+				busReconnected(nc)
 			}
 		})
 		row.publishPullRequestSeven(t)
@@ -704,10 +707,10 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 			defer delivery.mu.Unlock()
 			return delivery.handBackAllowed
 		}, func() string { return "control: the stop's drain was not taken on a moving link" })
-		// The disconnect's callback goes on, and then the reconnect's, which the row's logger keeps
-		// until a write holds nats.go's lock.
+		// The disconnect's callback goes on, and then the reconnect's, which the row keeps at its
+		// start until a write holds nats.go's lock.
 		letDisconnectGoOn()
-		callback := testwait.Receive(t, "the client's reconnect callback to write its line (envoy nats reconnected, control)", reconnecting)
+		callback := testwait.Receive(t, "the client's reconnect callback to start (control)", reconnecting)
 		// The client's ResendRefusedCore, which the row starts once its Connection has answered,
 		// holds the client's lock until nats.go lets it read the connection's status. Registered
 		// before the write's hold, this runs after the write's release and before the client's
@@ -723,12 +726,15 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 		})
 		row.hold.HoldWriteLock(t, row.conn)
 		letReconnectGoOn()
-		testwait.Until(t, "the reconnect callback to wait for nats.go's lock as it reads nats.go's reconnect count (bus.Client.onReconnect, nats.Conn.Stats, control)", func() (string, bool) {
+		testwait.Until(t, "the reconnect callback to wait for nats.go's lock in the bus's handler, as it reads the server's URL or the reconnect count (nats.Conn.ConnectedUrl, nats.Conn.Stats, control)", func() (string, bool) {
 			trace := goroutineTrace(callback)
-			return trace, parkedOnALock(trace) && strings.Contains(trace, ".(*Conn).Stats(") && strings.Contains(trace, "envoy/internal/bus.(*Client).onReconnect(")
+			read := strings.Contains(trace, ".(*Conn).ConnectedUrl(") || strings.Contains(trace, ".(*Conn).Stats(")
+			return trace, parkedOnALock(trace) && read && strings.Contains(trace, "envoy/internal/bus.")
 		})
-		// The callback reads that count before it takes the client's lock, so a call that takes the
-		// client's lock answers while the callback waits for nats.go's.
+		// The callback waits for nats.go's lock with the client's lock free: it reads the server's URL
+		// before it reports the reconnect, and the reconnect count before it takes the client's lock
+		// (bus.Client.countConnectionEvent), so a call that takes the client's lock answers while the
+		// callback waits for nats.go's.
 		testwait.Returns(t, "the client's Connection to answer while its reconnect callback waits for nats.go's lock (bus.Client.Connection): a callback that waits for nats.go's lock with the client's lock held keeps every call that takes the client's lock waiting until the write is let go", func() {
 			row.client.Connection()
 		})
@@ -821,10 +827,10 @@ func TestAHandBackOutsideAStopReachesTheServerWhileAWriteHoldsTheLock(t *testing
 }
 
 // A hand-back outside any stop on a reconnecting link logs at INFO, not ERROR. The bus sets
-// ReconnectBufSize -1 (connect.go:267), which disables the reconnect buffer: nats.go returns
-// ErrReconnectBufExceeded at once for every publish during a reconnect. The message stays
-// outstanding for its ack wait. The negative control is a callNATS without the INFO case for
-// ErrReconnectBufExceeded.
+// ReconnectBufSize -1 (internal/bus/connect.go, options), which disables the reconnect buffer:
+// nats.go returns ErrReconnectBufExceeded at once for every publish during a reconnect. The
+// message stays outstanding for its ack wait. The negative control is a callNATS without the INFO
+// case for ErrReconnectBufExceeded.
 func TestAHandBackOnAReconnectingLinkLogsAtInfo(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -975,20 +981,6 @@ func stopReleased(delivery *intakeDelivery) bool {
 	defer delivery.mu.Unlock()
 	return delivery.released
 }
-
-// recordHook is a slog handler that writes nothing: it runs itself on each record a logger hands
-// it, on the goroutine that logs, before that logging call returns.
-type recordHook func(slog.Record)
-
-func (recordHook) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h recordHook) Handle(_ context.Context, record slog.Record) error {
-	h(record)
-	return nil
-}
-
-func (h recordHook) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h recordHook) WithGroup(string) slog.Handler      { return h }
 
 // goroutineTrace is the trace of the goroutine whose id goroutinetest.ID gave, from one dump of
 // every goroutine (goroutinetest.Traces), or "" once that goroutine has returned. A row reads the

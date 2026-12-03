@@ -356,21 +356,23 @@ func (d *intakeDelivery) stop(ctx context.Context) {
 // and is a connection event of the client's.
 //
 // nats.go ends a drain under its connection lock, which a reconnect's dial and handshake and a write
-// to a link that does not move hold, so the wait also reads whether NATS is connected, within the
-// intake's callWait (callNATS), and a read that does not answer, or answers that it is not, gives the
-// wait up as the deadline (drainWait) and the given-up handlers (handling) do: the stop then waits
-// out no reconnect attempt, and no stalled write, for a drain nats.go cannot end during it. It reads
-// that as the wait begins, at each connection event of the client (bus.Client.ConnectionChanged: a
-// disconnect, a reconnect in place, a close, a replacement), and drainCheckEvery after each read,
-// since nothing reports a lock a write holds. Each read takes the channel of the client's next
-// connection event in the same call, before it reads the connection, so an event between the read
-// and the wait still wakes the wait. The client hands that channel out under its own lock, which a
-// call of the client's can hold while it waits for nats.go's (its close, its drain and its
-// re-send of a refused core subscription do): taken in the call, a wait for the client's lock is
-// bounded as one for nats.go's is, and a read that does not answer for it gives the wait up the
-// same way. The deadline and the spacing of the reads run on the intake's clock (clock), and each
-// read's own wait on the tuning's callClock (callNATS), so a test moves a fake past each rather
-// than waiting it out.
+// to a link that does not move hold, so the wait also reads whether NATS is connected from nats.go
+// itself (natsConnected), within the intake's callWait (callNATS), and a read that does not answer,
+// or answers that it is not, gives the wait up as the deadline (drainWait) and the given-up handlers
+// (handling) do: the stop then waits out no reconnect attempt, and no stalled write, for a drain
+// nats.go cannot end during it. It reads that as the wait begins, at each connection event of the
+// client (bus.Client.ConnectionChanged: a disconnect, a reconnect in place, a close, a
+// replacement), and drainCheckEvery after each read, since nothing reports a lock a write holds.
+// The client's own Connected reads the flag its connection's events keep and waits on no lock, so
+// it would answer connected while a write holds nats.go's lock. Each read takes the channel of the
+// client's next connection event in the same call, before it reads the connection, so an event
+// between the read and the wait still wakes the wait. The client hands that channel out under its
+// own lock, which a call of the client's can hold while it waits for nats.go's (its close, its
+// drain and its re-send of a refused core subscription do): taken in the call, a wait for the
+// client's lock is bounded as one for nats.go's is, and a read that does not answer for it gives
+// the wait up the same way. The deadline and the spacing of the reads run on the intake's clock
+// (clock), and each read's own wait on the tuning's callClock (callNATS), so a test moves a fake
+// past each rather than waiting it out.
 func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 	// connReading is one read of the connection: the channel the client closes at its next
 	// connection event, taken first, and whether the connection was connected after it.
@@ -389,7 +391,7 @@ func (d *intakeDelivery) awaitDrain(draining *natsgo.Subscription) {
 		}
 		read, answered := callNATS(d.tuning, "read whether NATS is connected while the drain ends", func() (connReading, error) {
 			changed := d.nats.ConnectionChanged()
-			return connReading{changed, d.nats.Connected()}, nil
+			return connReading{changed, d.natsConnected()}, nil
 		})
 		lost := !answered || !read.connected
 		if lost || expired || d.handling.Err() != nil {
@@ -430,11 +432,11 @@ const drainCheckEvery = 10 * time.Millisecond
 // descheduled past the wait. A call NATS has not answered by then goes on, with a WARN line
 // (callLeftRunning), and answered is false. That goroutine holds nothing of the stop's, nor any
 // lock of the bus client's while it waits for nats.go: the client reads its connection's state
-// with its own lock released (Connected, and DrainSubscription through it). Its failure is logged
-// when it ends, with attrs, to the intake's logger (tuning.log), as the WARN line is; a connection
-// already closed is how a call that outlived the stop ends when the client closes at shutdown, and
-// is logged as that rather than as an error; a publish refused because the connection is
-// reconnecting (ErrReconnectBufExceeded) is logged at INFO.
+// with its own lock released, and Connected reads no state of nats.go's at all (it is one atomic
+// load). Its failure is logged when it ends, with attrs, to the intake's logger (tuning.log), as
+// the WARN line is; a connection already closed is how a call that outlived the stop ends when the
+// client closes at shutdown, and is logged as that rather than as an error; a publish refused
+// because the connection is reconnecting (ErrReconnectBufExceeded) is logged at INFO.
 func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
 	answers := make(chan T, 1)
 	go func() {
@@ -687,7 +689,7 @@ func (d *intakeDelivery) mayHandBack() bool {
 		return false
 	}
 	connected, answered := callNATS(d.tuning, "read whether NATS is connected before a hand-back", func() (bool, error) {
-		return d.nats.Connected(), nil
+		return d.natsConnected(), nil
 	})
 	if answered && connected {
 		return true
@@ -696,6 +698,17 @@ func (d *intakeDelivery) mayHandBack() bool {
 	d.handBackAllowed = false
 	d.mu.Unlock()
 	return false
+}
+
+// natsConnected reads whether the client's connection is connected from nats.go itself
+// (nats.Conn.IsConnected), which waits for nats.go's connection lock, so that the stop's reads,
+// bounded by callNATS, take a lock held by a reconnect's handshake or by a write to a link that
+// does not move as NATS not answering: nats.go ends no drain under that lock. The client's own
+// Connected reads the flag its connection's events keep and waits on no lock (bus.Client.Connected),
+// so it answers connected while a write holds the lock.
+func (d *intakeDelivery) natsConnected() bool {
+	conn := d.nats.Connection()
+	return conn != nil && conn.IsConnected()
 }
 
 // acknowledge acknowledges msg, waiting for NATS at most the intake's callWait (callNATS): the stop

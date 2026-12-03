@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The bus client no longer holds its own lock while its connect and reconnect callback waits for
+  nats.go's connection lock to read the reconnect count (countConnectionEvent). A write to a link
+  that does not move holds nats.go's lock, and every call that takes the client's lock (Connection,
+  ConnectionChanged, the delivery intake's stop reads among them) waited behind the callback until
+  that write ended. The callback now reads the count before it takes the client's lock.
+time: 2026-12-03T15:23:39Z
+custom:
+    Issue: pr5999

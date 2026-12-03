@@ -39,17 +39,19 @@ func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
 	}
 }
 
-// A lost hold ends the connection of a pending hand-back even while a read of that connection
-// waits for nats.go's lock. The holder's stop holds two messages of a pull request behind the one in
-// its handler. The first hand-back's publish waits behind a held write, and the second's connected
-// read (mayHandBack) waits for nats.go's lock, and is left running. The holder's renewals are then
-// refused: the connection that carries the pending hand-back must be closed before the standby can
-// take the durable over, and no -NAK may reach the server after the standby's creation of it. A
-// Sever that waited behind that read left the connection open. The read holds no lock of the bus
-// client's while it waits: Connected reads nats.go's status with the client's lock released
-// (bus.Client.Connected). The holder writes with a deadline of a day (stalledWriteDeadline), so only
-// the sever ends the held write: a Sever that waits behind the read never comes, and the row fails at
-// its wait for the connection to close.
+// A lost hold ends the connection of a pending hand-back even while a read of that connection waits
+// for nats.go's lock. The holder's stop holds two messages of a pull request behind the one in its
+// handler. The first hand-back's publish waits behind a held write, which holds nats.go's lock, and
+// the second's connected read (mayHandBack's natsConnected) waits for that lock and is left
+// running: it takes the bus client's lock only to read the connection (bus.Client.Connection) and
+// waits holding none of the client's. The holder's renewals are then refused: the connection that
+// carries the pending hand-back must be closed before the standby can take the durable over, and no
+// -NAK may reach the server after the standby's creation of it. A sever that waited for nats.go's
+// lock would wait behind the held write. The holder writes with a deadline of a day
+// (stalledWriteDeadline), so only the sever ends the held write: a sever that waits behind it never
+// comes, and the row fails at its wait for the connection to close. A sever behind a caller that
+// holds the client's lock while it waits for nats.go's (bus.Client.ResendRefusedCore) is
+// internal/bus's row, TestASeverDoesNotWaitForACallerHoldingTheClientsLock in sever_lock_test.go.
 //
 // The stop's deadline is on the holder's stop clock (heldDurable.clock), a fake the row moves once
 // the write is held (passStop). The hold runs on a fake of its own (heldDurable.holdClock), which
