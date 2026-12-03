@@ -2350,7 +2350,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 	return func(w http.ResponseWriter, r *http.Request) {
 		if credential := readOnlyCredential(r.Context()); credential != nil && !credential.Cut.IsZero() {
 			if answers {
-				serveAtCut(w, r, name, asof.CutAt(credential.Cut), next)
+				serveAtCut(w, r, name, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
 			}
 			next(w, r)
@@ -2407,7 +2407,7 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 				cut, cutText(now)))
 			return
 		}
-		serveAtCut(w, s.resolveCallerOnce(r), name, cut, next)
+		serveAtCut(w, s.resolveCallerOnce(r), name, cut, accesslog.CutFromAsOf, next)
 	}
 }
 
