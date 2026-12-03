@@ -7,6 +7,7 @@ A check's result and the evidence each phase owes: `skill://legion-worker/refere
 
 The implementer writes the body from this template when the pull request opens; later phases keep it current.
 Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .body`), change your lines, write it back (`--method PATCH ... -F body=@body.md`).
+If the repository asks for a pull request body format, include its sections and lines too, as `skill://legion-worker/references/repository-guides.md#the-implementer` says.
 
 ```
 ## For the reviewer
