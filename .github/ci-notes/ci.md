@@ -156,16 +156,32 @@ generate mode's own run, computing the filters from the whole tree, sees the pat
 The read check's slowest part is its parse of the Go test files (ci_filter_coverage.go_test_reads),
 which reads each test file, and each Go file a `//ci:` line names, for the paths it builds through
 the other Go files of its package. The parse takes no go command and no filter, only the files and
-their text, and the read check runs it after the go commands, where no go command's thread is
-working, one directory per task across a pool of forked workers (CI_FILTERS_JOBS of them, the
-runner's cores) that share the GoRepository the parent builds through the fork, so its CPU time is
-shared by the cores; with CI_FILTERS_JOBS=1 or one directory it reads the directories in this
-process. A worker's reads are the same whatever order the directories finish in, since the read
-check reads the result by path. Building the repository reads every go.mod, where nothing else in
-the run does, so a run that runs the read check holds those go.mod among the inputs it writes
-(ci_filter_coverage.engine_inputs); the generate mode's fast path, which leaves the read check to
-the ci-filters job, never parses and so never reads them, as it did before this part ran across
-workers.
+their text, so the generation runs it beside the go commands rather than after them: it starts the
+parse (ci_filter_coverage.start_parse) before any go command's thread runs and hands it the files
+once the table has loaded, and the parse runs in a process the generation forked then, which builds
+the GoRepository and reads one directory per task across a pool of parse_jobs() workers it forks.
+parse_jobs() is CI_FILTERS_JOBS, or one fewer than the runner's processors, at least one, so a core
+is left to the go commands; go_jobs() keeps the go commands' two thread pools their size, which this
+does not touch, so on a 4-core runner each go pool holds 4 threads and the parse forks 3 workers.
+Forking a process whose threads run is unsafe, so the parse's process and its pool both fork from a
+thread-free parent: the generation forks the process before the go-command threads start, and the
+process is single-threaded when it forks its pool, so no run forks a threaded parent and no
+DeprecationWarning reaches the step's output. With CI_FILTERS_JOBS=1 or one directory the process
+reads the directories one after another and forks no pool. A worker's reads are the same whatever
+order the directories finish in, since the read check reads the result by path.
+
+The read check joins the parse where it uses the reads (ci_filter_coverage.BackgroundParse.result):
+the check mode, and the generate mode's slow path, which runs the check itself. The generate mode's
+fast path, which leaves the check to the ci-filters job, uses none of the reads and drains the parse
+(BackgroundParse.drain), so its pool ends and nothing is left for interpreter exit to hang on, and
+the generation's own teardown (ci_filter_coverage.stop_parse) ends the process on every other way
+out. A worker that never ends fails the step within a bound (ci_filter_coverage.PARSE_TIMEOUT),
+naming itself, rather than hanging the step. Building the GoRepository reads every go.mod, where
+nothing else in the run does, and those opens happen in the parse's process, not the parent, so the
+parent's inputs (ci_filter_coverage.engine_inputs) are the same whether the generation uses the
+parse or not; the parse records the files it opens and the read check adds them to the inputs only
+where it joins the parse, so a run that uses the reads holds those go.mod among its inputs and the
+fast path, which does not, writes the inputs it did before the parse moved beside the go commands.
 
 The files become patterns in three forms (ci_filter_coverage.compressed): `<dir>/**` for a
 directory whose every file but its Go test files is read, `<dir>/*` for such a directory's own

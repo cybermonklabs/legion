@@ -2432,6 +2432,60 @@ check "the control runs the read check, the line showing it ran" \
   "$(contains "$out" '^the read check of rules 28 and 29 ran: ')"
 check "and writes the filters byte for byte the same as the skip" "$(is "$(cat "$root.generated.yaml")" "$left")"
 
+# The generate mode starts the Go test parse in a process forked before the go-command threads,
+# with a pool of parse_jobs() workers (CI_FILTERS_JOBS). On the fast path, where it leaves the
+# read check to the ci-filters job, it uses none of the parse's reads and drains the pool, so the
+# parse ends and nothing is left for interpreter exit to hang on; the filters are byte for byte
+# the no-pool run's.
+echo "case: the fast path drains the parse pool and writes the filters the no-pool run writes"
+root=$(fixture parse-pool-fast-path)
+with_ci_filters "$root"
+# A second test directory, so the parse has two tasks and forks a pool of two workers.
+printf 'package other\n\nimport "testing"\n\nfunc TestOther(t *testing.T) {}\n' > "$root/mod/other/other_test.go"
+base_commit=$(commit_all "$root" base)
+# head: create a Go source file under the module, which the ci_filters filter selects (fast path).
+printf 'package lib\n\nfunc Added() {}\n' > "$root/mod/lib/added.go"
+commit_all "$root" head >/dev/null
+# With no pool: the parse reads the two directories one after another.
+run_generate "$root" CI_FILTERS_BASE="$base_commit" CI_FILTERS_JOBS=1
+check "the serial parse run exits 0" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+serial=$(cat "$root.generated.yaml")
+# With a pool of two forked workers, under a bound: a teardown that deadlocked would outlast it.
+set +e
+out=$(env CI_FILTERS_BASE="$base_commit" CI_FILTERS_JOBS=2 timeout 120s \
+  "$root/.github/scripts/ci-filters-generate.sh" "$root.generated.yaml" 2>&1)
+status=$?
+set -e
+generated=$(cat "$root.generated.yaml" 2>/dev/null || true)
+check "the pooled generation ends before the 120s bound (exit $status)" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+check "leaves the read check to the ci-filters job" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job')"
+check "and writes the filters the no-pool run writes" "$(is "$(cat "$root.generated.yaml")" "$serial")"
+check "with no fork-with-threads deprecation warning in its output" \
+  "$(is "$(contains "$out" 'DeprecationWarning')" false)"
+# Control: the teardown that deadlocked before - a process whose result is never read, left for
+# interpreter exit. The parse's own machinery: a non-daemon process forked over a pipe that sends
+# a result larger than the pipe buffer, so it blocks until a reader drains it; the interpreter's
+# exit joins the non-daemon child, which never ends, and the bound kills the run. The drain above
+# reads the result, so the parse ends and this run does not.
+set +e
+timeout 15s python3 -c '
+import multiprocessing
+def worker(conn):
+    conn.send(b"x" * (1 << 26))
+    conn.close()
+ctx = multiprocessing.get_context("fork")
+parent, child = ctx.Pipe()
+p = ctx.Process(target=worker, args=(child,), daemon=False)
+p.start()
+child.close()
+' >/dev/null 2>&1
+control=$?
+set -e
+check "the control deadlocks at exit and the bound kills it (exit $control)" "$(is "$control" 124)"
+
 echo "case: the generate mode runs the read check when the base cannot be read"
 root=$(fixture declared-read-generate-unreadable-base)
 with_ci_filters "$root"
