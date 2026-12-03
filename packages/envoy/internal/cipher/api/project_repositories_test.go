@@ -98,10 +98,10 @@ func askRepositories(base, bearer, project string) (int, []byte, error) {
 	return askRepositoriesQuery(base, bearer, "project="+url.QueryEscape(project))
 }
 
-// askRepositoriesOn is GET /v1/project-repositories?project=<project> with bearer sent on ctx
-// through client, safe to call from a goroutine: it fails nothing and answers what went wrong.
-func askRepositoriesOn(ctx context.Context, client *http.Client, base, bearer, project string) (int, []byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+repositoriesPath+"?project="+url.QueryEscape(project), nil)
+// askRepositoriesQueryOn is GET /v1/project-repositories?<query> with bearer sent on ctx through
+// client, safe to call from a goroutine: it fails nothing and answers what went wrong.
+func askRepositoriesQueryOn(ctx context.Context, client *http.Client, base, bearer, query string) (int, []byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+repositoriesPath+"?"+query, nil)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -117,22 +117,15 @@ func askRepositoriesOn(ctx context.Context, client *http.Client, base, bearer, p
 	return response.StatusCode, body, err
 }
 
+// askRepositoriesOn is GET /v1/project-repositories?project=<project> with bearer sent on ctx
+// through client, safe to call from a goroutine: it fails nothing and answers what went wrong.
+func askRepositoriesOn(ctx context.Context, client *http.Client, base, bearer, project string) (int, []byte, error) {
+	return askRepositoriesQueryOn(ctx, client, base, bearer, "project="+url.QueryEscape(project))
+}
+
 // askRepositoriesQuery is askRepositories with the query written as given.
 func askRepositoriesQuery(base, bearer, query string) (int, []byte, error) {
-	request, err := http.NewRequest(http.MethodGet, base+repositoriesPath+"?"+query, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	if bearer != "" {
-		request.Header.Set("Authorization", "Bearer "+bearer)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	return response.StatusCode, body, err
+	return askRepositoriesQueryOn(context.Background(), http.DefaultClient, base, bearer, query)
 }
 
 // repositories asks for project's repositories as account, presenting that account's own
@@ -289,9 +282,12 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 			if row.none {
 				reader = nil
 			}
-			clk := newArmedClock(time.Now())
-			var ts *testServer
+			var (
+				clk *armedClock
+				ts  *testServer
+			)
 			if row.stall {
+				clk = newArmedClock(time.Now())
 				ts = newRepositoriesServerOn(t, reader, clk)
 			} else {
 				ts = newRepositoriesServer(t, reader)
@@ -302,8 +298,10 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 				requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
 				row.setup(dispatch)
 			}
-			if armed := clk.Armed(); len(armed) != 0 {
-				t.Fatalf("after the first read, %d timer(s) stayed armed on the clock (%v), want 0", len(armed), armed)
+			if clk != nil {
+				if armed := clk.Armed(); len(armed) != 0 {
+					t.Fatalf("after the first read, %d timer(s) stayed armed on the clock (%v), want 0", len(armed), armed)
+				}
 			}
 			callsBefore := dispatch.Calls()
 
@@ -332,22 +330,6 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 
 			if row.stall {
 				var early *repoAnswer
-				testwait.Until(t, row.name+" to arm its timeout, reach Dispatch, or answer", func() (struct{}, bool) {
-					select {
-					case res := <-answered:
-						early = &res
-						return struct{}{}, true
-					default:
-					}
-					if len(clk.Armed()) > 0 || dispatch.Calls() > callsBefore {
-						return struct{}{}, true
-					}
-					return struct{}{}, false
-				})
-				if early != nil {
-					t.Fatalf("%s answered before reaching its stall: status=%d body=%s err=%v", row.name, early.status, early.body, early.err)
-				}
-
 				testwait.Until(t, row.name+" to reach Dispatch or answer", func() (struct{}, bool) {
 					select {
 					case res := <-answered:
@@ -378,20 +360,6 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 					t.Fatalf("%s armedClock recorded no WithTimeout wall instant", row.name)
 				}
 				budget.passBound(clk.Fake, projectrepos.Timeout, armAt)
-
-				res := testwait.Receive(t, row.name+" to answer after projectrepos.Timeout passed", answered)
-				if res.err != nil {
-					t.Fatalf("%s: %v", row.name, res.err)
-				}
-				requireRefused(t, res.status, res.body, http.StatusServiceUnavailable, "REPOSITORIES_UNKNOWN")
-				budget.ended(res.done)
-				if got := dispatch.Calls(); got != callsBefore+1 {
-					t.Fatalf("%s made %d call(s) to Dispatch after %d, want %d", row.name, got, callsBefore, callsBefore+1)
-				}
-				if armed := clk.Armed(); len(armed) != 0 {
-					t.Fatalf("%s left %d timer(s) armed on the reader clock after answering (%v), want 0", row.name, len(armed), armed)
-				}
-				return
 			}
 
 			res := testwait.Receive(t, row.name+" to answer", answered)
@@ -407,8 +375,10 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 			if got := dispatch.Calls(); got != wantCalls {
 				t.Fatalf("%s made %d call(s) to Dispatch after %d, want %d", row.name, got, callsBefore, wantCalls)
 			}
-			if armed := clk.Armed(); len(armed) != 0 {
-				t.Fatalf("%s left %d timer(s) armed on the clock (%v), want 0", row.name, len(armed), armed)
+			if clk != nil {
+				if armed := clk.Armed(); len(armed) != 0 {
+					t.Fatalf("%s left %d timer(s) armed on the reader clock after answering (%v), want 0", row.name, len(armed), armed)
+				}
 			}
 		})
 	}
