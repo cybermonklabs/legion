@@ -23,8 +23,8 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
  *   `/dev/fd/0` and `/proc/self/fd/0` each read stdin, and one flag of a call may read it);
  *   `--<field> -` is refused, except `dispatch artifact --path`, whose value names a local file
- *   (`--path -` names the local file `-`, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0`
- *   count as the call's one stdin reader);
+ *   (`-` names the local file `-`, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as
+ *   a stdin reader whether `--path` gives it or `--path-file` reads it);
  * - integer or number: `--<field> <n>`;
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
@@ -171,8 +171,8 @@ export interface CommandFlagRow {
 const STDIN = "-";
 /** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
  *  reads it: `-` for `-file` flags (`readFileText` reads file descriptor 0), and `/dev/stdin`,
- *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags and `dispatch artifact --path` open as
- *  files. */
+ *  `/dev/fd/0` and `/proc/self/fd/0`, which `-file` flags and `dispatch artifact`'s upload path
+ *  (whether `--path` gives it or `--path-file` reads it) open as files. */
 const STDIN_PATHS: ReadonlySet<string> = new Set([
   STDIN,
   "/dev/stdin",
@@ -188,9 +188,9 @@ const OPTION_SEPARATOR = ": ";
 
 /**
  * The one text field whose value names a local file, so `--path -` names a file and is not
- * refused, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as the call's stdin
- * reader: `artifactCommand` in `packages/envoy-client/src/dispatch-commands/documents.ts` uploads
- * the file `--path` names.
+ * refused, while `/dev/stdin`, `/dev/fd/0` and `/proc/self/fd/0` count as a stdin reader whether
+ * `--path` gives the path or `--path-file` reads it: `artifactCommand` in
+ * `packages/envoy-client/src/dispatch-commands/documents.ts` uploads the file that path names.
  */
 const LOCAL_FILE_FIELD = { tool: "dispatch_artifact", field: "path" } as const;
 
@@ -523,6 +523,13 @@ export function parseCommand(
     stdinReader = { flag, path };
     return true;
   };
+  // The path the upload opens reads stdin when it names stdin, whichever flag gave it; `-` there
+  // names the local file `-`.
+  const uploadReadsStdin = (flag: string, given: string, path: string): void => {
+    if (path !== STDIN && STDIN_PATHS.has(path)) {
+      takesStdin(flag, given === path ? path : `${given} (which holds ${path})`);
+    }
+  };
   const read = (flag: string, field: string, path: string): string | undefined => {
     if (STDIN_PATHS.has(path) && !takesStdin(flag, path)) return undefined;
     try {
@@ -638,16 +645,14 @@ export function parseCommand(
       value = next;
       index++;
     }
+    const isLocalFile = tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field;
     switch (action) {
       case "set": {
         // Claimed whatever the value, so a repeat is named even after a value that did not parse.
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
-        const isLocalFile = tool === LOCAL_FILE_FIELD.tool && field === LOCAL_FILE_FIELD.field;
-        if (claimed && isLocalFile && value !== STDIN && STDIN_PATHS.has(value)) {
-          takesStdin(flag, value);
-        }
+        if (claimed && isLocalFile) uploadReadsStdin(flag, value, value);
         // A bare `-` meant as stdin would go out as the one character, so it is refused, naming
         // the `-file` twin that reads stdin. It is still claimed and stored above, so a later
         // bare issue key reads `--issue is already -`.
@@ -661,7 +666,10 @@ export function parseCommand(
       }
       case "file": {
         const text = read(flag, field, value);
-        if (text !== undefined && claim(field, flag, false)) args[field] = text;
+        if (text !== undefined && claim(field, flag, false)) {
+          args[field] = text;
+          if (isLocalFile) uploadReadsStdin(flag, value, text);
+        }
         break;
       }
       case "json":

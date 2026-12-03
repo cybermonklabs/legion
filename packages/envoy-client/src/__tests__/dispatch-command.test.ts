@@ -1115,6 +1115,47 @@ describe("stdin read by two flags", () => {
       dryRun: false,
     });
   });
+
+  test("a refusal of an upload's --path-file names the file and the path it holds", () => {
+    const pathInFile = {
+      readText: (read: string): string => {
+        if (read === "p") return "/dev/stdin";
+        if (read === "-") return "x";
+        throw new Error(`unexpected read ${read}`);
+      },
+    };
+    expect(
+      parseCommand(upload("--path-file", "p", "--summary-file", "-"), pathInFile)
+    ).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--path-file p (which holds /dev/stdin) and --summary-file - both read stdin; only one flag can",
+      ],
+    });
+    expect(
+      parseCommand(upload("--summary-file", "-", "--path-file", "p"), pathInFile)
+    ).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--summary-file - and --path-file p (which holds /dev/stdin) both read stdin; only one flag can",
+      ],
+    });
+    const pathOnStdin = {
+      readText: (read: string): string => {
+        if (read === "-") return "/dev/stdin";
+        throw new Error(`unexpected read ${read}`);
+      },
+    };
+    expect(parseCommand(upload("--path-file", "-"), pathOnStdin)).toStrictEqual({
+      kind: "refused",
+      tool: "dispatch_artifact",
+      problems: [
+        "--path-file - and --path-file - (which holds /dev/stdin) both read stdin; only one flag can",
+      ],
+    });
+  });
 });
 
 describe("a file flag whose bytes are not UTF-8", () => {
