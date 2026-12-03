@@ -499,11 +499,26 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       );
       await expectThreadsDrawn(page, `the Threads control ${at}`);
       // Threads' header line says the same count in words with their unit (root R37, version
-      // 194), where the control draws the number alone.
-      await expect(
-        threadsHeader(page),
-        `Threads' header line ${at} is not "${counted} ${NEW_REPLIES}"`
-      ).toHaveText(`${counted} ${NEW_REPLIES}`);
+      // 194), where the control draws the number alone. The count is read again here, with
+      // Threads drawn, until the header and the read agree: Conversation before it marks read
+      // each thread whose newest reply stood on the screen for a second
+      // (`outline-thread-read.tsx`), so the count can have fallen since the row's first read,
+      // and a mark sent as Threads opened can still be on its way; Threads draws no outline that
+      // marks one more.
+      let said = { header: "", waiting: "" };
+      await expect
+        .poll(
+          async () => {
+            said = {
+              header: ((await threadsHeader(page).textContent()) ?? "").trim(),
+              waiting: `${(await waitingPages(key, seed.project)).rows.length} ${NEW_REPLIES}`,
+            };
+            return said.header === said.waiting;
+          },
+          { message: `Threads' header line ${at} is not the rows of Waiting on me in words` }
+        )
+        .toBe(true);
+      expect(said.header, `Threads' header line ${at}`).toBe(said.waiting);
       await expectActivePreset(page, THREADS);
       await expect(
         choiceButton(page, "all"),
