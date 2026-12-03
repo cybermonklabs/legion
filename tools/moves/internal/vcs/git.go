@@ -299,6 +299,8 @@ func (g *gitCheckout) Next(o Outcome, m Merge) string {
 			m.Target, m.Target, root, root, root)
 	case Applied:
 		return fmt.Sprintf("review the moved files, then commit them with `git -C %s commit`", root)
+	case ByHand:
+		return fmt.Sprintf("merge %s by hand (`git -C %s merge %s`) and resolve the conflicts", m.Target, root, ShellQuoted(m.Target))
 	}
 	return ""
 }

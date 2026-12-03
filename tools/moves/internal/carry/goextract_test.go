@@ -457,8 +457,29 @@ func TestCarryMergeBaseRefusalWithoutACarryableParent(t *testing.T) {
 	testrepo.Contains(t, "the base refusal", o.printed,
 		"merge base "+gitx.Short(base),
 		"Next: legion-carry cannot carry this branch across map ",
-		"merge main by hand (git -C '"+dir+"' merge 'main')")
+		"merge main by hand (`git -C '"+dir+"' merge 'main'`)")
 	if strings.Contains(o.printed, "&& legion-carry") {
 		t.Fatalf("the refusal names a carry to a parent the map does not apply to:\n%s", o.printed)
 	}
+
+	t.Run("in a jj workspace the hand merge is a jj command", func(t *testing.T) {
+		testrepo.RequireJJ(t)
+		for _, mode := range []string{"--colocate", "--no-colocate"} {
+			t.Run(mode, func(t *testing.T) {
+				ws := filepath.Join(t.TempDir(), "ws")
+				testrepo.JJ(t, filepath.Dir(ws), "git", "clone", mode, dir, ws)
+				testrepo.JJ(t, ws, "new", head)
+				o := runCarry(t, carry.Options{Dir: ws})
+				if o.code != 1 {
+					t.Fatalf("want exit 1 for the refusal:\n%s", o)
+				}
+				testrepo.Contains(t, "the jj base refusal", o.printed,
+					"Next: legion-carry cannot carry this branch across map ",
+					"jj -R ", " new "+gitx.Short(head)+" ")
+				if strings.Contains(o.printed, "git -C") {
+					t.Fatalf("the jj refusal names a git command:\n%s", o.printed)
+				}
+			})
+		}
+	})
 }

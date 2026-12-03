@@ -95,7 +95,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
 		if baseSide, err = transform.Compose(ctx, r, base+"^{tree}", moves); err != nil {
-			return result, baseTransformRefusal(ctx, r, base, upstream, target, co.Root(), o, err)
+			return result, baseTransformRefusal(ctx, co, base, head, upstream, target, o, err)
 		}
 		if headSide, err = transform.Compose(ctx, r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
@@ -142,7 +142,8 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 // that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
 // When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
 // carries the branch.
-func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream, target, root string, o Options, err error) error {
+func baseTransformRefusal(ctx context.Context, co vcs.Checkout, base, head, upstream, target string, o Options, err error) error {
+	r := co.Repo()
 	var original *refuse.Refusal
 	m, mapped := transform.FailedMap(err)
 	if !mapped || !errors.As(err, &original) {
@@ -157,12 +158,11 @@ func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream, tar
 	}
 	refusal := *original
 	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), m.ID, original.Reason)
-	quotedRoot := vcs.ShellQuoted(root)
 	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m); applyErr != nil {
-		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: merge %s by hand (git -C %s merge %s) and resolve the conflicts", m.ID, gitx.Short(parent), target, quotedRoot, vcs.ShellQuoted(target))
+		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: %s", m.ID, gitx.Short(parent), co.Next(vcs.ByHand, vcs.Merge{Head: head, Upstream: upstream, Target: target}))
 		return &refusal
 	}
-	carry := "legion-carry -C " + quotedRoot
+	carry := "legion-carry -C " + vcs.ShellQuoted(co.Root())
 	first := carry
 	if o.Base != "" {
 		first += " --base " + vcs.ShellQuoted(o.Base)

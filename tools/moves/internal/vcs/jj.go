@@ -462,6 +462,8 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
+	case ByHand:
+		return fmt.Sprintf("merge %s by hand (`jj -R %s new %s %s`) and resolve the conflicts", m.Target, root, gitx.Short(m.Head), ShellQuoted(m.Target))
 	}
 	return ""
 }

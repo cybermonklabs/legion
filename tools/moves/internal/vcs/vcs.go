@@ -29,6 +29,8 @@ const (
 	Conflicted
 	// Applied is a move map applied to the checkout's head as uncommitted changes.
 	Applied
+	// ByHand is a carry legion-carry cannot make: the author merges the target by hand.
+	ByHand
 )
 
 // Checkout is one checkout the carry writes into. Every refusal is a *refuse.Refusal, and every
