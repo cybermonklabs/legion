@@ -1,7 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 import {
   type ReactNode,
-  useCallback,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -178,26 +178,20 @@ const PRESS_ENDS = ["pointerup", "pointercancel", "contextmenu"] as const;
  * until its own end. A press that sends the page none of those events keeps them held until the
  * next one the window reads.
  */
-export function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
+function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
   readonly drawn: readonly ReferencePill[];
   readonly holdThroughPress: () => void;
 } {
   const [held, setHeld] = useState<readonly ReferencePill[]>();
   const drawn = held ?? pills;
-  // The pills on screen, set as each render is committed: a press holds what the reader sees,
-  // and the handler below is one function for the composer's whole life.
-  const onScreen = useRef(drawn);
-  useLayoutEffect(() => {
-    onScreen.current = drawn;
-  }, [drawn]);
   // What stops following the press under way, drawing nothing: it takes the listeners off the
   // window and drops the release that press's end has queued.
   const stopFollowing = useRef<(() => void) | undefined>(undefined);
-  const holdThroughPress = useCallback(() => {
+  const holdThroughPress = () => {
     // A press that begins while the pills are held takes the hold over, so a release the press
     // before it queued does not let them go under this one.
     stopFollowing.current?.();
-    setHeld(onScreen.current);
+    setHeld(drawn);
     let release: number | undefined;
     const stop = () => {
       window.clearTimeout(release);
@@ -212,8 +206,9 @@ export function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
     };
     for (const end of PRESS_ENDS) window.addEventListener(end, ended, true);
     stopFollowing.current = stop;
-  }, []);
-  // A composer that goes while its pills are held takes the listeners and the release with it.
+  };
+  // A References section that goes while its pills are held takes the listeners and the release
+  // with it.
   useEffect(() => () => stopFollowing.current?.(), []);
   return { drawn, holdThroughPress };
 }
@@ -246,12 +241,27 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   );
 }
 
-/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. */
-export function DraftPills({ pills }: { pills: readonly ReferencePill[] }): ReactNode {
-  if (pills.length === 0) return null;
+/** The draft's pills (`useDraftPills`), or nothing where it names nothing a pill opens. Holds
+ *  what is on screen through any press the composer starts (`holdOn`, `usePillsHeldThroughPress`),
+ *  so a press re-renders only this section and a box that draws no pills does nothing on a press. */
+export function DraftPills({
+  holdOn,
+  pills,
+}: {
+  holdOn: RefObject<(() => void) | undefined>;
+  pills: readonly ReferencePill[];
+}): ReactNode {
+  const { drawn, holdThroughPress } = usePillsHeldThroughPress(pills);
+  useLayoutEffect(() => {
+    holdOn.current = holdThroughPress;
+    return () => {
+      holdOn.current = undefined;
+    };
+  });
+  if (drawn.length === 0) return null;
   return (
     <section aria-label="References" className="flex flex-wrap gap-2">
-      {pills.map((pill) => (
+      {drawn.map((pill) => (
         <DraftReferencePill key={pill.reference} pill={pill} />
       ))}
     </section>

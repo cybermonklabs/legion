@@ -687,8 +687,8 @@ export function IssueBoard({
     // swimlane's) stand, the only boxes a focus on the card can scroll: read as the press is
     // handled, and again as the move places the card (`focusAfterMove`).
     const scrollBox = pressed.closest('[data-layout-scroll="board"]');
-    const page = whatScrolls(pressed);
-    const pressedAt = [window.scrollX, whereTheReaderIs(page), scrollBox?.scrollLeft ?? 0];
+    const scroller = whatScrolls(pressed);
+    const pressedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
     // first, after the dry run or a choice of the question. So the announcement reads the
@@ -718,7 +718,7 @@ export function IssueBoard({
       const active = document.activeElement;
       const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
       if (pressed.contains(stood)) {
-        const placedAt = [window.scrollX, whereTheReaderIs(page), scrollBox?.scrollLeft ?? 0];
+        const placedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
         const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
         focusAfterMove.current = { from: stood, key, laneId, scrolled, status: target.status };
       }
