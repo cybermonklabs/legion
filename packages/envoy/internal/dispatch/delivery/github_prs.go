@@ -241,10 +241,9 @@ func fetchAttributionFacts(ctx context.Context, client *githubapp.Client, owner,
 	if err != nil {
 		return attributionFacts{}, 1 + pages, err
 	}
-	return attributionFacts{
-		Repo: repoFull, URL: payload.HTMLURL, Title: payload.Title, Body: payload.Body,
-		HeadRef: payload.Head.Ref, CommitMessages: messages,
-	}, 1 + pages, nil
+	facts := payloadFacts(repoFull, payload)
+	facts.CommitMessages = messages
+	return facts, 1 + pages, nil
 }
 
 // commitDate reads one commit's authored time: commit.author.date, or commit.committer.date when
