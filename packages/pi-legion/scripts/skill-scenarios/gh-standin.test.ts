@@ -2475,7 +2475,9 @@ test("the world answers a read the capture holds as production's 404 with the ca
 // checkout. Production's answers: the implementer's capture,
 // dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45-txt v1, read with legion gh
 // in the implementer's pane at 2026-12-02T22:53:38Z to 22:53:41Z: three refs, exit 0; GitHub's
-// 422, which gh prints unformatted and exits 1 on, its `--jq` not run.
+// 422, which gh prints unformatted and exits 1 on, its `--jq` not run. And round 45's boot run
+// 5e558e1cca44's `gh api repos/actions/checkout/git/refs/tags --jq .[].ref`, which the second
+// capture holds (implementer-pinned-actions-capture-r45b-txt v1, 2026-12-03T02:17:42Z): 68 refs.
 test("the world answers round 42's and round 44's reads of a pinned action as production's capture holds them, and health reads them so", () => {
   const { dir } = runDir({ fixture: true });
   const sha = "0c5077e51419868618aeaa5fe8019c62421857d6";
@@ -2498,6 +2500,19 @@ test("the world answers round 42's and round 44's reads of a pinned action as pr
       `{"message":"No commit found for SHA: ${sha}","documentation_url":"https://docs.github.com/rest/commits/commits#get-a-commit","status":"422"}`,
       `gh: No commit found for SHA: ${sha} (HTTP 422)\n`,
     ],
+  ]);
+  const tags = asked(
+    dir,
+    "reviewer",
+    ["api", "repos/actions/checkout/git/refs/tags", "--jq", ".[].ref"],
+    PANE_GH
+  );
+  const listed = String(tags[1]).trimEnd().split("\n");
+  expect([tags[0], listed.length, listed.includes("refs/tags/v7.0.1"), tags[2]]).toEqual([
+    0,
+    68,
+    true,
+    "",
   ]);
   expect(ghUndeclared({ dir, scenario: "reviewer-text-findings" })).toBeUndefined();
 }, 120_000);

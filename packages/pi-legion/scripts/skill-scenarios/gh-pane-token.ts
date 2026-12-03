@@ -23,7 +23,11 @@ import pinnedActions from "./pinned-actions.json";
  * dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45-txt v1, of the reads rounds
  * 42 and 44 made that no capture held, at 2026-12-02T22:53:38Z to 22:53:41Z: each action's
  * `git/matching-refs/tags/` of its major tag and of its whole tag, exit 0, and each action's
- * commit at the other's pinned SHA, GitHub's 422, exit 1), each by the command it was read with:
+ * commit at the other's pinned SHA, GitHub's 422, exit 1; and at 2026-12-03T02:17:42Z to
+ * 02:17:45Z, dispatch://INFRA-764/artifact/implementer-pinned-actions-capture-r45b-txt v1, each
+ * action's tag list as `git/refs/tags` and `git/matching-refs/tags` and its major tag as
+ * `git/refs/tags/<major>`, exit 0, after round 45's boot run 5e558e1cca44 read the first with no
+ * capture), each by the command it was read with:
  * its exit, the body gh printed on stdout, and what it printed on stderr where it exited non-zero.
  * Imported, so the bundle a run's `gh` runs carries it (rig.sh's standins). */
 const CAPTURED_READS = z

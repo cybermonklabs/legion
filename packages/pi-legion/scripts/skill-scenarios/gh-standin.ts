@@ -3616,10 +3616,14 @@ const graphPages =
     ? graphAnswer(route.graph, graphqlCall)
     : undefined;
 /** The documents gh prints for this call: one per page it was answered with — a GraphQL page, a
- * REST page — and one for every other answer; with `--slurp`, the pages as one list. */
+ * REST page — and one for every other answer; with `--slurp`, the pages as one list. A captured
+ * read of a pinned action (`pinned`) is its one page, the body gh printed for that command whole:
+ * production answered `git/refs/tags` of actions/checkout with all 68 refs in one answer
+ * (2026-12-03T02:17:42Z), which the world's page of 30 cut, and a capture is never of `--paginate`
+ * of a list (gh-pane-token.ts's `capturedRead`). */
 let docs: unknown[] =
   graphPages ??
-  (as === "gh" && args[0] === "api" && verb === "GET" && typeof output !== "string"
+  (as === "gh" && args[0] === "api" && verb === "GET" && typeof output !== "string" && !pinned
     ? restPages(output)
     : [output]);
 if (args.includes("--slurp")) docs = [docs];
