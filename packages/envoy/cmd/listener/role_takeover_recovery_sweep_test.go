@@ -109,13 +109,86 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 			t.Fatalf("publish recovery scan frame %d: %v", i, err)
 		}
 	}
+	name := takeoverRecoveryScanNames("gke", false)[0]
+	watcher := testnats.Connect(t, cluster.URL())
+	t.Cleanup(watcher.Close)
+	wire := make(chan *nats.Msg, 8)
+	for _, api := range []string{
+		"$JS.API.STREAM.INFO." + bus.Stream,
+		"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + name,
+		"$JS.API.CONSUMER.DURABLE.CREATE." + bus.Stream + "." + name,
+	} {
+		if _, err := watcher.ChanSubscribe(api, wire); err != nil {
+			t.Fatalf("watch recovery scan request %s: %v", api, err)
+		}
+	}
+	mark := "takeover-recovery-scan-mark"
+	if _, err := watcher.ChanSubscribe(mark, wire); err != nil {
+		t.Fatalf("watch recovery scan mark: %v", err)
+	}
+	if err := watcher.Flush(); err != nil {
+		t.Fatalf("flush recovery scan request watch: %v", err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	scan, err := scanTakeoverRecoverySubjects(ctx, listenerDeliveryHandlerConfig{client: client, machineID: "gke"},
-		newTakeoverRecoveryRequestBudget(), takeoverRecoveryScanNames("gke", false)[0], "stable-attempt",
+		newTakeoverRecoveryRequestBudget(), name, "stable-attempt",
 		[]string{subject, contracts.LegacyAgentSubject(absent)})
 	if err != nil {
 		t.Fatalf("scan the former-holder subjects: %v", err)
+	}
+	if err := client.Connection().Publish(mark, nil); err != nil {
+		t.Fatalf("mark recovery scan requests: %v", err)
+	}
+	if err := client.Connection().Flush(); err != nil {
+		t.Fatalf("flush recovery scan request mark: %v", err)
+	}
+	var createActions, streamFilters []string
+collect:
+	for {
+		select {
+		case message := <-wire:
+			if message.Subject == mark {
+				break collect
+			}
+			switch message.Subject {
+			case "$JS.API.STREAM.INFO." + bus.Stream:
+				var request struct {
+					SubjectsFilter string `json:"subjects_filter"`
+				}
+				if err := json.Unmarshal(message.Data, &request); err != nil {
+					t.Fatalf("decode recovery scan stream request %q: %v", message.Data, err)
+				}
+				streamFilters = append(streamFilters, request.SubjectsFilter)
+			default:
+				var request struct {
+					Action string `json:"action"`
+				}
+				if err := json.Unmarshal(message.Data, &request); err != nil {
+					t.Fatalf("decode recovery scan consumer request %q: %v", message.Data, err)
+				}
+				createActions = append(createActions, request.Action)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the recovery scan request mark did not arrive")
+		}
+	}
+	if !slices.Equal(createActions, []string{"create"}) {
+		t.Fatalf("the recovery scan consumer requests have actions %v, want one create-only request", createActions)
+	}
+	plain, exact := 0, 0
+	for _, filter := range streamFilters {
+		switch filter {
+		case "":
+			plain++
+		case contracts.LegacyAgentSubject(absent):
+			exact++
+		default:
+			t.Fatalf("the recovery scan read subjects filter %q, want only its exact absent subject", filter)
+		}
+	}
+	if plain != 2 || exact != 1 {
+		t.Fatalf("the recovery scan stream filters are %v, want two plain reads and one exact absent-subject read", streamFilters)
 	}
 	if !scan.complete {
 		t.Fatal("the stable scan did not certify its complete initial pending set")
@@ -124,6 +197,7 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 		t.Fatalf("the stable scan subjects are %+v, want only %s", scan.present, subject)
 	}
 }
+
 
 func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
 	// Not parallel: this control starts a three-server NATS cluster.
@@ -655,10 +729,10 @@ func TestTakeoverRecoverySharesFormerHolderRecordsAcrossSweeps(t *testing.T) {
 }
 
 type recoveryCohortPass struct {
-	total, records, subjects, consumers int
-	errors                              []uint64
-	leader, version                     string
-	leaderCPU                           float64
+	total, finished, subjects, consumers int
+	errors                               []uint64
+	leader, version                      string
+	leaderCPU                            float64
 }
 
 func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
@@ -671,16 +745,25 @@ func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
 		{name: "two hours", age: 2 * time.Hour},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			cohort := runTakeoverRecoveryCohort(t, row.age, 600)
+			const cohortRecords = 600
+			cohort := runTakeoverRecoveryCohort(t, row.age, cohortRecords)
 			control := runTakeoverRecoveryCohort(t, row.age, 0)
 			if len(cohort) != 3 || len(control) != 3 {
 				t.Fatalf("the cohort and zero-record control ran %d and %d sweeps, want three each", len(cohort), len(control))
 			}
+			finished := 0
 			for sweep := range cohort {
 				got, want := cohort[sweep], control[sweep]
-				if got.records != 600 {
-					t.Fatalf("sweep %d examined %d recovery records, want 600", sweep+1, got.records)
+				if got.finished > cohortRecords-finished {
+					t.Fatalf("sweep %d finished %d recovery records after %d already finished, want at most %d", sweep+1, got.finished, finished, cohortRecords-finished)
 				}
+				if sweep == 0 && (got.finished == 0 || got.finished >= cohortRecords) {
+					t.Fatalf("the first sweep finished %d recovery records, want a nonzero budget-bounded subset of %d", got.finished, cohortRecords)
+				}
+				if want.finished != 0 {
+					t.Fatalf("zero-record control sweep %d finished %d recovery records, want zero", sweep+1, want.finished)
+				}
+				finished += got.finished
 				if got.total < want.total {
 					t.Fatalf("sweep %d sent %d requests for the cohort and %d for the zero-record control", sweep+1, got.total, want.total)
 				}
@@ -691,8 +774,11 @@ func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
 				if !slices.Equal(got.errors, want.errors) || !slices.Equal(got.errors, make([]uint64, len(got.errors))) {
 					t.Fatalf("sweep %d /jsz api.errors deltas are cohort=%v zero-record=%v, want matching zero deltas", sweep+1, got.errors, want.errors)
 				}
-				t.Logf("R17 cohort age=%s sweep=%d records=%d subjects=%d consumers=%d wire_total=%d post_hour_recovery=%d jsz_error_deltas=%v leader=%s nats=%s leader_cpu_percent=%.6f",
-					row.age, sweep+1, got.records, got.subjects, got.consumers, got.total, postHour, got.errors, got.leader, got.version, got.leaderCPU)
+				t.Logf("R17 cohort age=%s sweep=%d finished=%d cumulative_finished=%d subjects=%d consumers=%d wire_total=%d post_hour_recovery=%d jsz_error_deltas=%v leader=%s nats=%s leader_cpu_percent=%.6f",
+					row.age, sweep+1, got.finished, finished, got.subjects, got.consumers, got.total, postHour, got.errors, got.leader, got.version, got.leaderCPU)
+			}
+			if finished != cohortRecords {
+				t.Fatalf("three sweeps finished %d recovery records cumulatively, want all %d after rotating to later subjects", finished, cohortRecords)
 			}
 		})
 	}
@@ -743,8 +829,15 @@ func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []r
 	}
 	wire := watchTakeoverWire(t, cluster.Servers[0].URL())
 	cfg, sweep := rig.cfg(), newKeptRoleSweep()
+	finished := 0
+	setTakeoverFaults(t, cfg, takeoverFaultSet{beforeRecordWrite: func(_ string, _ string, _ uint64, done bool) {
+		if done {
+			finished++
+		}
+	}})
 	result := make([]recoveryCohortPass, 0, 3)
 	for pass := range 3 {
+		beforeFinished := finished
 		before := recoveryClusterAPIErrors(t, cluster)
 		sweepPassEnded(ctx, cfg, sweep)
 		reads := wire.count(cfg.client)
@@ -759,7 +852,7 @@ func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []r
 		leader, version, cpu := recoveryLeaderCPU(t, cluster, cfg.client)
 		result = append(result, recoveryCohortPass{
 			total:     reads.all,
-			records:   records,
+			finished:  finished - beforeFinished,
 			subjects:  len(stream.State.Subjects),
 			consumers: stream.State.Consumers,
 			errors:    recoveryErrorDeltas(t, before, after),
