@@ -94,7 +94,6 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
-		// Recording has its own timeout and still respects any keyed deadline on ctx.
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string

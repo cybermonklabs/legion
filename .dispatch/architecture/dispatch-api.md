@@ -10,7 +10,8 @@ The largest package in the server and the one every Dispatch feature touches. It
 
 Both API versions serve `POST /agents/{session_id}/interrupts` from one route row (`route_api_v2_agents_{session_id}_interrupts+post.go`).
 It uses the corresponding send route's person scope and caller checks.
-The handler (`agent_interrupts.go`) validates the session UUID before forming a NATS subject and requires a nonempty `turn_id`.
+The route requires a JSON body with a nonempty `turn_id`.
+The handler (`agent_interrupts.go`) validates the session UUID before forming a NATS subject.
 It returns the submitted `turn_id` and the session's outcome.
 Only `stopped` includes `withdrawn`, an array of recorded message IDs.
 Only `cannot_stop` includes `reason`.

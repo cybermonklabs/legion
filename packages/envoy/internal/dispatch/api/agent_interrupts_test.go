@@ -280,11 +280,13 @@ func TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn(t *testing.T) {
 	stream := agentstream.NewMemory()
 	handler, _, _ := newTestServer(t, testServerOptions{agentStream: stream})
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		path := prefix + interruptTestPath
+		expectStopRefusal(t, dispatchRequest(t, handler, http.MethodPost, path, nil, "alice"), apicode.InvalidJSON, "invalid JSON body")
 		for _, body := range []any{
-			nil, map[string]any{}, map[string]any{"turn_id": nil}, agentInterruptInput{},
+			map[string]any{}, map[string]any{"turn_id": nil}, agentInterruptInput{},
 			agentInterruptInput{TurnID: strings.Repeat("😀", contracts.AgentStreamTurnIDChars+1)},
 		} {
-			expectStopRefusal(t, dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, body, "alice"), apicode.InterruptInput, "turn_id")
+			expectStopRefusal(t, dispatchRequest(t, handler, http.MethodPost, path, body, "alice"), apicode.InterruptInput, "turn_id")
 		}
 	}
 	if calls := stream.Interrupts(interruptTestSession); len(calls) != 0 {

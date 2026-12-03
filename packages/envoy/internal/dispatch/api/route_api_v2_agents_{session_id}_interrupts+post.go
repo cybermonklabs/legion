@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"STREAM_UNAVAILABLE.",
 		Handler:  s.createAgentInterrupt,
 		Resource: "interrupts", Kind: kindCollection,
-		Body:        requestBody{Kind: bodyJSON, Type: agentInterruptInput{}, Optional: true},
+		Body:        requestBody{Kind: bodyJSON, Type: agentInterruptInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: agentInterruptResponse{}},
 		OAuthScopes: v2PersonScope,
 		Scope:       scopeSession, SessionPath: "session_id",

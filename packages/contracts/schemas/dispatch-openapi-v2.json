@@ -1446,7 +1446,8 @@
                 "$ref": "#/components/schemas/AgentInterruptInput"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "default": {
