@@ -843,3 +843,175 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 		t.Errorf("the line of public.census_dropped, dropped after the list read, reads %v, want a WARN whose error starts \"gone\"", dropped)
 	}
 }
+
+// A pass names the partitioned tables and the materialized views beside the plain tables, each
+// with the bytes the size functions read of it: the census reads every relation of kind r, p and
+// m, and a database of Dispatch's migrations holds none of kind p or m, so the census test's
+// comparison with pg_class cannot tell a census that leaves them out from one that names them.
+// A partitioned table has no storage of its own, so its line reads 0 bytes, and its partition is
+// a plain table with a line of its own.
+func TestTheCensusNamesPartitionedTablesAndMaterializedViews(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	leases := storetest.Leases(t, database.Pool)
+	seed(t, database,
+		`create table census_parted (id bigint not null, note text) partition by range (id)`,
+		`create table census_parted_low partition of census_parted for values from (0) to (100)`,
+		`create index on census_parted (id)`,
+		`insert into census_parted (id, note) values (1, 'one'), (2, 'two')`,
+		`create materialized view census_view as select id, note from census_parted`)
+	kinds := map[string]string{}
+	for table, want := range map[string]string{
+		"public.census_parted": "p", "public.census_parted_low": "r", "public.census_view": "m",
+	} {
+		var kind string
+		if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_catalog.pg_class where oid = $1::regclass`,
+			table).Scan(&kind); err != nil {
+			t.Fatalf("read the kind of %s: %v", table, err)
+		}
+		if kind != want {
+			t.Fatalf("%s is of kind %q, want %q, so this test measures nothing", table, kind, want)
+		}
+		kinds[table] = kind
+	}
+
+	log := &logtest.Buffer{}
+	c := newCensus(database.Pool, slog.New(slog.NewJSONHandler(log, nil)))
+	const day = "2026-12-01"
+	if !c.tick(ctx, leases, time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)) {
+		t.Fatalf("the pass did not serve %s:\n%s", day, log.String())
+	}
+	s := passSet(t, day, log)
+	read := readTables(t, database)
+	requireTheNames(t, day, s.pass, s.tables, slices.Collect(maps.Keys(read)))
+	for _, table := range slices.Sorted(maps.Keys(kinds)) {
+		line := lineOf(t, s, table)
+		if failure, failed := line["error"]; failed {
+			t.Errorf("the line of %s, of kind %s, names a failure, %v, where it should carry its sizes", table, kinds[table], failure)
+			continue
+		}
+		// The rows are the statistics' counts, which the census test holds; the bytes are this
+		// test's.
+		got, want := lineSizes(t, line), read[table].sizes
+		got.live, got.dead, want.live, want.dead = 0, 0, 0, 0
+		if got != want {
+			t.Errorf("the line of %s, of kind %s, reads %+v, and the size functions read %+v of it", table, kinds[table], got, want)
+		}
+	}
+}
+
+// boundsLog is what a boundsDB notes: the lock_timeout and statement_timeout each read of the
+// census ran under, one entry for each read.
+type boundsLog struct {
+	mu    sync.Mutex
+	reads []censusstore.Bounds
+}
+
+// boundsDB is a DB whose transactions note, in the transaction and just before each read the
+// census sends, the lock_timeout and statement_timeout that read runs under.
+type boundsDB struct {
+	DB
+	log *boundsLog
+}
+
+func (db boundsDB) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := db.DB.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return boundsTx{Tx: tx, log: db.log}, nil
+}
+
+// boundsTx is a transaction of a boundsDB.
+type boundsTx struct {
+	pgx.Tx
+	log *boundsLog
+}
+
+// showBounds reads the two settings a read of the census runs under.
+const showBounds = `select current_setting('lock_timeout'), current_setting('statement_timeout')`
+
+func (tx boundsTx) note(ctx context.Context) {
+	var bounds censusstore.Bounds
+	if err := tx.Tx.QueryRow(ctx, showBounds).Scan(&bounds.LockTimeout, &bounds.StatementTimeout); err != nil {
+		bounds = censusstore.Bounds{LockTimeout: "unread: " + err.Error(), StatementTimeout: "unread"}
+	}
+	tx.log.mu.Lock()
+	tx.log.reads = append(tx.log.reads, bounds)
+	tx.log.mu.Unlock()
+}
+
+// Query notes the bounds of the list read, the census's one Query (censusstore.List).
+func (tx boundsTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	tx.note(ctx)
+	return tx.Tx.Query(ctx, sql, args...)
+}
+
+// QueryRow notes the bounds of a size read and of the total read.
+func (tx boundsTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	tx.note(ctx)
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+// Every read of a pass runs with lock_timeout 1s and statement_timeout 1min, and neither outlives
+// the read's own transaction: every connection of the pool the census read through reads both
+// settings after the pass as it read them before. A bound set for the session rather than the
+// transaction would stay on a connection of the shared pool, which serves every request, and cut
+// a request's lock wait at a second and its statement at a minute.
+func TestTheCensusBoundsEachReadAndOnlyItsOwnTransaction(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	leases := storetest.Leases(t, database.Pool)
+	// The spec's bounds (dispatch://INFRA-7320/spec#b-r-no-stall), as Postgres shows them, written
+	// out rather than read from the package's constants, so a change of a constant fails here.
+	census := censusstore.Bounds{LockTimeout: "1s", StatementTimeout: "1min"}
+	var before censusstore.Bounds
+	if err := database.Pool.QueryRow(ctx, showBounds).Scan(&before.LockTimeout, &before.StatementTimeout); err != nil {
+		t.Fatalf("read the pool's settings before the pass: %v", err)
+	}
+	if before.LockTimeout == census.LockTimeout || before.StatementTimeout == census.StatementTimeout {
+		t.Fatalf("the pool's connections already read %+v, which shares a value with the census's %+v, so this test measures nothing",
+			before, census)
+	}
+
+	notes := &boundsLog{}
+	log := &logtest.Buffer{}
+	c := newCensus(boundsDB{DB: database.Pool, log: notes}, slog.New(slog.NewJSONHandler(log, nil)))
+	const day = "2026-12-01"
+	if !c.tick(ctx, leases, time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)) {
+		t.Fatalf("the pass did not serve %s:\n%s", day, log.String())
+	}
+	s := passSet(t, day, log)
+	// The list read, a size read for each table line and the total read.
+	if want := len(s.tables) + 2; len(notes.reads) != want {
+		t.Fatalf("the census sent %d reads through its transactions, want %d (the list, %d tables and the total)",
+			len(notes.reads), want, len(s.tables))
+	}
+	var wrong []int
+	for i, got := range notes.reads {
+		if got != census {
+			wrong = append(wrong, i)
+		}
+	}
+	if len(wrong) > 0 {
+		t.Errorf("%d of the pass's %d reads ran under other bounds than %+v; the first, read %d, ran under %+v",
+			len(wrong), len(notes.reads), census, wrong[0], notes.reads[wrong[0]])
+	}
+
+	conns := database.Pool.AcquireAllIdle(ctx)
+	if len(conns) == 0 {
+		t.Fatal("the pool holds no idle connection after the pass, so this test reads nothing")
+	}
+	for i, conn := range conns {
+		var after censusstore.Bounds
+		err := conn.QueryRow(ctx, showBounds).Scan(&after.LockTimeout, &after.StatementTimeout)
+		conn.Release()
+		if err != nil {
+			t.Fatalf("read the settings of the pool's connection %d after the pass: %v", i, err)
+		}
+		if after != before {
+			t.Errorf("the pool's connection %d reads %+v after the pass and %+v before it: the census's bounds outlived its transaction",
+				i, after, before)
+		}
+	}
+}
