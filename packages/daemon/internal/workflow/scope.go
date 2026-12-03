@@ -58,18 +58,6 @@ func heldTaskSummary(w Walk) string {
 	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
 }
 
-// StepKey is the step of s's task the copy stands in, as a phases row keys it
-// (record.PhaseRow.StepTask, StepPlace, which enter writes): the task and the place of the step
-// (placeOnWalk), from 1 for a step and 0 for the retro and the merge; ("", 0) for a run with no
-// plan rows and for a task at no act.
-func (s TaskScope) StepKey() (string, int) {
-	place, _, _, ok := placeOnWalk(s.walk, record.StandsAt(s.issue))
-	if s.plan == nil || !ok {
-		return "", 0
-	}
-	return s.walk.Task, place.Place
-}
-
 // scopeOn is the scope of task of stored, the plan of issue's run, which the caller read and which
 // is not nil, whatever its count of tasks (scopeOfRow). False where the plan holds no such task;
 // an error where the task's line is no walk of this release (walkOfTask).
