@@ -21,15 +21,6 @@ Read this before you write a root spec, before any edit to an approved one, and 
 - Cut each requirement carried over from an earlier issue that no source of this issue states:
   the words a person wrote in it, and what its `Filed for` line cites.
 
-- Check for unexplained outcomes before you request approval or register an ungated spec.
-
-## Unexplained outcomes
-
-Refuse unexplained `unknown` or `not measured` outcomes in requirements or checks.
-Accept a reason the evidence is unavailable or a bound on the effect. Do not require both.
-A failed lookup, silent record or count only describes the gap. It does not explain it.
-See `skill://legion-worker/references/results.md#gaps-in-results`.
-
 ## A check CI proves
 
 A check carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`): it names
@@ -65,6 +56,7 @@ Each step records one document of the root issue:
 | `criteria` | the Verification document (`verification.md`) |
 | `spec` | the primary document |
 
+Before approval requests or ungated registration, refuse spec and check gaps that break `skill://legion-worker/references/results.md#what-a-result-is` and require a pass. Review under that rule yourself only if not the author and on another family; else use a fresh `task` reader with an explicit other-family `model`. Use another model of the author's family only on service error or unavailability. Post the verdict verbatim on the issue, naming any refusal or the substitute and why.
 Under `none`, `register_gate` the spec at its current version with no `step`, and request nothing.
 
 ## The armed gate

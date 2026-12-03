@@ -5,6 +5,8 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 ## What a result is
 
+A gap that a result lists, and that its author could close with the data and tools it has, is unfinished work: close it, or say in the result why it stays open.
+
 - **A check** is a `check` block of the issue's Verification document:
   what it `serves`, its `surface` (`browser`, `cli` or `api`), its `run`, its `when` (`before_merge`, `after_merge` or `default_branch`) and its `negative_control`.
   The architect writes the checks; one carrying `ci_check` is CI's (`skill://legion-worker/references/ci-checks.md`).
@@ -39,42 +41,6 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
   Where work merged into an integration branch, the default branch uses that branch's newest recorded landing whose final head holds the work's merge.
   The newest counting result chooses the commit whose verdicts decide the check.
   A pass and a fail at that commit leave the check not known until one is retracted.
-
-## Gaps in results
-
-A gap is anything a source below says was not done, checked or measured, including an unknown outcome.
-
-Use these sources for gaps at the head:
-
-- The live pull request body.
-
-- Check results that count for the head.
-
-- Each document the implementer published on the issue as a result of its work at that head.
-
-Ignore results from older check versions and those Dispatch marks retracted or not counted.
-
-Before you publish a result in `implementing` and again before you complete the step, review those sources and any draft result.
-Use the draft pull request body if it has not opened.
-Do the work that authorized data and tools make possible, and report what you found.
-For each remaining gap, either explanation is sufficient:
-
-- Say which access or record is missing, or whose help you need.
-  Say whether you requested it.
-  Cite the request if you made one.
-
-- Say how little the gap could change the result.
-  Give the evidence for that limit.
-
-A missing link or an unrecorded cause alone is not a reason to leave a gap open.
-A count of unknowns alone does not show how much they could change the result.
-
-The tester and reviewer reject each listed gap the implementer could close or left unexplained.
-An explained gap does not replace the evidence a required check needs to pass.
-A check that is not yet due is not an evidence gap for that step.
-Use the existing CI rules for the status of a `ci_check`.
-Report a running CI check as running, not as a gap.
-Do not change who runs a check, when it runs, or what you may access.
 
 ## The rules every phase's evidence follows
 

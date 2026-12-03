@@ -96,8 +96,6 @@ options and a recommendation, and it reaches your Inbox.
 3. If it is not right, choose **Request changes** and say why. The architect revises the spec and
    asks again.
 
-The architect refuses requirements and checks that allow unknown or unmeasured outcomes without a reason.
-
 No code is written until you approve. The approval is for that version of the spec: if the spec
 changes afterwards, you are asked again. (`gates.design` says which documents of the root issue a
 person approves: by default the spec, and also the issue's Verification document when the
@@ -125,23 +123,9 @@ template, and the later phases fill in their own lines:
 - **Proven by** and **Checks**: one line per check of the issue's Verification document, each the
   line Dispatch printed when the result was recorded — the check, when it runs, the verdict, the
   commit it ran at and the role that ran it.
-
-- **Look at first**: where a wrong decision would hurt.
-  The reviewer writes it, or the implementer when the task has no reviewer step.
-
-- **Not proven / risk**: open gaps (what the implementer did not do, check, or measure) and why they remain open.
-  Before publishing a result and before completing its step, the implementer does any remaining work it can do with authorized data and tools.
-  For each gap still open, it says what access, record, or help it needs and whether it asked for it.
-  It can instead explain how little the gap could change the result.
-  The implementer also lists outstanding risks that are not gaps, even if no gaps remain.
-  The implementer lists each check the body claims if its run has not concluded at the head.
-  Each such check has its own line with its name and status, separate from the gaps.
-  The implementer updates this section before publishing results and before each handoff.
-  The reviewer checks these entries and updates them as needed.
-  If the task has no reviewer step, the implementer updates this section again at retro.
-  Legion omits this section only when no gap, risk, or such check remains.
-  Legion keeps private details in Dispatch.
-
+- **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
+  on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
+  one stands, a risk.
 - The `after_merge` check, recorded after the merge closes the issue by the role your project's
   `production_check` names — the tester, unless the setting is `off`, where no production check
   opens — once your deploy carries the change; its line reads `not yet run` until then, or a `fail`
@@ -150,9 +134,6 @@ template, and the later phases fill in their own lines:
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
-
-The tester fails the step and the reviewer requests changes if the implementer could close a gap or did not explain why it stays open.
-An open gap does not replace proof for a required check.
 
 Legion's reviewer posts its review as the review App. A review from anyone with write access to the
 repository, submitted on GitHub while the issue is in `needs_review`, counts the same way:

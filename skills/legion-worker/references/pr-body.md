@@ -17,7 +17,7 @@ Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .b
 - <two to five bullets, each one behaviour a user or operator meets, never a file name>
 **Look at first:** <one to three `path:line` places where a wrong decision would hurt> (the reviewer writes this line; with no reviewer step, the implementer does)
 **Proven by:** <the surface and the run of the check the change turns on, one line>
-**Not proven / risk:** <each gap and why it remains open. State any outstanding risk that is not a gap in one sentence. For each claimed check whose run has not concluded at the head, give its name and status. Put each such check on a separate line from the gaps. Omit only if none of these apply.>
+**Not proven / risk:** <a risk that stands, in one sentence; leave the line out where none stands. The reviewer writes it; with no reviewer step, the implementer does>
 **Size:** <files changed, +added/−removed>
 
 ## Verification
@@ -53,18 +53,10 @@ GitHub refuses a body over 65,536 characters: past about 48,000, link evidence r
 ## The brief for the human
 
 The implementer keeps `Outcome`, `Why`, `Change`, `Proven by` and `Size` true after every push.
-The implementer updates its entries under `Not proven / risk` before it publishes results and before each handoff.
-The reviewer checks those entries and updates them as needed.
-Explain why each gap remains open in plain words, as `skill://legion-worker/references/results.md#gaps-in-results` specifies.
-State any outstanding risk that is not a gap in one sentence, even if no gaps remain.
-If the body claims a check whose run has not concluded at the head, the implementer lists it.
-Give its name and status on a separate line under `Not proven / risk`, apart from the gaps.
-A scheduled `after_merge` check listed only in `Checks` does not need this entry.
-Omit `Not proven / risk` only if no gap, risk or such check remains.
-Keep private evidence and request links in Dispatch, and summarize them in the PR body without private details.
-The reviewer writes `Look at first` at each round.
-With no reviewer step, the implementer also writes `Look at first`.
+At each round the reviewer writes `Look at first`, and a risk on the `Not proven / risk` line where one stands.
+With no reviewer step, the implementer writes both, including what its own evidence does not prove; where the body claims a check that has not concluded at the head, the implementer names that check under `Not proven / risk`.
 With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the tester's handoff where the task has a tester step.
+Apply the gap rule in `skill://legion-worker/references/results.md#what-a-result-is` to the `Not proven / risk` line.
 A stale `Outcome` is a finding against the implementer; the merger rewrites nothing.
 
 ## The simplify pass and the `Thermo` line
