@@ -4157,14 +4157,6 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
 }
 
-// claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
-// (one of Legion's six or a role the deployment defines), in token order (claimsOfIssueWhere). A
-// claim that can still run a process is a supervised one, so this is every claim a start or a
-// removal of the issue's workspace waits on.
-func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
-	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
-}
-
 // claimsOfIssueWhere is the machine of each claim of issue the daemon supervises for which keeps
 // answers true, in token order, read from each claim as its machine last published it
 // (supervise.Machine.Published), which waits on no decision a claim has in flight, reads no store
@@ -4296,7 +4288,15 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 	var running []string
 	var left []string
-	for _, machine := range r.claimsOfIssue(issue.Key) {
+	for _, role := range claim.Roles {
+		token, err := claim.NewToken(r.project, issue.Key, role)
+		if err != nil {
+			return fmt.Errorf("derive the %s claim of %s: %w", role, issue.Key, err)
+		}
+		machine, found := r.supervisor.Machine(token)
+		if !found {
+			continue
+		}
 		tree := machine.View().Claim.Tree
 		if tree == issue.Tree {
 			continue
@@ -6358,11 +6358,14 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	}
 	// The workspace goes only once the close has retired every claim of the issue: a claim whose
 	// release the runtime refused still runs there, and one that is re-admitted before its close
-	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
-	// every claim of the issue the daemon supervises (claimsOfIssue).
-	for _, machine := range r.claimsOfIssue(row.Issue) {
-		if held := machine.Claim(); held.State != supervise.StateRetired {
-			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
+	// lands goes on in it. A retired claim's relaunch provisions the workspace again.
+	for _, role := range claim.Roles {
+		token, err := claim.NewToken(r.project, row.Issue, role)
+		if err != nil {
+			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+		}
+		if machine, found := r.supervisor.Machine(token); found && machine.Claim().State != supervise.StateRetired {
+			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, token, machine.Claim().State)
 		}
 	}
 	repo, err := issue.Repository()
