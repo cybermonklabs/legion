@@ -333,7 +333,7 @@ func (b *readSize) keep(m readSizeMeasurement, raw []byte) {
 	plan := explained[0]
 	m.Planning, m.Execution = *plan.PlanningTime, *plan.ExecutionTime
 	m.Hit, m.Read = plan.Plan.Hit+plan.Planning.Hit, plan.Plan.Read+plan.Planning.Read
-	if m.Planning+m.Execution > 400 {
+	if m.Planning+m.Execution > 60 {
 		m.TopNodes = readSizeTopNodes(plan.Plan)
 	}
 	b.measurements = append(b.measurements, m)
