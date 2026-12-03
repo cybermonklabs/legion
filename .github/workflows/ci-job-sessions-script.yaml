@@ -79,7 +79,7 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres "${{ job.workflow_repository }}" "${{ job.workflow_sha }}"
 
       - name: Test the session message-wait script
         run: .github/scripts/bun_test_run.py scripts-sessions bun test scripts/sessions

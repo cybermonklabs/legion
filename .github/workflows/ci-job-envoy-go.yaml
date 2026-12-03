@@ -112,7 +112,7 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres "${{ job.workflow_repository }}" "${{ job.workflow_sha }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -279,7 +279,7 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres "${{ job.workflow_repository }}" "${{ job.workflow_sha }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -414,7 +414,7 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres "${{ job.workflow_repository }}" "${{ job.workflow_sha }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -530,7 +530,7 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres "${{ job.workflow_repository }}" "${{ job.workflow_sha }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so
@@ -687,7 +687,7 @@ jobs:
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
         timeout-minutes: 2
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres "${{ job.workflow_repository }}" "${{ job.workflow_sha }}"
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # The server's version and the pgvector version it offers, read from the service itself, so

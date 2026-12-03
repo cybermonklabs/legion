@@ -53,10 +53,16 @@
 #      --command` prints, the words compared as written, or whose job has no step whose `run:`
 #      runs .github/scripts/postgres-service-settings.sh, in a place COMMAND_PLACE below counts as
 #      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
-#      first argument on the same line: the id in a comment or another command reads nothing. The
-#      command line is the server's settings (crash safety off, max_connections,
-#      max_prepared_transactions), and the step reads them back from the running server; that
-#      script's header says what each setting costs or buys. A service the check cannot tell is
+#      first argument on the same line: the id in a comment or another command reads nothing. A
+#      job whose step passes the container id so, but not the workflow revision on that line,
+#      `${{ job.workflow_repository }}` as the third argument and `${{ job.workflow_sha }}` as the
+#      fourth (each quoted or not, like the id), is refused too. The command line is the
+#      server's settings (crash safety off, max_connections, max_prepared_transactions), and the
+#      step reads them back from the running server; that script's header says what each setting
+#      costs or buys. The revision is the repository and commit of the workflow file that defines
+#      the job, and a job can come from another workflow revision than its checkout: a push run of
+#      a branch runs main's ci-results.yaml, so without the revision the read-back holds main's
+#      server to the branch's list (dispatch://INFRA-7588). A service the check cannot tell is
 #      Postgres by its key or its image is not its business.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
@@ -694,6 +700,10 @@ def check_timeout_variables(path: Path, root: object, reachers: tuple[set[str], 
 
 SETTINGS = "postgres-service-settings.sh"
 POSTGRES_WORDS = ("postgres", "pgvector")
+# The workflow revision a read-back passes as the script's third and fourth arguments: the
+# repository and commit of the workflow file that defines the current job (docs.github.com,
+# "Contexts reference", "job context"). Rule 7 of the header says why a read-back names it.
+REVISION = ("job.workflow_repository", "job.workflow_sha")
 
 
 def service_command() -> str | None:
@@ -718,19 +728,28 @@ def service_command() -> str | None:
     return None
 
 
-def reads_back(run: str, container: str) -> bool:
+def expression_argument(expression: str) -> str:
+    """A pattern for one argument that is `${{ <expression> }}`, quoted or not, followed by a
+    space or the line's end."""
+    return r"[\"']?\$\{\{\s*" + re.escape(expression) + r"\s*\}\}[\"']?(?=\s|$)"
+
+
+def reads_back(run: str, container: str, revision: bool) -> bool:
     """Whether a line of `run` outside a comment runs SETTINGS, in a place runs_any counts, with
-    `${{ <container> }}` as the script's first argument. The container's id elsewhere in the step (a
-    comment, an echo, another command) is no read-back, and neither is the `--command` form."""
-    argument = re.compile(
-        re.escape(SETTINGS) + r"[\"']?\s+[\"']?\$\{\{\s*" + re.escape(container) + r"\s*\}\}[\"']?(?=\s|$)"
-    )
-    return any(runs_any(line, {SETTINGS}) and argument.search(line) for line in run.splitlines())
+    `${{ <container> }}` as the script's first argument and, where `revision` is set, REVISION's
+    two expressions as its third and fourth, the second any one word or quoted string. The
+    container's id elsewhere in the step (a comment, an echo, another command) is no read-back,
+    and neither is the `--command` form; the revision elsewhere on the line names none."""
+    pattern = re.escape(SETTINGS) + r"[\"']?\s+" + expression_argument(container)
+    if revision:
+        pattern += r"\s+(?:\"[^\"]*\"|'[^']*'|\S+)" + "".join(r"\s+" + expression_argument(name) for name in REVISION)
+    found = re.compile(pattern)
+    return any(runs_any(line, {SETTINGS}) and found.search(line) for line in run.splitlines())
 
 
 def check_postgres_services(path: Path, root: object, command: str | None) -> None:
     """Rule 7 of the header: each Postgres service starts on `command`, and its job reads the
-    settings back with SETTINGS and the service's container id."""
+    settings back with SETTINGS, the service's container id and the job's workflow revision."""
     jobs = mapping_get(root, "jobs")
     if not isinstance(jobs, yaml.MappingNode):
         return
@@ -764,14 +783,29 @@ def check_postgres_services(path: Path, root: object, command: str | None) -> No
                     line=line,
                 )
             container = f"job.services.{service_id}.id"
-            if not any(reads_back(run, container) for run in runs):
+            wanted = (
+                f"run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id} "
+                + " ".join(f"\"${{{{ {expression} }}}}\"" for expression in REVISION)
+            )
+            if not any(reads_back(run, container, revision=False) for run in runs):
                 problem(
                     path,
                     f"{where} and no step of it runs .github/scripts/{SETTINGS} with that service's "
                     f"container id, so nothing reads its settings back from the running server, and a "
                     f"command: line the runner did not pass would leave the tests on the image's "
                     f"defaults with nothing that names the cause. Add the step every such job has, "
-                    f"before its tests: `run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}`.",
+                    f"before its tests: `{wanted}`.",
+                    line=line,
+                )
+            elif not any(reads_back(run, container, revision=True) for run in runs):
+                problem(
+                    path,
+                    f"{where}, and its step that runs .github/scripts/{SETTINGS} with that service's "
+                    f"container id does not pass `${{{{ {REVISION[0]} }}}}` and `${{{{ {REVISION[1]} }}}}` "
+                    f"as the script's third and fourth arguments on that line. A job can come from "
+                    f"another workflow revision than its checkout: a push run of a branch runs main's "
+                    f"ci-results.yaml, so without the revision the read-back holds main's server to the "
+                    f"branch's list. Write `{wanted}`.",
                     line=line,
                 )
 

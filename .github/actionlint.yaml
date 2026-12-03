@@ -19,6 +19,13 @@ paths:
       # (.github/scripts/postgres-service-settings.sh). actionlint merged the key after 1.7.12, in
       # rhysd/actionlint#645.
       - 'unexpected key "command" for "services" section'
+      # `job.workflow_repository` and `job.workflow_sha` are GitHub Actions job-context properties
+      # (docs.github.com, "Contexts reference", "job context"): the repository and commit of the
+      # workflow file that defines the current job. Every read-back step passes both
+      # (.github/scripts/postgres-service-settings.sh). actionlint does not know them yet:
+      # rhysd/actionlint#707 adds them.
+      - 'property "workflow_repository" is not defined in object type'
+      - 'property "workflow_sha" is not defined in object type'
   .github/workflows/tests-closed.yaml:
     ignore:
       # The one job is skipped on purpose: the run joins ci.yaml's concurrency group and takes no
