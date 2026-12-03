@@ -1362,6 +1362,36 @@ export function stateName(state: PageState, width?: number): string {
   }
 }
 
+/** The first `SHORT_ID` characters two of issue `key`'s comments share - a seed's twin
+ *  (`twinComment`) and the comment it copies - and the ids of the comments they name. */
+async function sharedShortId(
+  key: string
+): Promise<{ readonly named: readonly string[]; readonly shared: string }> {
+  const ids = (await listComments(key)).map(({ id }) => id);
+  const prefixes = ids.map((id) => id.slice(0, SHORT_ID));
+  const shared = prefixes.find((prefix, at) => prefixes.indexOf(prefix) !== at);
+  if (shared === undefined) {
+    throw new Error(`${key} holds no two comments whose ids share ${SHORT_ID} characters`);
+  }
+  return { named: ids.filter((one) => one.startsWith(shared)), shared };
+}
+
+/** Waits for a link to each comment of `key` in `named`, whatever list draws it, so the readings
+ *  read the list: a list drawn in another look or with other words fails there, and not here. */
+async function expectEachMatchLinked(
+  page: Page,
+  key: string,
+  named: readonly string[],
+  where: string
+): Promise<void> {
+  for (const id of named) {
+    await expect(
+      page.locator(`a[href="/issues/${key}/comments/${id}"]`),
+      `${where} does not link ${id}, a comment the short id names`
+    ).toBeVisible();
+  }
+}
+
 /**
  * Loads issue `key` in `state`, as a reader reaches it, and waits until the page draws it: a
  * view at its address, with the rows it draws, Dashboard at its address with its list read,
@@ -1415,45 +1445,18 @@ export async function openPageState(page: Page, key: string, state: PageState): 
       await expect(openedEditor(page)).toContainText(/\S/u);
       return;
     case "document-matches": {
-      // The first eight characters two of the issue's comments share: a seed's twin
-      // (`twinComment`) and the comment it copies.
-      const ids = (await listComments(key)).map(({ id }) => id);
-      const prefixes = ids.map((id) => id.slice(0, SHORT_ID));
-      const shared = prefixes.find((prefix, at) => prefixes.indexOf(prefix) !== at);
-      if (shared === undefined) {
-        throw new Error(`${key} holds no two comments whose ids share ${SHORT_ID} characters`);
-      }
+      const { named, shared } = await sharedShortId(key);
       await gotoIssue(page, `${await specAddress(key)}?mark=${shared}`);
       await expect(openedEditor(page), `${stateName(state)}: no editor`).toBeVisible();
-      // Each candidate's link, whatever list draws it, so the readings read the list: a list
-      // drawn in another look or with other words fails there, and not here.
-      for (const id of ids.filter((one) => one.startsWith(shared))) {
-        await expect(
-          page.locator(`a[href="/issues/${key}/comments/${id}"]`),
-          `${stateName(state)} does not link ${id}, a comment the short id names`
-        ).toBeVisible();
-      }
+      await expectEachMatchLinked(page, key, named, stateName(state));
       return;
     }
     case "item-matches": {
-      // The same eight characters `document-matches` finds, written short in the issue's own
-      // address of a comment, where the outline's place lists the two (`ItemFallback`).
-      const ids = (await listComments(key)).map(({ id }) => id);
-      const prefixes = ids.map((id) => id.slice(0, SHORT_ID));
-      const shared = prefixes.find((prefix, at) => prefixes.indexOf(prefix) !== at);
-      if (shared === undefined) {
-        throw new Error(`${key} holds no two comments whose ids share ${SHORT_ID} characters`);
-      }
+      // The same short id, written in the issue's own address of a comment, where the outline's
+      // place lists the two (`ItemFallback`). No document opens, so no editor is waited for.
+      const { named, shared } = await sharedShortId(key);
       await gotoIssue(page, `/issues/${key}/comments/${shared}`);
-      // Each candidate's link, whatever list draws it, so the readings read the list: a list
-      // drawn in another look or with other words fails there, and not here. No document opens,
-      // so no editor is waited for.
-      for (const id of ids.filter((one) => one.startsWith(shared))) {
-        await expect(
-          page.locator(`a[href="/issues/${key}/comments/${id}"]`),
-          `${stateName(state)} does not link ${id}, a comment the short id names`
-        ).toBeVisible();
-      }
+      await expectEachMatchLinked(page, key, named, stateName(state));
       return;
     }
     case "outline-sheet": {
