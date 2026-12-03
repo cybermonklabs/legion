@@ -37,10 +37,11 @@ type RegisterResponse struct {
 	// null on the wire, so a role whose prompts name none answers an empty list.
 	PromptAgents []string `json:"promptAgents"`
 	// Replaces is the session this registration's session replaces: the session the claim
-	// abandoned when it last forgot one, where that is not the session registering now and no
-	// operator's release has freed it. The session names it as `previous_session_id` in its Envoy
-	// role claim, so the Envoy listener hands it the unread messages of the session it replaces.
-	// Absent when the claim replaces none.
+	// abandoned when it last forgot one, where that is not the session registering now, no
+	// operator's release has freed it, and it was not another agent's than the one the claim
+	// records now. The session names it as `previous_session_id` in its Envoy role claim, so the
+	// Envoy listener hands it the unread messages of the session it replaces. Absent when the claim
+	// replaces none.
 	Replaces string `json:"replaces,omitempty"`
 }
 

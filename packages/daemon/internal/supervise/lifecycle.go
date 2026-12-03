@@ -90,16 +90,17 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // that is being run again, since an admission the lifecycle refuses leaves the claim exactly as
 // it was (retry, whose failure record, budgets and new session go there).
 //
-// The admission is also the one place a decision that brings the claim back leaves its session
-// behind, for both causes: a session that is another agent's than start's (SessionOfAnotherAgent),
-// and a session a caller asks to leave for a new one (newSession, retry's fresh session), another
-// agent's reason winning where both hold. The session it leaves, its record and start's agent are
-// written whole in the one admission write (handOver), so a relaunch from the row before the
-// launch's first write spawns start's agent in a session of its own and never resumes the one left
-// behind; the rest of the forget is memory's, applied once the write lands (forgetSessionMemory).
-// A caller that asks to resume a session the claim does not hold refuses nothing the admission will
-// leave (resumeRefusal). A session the claim does not hold is left only once its role no longer
-// leads to the process under it (mayForget), which is judged before the admission; until then the
+// A decision that brings the claim back leaves its session behind here, for both causes: a session
+// that is another agent's than start's (SessionOfAnotherAgent), and a session a caller asks to
+// leave for a new one (newSession, retry's fresh session), another agent's reason winning where
+// both hold. The forget is written on the claim the admission writes (forgetStored), so a relaunch
+// from the row before the launch's first write spawns start's agent in a session of its own and
+// never resumes the one left behind. A start that names an agent for a claim holding no session
+// leaves no session but has the admission record that agent the same way, so a never-launched
+// claim's row names its first agent. A caller that asks to resume a session the claim does not hold
+// refuses nothing the admission will leave (resumeRefusal). A session the claim does not hold is
+// left only once nothing of its role still leads to the process under it (mayForget), which is
+// judged before the admission; until then the
 // decision is refused and the claim left as it was. A refused admission leaves the session and the
 // record of its agent as they were, as it leaves the rest of the claim, so the agent that session
 // is of still resumes it at its own next start. It runs only on a claim that runs nothing —
@@ -143,9 +144,11 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	c := m.stored()
 	c.Start = start.kept()
 	held := m.claim.SessionAgent
-	// The hand-over a start for another agent or a new session leaves behind is carried whole in
-	// this one admission write (handOver): another agent's reason for the drop wins over a new
-	// session's. Nothing of it reaches memory until the write lands.
+	// The forget a start for another agent or a new session leaves behind is written on the claim
+	// the admission writes (forgetStored): another agent's reason for the drop wins over a new
+	// session's. The start's agent is recorded on that write too, whether or not a session is left,
+	// so a never-launched claim's row names its first agent and a session held without a recorded
+	// agent names the start's. Nothing of this reaches memory until the write lands.
 	var abandoned AbandonedSession
 	if leave {
 		why := newSession
@@ -154,8 +157,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 				start.Agent, held)
 		}
 		abandoned = m.abandonedSession(why)
-		handOver(&c, abandoned, start.Agent)
 	}
+	forgetStored(&c, leave, abandoned, start.Agent)
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -175,26 +178,24 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
-	if leave {
-		if another {
-			m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
-				"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
-		}
-		// The admission carried the hand-over's write-fields; the rest of the forget is memory's,
-		// over the abandoned the admission wrote, reaching the row at the launch's first write. The
-		// session it dropped is recorded as the earlier agent's (AbandonedSession.Agent), so the new
-		// agent's first task tells it as another agent's (abandonedTask), as it tells one that agent
-		// lost before this start, where the claim held no session to drop.
-		m.forgetSessionMemory(abandoned)
-		if another {
-			// The cause of a forget the machine keeps is the earlier agent's too, where its fresh
-			// session never registered (Machine.lostCause): the new agent's launch is built with
-			// none, even where no session was dropped.
-			m.lostCause = ""
-		}
+	if leave && another {
+		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
+			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
 	}
-	if start.Agent != "" {
-		m.claim.SessionAgent = start.Agent
+	if leave {
+		// Now the admission has written the forget on the row, forgetMemory applies its memory-only
+		// state, so memory and the row hold the same. The session it dropped is recorded as the
+		// earlier agent's (AbandonedSession.Agent), so the new agent's first task tells it as another
+		// agent's (abandonedTask), as it tells one that agent lost before this start, where the claim
+		// held no session to drop.
+		m.forgetMemory(abandoned)
+	}
+	forgetStored(&m.claim, leave, abandoned, start.Agent)
+	if another {
+		// The cause of a forget the machine keeps is the earlier agent's too, where its fresh session
+		// never registered (Machine.lostCause): the new agent's launch is built with none, even where
+		// no session was dropped.
+		m.lostCause = ""
 	}
 	if admitted != nil {
 		admitted()

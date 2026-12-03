@@ -3389,8 +3389,8 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 // session: the operator's `legion claims forget-session`, then the resume, or the `fresh_session`
 // of the controller's `legion` tool, which starts the agent in a new session. A store that does
 // not answer is no refusal: the resume goes on, and start asks again at the probe interval,
-// charging nothing, as before. The agent of a claim recording no session resumes as before, and so
-// does one whose claim holds its session, which costs no store call once admitted (R9). A start for
+// charging nothing. The agent of a claim recording no session resumes, and so does one whose claim
+// holds its session, which costs no store call once admitted. A start for
 // another agent than the one whose session the claim records is refused nothing: the admission
 // leaves that session behind rather than resuming it (revive), so start names it for no relaunch.
 func (m *Machine) resumeRefusal(ctx context.Context, request string, start StartWork) error {
@@ -3472,12 +3472,12 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // — the tree's cleanup is reserved — and a refused admission runs the claim no more than a
 // refused relaunch does (relaunchRefused): the claim is left exactly as it was, with the record of
 // the failure it still carries and the session it records, which is what `legion claims list`
-// reads off the live machine and what the next persist writes. So a retry in a new session asks
-// whether the session may be left behind before the admission (mayForget), which changes nothing,
-// and leaves it behind only once the claim is admitted (forgetSession), beside the record's clear.
-// A launch check that refuses after the admission — launchAfter's own, or a parked wake's recheck
-// when its turn comes — finds both already cleared on the live machine, while the store still
-// holds them as AdmitClaim wrote them, until the next persist.
+// reads off the live machine and what the next persist writes. So a retry in a new session passes
+// that session to the admission to leave behind (revive): the admission asks whether it may be left
+// before it writes (mayForget), which changes nothing, and writes it left behind beside the
+// record's clear. A launch check that refuses after the admission — launchAfter's own, or a parked
+// wake's recheck when its turn comes — finds the session and the record cleared on the live machine
+// and on the row the admission wrote.
 //
 // The agent of a claim held for OpenAI's cyber-policy refusal (Claim.HeldForCyberPolicy) is
 // launched again by a retry someone decided alone: the held phase's retry (RequestRetry.Decided)

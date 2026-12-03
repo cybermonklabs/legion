@@ -1141,14 +1141,13 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 		park     func(h *harness)
 		state    ClaimState
 		ask      func(h *harness) Event
-		another  bool
 	}{
 		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
 			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: SuspendedByOperator} }},
 		{name: "an operator's delivery to a suspended claim", park: func(h *harness) { h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator}) }, state: StateSuspended,
 			ask: func(h *harness) Event { return RequestDeliver{Claim: h.token, Task: "the next task"} }},
 		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: SuspendedByOperator}) }, state: StateRetired,
-			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }, another: true},
+			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := queuedClaim()
@@ -1162,7 +1161,7 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			resumes, spawns := h.startsSoFar()
 
 			err := h.handle(tc.ask(h))
-			if tc.another {
+			if tc.recorded != "" {
 				if err != nil {
 					t.Fatalf("the retry for %s of a claim whose session is %s's, held by %s, = %v; want it admitted, not refused", keyAgentB, tc.recorded, other, err)
 				}
@@ -1244,10 +1243,9 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 		name     string
 		recorded plan.AgentID
 		start    plan.AgentID
-		another  bool
 	}{
 		{name: "a resume that names no agent"},
-		{name: "a resume for another step's agent", recorded: stepAgentA, start: keyAgentB, another: true},
+		{name: "a resume for another step's agent", recorded: stepAgentA, start: keyAgentB},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := queuedClaim()
@@ -1261,7 +1259,7 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 			resumes, spawns := h.startsSoFar()
 
 			h.must(RequestRuleResume{Claim: h.token, Reason: "the outbox starts the claim's phase", Start: StartWork{Agent: tc.start}})
-			if tc.another {
+			if tc.recorded != "" {
 				if gotSpawns, gotResumes := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; gotSpawns != 1 || gotResumes != 0 || h.claim().Session != "" {
 					t.Fatalf("the rule's resume for %s made %d spawns and %d resumes, the claim recording session %q; want one spawn of a session of its own and no resume of %s's",
 						keyAgentB, gotSpawns, gotResumes, h.claim().Session, tc.recorded)
