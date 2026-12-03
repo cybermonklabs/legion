@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // The Pipeline page's numbers (LEGION-567 slice 3): how long PR checks, the deploy workflow's
@@ -54,22 +55,25 @@ const (
 	OutcomeCancelled Outcome = "cancelled"
 )
 
-// OutcomeOf is a conclusion as the Pipeline counts it (pipeline.py:38-47): success; failure for
-// failure or timed_out; cancelled; anything else (skipped, startup_failure, still running) is not
-// counted, and the second result is false.
+// OutcomeOf is a conclusion as the Pipeline counts it, by the conclusion's class
+// (githubapp.ConclusionClass): a pass is a success, a fail a failure and cancelled is cancelled;
+// no result and a run still in progress are not counted, and the second result is false. Unlike
+// the prototype (pipeline.py:38-47), it counts startup_failure, action_required and stale as
+// failures (dispatch://INFRA-7389, the decision that they are a fail).
 func OutcomeOf[C ~string](conclusion *C) (Outcome, bool) {
 	if conclusion == nil {
 		return "", false
 	}
-	switch string(*conclusion) {
-	case "success":
+	switch githubapp.Conclusion(*conclusion).Class() {
+	case githubapp.ClassPass:
 		return OutcomeSuccess, true
-	case "failure", "timed_out":
+	case githubapp.ClassFail:
 		return OutcomeFailure, true
-	case "cancelled":
+	case githubapp.ClassCancelled:
 		return OutcomeCancelled, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 // timed is an outcome the Pipeline times: success or failure.

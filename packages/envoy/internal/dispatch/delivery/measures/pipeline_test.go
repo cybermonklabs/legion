@@ -90,8 +90,9 @@ func assertCell(t *testing.T, name string, got Cell, n int, median, p90 *float64
 	assertOptional(t, name+".success_rate", got.SuccessRate, rate)
 }
 
-// TestOutcome is test_pipeline.py:69-73: a time-out is a failure, and a result that is neither
-// success, failure nor cancelled (skipped, still running) is not counted.
+// TestOutcome is test_pipeline.py:69-73, with the class of dispatch://INFRA-7389: a time-out, a
+// startup failure, a run that waits for a person and a stale run are failures, and a result that
+// is neither a pass, a fail nor cancelled (skipped, neutral, still running) is not counted.
 func TestOutcome(t *testing.T) {
 	cases := []struct {
 		conclusion *string
@@ -101,9 +102,13 @@ func TestOutcome(t *testing.T) {
 		{new("success"), OutcomeSuccess, true},
 		{new("failure"), OutcomeFailure, true},
 		{new("timed_out"), OutcomeFailure, true},
+		{new("startup_failure"), OutcomeFailure, true},
+		{new("action_required"), OutcomeFailure, true},
+		{new("stale"), OutcomeFailure, true},
 		{new("cancelled"), OutcomeCancelled, true},
-		{new("startup_failure"), "", false},
 		{new("skipped"), "", false},
+		{new("neutral"), "", false},
+		{new("waiting"), "", false},
 		{nil, "", false},
 	}
 	for _, c := range cases {

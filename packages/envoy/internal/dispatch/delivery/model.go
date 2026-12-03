@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -138,30 +139,75 @@ const (
 	DeliveryRunKindPRChecks DeliveryRunKind = "pr_checks"
 )
 
-// DeliveryRunConclusion is a concluded run's result: delivery_runs' check constraint accepts only
-// these three. A separate, wider DeliveryJobConclusion exists for a job's result -- the two are
-// genuinely different types (not the same type reused) so the Go compiler, not just the
-// database's check constraint, refuses a job-only value (e.g. "skipped") on a run field.
+// DeliveryRunConclusion is a concluded run's result as delivery_runs stores it: the column's check
+// constraint accepts these three, and a run stores no other conclusion (mapRunConclusion). A job's
+// result is the wider DeliveryJobConclusion, a type of its own so that the compiler, and not only
+// the database, refuses a job-only value (e.g. "skipped") on a run field.
 type DeliveryRunConclusion string
 
 const (
-	DeliveryRunConclusionSuccess   DeliveryRunConclusion = "success"
-	DeliveryRunConclusionFailure   DeliveryRunConclusion = "failure"
-	DeliveryRunConclusionCancelled DeliveryRunConclusion = "cancelled"
+	DeliveryRunConclusionSuccess   = DeliveryRunConclusion(githubapp.ConclusionSuccess)
+	DeliveryRunConclusionFailure   = DeliveryRunConclusion(githubapp.ConclusionFailure)
+	DeliveryRunConclusionCancelled = DeliveryRunConclusion(githubapp.ConclusionCancelled)
 )
 
-// DeliveryJobConclusion is a concluded job's result: delivery_run_jobs' check constraint accepts
-// these five (three more than a run: "skipped" and "timed_out" are real job outcomes with no run-
-// level equivalent delivery_runs' constraint allows).
+// Class is the class of c's GitHub conclusion, the one class every reader of a conclusion decides by.
+func (c DeliveryRunConclusion) Class() githubapp.ConclusionClass {
+	return githubapp.Conclusion(c).Class()
+}
+
+// DeliveryJobConclusion is a concluded job's result as delivery_run_jobs stores it: the column's
+// check constraint accepts these five, and a job stores no other conclusion (mapJobConclusion).
 type DeliveryJobConclusion string
 
 const (
-	DeliveryJobConclusionSuccess   DeliveryJobConclusion = "success"
-	DeliveryJobConclusionFailure   DeliveryJobConclusion = "failure"
-	DeliveryJobConclusionCancelled DeliveryJobConclusion = "cancelled"
-	DeliveryJobConclusionSkipped   DeliveryJobConclusion = "skipped"
-	DeliveryJobConclusionTimedOut  DeliveryJobConclusion = "timed_out"
+	DeliveryJobConclusionSuccess   = DeliveryJobConclusion(githubapp.ConclusionSuccess)
+	DeliveryJobConclusionFailure   = DeliveryJobConclusion(githubapp.ConclusionFailure)
+	DeliveryJobConclusionCancelled = DeliveryJobConclusion(githubapp.ConclusionCancelled)
+	DeliveryJobConclusionSkipped   = DeliveryJobConclusion(githubapp.ConclusionSkipped)
+	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(githubapp.ConclusionTimedOut)
 )
+
+// storedRunConclusions and storedJobConclusions are what the check constraints of delivery_runs and
+// delivery_run_jobs accept.
+var (
+	storedRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
+	storedJobConclusions = []DeliveryJobConclusion{
+		DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled,
+		DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
+	}
+)
+
+// Class is the class of c's GitHub conclusion, the one class every reader of a conclusion decides by.
+func (c DeliveryJobConclusion) Class() githubapp.ConclusionClass {
+	return githubapp.Conclusion(c).Class()
+}
+
+// CICaseNotCompleted is the case of a check whose CI run has not concluded (ProofOfCheckRun).
+const CICaseNotCompleted = "not_completed"
+
+// CheckRunProof is what the results read (api's ciAnswerOf) takes one check run's conclusion to
+// prove of the check CI decides by it. A pass or a fail is a Verdict, model.CIStatePass or
+// model.CIStateFail, with no Case. Every other class proves nothing, and Case names why: the
+// conclusion itself for no result and cancelled, CICaseNotCompleted for a run not concluded.
+type CheckRunProof struct {
+	Verdict string
+	Case    string
+}
+
+// ProofOfCheckRun is the CheckRunProof of a check run that concluded conclusion, by its class.
+func ProofOfCheckRun(conclusion string) CheckRunProof {
+	switch githubapp.Conclusion(conclusion).Class() {
+	case githubapp.ClassPass:
+		return CheckRunProof{Verdict: model.CIStatePass}
+	case githubapp.ClassFail:
+		return CheckRunProof{Verdict: model.CIStateFail}
+	case githubapp.ClassNotCompleted:
+		return CheckRunProof{Case: CICaseNotCompleted}
+	default:
+		return CheckRunProof{Case: conclusion}
+	}
+}
 
 // DeliveryRun is one run of the deploy workflow or the PR-checks workflow on the configured
 // deploy repository, identified by (Repo, RunID). CompletedAt and Conclusion are nil while the

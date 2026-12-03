@@ -458,9 +458,9 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		first := pair.read(t, issue, "the first read")
 		standsAtBasis(t, first.writer, "k1", pair.writer.ids[0], atHead)
 		derived := checkOf(t, first.writer, "c1")
-		assertCI(t, derived, ciCheckRun, model.CIStatePass, ciConclusionSuccess,
+		assertCI(t, derived, ciCheckRun, model.CIStatePass, "success",
 			ciVerdictLineOf("c1", ciCheckRun, model.CIStatePass, headCommit))
-		assertDerived(t, derived, 11, ciCheckRun, ciConclusionSuccess, model.CIStatePass, headCommit)
+		assertDerived(t, derived, 11, ciCheckRun, "success", model.CIStatePass, headCommit)
 		first.calls(t, parityPulls, 1)
 		first.calls(t, parityCheckRuns, 1)
 	})
@@ -799,9 +799,9 @@ func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 			t.Logf("%s answered %s, with the GitHub calls %v", stack.who, stack.summary(read), calls)
 
 			ci := checkOf(t, read, "c1")
-			assertCI(t, ci, ciCheckRun, model.CIStatePass, ciConclusionSuccess,
+			assertCI(t, ci, ciCheckRun, model.CIStatePass, "success",
 				ciVerdictLineOf("c1", ciCheckRun, model.CIStatePass, headCommit))
-			derived := assertDerived(t, ci, 11, ciCheckRun, ciConclusionSuccess, model.CIStatePass, headCommit)
+			derived := assertDerived(t, ci, 11, ciCheckRun, "success", model.CIStatePass, headCommit)
 			if basis := derived.CommitStands.Basis; basis == nil || parityBasisName(basis) != atHead {
 				t.Errorf("%s stands c1's derived result at %+v, want %s", stack.who, basis, atHead)
 			}

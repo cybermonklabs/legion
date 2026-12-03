@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -881,50 +882,27 @@ func sessionTrailers(messages []string) []string {
 	return sessions
 }
 
-// mapRunConclusion maps GitHub's raw run conclusion to this schema's narrower check constraint
-// (success, failure, cancelled only); any other value (including an empty string for a run still
-// in progress) is nil, matching FetchedRun's documented policy.
+// mapRunConclusion is the conclusion a run stores for GitHub's raw one: nil for every conclusion
+// delivery_runs does not accept, the empty one of a run still in progress among them.
 func mapRunConclusion(raw string) *DeliveryRunConclusion {
-	switch raw {
-	case "success":
-		c := DeliveryRunConclusionSuccess
-		return &c
-	case "failure":
-		c := DeliveryRunConclusionFailure
-		return &c
-	case "cancelled":
-		c := DeliveryRunConclusionCancelled
-		return &c
-	default:
+	c := DeliveryRunConclusion(raw)
+	if !slices.Contains(storedRunConclusions, c) {
 		return nil
 	}
+	return &c
 }
 
-// mapJobConclusion is mapRunConclusion's job-level counterpart: a job's schema accepts a wider
-// set (skipped, timed_out in addition to the three a run accepts).
+// mapJobConclusion is the conclusion a job stores for GitHub's raw one: nil for none and for every
+// conclusion delivery_run_jobs does not accept.
 func mapJobConclusion(raw *string) *DeliveryJobConclusion {
 	if raw == nil {
 		return nil
 	}
-	switch *raw {
-	case "success":
-		c := DeliveryJobConclusionSuccess
-		return &c
-	case "failure":
-		c := DeliveryJobConclusionFailure
-		return &c
-	case "cancelled":
-		c := DeliveryJobConclusionCancelled
-		return &c
-	case "skipped":
-		c := DeliveryJobConclusionSkipped
-		return &c
-	case "timed_out":
-		c := DeliveryJobConclusionTimedOut
-		return &c
-	default:
+	c := DeliveryJobConclusion(*raw)
+	if !slices.Contains(storedJobConclusions, c) {
 		return nil
 	}
+	return &c
 }
 
 // containsString reports whether values contains s, exactly.
