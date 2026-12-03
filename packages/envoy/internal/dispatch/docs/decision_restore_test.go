@@ -371,6 +371,96 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	}
 }
 
+// A version written during an image rollback makes the retired decisions document owed again.
+// The next pass converts the new section and the retirement it writes ends that debt.
+func TestTheConversionRetiresADecisionsDocumentAgainAfterARollbackEdit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
+	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
+		"# Decisions\n\n## Keep the corpus in Postgres\n\nWe write the corpus in one transaction.\n")
+	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
+		t.Fatalf("the first pass did %+v, want one decision and the document retired", result)
+	}
+	issue.requireRetiredAndOwedNothing(decisions)
+
+	const title = "Check the replica before switching"
+	const words = "We check the replica before moving traffic."
+	base := liveDocumentToken(t, issue.service, decisions)
+	var firstRetirement time.Time
+	// The release before ignores the retirement. Hide its row only inside the fixture's write
+	// transaction so the current writer can save both the live edit and its version.
+	if err := joinedWrite(issue.service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		if err := tx.QueryRow(ctx, `delete from artifact_retirements where artifact_id = $1 returning retired_at`,
+			decisions).Scan(&firstRetirement); err != nil {
+			return err
+		}
+		ctx = WithPersonScope(ctx)
+		if _, err := issue.service.ReplaceText(ctx, decisions, "# Decisions\n\n## "+title+"\n\n"+words+"\n", agentOfTheReleaseBefore, base); err != nil {
+			return err
+		}
+		version, err := issue.service.SnapshotVersion(ctx, decisions, agentOfTheReleaseBefore)
+		if err != nil {
+			return err
+		}
+		if !version.Wrote || !version.Version.CreatedAt.After(firstRetirement) {
+			return fmt.Errorf("the rollback edit wrote version %d at %v, want a new version after %v",
+				version.Version.Number, version.Version.CreatedAt, firstRetirement)
+		}
+		if err := causeInWritePhase(ctx, tx, version.Blocks, graphstore.NoEvent); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into artifact_retirements (artifact_id, retired_at) values ($1, $2)`, decisions, firstRetirement)
+		return err
+	}); err != nil {
+		t.Fatalf("write a version during rollback: %v", err)
+	}
+
+	if census, err := ReadDecisionsCensus(ctx, issue.database.Pool); err != nil || census.Documents != 1 || census.UnconvertedSections != 1 {
+		t.Fatalf("after the rollback edit the census reads %+v (%v), want one document holding one section", census, err)
+	}
+	if owed, err := countDecisionStepOwed(ctx, issue.database.Pool); err != nil || owed.DecisionsDocuments != 1 || owed.Total != 1 {
+		t.Errorf("after the rollback edit the step owes %+v (%v), want the one decisions document", owed, err)
+	}
+	if result := issue.run(true); result.Decisions != 1 || result.Left != 0 || !result.Retired {
+		t.Fatalf("the second pass did %+v, want one decision, none left and the document retired again", result)
+	}
+	spec := issue.latest(issue.spec)
+	tree, err := pmdoc.ParseRendering(spec)
+	if err != nil {
+		t.Fatalf("read the converted spec: %v", err)
+	}
+	var decisionID string
+	for _, block := range tree.Children {
+		if block.Type != decisionType {
+			continue
+		}
+		markdown, err := blockMarkdown(block)
+		if err != nil {
+			t.Fatalf("render a decision block: %v", err)
+		}
+		if strings.Contains(markdown, words) {
+			decisionID, _ = block.Attrs[pmdoc.BlockIDAttr].(string)
+			break
+		}
+	}
+	if decisionID == "" {
+		t.Fatalf("the spec holds no decision with %q after the second pass:\n%s", words, spec)
+	}
+	address := refs.BlockAddress(issue.refKey(issue.spec), decisionID)
+	if node, found, err := graphstore.ReadNode(ctx, issue.database.Pool, refs.BlockNodeKind, address); err != nil || !found ||
+		node.Supertag != refs.DecisionSupertag || node.State != graphstore.StateLive {
+		t.Errorf("the converted node at %s is %+v (%v), want a live decision", address, node, err)
+	}
+	issue.requireRetiredAndOwedNothing(decisions)
+	var retiredAt time.Time
+	if err := issue.database.Pool.QueryRow(ctx, `select retired_at from artifact_retirements where artifact_id = $1`,
+		decisions).Scan(&retiredAt); err != nil || !retiredAt.After(firstRetirement) {
+		t.Errorf("after the second pass the retirement is %v (%v), want it later than %v", retiredAt, err, firstRetirement)
+	}
+}
+
 // A section under `## Replaced` becomes a decision with replaced="true" whichever ask it is about
 // (the spec's R9): that rule comes before the reading rule. A section under it that cites a
 // person's answered ask - whose block the spec holds, or whose block left the spec and the

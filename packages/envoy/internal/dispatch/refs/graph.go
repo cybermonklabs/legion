@@ -911,16 +911,22 @@ const RetiredDecisionsSlug = "decisions-md"
 // for the issue, the oldest, by created_at and then id. Every read that names the issue's decisions
 // document - the issue's decisions_artifact_id, the Decisions read's `document` and the decisions
 // step's restore - selects through it, so for an issue that holds two they name the same one.
-// It spells the function's predicate (migration 20261117093337) over `artifacts` and
-// `artifact_retirements` by their bare names rather than calling it: a function's body reads the
-// tables themselves, while a statement read at a past time names both through their shadows
-// (asof), which answer the row and its retirement as they stood then. The two copies are one rule:
-// a change to one is a change to both.
+// It spells the function's predicate (migration 20261117093337) over `artifacts`,
+// `artifact_retirements` and `artifact_versions` by their bare names rather than calling it:
+// a statement read at a past time uses their shadows (asof), while a function's body reads the
+// tables themselves. The two copies are one rule: a change to one is a change to both.
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string) string {
 	return `from artifacts a
-		where a.issue_key = ` + issue + ` and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		where a.issue_key = ` + issue + ` and a.kind = 'doc'
 		  and (a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))
+		  and not exists (
+			select 1 from artifact_retirements r where r.artifact_id = a.id
+			  and not exists (
+				select 1 from artifact_versions v
+				where v.artifact_id = r.artifact_id and v.created_at > r.retired_at
+			  )
+		  )
 		order by a.created_at, a.id limit 1`
 }
 

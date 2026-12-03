@@ -10,9 +10,9 @@ import (
 // bare name, for a statement read at a past time. Over one document of each shape, each in a
 // project and issue of its own, the function lists a document exactly where DecisionsDocumentOf
 // names it the decisions document of an issue. A document of the role decisions, and a roleless
-// one under the decisions document's slug, are one; a retired one, a file and a project's document
-// under that slug are none. The test names each case's answer too, so a case whose rows hold no
-// document of its shape fails rather than agreeing over nothing.
+// one under the decisions document's slug, are one. A retired document counts only with a version
+// newer than its retirement. A file and a project's document under that slug are neither. The
+// test names each case's answer so missing fixture rows cannot make the copies agree on nothing.
 func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -27,11 +27,15 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		slug      string
 		role      *string
 		retired   bool
-		want      bool
+		// versionOffset is the version's time in microseconds from retirement, or nil for no version.
+		versionOffset *int
+		want          bool
 	}{
 		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true},
 		{name: "a retired document under the decisions document's slug", project: "RETIRED", kind: "doc", slug: RetiredDecisionsSlug, retired: true},
+		{name: "a retired document with a version written at retirement", project: "SAME", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(0)},
+		{name: "a retired document with a version written after retirement", project: "LATER", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(1), want: true},
 		{name: "a file under the decisions document's slug", project: "FILE", kind: "file", slug: RetiredDecisionsSlug},
 		{name: "a project's document under the decisions document's slug", project: "PROJECT", ofProject: true, kind: "doc", slug: RetiredDecisionsSlug},
 	}
@@ -54,6 +58,15 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		if c.retired {
 			if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, id); err != nil {
 				t.Fatalf("%s: retire the document: %v", c.name, err)
+			}
+		}
+		if c.versionOffset != nil {
+			if _, err := tx.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, markdown, created_at)
+				values ($1, 1, 'A decision.', (select retired_at from artifact_retirements where artifact_id = $1)
+					+ $2::int * interval '1 microsecond')
+			`, id, *c.versionOffset); err != nil {
+				t.Fatalf("%s: write the document's version: %v", c.name, err)
 			}
 		}
 		var listed, named bool

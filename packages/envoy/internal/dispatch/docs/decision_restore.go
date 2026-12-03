@@ -421,19 +421,32 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, fmt.Errorf("issue %s holds no spec to restore its answered asks to", issue)
 	}
 	r.spec = spec
-	decisions, found, err := readIssueDocument(ctx, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1"), issue)
-	if err != nil {
-		return result, fmt.Errorf("read the decisions document of %s: %w", issue, err)
-	}
-	if found {
-		r.decisions = &decisions
-	}
 	// The issue's owner lock first, as every writer of its documents takes it (lockArtifactOwner),
 	// then the rows of its asks, then each document's live write: the decisions document's first,
 	// which the read of its room's removals opens (holdDecisionsRoomRemovals), then the spec's and
 	// each other document's.
 	if _, _, err := lockArtifactOwner(ctx, tx, spec.id); err != nil {
 		return result, err
+	}
+	decisions, found, err := readIssueDocument(ctx, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1"), issue)
+	if err != nil {
+		return result, fmt.Errorf("read the decisions document of %s: %w", issue, err)
+	}
+	if found {
+		retired, err := documentRetired(ctx, tx, decisions.id)
+		if err != nil {
+			return result, err
+		}
+		if retired {
+			// A rollback edit made this retired document owed again. Clear its retirement
+			// under the owner lock so the pass can read and write it. The conversion, this
+			// delete and the new retirement share the transaction and lock, so once the
+			// document is retired again and the transaction commits, new reads see it retired.
+			if _, err := tx.Exec(ctx, `delete from artifact_retirements where artifact_id = $1`, decisions.id); err != nil {
+				return result, fmt.Errorf("clear the retirement of the decisions document of %s: %w", issue, err)
+			}
+		}
+		r.decisions = &decisions
 	}
 	var owing string
 	if err := tx.QueryRow(ctx, `
