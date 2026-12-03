@@ -602,9 +602,10 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)
 }
 
-// rememberFalseDeathTakeBack saves the task's ID and earlier marks so a report that finds the
-// process running can undo the take-back (reportedProcess). Without a clean result, an earlier
-// record told by this task must be told again. The caller writes these changes with the delivery.
+// rememberFalseDeathTakeBack saves the numbered task's ID and earlier marks so a report that
+// finds the process running can undo interruptedTake, as it can undo takeBackInterrupted on the
+// push path. Without a clean result, an earlier record told by this task must be told again.
+// interruptedTake writes these changes with the delivery.
 func (m *Machine) rememberFalseDeathTakeBack(e *EndedWork, nextID string, p *Delivery) bool {
 	if !e.Died || e.Generation != m.claim.Generation || e.Earlier == nil {
 		return false

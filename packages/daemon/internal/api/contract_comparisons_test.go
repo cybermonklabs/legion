@@ -90,6 +90,7 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/daemon/supervisor.go", "supervisor.wakeIssueClaims", "s.deps.TaskTakeContract == 0"),
 		comparedIn("internal/supervise/machine.go", "Deps.check", "d.TaskTakeContract < 0"),
 		comparedIn("internal/supervise/take.go", "takesTasks", "takeContract != 0", "pluginContract >= takeContract"),
+		comparedIn("internal/supervise/take.go", "Machine.queuesTake", "m.claim.PluginContract == 0", "m.deps.TaskTakeContract != 0"),
 		comparedIn("internal/supervise/taskvalue.go", "valueRead", "m.deps.TaskTakeContract == 0"),
 	}},
 	// The watched-workflows entry's row of shapeAnswer (contract_20261127193422_watched-workflows.go),

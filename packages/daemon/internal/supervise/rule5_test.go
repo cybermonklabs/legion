@@ -53,6 +53,62 @@ func TestAPushRowThatMeetsATakeClaimStaysOnThePushPath(t *testing.T) {
 	}
 }
 
+func queueBeforePluginRegisters(t *testing.T, pluginContract int, id, text string) (*takeHarness, uint64) {
+	t.Helper()
+	h := newTakeHarnessOf(t, queuedClaim(), func(d *Deps) { d.PluginContract = pluginContract })
+	h.must(RequestDeliver{Claim: h.token, ID: id, Task: text})
+
+	p := h.pending()
+	stored := h.store.load(h.token)
+	if p.Number == 0 || stored.Pending == nil || stored.Pending.Number != p.Number || stored.TaskWritten != p.Number {
+		t.Fatalf("before register: pending number = %d, stored pending = %+v, task written = %d; want the same nonzero number", p.Number, stored.Pending, stored.TaskWritten)
+	}
+	if value, held := h.taskValues().value(h.token); !held || value.Number != p.Number {
+		t.Fatalf("before register: bucket value = %+v, held = %t; want task %d", value, held, p.Number)
+	}
+	return h, p.Number
+}
+
+func TestANumberGivenBeforeRegistrationCanBeTaken(t *testing.T) {
+	const id, text = "first-task", "the task queued before launch"
+	h, number := queueBeforePluginRegisters(t, testTakeContract, id, text)
+
+	h.reach(StateReady)
+
+	if got := h.wantPrompts(1)[0]; got.Number != number || got.DeliveryID != id || !strings.HasSuffix(got.Message, text) {
+		t.Fatalf("accepted take = %+v; want task %q under number %d", got, id, number)
+	}
+	h.harness.wantPrompts(0)
+}
+
+func TestANumberGivenBeforeRegistrationBecomesAPushRowForAnOldPlugin(t *testing.T) {
+	const id, text = "first-task", "the task queued before launch"
+	h, number := queueBeforePluginRegisters(t, testTakeContract-1, id, text)
+
+	h.reach(StateRegistered)
+
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		p := c.Pending
+		if p == nil || p.ID != id || p.Number != 0 || !p.ConfirmedAt.IsZero() || p.TakenText != "" || p.TurnStarted || p.TakeTold != (Sentences{}) {
+			t.Fatalf("after register: pending = %+v; want the same task without take fields", p)
+		}
+		if c.TaskWritten != number || c.TaskTakeState != "" || c.TaskSeenRevision != (TaskRevision{}) {
+			t.Fatalf("after register: task written = %d, take state = %q, seen = %+v; want watermark %d and cleared take state", c.TaskWritten, c.TaskTakeState, c.TaskSeenRevision, number)
+		}
+	}
+	if _, held := h.taskValues().value(h.token); held || len(h.taskValues().deleted()) != 1 {
+		t.Fatalf("after register: value held = %t, deletes = %v; want one delete", held, h.taskValues().deleted())
+	}
+	h.harness.wantPrompts(0)
+
+	h.ready()
+
+	if got := h.harness.wantPrompts(1)[0]; got.DeliveryID != id || !strings.HasSuffix(got.Message, text) {
+		t.Fatalf("prompt = %+v; want the original task sent under %q", got, id)
+	}
+	h.wantPrompts(0)
+}
+
 // takeBeforePushRegistration represents a new launch about to register with
 // an older plugin, while it still holds the preceding launch's taken row.
 func takeBeforePushRegistration(t *testing.T) *takeHarness {

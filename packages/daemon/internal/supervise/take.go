@@ -32,6 +32,11 @@ func (m *Machine) takeClaim() bool {
 	return takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
 }
 
+// queuesTake reports whether a new task gets a number, including before the plugin registers.
+func (m *Machine) queuesTake() bool {
+	return m.takeClaim() || (m.claim.PluginContract == 0 && m.deps.TaskTakeContract != 0)
+}
+
 // keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
 // connection view. A take claim keeps them even while it holds a push row.
 func (m *Machine) keepsTakeBookkeeping() bool {
