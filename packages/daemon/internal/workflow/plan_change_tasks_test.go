@@ -126,3 +126,78 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	})
 }
+
+func TestAVersionThatMovesTheBaseOfAStartedTaskIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, state := range []record.TaskState{record.TaskRunning, record.TaskHeld} {
+		t.Run(string(state), func(t *testing.T) { planBaseChange(t, state) })
+	}
+}
+
+func TestAVersionMovesTheBaseOfAWaitingTaskAndNotOfAStartedOne(t *testing.T) {
+	t.Parallel()
+	planBaseChange(t, record.TaskWaiting)
+	planBaseChange(t, record.TaskRunning)
+}
+
+// Removing the only task that needs c makes c the merging task. Its base
+// moves from its join branch to main, even though its own block is unchanged.
+func planBaseChange(t *testing.T, state record.TaskState) {
+	t.Helper()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	place := stepPlace(1)
+	if state == record.TaskWaiting {
+		place = record.TaskPlace{}
+	}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
+		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
+	if state.RunningOrHeld() {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, "c")
+			return err
+		})
+	}
+	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"reviewer:a"}),
+		keyed(t, "b", "", []string{"tester:b"}),
+		keyed(t, "c", "", []string{"implementer:c"}, "a", "b")))
+	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
+	if state == record.TaskWaiting {
+		mustTake(t, "new base of the waiting task", result)
+		if kept {
+			t.Error("accepted plan kept removed task d")
+		}
+		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+		if base, join, err := stored.BaseOf(root, "c"); err != nil || base != "main" || join {
+			t.Errorf("base of task c = %q (join: %t, error: %v), want main", base, join, err)
+		}
+		return
+	}
+	want := "task c has started on the base legion/LEGION-208.c.join, and this version would base it on main"
+	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, want) || !kept {
+		t.Fatalf("the version returned refusal %+v, kept d = %t; want %q and the original plan", result.Refusal, kept, want)
+	}
+}
+
+func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Retro)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
+	result := applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "c", "Do c.", []string{"implementer:c"}),
+		keyed(t, "d", "", []string{"tester:d"}, "c")))
+	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, "task c") || !strings.Contains(result.Refusal.Message, "task d") {
+		t.Fatalf("the version returned %+v, want a refusal naming c and d", result.Refusal)
+	}
+	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
+		t.Fatal("refused plan added task d")
+	}
+}

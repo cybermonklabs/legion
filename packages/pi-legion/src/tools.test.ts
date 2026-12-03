@@ -251,6 +251,11 @@ test("the legion tool's description carries the daemon's rules for ending a chil
   expect(description).toContain(notTakenYet);
 });
 
+test("register_plan explains how to change the base of a started task", () => {
+  const { description } = toolFor(claimSession("architect"));
+  expect(description).toContain("moves the base of a running or held task's pull request: stop the task with stop_task first");
+});
+
 /** The `legion` tool's parameter schema as Oh My Pi agents are given it, serialized whole but for
  * the words of each property's description: every property and every `op` value in the order the
  * tool declares them. Which properties carry a description is DESCRIBED_PROPERTIES. */

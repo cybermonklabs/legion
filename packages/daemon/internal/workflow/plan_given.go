@@ -250,6 +250,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		given.textOnly = append(given.textOnly, id)
 	}
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
+	if given.issue != nil {
+		moved, err := e.startedBasesMoved(*given.issue, fact, *given, running)
+		if err != nil {
+			return nil, err
+		}
+		running = append(running, moved...)
+	}
 	if len(running) > 0 {
 		return intake.PlanRefused(running), nil
 	}
@@ -287,6 +294,41 @@ func mergeMovedFromRunning(stored *record.StoredPlan, next plan.Plan, refused []
 	}
 	slices.Sort(needers)
 	return []plan.Refusal{intake.MergeMovedFromRunningTask(merging, needers)}
+}
+
+// startedBasesMoved compares the version's pull request bases without writing it.
+// The version keeps branch assignments for tasks the generation already knows.
+func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
+	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.now())
+	next := record.StoredPlan{Tasks: tasks, Steps: make(map[string][]record.PlanStep)}
+	for i, task := range next.Tasks {
+		if before, ok := given.stored.TaskOf(task.Task); ok {
+			next.Tasks[i].Branch = before.Branch
+		}
+	}
+	for _, step := range steps {
+		next.Steps[step.Task] = append(next.Steps[step.Task], step)
+	}
+	var reasons []plan.Refusal
+	for _, task := range given.stored.Tasks {
+		if !task.State.RunningOrHeld() || slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			continue
+		}
+		before, _, err := given.stored.BaseOf(issue, task.Task)
+		if err != nil {
+			return nil, err
+		}
+		after, _, err := next.BaseOf(issue, task.Task)
+		if err != nil {
+			return nil, err
+		}
+		if before != after {
+			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
+				task.Task, before, after)})
+		}
+	}
+	return reasons, nil
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error

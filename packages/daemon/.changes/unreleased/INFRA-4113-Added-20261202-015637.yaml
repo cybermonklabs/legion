@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Workers adopt the working copy of the task named in their start. The daemon preserves the branch across a restart (migration `20261203040816_delivery_branch`) and waits for a compatible worker image before starting work on a task branch (contract entry `20261202015637` task-branch-adoption).
+  When starting a ready task, the daemon takes the branch from the plan it already read rather than reading the plan again.
+  Tasks with several needs join them on a separate `.join` branch before incorporating their work. Legion refuses a plan version that changes a running or held task's pull request base.
+time: 2026-12-02T01:56:37Z
+custom:
+    Issue: INFRA-4113
