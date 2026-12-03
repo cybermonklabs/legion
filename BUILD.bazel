@@ -590,6 +590,7 @@ filegroup(
         "//packages/daemon/internal/sessionproxy:all_files",
         "//packages/daemon/internal/shim:all_files",
         "//packages/daemon/internal/shimwire:all_files",
+        "//packages/daemon/internal/signals:all_files",
         "//packages/daemon/internal/startwalk:all_files",
         "//packages/daemon/internal/stateevent:all_files",
         "//packages/daemon/internal/store:all_files",

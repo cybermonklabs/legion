@@ -41,6 +41,7 @@ go_test(
         "run_retros_way_back_doc_test.go",
         "running_steps_readers_test.go",
         "set_back_sequence_way_back_doc_test.go",
+        "slots_reading_way_back_doc_test.go",
         "step_models_way_back_doc_test.go",
         "step_records_way_back_doc_test.go",
         "step_variant_way_back_doc_test.go",

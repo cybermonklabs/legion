@@ -529,16 +529,6 @@ filegroup(
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
-    name = "files_src_all",
-    srcs = glob(["src/**"]),
-    visibility = [
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-filegroup(
     name = "files_src_dispatch_apiany_ts",
     srcs = glob(["src/dispatch-api*.ts"]),
     visibility = [

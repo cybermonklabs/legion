@@ -181,6 +181,7 @@ go_test(
         "migration_20261120042902_test.go",
         "migration_20261120055717_test.go",
         "migration_20261120144241_test.go",
+        "migration_20261121103000_test.go",
         "migration_20261121170714_test.go",
         "migration_20261122154643_test.go",
         "migration_20261123050533_test.go",

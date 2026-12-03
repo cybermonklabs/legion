@@ -1,7 +1,7 @@
 """The groups of //packages/envoy/internal/dispatch/api's top-level tests that its race legs run apart
 (dispatch://INFRA-6699, plan D7), each as long as one leg.
 
-Taken at 1b1eb4df from the go-legs file that split the package's tests into legs before Bazel (deleted with the path filters, plan D16), the names of each group (916, 923, 1006 today). Each group
+Taken at 1b1eb4df from the go-legs file that split the package's tests into legs before Bazel (deleted with the path filters, plan D16), the names of each group (916, 924, 1006 today; the second gained TestAnIssuesLegionLiveViewOnTheClock, which main's go-legs file put there at 5a8962455). Each group
 but the last is a go_test_part of the package with a -test.run of its names; the package's own go_test
 skips them, so it runs the last group, and a test added later lands there with no edit. Moving names
 from the last group into another, or between groups, rebalances the legs. The tests that read the whole
@@ -1248,6 +1248,7 @@ GROUPS = [
         "TestAnIssuesLegionLiveView",
         "TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString",
         "TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt",
+        "TestAnIssuesLegionLiveViewOnTheClock",
         "TestAnOffsetNearTheLargestIntIsNoFaultOfTheRepliesRoute",
         "TestAnOlderVersionCommittedLastLeavesTheHigherNumber",
         "TestAnUnansweredMentionOfAnotherStringForTheRouteIsLeftToThatMention",

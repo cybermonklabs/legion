@@ -42,6 +42,7 @@ go_test(
         "change_test.go",
         "claim_test.go",
         "delete_copy_behind_test.go",
+        "delete_leader_lost_test.go",
         "expiry_test.go",
         "export_test.go",
         "handler_test.go",

@@ -1576,10 +1576,11 @@ func maxConsumersRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
 }
 
-// unanswered reports whether err is a JetStream request's wait running out with no answer, rather
-// than the server's refusal.
+// unanswered reports whether err is a JetStream request that drew no answer, rather than the
+// server's refusal: its wait ran out (nats.ErrTimeout, context.DeadlineExceeded), or it was lost
+// with its connection (ErrRequestLostWithConnection).
 func unanswered(err error) bool {
-	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
 // refusedSettings is err, the server's answer to request, a create (deployed nil) or an update of

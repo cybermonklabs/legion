@@ -697,7 +697,6 @@ job_steps_test(
         ":action_install_model_tools",
         ":action_pull_test_images",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":pg_connection_ceiling",
         "//.github/scripts:go-cpu-exec.py",
         "//.github/scripts:go-tagged-tests.sh",

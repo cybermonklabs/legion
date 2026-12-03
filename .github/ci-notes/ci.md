@@ -2083,12 +2083,12 @@ does in dispatch-browser-nightly.yaml's call, which declares these same two.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-two generated-code checks, the vet of the module as darwin compiles it, the check that no
-migration a database may have run is edited, and the build and pack of the envoy commands. It
-also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
-one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
-repository's own .dispatch/architecture through the composite action
+generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+compiles it, the check that no migration a database may have run is edited, and the build and pack
+of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
+cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
+check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -2099,6 +2099,32 @@ Postgres service: nothing here opens a database. It restores go-envoy rather tha
 go-envoy-test, the family of the slow half (the test binary of every package of the envoy
 module) and of dispatch-browser.yaml's Go-building jobs. It also runs the guard that no CI file
 of this repository compares the spec files with the approved spec.
+
+Two of the job's Bazel targets hold pmdoc's generator:
+`//packages/envoy/internal/dispatch/pmdoc/gen:check` runs gen.ts --check over the fixtures it
+writes, `testdata/engine-answers.json` among them, and
+`//packages/envoy/internal/dispatch/pmdoc/gen:typecheck` typechecks every script under
+`packages/envoy/internal/dispatch/pmdoc/gen` against the proof editor's committed upstream
+declarations.
+The job installs Bun and the workspace for the step "Compare pmdoc's reading with the browser
+editor's" (gen/differential.sh).
+The differential reads pmdoc's Markdown corpus at the base and the head with Go and the editor,
+and compares the head's display reads with the editor's read-only engine.
+It takes the edited-migrations step's base output.
+Nine nonzero counts fail the job: regressions, misreads, engine-tree regressions, head panics,
+head panics in the gate's re-read, documents newly refused by the writer, engine readings Go's
+schema refuses, display readings unlike the read-only engine's, and version readings unlike the
+editing engine's.
+Churn, engine-tree churn, and lost fixed points are reported without failing the job.
+The differential stays a step, not a Bazel target, because it builds pmdoc at a second revision
+from git with the host go.
+The job's targets reach every file it reads (pmdoc's sources and corpus, gen/, and the proof
+editor's and the contracts' sources), so a change to any of them runs the job and the step.
+The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`.
+The test fails when Go's rendering of a document in `testdata/corpus/*.md` changes, and its
+message asks for a `RendererVersion` increase.
+It hashes no other rendering: not Go's rendering of the engine's tree, and not
+`testdata/corpus-display`.
 
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
@@ -2122,6 +2148,10 @@ matrix and the integration suite, all against this job's Postgres. Its format, g
 build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-checks'. The unit
 step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
+
+No job of envoy-go installs Bun.
+pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
+envoy-go-build's `//packages/envoy/internal/dispatch/pmdoc/gen:check` holds current.
 
 ## Why envoy-go leg 5 installs Quint
 
@@ -2442,13 +2472,10 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun: pmdoc's tests, which shell out to the generated TypeScript
-fixtures under internal/dispatch/pmdoc/gen and refuse to run without bun in CI
-(render_readback_test.go), were the only ones here that needed it, and they run in envoy-go's
-unit step now, while the "Check pmdoc fixtures are up to date" step that keeps those fixtures
-current is envoy-go-build's. delivery's, the bus's, natscred's and the auth service's NATS
-runs in the test process (internal/testnats), so no job here needs a container runtime of its
-own.
+No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
+fixture check and the differential that uses the browser editor run in envoy-go-build.
+The delivery, bus, natscred and auth service tests run NATS in the test process
+(internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
@@ -2461,6 +2488,11 @@ DISPATCH_TEST_DATABASE_URL and skips without it, and
 job carries the lane's Postgres service; the registry store itself is the NATS KV view, and
 natscred's, the auth service's, the code flow's and the test NATS servers' tests open no store,
 so they need none.
+
+`packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` reads
+a fixed corpus, testdata/search-corpus, which the store's test target names in its data.
+It walked every .md file under packages/envoy before, so a change to Markdown elsewhere in
+packages/envoy no longer reaches the store's tests through it.
 
 ## The mention sender's claim model alone, on a runner of its own
 

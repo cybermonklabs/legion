@@ -27,6 +27,7 @@ go_test(
     name = "kvwatch_test",
     srcs = [
         "abandoned_watch_test.go",
+        "caught_up_test.go",
         "end_test.go",
         "export_test.go",
         "keys_test.go",

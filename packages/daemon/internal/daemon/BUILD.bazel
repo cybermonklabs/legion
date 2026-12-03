@@ -676,6 +676,8 @@ go_test(
         "shared_clone_kind_test.go",
         "shared_clone_live_test.go",
         "silence_test.go",
+        "slots_reading_launch_test.go",
+        "slots_reading_on_its_way_test.go",
         "specs_review_test.go",
         "specs_test.go",
         "stallbackstop_test.go",

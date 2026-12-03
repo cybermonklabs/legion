@@ -18,6 +18,7 @@ go_test(
         "clients_test.go",
         "deps_test.go",
         "expects_reply_test.go",
+        "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
     ],

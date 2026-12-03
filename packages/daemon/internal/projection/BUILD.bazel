@@ -42,6 +42,7 @@ go_test(
         "project_row_now_test.go",
         "project_test.go",
         "recordfields_test.go",
+        "slots_reading_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_priority_reason_test.go",
         "waiting_line_reason_test.go",

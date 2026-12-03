@@ -27,10 +27,10 @@ on:
       migration-base:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
-          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the base the
-          edited-migrations check compares the run's tree with. A dispatch on main must name it;
-          a dispatch on another branch that names none compares with the branch's merge base
-          with main.
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The
+          edited-migrations check uses it as its base and passes that base to the pmdoc
+          differential. A dispatch on main must name it; a dispatch on another branch that
+          names none compares with the branch's merge base with main.
         type: string
         required: false
         default: ''
@@ -61,7 +61,8 @@ jobs:
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15.
+    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
+    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -79,6 +80,7 @@ jobs:
         //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test
         //packages/contracts:check_go
         //packages/envoy/internal/dispatch/pmdoc/gen:check
+        //packages/envoy/internal/dispatch/pmdoc/gen:typecheck
         //.github/ci/jobs:envoy-go-build_steps
       BAZEL_UNIT_2: envoy-go-build/vet-darwin
       BAZEL_TARGETS_2: //packages/envoy:go_vet_darwin
@@ -184,7 +186,8 @@ jobs:
             exit 1
           fi
       # Runs the reached no-database envoy Go tests, pmdoc web-fixture & noinline table tests,
-      # contracts Go generation check and pmdoc fixture check.
+      # contracts Go generation check, pmdoc fixture check and the typecheck of pmdoc's generator
+      # scripts.
       - name: Run the reached envoy-go-build tests with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['envoy-go-build'] != null
         uses: ./.github/actions/bazel-test
@@ -209,13 +212,33 @@ jobs:
       # A migration a database may already have run must keep its identity or declare -- replaces:
       # lines (internal/pgmigrate, Reconcile). Building and running the binary keeps exit code 2.
       - name: Check that no migration a database may have run is edited without its replaces line
+        id: edited-migrations
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           bazel build --config=ci //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
           bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations)"
           "$bin" --base "$base"
+      # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
+      # browser editor's, the base against the head, and the head's display reads against the
+      # editor's read-only engine. A nonzero GATE count fails the step.
+      # It runs in this job because Bun is installed here and the step above fetches the base
+      # and passes it as an output. It stays a step, not a Bazel target: it builds pmdoc at a
+      # second revision from git, with the host go. The job's targets reach every file it reads
+      # (pmdoc's sources and corpus, gen/, packages/proof-editor/src), so a change to any of them
+      # runs the job and this step.
+      # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
+      # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
+      # 3 minutes leaves room for the two cold compiles on a slower runner.
+      - name: Compare pmdoc's reading with the browser editor's
+        timeout-minutes: 3
+        env:
+          BASE: ${{ steps.edited-migrations.outputs.base }}
+        run: |
+          bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
+        working-directory: packages/envoy/internal/dispatch/pmdoc
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
         env:

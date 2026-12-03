@@ -18,6 +18,9 @@ go_library(
         "hooks.go",
         "image.go",
         "legacykeys.go",
+        "memory.go",
+        "memory_linux.go",
+        "memory_other.go",
         "nats.go",
         "nkeys.go",
         "ordered_loss.go",
@@ -32,6 +35,7 @@ go_library(
         "stall.go",
         "statistics.go",
         "streams.go",
+        "unanswered_relay.go",
     ],
     embedsrcs = [
         "testdata/host-permissions.json",
@@ -63,6 +67,7 @@ go_library(
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/clock",
@@ -111,6 +116,7 @@ go_library(
             "@com_github_nats_io_nats_go//jetstream",
             "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
+            "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/clock",

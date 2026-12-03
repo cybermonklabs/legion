@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
 
 # Job envoy-go-build: "Check pmdoc fixtures are up to date" (`bun run check`: gen.ts renders the
 # corpus through the proof editor and compares each fixture and schema copy it writes with the
@@ -9,6 +9,31 @@ bun_script_test(
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:srcs",
     ],
+)
+
+# Job envoy-go-build: "Typecheck pmdoc's generator scripts" (`bunx tsc --noEmit -p
+# internal/dispatch/pmdoc/gen` from packages/envoy), which checks every generator script, those
+# the fixture check does not run among them. gen/engine.ts and gen/gen.ts import the proof
+# editor's headless and reading entry points, whose sources import @legion/contracts and its
+# Dispatch API modules (GEN_API writes them in the copy, as the job's bun install's postinstall
+# wrote them before this step); tsconfig.json maps proof-sdk-upstream imports to
+# packages/proof-editor/upstream.
+bun_script_test(
+    name = "typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "internal/dispatch/pmdoc/gen",
+    ],
+    data = glob(["**"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/proof-editor:srcs",
+    ],
+    directory = "packages/envoy",
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package.

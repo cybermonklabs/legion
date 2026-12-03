@@ -1005,10 +1005,9 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0]),
     ],  # keep
-    data = [
+    data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
-        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep

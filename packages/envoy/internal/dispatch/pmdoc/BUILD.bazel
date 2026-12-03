@@ -130,6 +130,7 @@ go_test(
         "editor_node_names_test.go",
         "elements_test.go",
         "email_readback_test.go",
+        "engine_answers_test.go",
         "escape_test.go",
         "fenced_code_test.go",
         "find_marks_bench_test.go",
@@ -203,14 +204,7 @@ go_test(
         "-test.skip",
         anchored(WEB_FIXTURE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//:bun.lock",  # keep
-        "//:package.json",  # keep
-        "//packages/contracts:files_src_all",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",  # keep
-        "//packages/proof-editor:tree",  # keep
-        "//patches:tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -269,14 +263,16 @@ go_test_part(
     gc_goopts = ["-l"],
 )
 
-# The files gen/gen.ts reads and, with --check, compares: the corpus it renders and the fixtures
-# and schema copies it writes (//packages/envoy/internal/dispatch/pmdoc/gen:check).
+# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
+# engine answers and schema copies it writes, and the block schema gen/engine.ts reads
+# (//packages/envoy/internal/dispatch/pmdoc/gen:check).
 # keep
 filegroup(
     name = "gen_check_inputs",
     srcs = glob(["testdata/corpus/**"]) + [
         "schema/blocks.json",
         "schema/editor-node-names.json",
+        "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/splices.json",
         "testdata/typed-fence-lines.json",
