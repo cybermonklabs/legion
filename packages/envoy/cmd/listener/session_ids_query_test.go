@@ -139,4 +139,12 @@ func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 	if !strings.Contains(answer.Error, "200") || !strings.Contains(answer.Error, "ids") || !slices.Equal(answer.Expected, []string{"ids"}) {
 		t.Errorf("GET past the bound = %+v, want an error naming 200 and expecting ids", answer)
 	}
+
+	t.Run("repeated ids parameter", func(t *testing.T) {
+		path := route + "a&ids=b"
+		answer := readFilteredQuery[listenerwire.APIError](t, get(path), path, http.StatusBadRequest)
+		if !strings.Contains(answer.Error, "ids") || !slices.Equal(answer.Expected, []string{"ids"}) {
+			t.Errorf("GET %s = %+v, want an error naming and expecting ids", path, answer)
+		}
+	})
 }

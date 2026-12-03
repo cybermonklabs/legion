@@ -37,11 +37,10 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	return false
 }
 
-// answerRoleSend answers a marked send that must not go to its named target. The send route
+// answerRoleSend answers a marked send whose target does not hold the role. The send route
 // already read the claim from the role bucket (readRoleClaimHolder). A claim naming another
 // session, or none, is a role that moved between Dispatch's resolution and this send, and the
-// message is the role's (handOffOrKeepRoleSend). A claim naming the target also goes here when
-// the send asks for a keep time and the target is not live. The message is kept for the session
+// message is the role's (handOffOrKeepRoleSend). The message is kept for the session
 // that holds the role live, and with no live holder it is handed to the daemon of the role's
 // newest Legion session or kept for the role's next live holder, as a role publish that finds
 // no live holder is, or, naming no source session and asking for no keep time, refused 404 with
@@ -53,19 +52,18 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 // (handOffOrKeepRoleSend, keepRoleSend).
 func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
 	if request.ConnectedOnly {
-		if holder == target {
-			record.refuse(w, http.StatusConflict, outcomeSessionStopped,
-				fmt.Sprintf("the session holding role %s is not live, and a send that asks for a running session keeps nothing", item.Role))
-		} else {
-			refuseConnectedRoleMiss(w, record, item.Role)
-		}
+		refuseConnectedRoleMiss(w, record, item.Role)
 		return
 	}
-	handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, holder, keep)
+	var result *roles.Resolution
+	if holder == "" {
+		result = &roles.Resolution{State: roles.Unclaimed}
+	}
+	handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
 }
 
-// refuseConnectedRoleMiss answers a connected-only role request without keeping, handing off
-// or waking the role.
+// refuseConnectedRoleMiss answers a connected-only marked send whose target does not hold the
+// role, without keeping, handing off or waking the role.
 func refuseConnectedRoleMiss(w http.ResponseWriter, record *requestRecord, role string) {
 	record.refuse(w, http.StatusConflict, outcomeSessionStopped,
 		fmt.Sprintf("the session no longer holds role %s, and a send that asks for a running session keeps nothing", role))
@@ -75,9 +73,8 @@ func refuseConnectedRoleMiss(w http.ResponseWriter, record *requestRecord, role 
 // answers it: a claim record no read can decode (store.ErrMalformedRoleClaim) is the 500 that
 // names it, and any other failure - a read that did not answer within its cap or
 // sendRequestBudget among them - the bus-unavailable 503, or the 413 or 400 a refused key gets
-// (requestRecord.refuseBusUnavailable). answerRoleSend's claim read, handOffOrKeepRoleSend's
-// resolution of the holder and the publish route's first resolution (roleSend.unresolved) are
-// answered alike.
+// (requestRecord.refuseBusUnavailable). The send route's claim read, its resolution of the holder
+// and the publish route's first resolution (roleSend.unresolved) are answered alike.
 func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role string, err error) {
 	if errors.Is(err, store.ErrMalformedRoleClaim) {
 		record.refuseRoleClaimUnreadable(w, role, err)
@@ -142,12 +139,14 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 }
 
 // handOffOrKeepRoleSend answers a marked send when the target no longer holds the role or is
-// not live. A claim naming another session is resolved first from the buckets' stream leaders
+// not live. When result is nil, the holder is resolved first from the buckets' stream leaders
 // alone (resolveRoleHolderFromLeaders, within the send's window), since a miss hands the message
 // to the daemon of the role's stopped agent. A resolution that failed is answered as a claim
 // read that failed is (refuseRoleClaimRead), with no wake reported and nothing handed off or
 // kept, and the answers below name the holder the resolution
 // read.
+// A non-nil result is the send route's leader read of an unclaimed role or its resolution of the
+// holder after the session cache did not show the target live.
 //
 // A role that a session holds live is that holder's, whether its issue is finished or not: the
 // session that took the role over - a person's resumed or forked session among them (#4387's
@@ -191,18 +190,14 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 // refused for naming no source session raises the wake too, as the publish route's refusal does:
 // the wake brings back a released pod, and Dispatch's next send of the attempt reaches it once it
 // has claimed the role again.
-func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
-	result := roles.Resolution{State: roles.Unclaimed}
-	if holder == target {
-		// The ordinary send path already read this holder's state and found it not live.
-		result = roles.Resolution{Holder: holder, State: roles.Lapsed}
-	} else if holder != "" {
+func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result *roles.Resolution) {
+	if result == nil {
 		resolved, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 		if err != nil {
 			refuseRoleClaimRead(w, record, item.Role, err)
 			return
 		}
-		result = resolved
+		result = &resolved
 	}
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
@@ -220,7 +215,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role)
 			charge.woke()
-			record.refuseRoleSendNoSourceSession(w, item.Role, result)
+			record.refuseRoleSendNoSourceSession(w, item.Role, *result)
 			return
 		}
 	}

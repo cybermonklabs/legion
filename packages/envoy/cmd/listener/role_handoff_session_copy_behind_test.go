@@ -8,8 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The two tests below hold the role routes' hand-off to a stopped Legion agent's daemon to the
@@ -156,4 +158,27 @@ func TestAMarkedSendReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheSes
 			taken.requireReachedNext(t, next, got.EventID)
 		})
 	}
+}
+
+// TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind checks
+// that a leader-confirmed live target receives an ordinary send, not a kept copy.
+func TestAMarkedSendWithKeepForReachesItsLiveTargetWhileTheSessionsCopyIsBehind(t *testing.T) {
+	t.Parallel()
+	const stopped, target = "ses_marked_keep_behind_stopped", "ses_marked_keep_behind_target"
+	taken := takeRoleThroughAnotherListener(t, stopped, target, true)
+	if _, state := taken.observer.sessions.Lookup(target); state == session.Live {
+		t.Fatalf("the observer already sees %s live in its cache", target)
+	}
+	post := keepFrameRoutes(t, taken.observer)
+	response := post("send", map[string]any{
+		"role": taken.role, "target_session": target, "source": "dispatch",
+		"message": "what did the review find?", "keep_for": "3h",
+	})
+	var answer listenerwire.SendResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK ||
+		answer.Recipient != target || answer.RecipientState != session.Live {
+		t.Fatalf("marked send to %s: status %d, body %s (%v); want 200 naming the live recipient", target, response.Code, response.Body.String(), err)
+	}
+	taken.requireReachedNext(t, target, answer.EventID)
+	taken.requireNoHandoff(t, stopped, target)
 }

@@ -931,15 +931,18 @@ const senderStampReadTimeout = 1 * time.Second
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
 // 403 naming the field, before anything is read. Taken, the mark rides the envelope, and the
-// role's claim is read before the target (answerRoleSend): a claim naming the target sends as
-// above, and a claim naming another session, or none, keeps the message for a session that holds
-// the role live and answers 202 kept, and with no live holder hands it to the daemon of the role's
-// newest Legion session, finished or not, and answers 200 with that session as recipient
-// (handOffToLegion on the role token), or else keeps it for the role's next live holder and
-// answers 202 kept when it names a source session or asks for a keep time, and refuses it 404
-// with nothing kept when it names neither (handOffOrKeepRoleSend). The role's message never
-// lands on the subject of a session that no longer holds the role. If the send asked
-// connected_only, it gets the 409 a stopped target gives, with nothing kept or handed off.
+// role's claim is read before the target (readRoleClaimHolder): a claim naming the target sends as
+// above, except that a send with keep_for to a target read as not live resolves the holder from
+// the buckets' stream leaders. If the target still holds the role and is live, the ordinary send
+// uses that registration. Otherwise, like a claim naming another session or none, it keeps the
+// message for a session that holds the role live and answers 202 kept, and with no live holder
+// hands it to the daemon of the role's newest Legion session, finished or not, and answers 200
+// with that session as recipient (handOffToLegion on the role token), or else keeps it for the
+// role's next live holder and answers 202 kept when it names a source session or asks for a keep
+// time, and refuses it 404 with nothing kept when it names neither (handOffOrKeepRoleSend).
+// The role's message never lands on the subject of a session that no longer holds the role.
+// If the send asked connected_only, it gets the 409 a stopped target gives, with nothing kept
+// or handed off.
 // A claim read that did not answer is the bus-unavailable 503, and so is a resolution of the
 // holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
@@ -1011,10 +1014,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if keepFor > 0 {
 			keep = bus.Keep{For: keepFor, Key: item.DedupeKey}
 		}
-		var holder string
 		if item.Role != "" {
-			var err error
-			holder, err = readRoleClaimHolder(ctx, *d.delivery, item.Role)
+			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
 			if err != nil {
 				refuseRoleClaimRead(w, record, item.Role, err)
 				return
@@ -1048,8 +1049,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
-			answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
-			return
+			result, readErr := resolveRoleHolderFromLeaders(ctx, d, item.Role)
+			if readErr != nil {
+				refuseRoleClaimRead(w, record, item.Role, readErr)
+				return
+			}
+			targetHoldsRole := result.Holder == targetSession
+			switch {
+			case targetHoldsRole && result.State == roles.Live:
+				target, recipientState, err = result.Entry, result.HolderState, nil
+			case request.ConnectedOnly && targetHoldsRole:
+				record.refuse(w, http.StatusConflict, outcomeSessionStopped,
+					fmt.Sprintf("the session holding role %s is not live, and a send that asks for a running session keeps nothing", item.Role))
+				return
+			case request.ConnectedOnly:
+				refuseConnectedRoleMiss(w, record, item.Role)
+				return
+			default:
+				handOffOrKeepRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep, &result)
+				return
+			}
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
@@ -1821,9 +1840,10 @@ func listedSessionInfo(registry *store.Registry, entry session.ListEntry, held [
 
 // listedSessions is the one listing of sessions, which GET /v1/sessions answers and the
 // envoy_active_sessions gauge counts: the session copy's rows, once both copies a row is built from
-// can be served, and only the rows of ids where ids is not nil (session.SessionRegistry.ListByIDs,
-// GET /v1/sessions?ids=). A row joins the interest copy for its topics, so a session copy that can be
-// served beside an interest copy that cannot would answer rows stripped of their subscriptions.
+// can be served, and only the named rows where the caller supplies a read of specific ids
+// (session.SessionRegistry.ListByIDs, GET /v1/sessions?ids=). A row joins the interest copy for
+// its topics, so a session copy that can be served beside an interest copy that cannot would
+// answer rows stripped of their subscriptions.
 // Servable reads each watcher's state only, never a cache, so the check takes no cache lock. Its
 // error is kvwatch.ErrRefilling while either copy cannot be served (writeListRefilling).
 //
@@ -1831,17 +1851,14 @@ func listedSessionInfo(registry *store.Registry, entry session.ListEntry, held [
 // (session.IncludeUnresponsive). The default stays live-only because almost every caller of this
 // route is choosing a session to address now; a caller that must see, or route to, a session that
 // has stopped answering asks for it by name.
-func listedSessions(registry *store.Registry, sessions *session.SessionRegistry, ids []string, include ...session.ListOption) ([]session.ListEntry, error) {
+func listedSessions(registry *store.Registry, sessions *session.SessionRegistry, list func(...session.ListOption) ([]session.ListEntry, error), include ...session.ListOption) ([]session.ListEntry, error) {
 	if err := registry.Servable(); err != nil {
 		return nil, err
 	}
 	if err := sessions.Servable(); err != nil {
 		return nil, err
 	}
-	if ids != nil {
-		return sessions.ListByIDs(ids, include...)
-	}
-	return sessions.List(include...)
+	return list(include...)
 }
 
 // listedSessionCount is how many live rows listedSessions would answer, counted under the session
@@ -1880,7 +1897,6 @@ func includes(selector, value string) bool {
 // list where it names none. ok is false where it names more than listenerwire.MaxSessionQueryIDs
 // distinct ids, which the route refuses.
 func sessionQueryIDs(selector string) (ids []string, ok bool) {
-	ids = []string{}
 	seen := map[string]struct{}{}
 	for field := range strings.SplitSeq(selector, ",") {
 		id := strings.TrimSpace(field)
@@ -1903,11 +1919,12 @@ func sessionQueryIDs(selector string) (ids []string, ok bool) {
 // interest copy and the role claims alone (listedSessionInfo). Each row carries the state its
 // last registration puts it in and that registration as last_seen. With include=unresponsive,
 // sessions that have stopped answering are listed too. An ids parameter selects only the named
-// sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none selects none. Both
-// listings apply the directory, title and edge project filters. Each row's roles are those whose
-// claims name the session; a claims view that cannot answer is a read that did not answer and
-// ends the request with the bus-unavailable 503. While either copy cannot be served it answers
-// the refilling 503 (writeListRefilling), never a list that could be missing a live agent.
+// sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none selects none. The
+// route refuses a repeated ids parameter with 400. Both listings apply the directory, title and
+// edge project filters. Each row's roles are those whose claims name the session; a claims view
+// that cannot answer is a read that did not answer and ends the request with the bus-unavailable
+// 503. While either copy cannot be served it answers the refilling 503 (writeListRefilling),
+// never a list that could be missing a live agent.
 // repositories is the edge listener's repository reader, nil on every other listener: at the edge
 // a row shows only the topics of the token's projects (edgeShownTopics).
 func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry, repositories *edgeRepositories) http.HandlerFunc {
@@ -1917,19 +1934,29 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			return
 		}
 		query := r.URL.Query()
-		var ids []string
+		list := sessions.List
+		readRoles := registry.RolesBySession
 		if query.Has("ids") {
-			var ok bool
-			if ids, ok = sessionQueryIDs(query.Get("ids")); !ok {
+			values := query["ids"]
+			if len(values) != 1 {
+				writeJSONError(w, http.StatusBadRequest, "send the ids parameter once", "ids")
+				return
+			}
+			ids, ok := sessionQueryIDs(values[0])
+			if !ok {
 				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("ids may name at most %d sessions", listenerwire.MaxSessionQueryIDs), "ids")
 				return
 			}
+			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
+				return sessions.ListByIDs(ids, include...)
+			}
+			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
 		var include []session.ListOption
 		if includes(query.Get("include"), string(session.Unresponsive)) {
 			include = append(include, session.IncludeUnresponsive())
 		}
-		entries, err := listedSessions(registry, sessions, ids, include...)
+		entries, err := listedSessions(registry, sessions, list, include...)
 		if errors.Is(err, kvwatch.ErrRefilling) {
 			writeListRefilling(w)
 			return
@@ -1938,12 +1965,7 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
-		var held map[string][]string
-		if ids == nil {
-			held, err = registry.RolesBySession()
-		} else {
-			held, err = registry.RolesOf(ids)
-		}
+		held, err := readRoles()
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return

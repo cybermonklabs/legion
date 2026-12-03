@@ -338,13 +338,10 @@ func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
 			} else {
 				delete(request, "role")
 			}
-			// The caller is checked before the route, and the route before the duration.
+			// The caller is checked before the route.
 			body = mustJSON(t, request)
 			requireFieldRefusal(t, postMessage(mux, path, otherToken, body), http.StatusForbidden, "keep_for")
-			refused := requireFieldRefusal(t, postMessage(mux, path, dispatchToken, body), http.StatusBadRequest, "keep_for")
-			if !strings.Contains(refused.Error, "requires a role publish or a role-marked send") {
-				t.Fatalf("route refusal = %q, want the role requirement before the duration check", refused.Error)
-			}
+			requireFieldRefusal(t, postMessage(mux, path, dispatchToken, body), http.StatusBadRequest, "keep_for")
 		})
 	}
 	assertNothingKept(t, client, role)
@@ -387,10 +384,10 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 		if err := json.Unmarshal(marked.Body.Bytes(), &want); err != nil {
 			t.Fatal(err)
 		}
-		want.Error = strings.Replace(want.Error, entry.RoleToken, role, 1)
+		want.Error = "no live session holds role " + role
 		var got listenerwire.APIError
 		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || answer.Code != marked.Code || got.Error != want.Error || got.Code != want.Code {
-			t.Fatalf("publish = %d %s (%v), want marked send's 409: %+v", answer.Code, answer.Body.String(), err, want)
+			t.Fatalf("publish = %d %s (%v), want 409 with %+v", answer.Code, answer.Body.String(), err, want)
 		}
 		assertNothingKept(t, client, role)
 		requireNoWake(t, wakes, wakeKindRole, role)

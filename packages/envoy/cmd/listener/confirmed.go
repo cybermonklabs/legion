@@ -490,7 +490,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // than before it changes nothing.
 func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
-		refuseConnectedRoleMiss(s.w, s.record, s.role)
+		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped, fmt.Sprintf("no live session holds role %s", s.role))
 		return
 	}
 	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
@@ -602,7 +602,7 @@ func (s *roleSend) missConfirmed() bool {
 //
 // A role publish answers 200 when it delivers, or 202 when the message waits on the role's kept
 // lane until kept_until. It answers 404 when nothing was kept and the sender's own fallback must
-// run, as decided on 2026-10-31, or 409 when connected_only asked for a live holder and none took
+// run, or 409 when connected_only asked for a live holder and none took
 // the message. With no live holder, a send that names no source session is kept only if Dispatch
 // will hear that its keep window ended: a Dispatch post or an explicit keep_for can be kept.
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
