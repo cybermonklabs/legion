@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 )
@@ -88,6 +89,9 @@ type issueCensus struct {
 	bySlug, byFilename map[ownerRef]string
 	// largest is each dimension's issues, largest first (part largest_total).
 	largest map[string][]string
+	// readVersions is, for each artifact a line resolved, every version number any line of it
+	// asked for and whether it exists: a version is the artifact's, whichever line read it.
+	readVersions map[string]map[int]bool
 	// failed counts the census's error lines: batches whose targets it did not answer.
 	failed int
 }
@@ -97,7 +101,7 @@ func newIssueCensus() *issueCensus {
 		issues: map[string]bool{}, projects: map[string]bool{}, sessions: map[string]bool{},
 		refs: map[ownerRef]censusAnswer{}, ids: map[string]censusAnswer{},
 		artifacts: map[string]censusArtifact{}, bySlug: map[ownerRef]string{}, byFilename: map[ownerRef]string{},
-		largest: map[string][]string{},
+		largest: map[string][]string{}, readVersions: map[string]map[int]bool{},
 	}
 }
 
@@ -167,6 +171,16 @@ func (c *issueCensus) add(raw []byte) error {
 		for _, r := range line.Reads {
 			answer.versions[r.Number] = r.Exists
 		}
+		if answer.id != "" {
+			read := c.readVersions[answer.id]
+			if read == nil {
+				read = map[int]bool{}
+				c.readVersions[answer.id] = read
+			}
+			for number, exists := range answer.versions {
+				read[number] = read[number] || exists
+			}
+		}
 		// A target two census files name (a later census reading versions written after the
 		// first) keeps every version each file read, and the artifact the first resolved it to.
 		held, ok := c.refs[ownerRef{line.Target.OwnerKind, line.Target.Owner, line.Target.Ref}]
@@ -208,6 +222,36 @@ func (c *issueCensus) add(raw []byte) error {
 		}
 	}
 	return nil
+}
+
+// idAnswer is the census's answer for the artifact id: the answer of a line that named the id,
+// else, for an artifact another line resolved (by its owner and slug, or as a member of a page),
+// that artifact, resolved by its id. Either answers every version any line of the artifact read
+// (everyRead). An id no line names and no line resolved is not held.
+func (c *issueCensus) idAnswer(id string) (censusAnswer, bool) {
+	answer, held := c.ids[id]
+	if !held {
+		if _, known := c.artifacts[id]; !known {
+			return censusAnswer{}, false
+		}
+		answer = censusAnswer{id: id, by: "id"}
+	}
+	return c.everyRead(answer), true
+}
+
+// everyRead is answer with the versions of every line that resolved its artifact: a version
+// exists or not whichever line asked for it, so a read by id of a version a reference's line
+// asked for, or one a later census asked for, has its answer.
+func (c *issueCensus) everyRead(answer censusAnswer) censusAnswer {
+	if answer.id == "" || len(c.readVersions[answer.id]) == 0 {
+		return answer
+	}
+	versions := maps.Clone(c.readVersions[answer.id])
+	for number, exists := range answer.versions {
+		versions[number] = versions[number] || exists
+	}
+	answer.versions = versions
+	return answer
 }
 
 // know records what the census says of one artifact.

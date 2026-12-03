@@ -82,7 +82,10 @@ const (
 	windowBaseline = "the baseline day"
 	windowRecent   = "the newest window"
 	windowCensus   = "the census's targets, no line in either window"
-	windowNone     = "no line in either window"
+	// windowCensusMisses is a project document route whose newest-window lines are all misses:
+	// it reads the census's project documents at the floor, and its misses keep their own rate.
+	windowCensusMisses = "the census's project documents, every newest-window line a miss"
+	windowNone         = "no line in either window"
 )
 
 // targetWeight is one target of a variant and its weighted count.
@@ -485,6 +488,7 @@ func (b *ratesBuild) target(spec variantSpec, escaped string) (readTarget, bool,
 		r := ownerOf(spec.route, vals)
 		r.ref = vals["slug"]
 		answer, held := b.census.refs[r]
+		answer = b.census.everyRead(answer)
 		if !held {
 			return readTarget{}, false, fmt.Errorf("the census holds no answer for the reference %q of %s %s", r.ref, r.ownerKind, r.owner)
 		}
@@ -504,7 +508,7 @@ func (b *ratesBuild) target(spec variantSpec, escaped string) (readTarget, bool,
 		}
 		return t, miss, err
 	case targetArtifact:
-		answer, held := b.census.ids[vals["id"]]
+		answer, held := b.census.idAnswer(vals["id"])
 		if !held {
 			return readTarget{}, false, fmt.Errorf("the census holds no answer for the artifact id %s", vals["id"])
 		}
@@ -725,6 +729,12 @@ func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInp
 		case b.recent != nil && b.recent.routes[held] != nil:
 			v = variantOf(s, recentByVariant[s.name], factor, recentSeconds)
 			count = &variantCount{Window: windowRecent, From: recentFrom, To: recentTo}
+			if len(v.Weights) == 0 && strings.Contains(s.path, "{project}") {
+				// The window read the route only for documents that are not there: the floor
+				// goes to the documents the census names, as for a route no window reads.
+				v = variantOf(s, b.censusProjectDocumentTargets(s), factor, day)
+				count = &variantCount{Window: windowCensusMisses, From: recentFrom, To: recentTo}
+			}
 			if len(v.Weights) > 0 && v.RatePerSecond < floorRate {
 				v.RatePerSecond, count.Floored = floorRate, true
 			}
@@ -739,7 +749,7 @@ func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInp
 			v = variantOf(s, nil, factor, day)
 			count = &variantCount{Window: windowNone}
 		}
-		if count.Window != windowCensus {
+		if count.Window != windowCensus && count.Window != windowCensusMisses {
 			for _, weight := range weightsIn(byVariant, recentByVariant, s.name, count.Window) {
 				count.Lines += weight
 			}
@@ -759,6 +769,9 @@ func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInp
 				mv := variantOf(miss, missWeights[name], factor, seconds)
 				mv.ExpectedStatus = m.status
 				mv.Count = &variantCount{Window: count.Window, From: count.From, To: count.To}
+				if count.Window == windowCensusMisses {
+					mv.Count.Window = windowRecent
+				}
 				for _, weight := range missWeights[name] {
 					mv.Count.Lines += weight
 				}
@@ -827,6 +840,31 @@ func (b *ratesBuild) censusSessionTargets(s variantSpec) map[readTarget]float64 
 			}
 			out[t] = 1
 		}
+	}
+	return out
+}
+
+// censusProjectDocumentTargets are the census's project documents of a project document route,
+// each at weight 1, by its slug, at its newest version for a version read: the members of every
+// project whose list a line read.
+func (b *ratesBuild) censusProjectDocumentTargets(s variantSpec) map[readTarget]float64 {
+	out := map[readTarget]float64{}
+	if s.kind != targetOwnerRef || b.shapes == nil {
+		return out
+	}
+	for _, id := range b.shapes.order {
+		row := b.shapes.artifacts[id].row
+		if row.OwnerKind != "project" || row.Kind != "doc" || row.Slug == "" {
+			continue
+		}
+		t := readTarget{OwnerKind: "project", Owner: b.ph.ownerPlaceholder(ownerRef{ownerKind: "project", owner: row.Owner}), Ref: b.ph.artifact(id).Name, Spelling: "slug"}
+		if strings.Contains(s.route, "{number}") {
+			if row.Newest == 0 {
+				continue
+			}
+			t.Number = row.Newest
+		}
+		out[t] = 1
 	}
 	return out
 }

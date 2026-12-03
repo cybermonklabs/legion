@@ -434,7 +434,9 @@ func buildRates(t *testing.T, census *issueCensus, shapes *shapesCensus, lines, 
 // the floor of 600 requests in 30 minutes, keeps its rate; the v1 project text read, under it, is
 // raised to the floor; a newest line of a route the day holds lines of counts for nothing; and an
 // agent route neither window holds a line of, the v2 session list, takes the floor over every
-// session the census names.
+// session the census names. A project document route whose newest-window lines are all misses,
+// the v1 project version read, takes the floor over the census's project documents at their
+// newest version, and its miss keeps its own newest-window rate.
 func TestTheRatesReachEachSeededTarget(t *testing.T) {
 	shapes, census, err := readShapesCensus([]string{filepath.Join(issueReadsFixtures, "census-sample.jsonl")})
 	if err != nil {
@@ -465,6 +467,8 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 		v2Row, v2Row, v2Row,
 		withRoute(artifactLine, "/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v1/projects/PRJC/artifacts/doc-24/text"),
 		withPath(artifactLine, "/api/v1/artifacts/"+fmt.Sprintf(placeholderUUIDForm, 3), ""),
+		withPath(withRoute(artifactLine, "/api/v1/projects/{key}/artifacts/{slug}/versions/{number}", "/api/v1/projects/PRJB/artifacts/doc-26.md/versions/1"),
+			"/api/v1/projects/PRJB/artifacts/doc-26.md/versions/1", "404"),
 	}
 	ph, w, err := buildRates(t, census, shapes, append(slices.Clone(lines), derived...), recent)
 	if err != nil {
@@ -488,6 +492,8 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 	artifact := func(n, number int) readTarget { return readTarget{Artifact: byID(n).Name, Number: number} }
 	missed := owner("project", "PRJB")
 	missed.Ref, missed.Spelling = ph.Refs["project/PRJB/doc-26.md"], "filename"
+	missedVersion := missed
+	missedVersion.Number = 1
 	type want struct {
 		target readTarget
 		weight float64
@@ -533,6 +539,9 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 		{variant: "v1-project-artifact-text", status: 200, hidden: true, want: []want{{ref("project", "PRJC", 24, "slug", 0), 1}}, window: windowRecent, rate: floorRate, floored: true},
 		{variant: "v2-session-artifacts", status: 200, hidden: true, want: []want{{owner("session", "session-1"), 1}, {owner("session", "session-2"), 1}, {owner("session", "session-3"), 1}},
 			window: windowCensus, rate: floorRate, floored: true},
+		{variant: "v1-project-artifact-version", status: 200, hidden: true, want: []want{{ref("project", "PRJB", 3, "slug", 2), 1}, {ref("project", "PRJB", 4, "slug", 9), 1},
+			{ref("project", "PRJB", 16, "slug", 40), 1}, {ref("project", "PRJC", 24, "slug", 3), 1}}, window: windowCensusMisses, rate: floorRate, floored: true},
+		{variant: "v1-project-artifact-version-miss", status: 404, want: []want{{missedVersion, 1}}, window: windowRecent, rate: recentRate(1)},
 	}
 	variants := map[string]workloadVariant{}
 	for _, v := range w.Variants {

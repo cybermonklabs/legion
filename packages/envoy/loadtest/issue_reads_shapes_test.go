@@ -112,9 +112,11 @@ func boolCount(b bool) int {
 // each holding lines the other holds (a target named in both), gives the same shapes and the same
 // map, so one target read twice is read once; and two census files that read other versions of one
 // target, an artifact id and an owner and a slug, give a census that answers every version either
-// read. Every name the shapes give is a placeholder of the map or one of the shapes' own (SRC,
-// route-<n>, session-<n>). Its negative controls are the same shapes with one artifact taken out
-// and with one count changed, each named.
+// read. A read by id of an artifact only a reference's line resolved answers that artifact with the
+// versions the reference's line read, and an id no line resolved is not held. Every name the shapes
+// give is a placeholder of the map or one of the shapes' own (SRC, route-<n>, session-<n>). Its
+// negative controls are the same shapes with one artifact taken out and with one count changed,
+// each named.
 func TestTheShapesHoldTheCensusCounts(t *testing.T) {
 	t.Parallel()
 	shapes, census, ph := convertSample(t, censusSample)
@@ -163,6 +165,21 @@ func TestTheShapesHoldTheCensusCounts(t *testing.T) {
 		if want := map[int]bool{2: true, 4: true}; !maps.Equal(answer.versions, want) {
 			t.Errorf("two census files that read other versions of %s answer its versions %v, want %v: every version either read", target, answer.versions, want)
 		}
+	}
+	// Only a reference's line resolves the artifact: a newest-window read by its id finds it.
+	refOnly := filepath.Join(laterDirectory, "census-ref-only.jsonl")
+	if err := os.WriteFile(refOnly, []byte(laterLine(`{"owner_kind":"project","owner":"PRJC","ref":"doc-24"}`, "slug", versionRead(3, true))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, refOnlyCensus, err := readShapesCensus([]string{refOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, held := refOnlyCensus.idAnswer(laterID); !held || answer.id != laterID || !maps.Equal(answer.versions, map[int]bool{3: true}) {
+		t.Errorf("a read by id of an artifact a reference's line resolved answers held %v, %+v; want the artifact %s with version 3", held, answer, laterID)
+	}
+	if _, held := refOnlyCensus.idAnswer("00000000-0000-4000-8000-000000000999"); held {
+		t.Errorf("a read by id of an artifact no line resolved is held; want it refused")
 	}
 	names := map[string]bool{"SRC": true}
 	for _, values := range []map[string]string{ph.Issues, ph.Projects, ph.Sessions} {
