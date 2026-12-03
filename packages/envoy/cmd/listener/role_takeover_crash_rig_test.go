@@ -81,11 +81,11 @@ func newCrashRig(t *testing.T) *crashRig {
 	return newCrashRigOn(t, testnats.URL(t))
 }
 
-func newRecoveryCrashRig(t *testing.T) *crashRig {
+func newRecoveryCrashRig(t *testing.T) (*crashRig, *testnats.Cluster) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
 	url := cluster.Servers[0].URL()
-	return newCrashRigAs(t, url, url, crashRigOptions{takeoverRecovery: true})
+	return newCrashRigAs(t, url, url, crashRigOptions{takeoverRecovery: true}), cluster
 }
 
 // newCrashRigOn is newCrashRig over the server url names, as the NATS user it carries.

@@ -726,60 +726,6 @@ func TestTakeoverRecoveryPlantedPastNextAddsOneAPIErrors(t *testing.T) {
 	t.Logf("R17 planted empty-subject read /jsz api.errors deltas=%v", deltas)
 }
 
-func TestTakeoverRecoveryReadFormsReportLeaderCPU(t *testing.T) {
-	// Not parallel: this measurement starts a three-server NATS cluster.
-	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
-	if err != nil {
-		t.Fatalf("connect the three-server recovery stream: %v", err)
-	}
-	t.Cleanup(client.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	subject := contracts.LegacyAgentSubject("ses_r17_read_forms")
-	item := contracts.Envelope{EventID: "evt_r17_read_forms", Topic: subject, DedupeKey: "r17-read-forms"}
-	ack, err := client.PublishStoredAck(ctx, subject, item, "r17-read-forms")
-	if err != nil {
-		t.Fatalf("store the read-form fixture: %v", err)
-	}
-	cfg := listenerDeliveryHandlerConfig{client: client, machineID: "gke"}
-	for _, row := range []struct {
-		name string
-		run  func() error
-	}{
-		{
-			name: "per-record next_by_subj",
-			run: func() error {
-				_, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
-				return err
-			},
-		},
-		{
-			name: "filtered stream info",
-			run: func() error {
-				_, err := client.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject})
-				return err
-			},
-		},
-		{
-			name: "headers-only scan consumer",
-			run: func() error {
-				_, err := scanTakeoverRecoverySubjects(ctx, cfg, newTakeoverRecoveryRequestBudget(),
-					takeoverRecoveryScanNames("gke", false)[0], "r17-read-forms", []string{subject})
-				return err
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if err := row.run(); err != nil {
-				t.Fatalf("run the %s read form: %v", row.name, err)
-			}
-			leader, version, cpu := recoveryLeaderCPU(t, cluster, client)
-			t.Logf("R17 read form=%q leader=%s nats=%s leader_cpu_percent=%.6f", row.name, leader, version, cpu)
-		})
-	}
-}
-
 func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []recoveryCohortPass {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)

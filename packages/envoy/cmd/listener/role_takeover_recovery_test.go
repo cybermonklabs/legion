@@ -127,7 +127,7 @@ func TestRecoveryCopiesAtAndPastDeadlineUseTheExpiryPath(t *testing.T) {
 
 func TestRecoveryRetryLeavesAnEndedCopyUndelivered(t *testing.T) {
 	t.Parallel()
-	rig := newRecoveryCrashRig(t)
+	rig, _ := newRecoveryCrashRig(t)
 	const previous, holder, role = "ses_recovery_retry_previous", "ses_recovery_retry_holder", "recovery-retry"
 	rig.gone(previous)
 	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
@@ -152,7 +152,7 @@ func TestRecoveryRetryLeavesAnEndedCopyUndelivered(t *testing.T) {
 
 func TestRecoveryRetryReportsAFrameBeforeEveryClaim(t *testing.T) {
 	t.Parallel()
-	rig := newRecoveryCrashRig(t)
+	rig, _ := newRecoveryCrashRig(t)
 	const previous, holder, role = "ses_recovery_preclaim_previous", "ses_recovery_preclaim_holder", "recovery-retry-preclaim"
 	rig.gone(previous)
 	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
@@ -177,7 +177,7 @@ func TestRecoveryRetryReportsAFrameBeforeEveryClaim(t *testing.T) {
 
 func TestRecoveryRetryStandingNamesAFrameBeforeEveryClaim(t *testing.T) {
 	t.Parallel()
-	rig := newRecoveryCrashRig(t)
+	rig, _ := newRecoveryCrashRig(t)
 	const previous, holder, role = "ses_recovery_standing_previous", "ses_recovery_standing_holder", "recovery-retry-standing-preclaim"
 	rig.gone(previous)
 	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
@@ -251,7 +251,7 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 		{"losing preparation beside the committed claim", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newRecoveryCrashRig(t)
+			rig, _ := newRecoveryCrashRig(t)
 			const previous, losing, nextHolder, role = "ses_receipt_previous", "ses_receipt_losing", "ses_receipt_next", "receipt-bound"
 			rig.gone(previous)
 			const instance = "process-of-the-previous-holder"
@@ -557,7 +557,7 @@ func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
 // committed takeover record. The live claim names B, so it cannot supply P1's deadline.
 func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.T) {
 	t.Parallel()
-	rig := newRecoveryCrashRig(t)
+	rig, _ := newRecoveryCrashRig(t)
 	const previous, middle, current, role = "ses_recovery_chain_p1", "ses_recovery_chain_b", "ses_recovery_chain_c", "recovery-chain"
 	rig.relayed(previous, answerDone)
 	rig.claim(rig.mux, previous, role)
@@ -603,7 +603,7 @@ func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.
 // winner. Its stored recovery copy must retain the claim's broker timestamp.
 func recoveryDeadlineAfterLostClaimReply(t *testing.T) {
 	t.Helper()
-	rig := newRecoveryCrashRig(t)
+	rig, _ := newRecoveryCrashRig(t)
 	const (
 		previous    = "ses_recovery_previous"
 		winner      = "ses_recovery_winner"
