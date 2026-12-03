@@ -757,6 +757,13 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	var unended error
 	if endedHere {
 		if unended = s.end(op, cmd.Process.Pid); unended == nil {
+			// A sudo that runs its command with no terminal stops itself whenever that command
+			// stops, as job control would, and waits for its command again only once it is
+			// continued: so a helper the end killed stays sudo's unreaped child, and sudo stays
+			// there, until sudo is sent SIGCONT. That sudo is this call's own child, which the
+			// daemon's user started and may signal, unlike the pane user's processes under it;
+			// without sudo the child is the helper, already ended, which the signal leaves as it is.
+			_ = cmd.Process.Signal(syscall.SIGCONT)
 			ended = within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow())
 			if !ended {
 				unended = errors.New("every process of its session was ended, and it is still there")
