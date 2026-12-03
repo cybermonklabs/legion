@@ -288,6 +288,36 @@ func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) 
 	}
 }
 
+// titleSnippet marks a word where the title holds it when the token ts_headline left out is a
+// word, not a tag, and starts with the bytes of the marked word after it. The default parser reads
+// a run of CJK letters as one word, so a title of 700 such letters holds a word of 2,100 bytes,
+// which ts_headline leaves out, and a title of 1,000 characters can hold it. ts_headline writes
+// "Notes " + 語×700 + " 語学 drift", searched for 語学, as "Notes  " + start + "語学" + stop +
+// " drift" (measured on the pod's PostgreSQL 18). The walk from the start takes the start
+// sentinel and then the first 語 of the left-out word as the first 語 of 語学, so the mark opens
+// at the left-out word and covers it, its space and 語学: the snippet shows 2,104 bytes marked
+// where the headline marks 語学 alone.
+func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.T) {
+	t.Parallel()
+	word := strings.Repeat("語", 700)
+	m := func(text string) string { return markStart + text + markEnd }
+	for _, row := range []struct{ name, title, headline, want string }{
+		{"the marked word starts as the left-out word does", "Notes " + word + " 語学 drift",
+			"Notes  " + m("語学") + " drift", "Notes " + word + " <mark>語学</mark> drift"},
+		{"the marked word is the left-out word's letter", "Notes " + word + " 語 drift",
+			"Notes  " + m("語") + " drift", "Notes " + word + " <mark>語</mark> drift"},
+		{"the marked word starts otherwise", "Notes " + word + " drift 語学",
+			"Notes  " + m("drift") + " 語学", "Notes " + word + " <mark>drift</mark> 語学"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := titleSnippet(row.title, row.headline, markStart, markEnd, true); got != row.want {
+				t.Errorf("titleSnippet(%q…, %q) = %q…, want %q…", row.title[:12], row.headline,
+					strings.Replace(got, word, "<語×700>", 1), strings.Replace(row.want, word, "<語×700>", 1))
+			}
+		})
+	}
+}
+
 func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
