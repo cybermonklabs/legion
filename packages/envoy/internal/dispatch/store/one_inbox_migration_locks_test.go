@@ -3,6 +3,8 @@ package store
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -63,34 +65,51 @@ var expectedGraphEdgesRestatements = []string{
 	"20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql",
 }
 
-// olderMigrationsPath holds the frozen list of forward-migration file names that the base
-// already ships. Every embedded migration not listed there is audited under the held-table reader,
-// so any new migration added to store/migrations is audited by default without updating a list.
+// olderMigrationsPath holds the frozen list of `<sha256>  <name>` entries for the forward
+// migrations the base already ships. Every embedded migration not listed there with a matching
+// SHA-256 digest is audited under the held-table reader, so any migration added or edited over the
+// base is audited by default without updating a list.
 const olderMigrationsPath = "testdata/one_inbox_older_migrations.txt"
 
-// readOlderMigrations reads the frozen base migration file names from olderMigrationsPath,
-// failing on missing files, empty lists or duplicate entries.
-func readOlderMigrations(t *testing.T) map[string]bool {
+// readOlderMigrations reads the frozen base migration digests from olderMigrationsPath, keyed by
+// file name, failing on missing files, malformed lines, empty lists or duplicate entries.
+func readOlderMigrations(t *testing.T) map[string]string {
 	t.Helper()
 	raw, err := os.ReadFile(olderMigrationsPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", olderMigrationsPath, err)
 	}
-	older := map[string]bool{}
+	older := map[string]string{}
 	for line := range strings.Lines(string(raw)) {
-		name := strings.TrimSpace(line)
-		if name == "" || strings.HasPrefix(name, "#") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if older[name] {
+		fields := strings.Fields(trimmed)
+		if len(fields) != 2 || len(fields[0]) != 64 {
+			t.Errorf("%s has malformed entry %q (want `<sha256>  <name>`)", olderMigrationsPath, trimmed)
+			continue
+		}
+		digest, name := strings.ToLower(fields[0]), fields[1]
+		if _, dup := older[name]; dup {
 			t.Errorf("%s lists %s more than once", olderMigrationsPath, name)
 		}
-		older[name] = true
+		older[name] = digest
 	}
 	if len(older) == 0 {
-		t.Fatalf("%s holds no migration names", olderMigrationsPath)
+		t.Fatalf("%s holds no migration digests", olderMigrationsPath)
 	}
 	return older
+}
+
+// migrationMatchesOlder reports whether migration m appears in older with the same SHA-256 digest.
+func migrationMatchesOlder(m pgmigrate.Migration, older map[string]string) bool {
+	want, ok := older[m.Name]
+	if !ok {
+		return false
+	}
+	sum := sha256.Sum256([]byte(m.SQL))
+	return hex.EncodeToString(sum[:]) == want
 }
 
 const (
@@ -146,26 +165,27 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	older := readOlderMigrations(t)
 
 	t.Run("every older migration is embedded", func(t *testing.T) {
-		embedded := make(map[string]bool, len(migrations))
+		embedded := make(map[string]pgmigrate.Migration, len(migrations))
 		for _, m := range migrations {
-			embedded[m.Name] = true
+			embedded[m.Name] = m
 		}
 		for name := range older {
-			if !embedded[name] {
+			if _, ok := embedded[name]; !ok {
 				t.Errorf("%s lists %s, which is not in the embedded migrations", olderMigrationsPath, name)
 			}
 		}
 		auditedCount := 0
 		for _, m := range migrations {
-			if !older[m.Name] {
+			if !migrationMatchesOlder(m, older) {
 				auditedCount++
 			}
 		}
 		if auditedCount == 0 {
-			t.Errorf("every embedded migration is listed in %s; nothing would be audited", olderMigrationsPath)
+			t.Errorf("every embedded migration matches %s; nothing would be audited", olderMigrationsPath)
 		}
 		for _, name := range expectedGraphEdgesRestatements {
-			if !embedded[name] || older[name] {
+			m, ok := embedded[name]
+			if !ok || migrationMatchesOlder(m, older) {
 				t.Errorf("expectedGraphEdgesRestatements lists %s, which must be an audited embedded migration", name)
 			}
 		}
@@ -188,7 +208,7 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	var graphEdgesAccessExclusive []string
 
 	for _, migration := range migrations {
-		if older[migration.Name] {
+		if migrationMatchesOlder(migration, older) {
 			if err := store.applyMigration(ctx, migrations, migration); err != nil {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}
