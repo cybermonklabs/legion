@@ -382,7 +382,9 @@ async function editLanded(
  *  times and a second apart, because a seed that stops there costs a whole combination of runs
  *  and says nothing about the rule under test. Every attempt is sent under the one
  *  `Idempotency-Key` the call makes, since a 503 can follow a commit: a repeat with no key would
- *  then apply the ops a second time. Under the key, Dispatch answers the repeat of an edit that
+ *  then be refused `404 TARGET_NOT_FOUND`, because the edit's first op replaces
+ *  `PLANREV-<version - 1>`, which the landed edit already replaced, and the seed would stop on an
+ *  edit that landed. Under the key, Dispatch answers the repeat of an edit that
  *  landed with its stored answer, with `409 KEY_COMMITTED` where it kept none, or with a 2xx
  *  whose body is `ANSWER_NOT_KEPT` where it gives no copy of it; in the last two the edit is
  *  taken as landed once plan.md reads back at `version` (`editLanded`). A repeat while the
