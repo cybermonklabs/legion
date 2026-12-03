@@ -17,10 +17,11 @@ import (
 // through everything before it whatever lands beside it.
 const issueFactsVersion = 20261122154645
 
-// 20261122154645 gives each issue its own facts (dispatch://INFRA-4730): six columns of issues,
-// five of claims, two of outbox, the issue lifecycle and the conversion's record, and the outbox
-// kind retention_end. Before it the claims table has no issue_epoch and the outbox refuses a
-// retention_end row, which are the negative controls read first.
+// 20261122154645 gives each issue its own facts (dispatch://INFRA-4730): seven columns of
+// issues, six of claims, three of outbox, the issue lifecycle and the conversion's record.
+// Before it the claims table has no issue_epoch and the outbox refuses retention_end.
+// The issue facts leave the kind check alone; the full upgrade admits retention_end
+// through the later migration that inserts it into outbox_kinds.
 //
 // The claims that stand at the upgrade keep running: each issue a claim not retired names, whose
 // claim's tree has a lifecycle whose cleanup has not started, opens its own at epoch one under
@@ -30,8 +31,7 @@ const issueFactsVersion = 20261122154645
 // project controller's claim open and bind nothing. Every claim whose issue is its stored tree,
 // retired or not, holds its gate, and every other claim, the controller's among them, holds none
 // (TestTheIssueFactsMigrationMarksEveryClaimOnARootOfTheReleaseBefore). A record written before
-// reads back with none of its new facts, and every kind the outbox took before is taken still,
-// with retention_end.
+// reads back with none of its new facts, and the outbox takes the earlier kinds and retention_end.
 func TestTheIssueFactsMigrationOpensEachLiveClaimsIssueAndTakesTheRetentionEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -168,18 +168,18 @@ func TestTheIssueFactsMigrationOpensEachLiveClaimsIssueAndTakesTheRetentionEnd(t
 		"check_look", "check_bound", "role_message", "phase_ended", "issue_bundle", "issue_release",
 		"gated_steps_publish", "claim_release", "hook_prompt", "design_gates_publish", "update_ask",
 		"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
-		"conflict_confirm", "merge_forward", "pending_basis_seed", "reparent_seed", "retention_end",
+		"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed", "retention_end",
 	} {
 		if err := queue(kind); err != nil {
 			t.Fatalf("queue a %s row after the migration: %v", kind, err)
 		}
 	}
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key to refuse it (23503)", err)
 	}
 	var unattempted int
-	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where attempt_number is null and attempt_body is null`).Scan(&unattempted); err != nil || unattempted != 32 {
-		t.Fatalf("outbox rows with no attempt after the migration = %d, %v; want every one of the 32 queued", unattempted, err)
+	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where attempt_number is null and attempt_body is null`).Scan(&unattempted); err != nil || unattempted != 33 {
+		t.Fatalf("outbox rows with no attempt after the migration = %d, %v; want every one of the 33 queued", unattempted, err)
 	}
 
 	if _, err := store.Pool().Exec(ctx, `insert into tree_conversions (project, step) values ('legion', 0)`); err == nil || !strings.Contains(err.Error(), "tree_conversions") {

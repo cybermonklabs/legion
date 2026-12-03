@@ -60,38 +60,8 @@
 -- row with an option sent on Dispatch's status-change route, which no payload carries; the
 -- attempt's request key is made of the row's id and that number (decision 6 of
 -- dispatch://INFRA-4730). retention_end is the kind that does for one issue, at its
--- retained_until, what the linger's expiry did for a tree (record.RetentionEnd). The check is one
--- list, so this migration names every kind, as 20261122154643 did: its thirty-two kinds, the design
--- news's design_changes and the basis seeds' pending_basis_seed and reparent_seed among them, with
--- retention_end added, main's merge_holds_changed (20261126110259), main's three state kinds,
--- state_change, state_admission and state_boot (20261126163320), main's retro_bound
--- (20261126164240), main's project_controller_publish (20261201022639) and main's close_read,
--- close_wait_publish and merge_read (20261201223437 and 20261201223438), and main's task_branch
--- (20261202072600), forty-three in all.
--- Migrate applies every unrecorded migration in version order, so of the lists a database has not
--- recorded, the one with the higher version is applied last. 20261122154643 says its list is the
--- last word because of its version; this file stands above it. Main's 20261126110259,
--- 20261126163320, 20261126164240, 20261129041016, 20261201022639, 20261201223437 and
--- 20261201223438 and 20261202072600 stand above this file, and this branch leaves each as main wrote it, without
--- retention_end. The merge's 20261128030241 names the same kinds as this list, and the merge's
--- 20261203033814, which stands above every other migration that writes the kind check, names
--- them all but merge_holds_changed, so its list is applied last on every database. None of
--- main's rewrites refuses a row of retention_end: a
--- database main migrated at or after one's version recorded it before this file and never applies
--- it again, and one main migrated at an earlier release applies it in the same boot as this file,
--- before the daemon queues any retention_end row. No deployment runs a build of this branch, so a
--- database such a build migrated is a scratch database. On a database main migrated, which
--- recorded 20261126110259 and can hold a merge_holds_changed row, which, where it recorded
--- 20261126163320 too, can hold a state row, which, where it recorded 20261126164240 too, can hold
--- a retro_bound row, which, where it recorded 20261201022639 too, can hold a
--- project_controller_publish row (a broker-enabled daemon queues one at each boot, and it waits
--- while Dispatch serves no route for it), and whose check, where it recorded 20261201223437 and
--- 20261201223438 too, admits a close_read, a close_wait_publish and a merge_read row, this file
--- is applied after them, so it names merge_holds_changed, the three state kinds, retro_bound,
--- project_controller_publish, the three kinds of the close and task_branch from 20261202072600.
--- A list without any of them would fail the upgrade over a pending row before 20261128030241 ran.
--- A list here that left out design_changes, pending_basis_seed or reparent_seed would fail the
--- upgrade of a database that holds one pending in the same way.
+-- retained_until, what the linger's expiry did for a tree (record.RetentionEnd).
+-- The later 20261203033814_retention_end migration admits it.
 --
 -- The count of returns. issues.returns is how many times the issue has come back into Legion's
 -- work after a stop (record.Issue.Returns): every return raises it by one, before it queues
@@ -125,10 +95,10 @@
 -- is told once more. A daemon of the release before calls none of the four.
 --
 -- A daemon of the release before names none of these columns and tables in any statement — it
--- neither selects the new columns nor inserts them, and an insert of its takes each one's default —
--- and refuses no retention_end row at the database, since this list admits the kind, and runs
--- none: none of its outbox lanes lists it (record.LaneKinds). The trigger outbox_returns gives each
--- row such a daemon inserts the count its issue stands at, which that release never raises, so a
+-- neither selects the new columns nor inserts them, and an insert of its takes each one's default.
+-- No outbox lane of that release lists retention_end (record.LaneKinds), so it runs none.
+-- The trigger outbox_returns gives each row such a daemon inserts the count its issue stands at,
+-- which that release never raises, so a
 -- roll forward reads each row it queued at its issue's count, and each row this release queued
 -- before a return still below it. There is no down file: migrations here are forward-only.
 --
@@ -333,18 +303,6 @@ begin
 end $$;
 
 create trigger outbox_returns before insert on outbox for each row execute function outbox_returns();
-
-alter table outbox drop constraint if exists outbox_kind_check;
-alter table outbox add constraint outbox_kind_check check (kind in (
-  'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',
-  'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake',
-  'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release',
-  'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
-  'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
-  'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-  'retention_end', 'merge_holds_changed', 'state_change', 'state_admission', 'state_boot',
-  'retro_bound', 'project_controller_publish', 'close_read', 'close_wait_publish', 'merge_read',
-  'task_branch'));
 
 -- design_news_counts is the one rule of which news of a delivery's copy still counts: an item or
 -- an opening rendered for told_issue at told_generation, under the gate root told_root standing at

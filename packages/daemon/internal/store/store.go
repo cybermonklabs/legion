@@ -33,11 +33,6 @@ import (
 // turns on. The number is arbitrary and fixed: only agreement matters.
 const migrateLock int64 = 1208001
 
-// finalOutboxKindCheck is the name, past its number, of the migration that writes this release's
-// final outbox kind check. A merge of main renumbers that migration above main's newest, so the
-// replay finds it by name (outboxKindCheckReplay).
-const finalOutboxKindCheck = "_outbox_kinds_after_the_merge_holds.up.sql"
-
 // pingAfterIdle is how long a connection sits idle in the pool before an acquire pings it, which
 // is pgxpool's own default (pgx v5.13.0 pgxpool/pool.go:278-279). PoolConfig's ShouldPing keeps it
 // for every acquire but a bounded one, whose BEGIN is the check (Pool.BeginTx).
@@ -298,17 +293,12 @@ func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, e
 	if err != nil {
 		return 0, err
 	}
-	restoreAfter, finalKindCheckSQL := outboxKindCheckReplay(all, recorded)
 	applied := 0
 	for _, migration := range all {
 		if recorded[migration.Version] {
 			continue
 		}
-		var restoreSQL []string
-		if migration.Version == restoreAfter {
-			restoreSQL = []string{finalKindCheckSQL}
-		}
-		ran, err := s.apply(ctx, migration, restoreSQL...)
+		ran, err := s.apply(ctx, migration)
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %s: %w", migration.Name, err)
 		}
@@ -317,27 +307,6 @@ func (s *Store) migrate(ctx context.Context, all []migrations.Migration) (int, e
 		}
 	}
 	return applied, nil
-}
-
-// outboxKindCheckReplay is where migrate writes this release's final outbox kind check again,
-// and its SQL: a way back can remove older version rows but leave the final kind check's version
-// recorded, and each lower migration that runs again then writes its own kind list. The check is
-// restored in the transaction of the last pending migration below it, so a failed restore leaves
-// that migration pending and the next boot runs both again.
-func outboxKindCheckReplay(all []migrations.Migration, recorded map[int]bool) (afterVersion int, sql string) {
-	for i := len(all) - 1; i >= 0; i-- {
-		migration := all[i]
-		switch {
-		case sql == "" && strings.HasSuffix(migration.Name, finalOutboxKindCheck):
-			if !recorded[migration.Version] {
-				return 0, ""
-			}
-			sql = migration.SQL
-		case sql != "" && !recorded[migration.Version]:
-			return migration.Version, sql
-		}
-	}
-	return 0, ""
 }
 
 // recordedVersions is every version schema_version records: the set migrate reads once, before
@@ -508,12 +477,11 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 }
 
 // apply runs one migration unless the database already records it, and reports whether it ran.
-// The migration, any restore of the outbox kind check and the version record share a
-// transaction, with the advisory lock held to its end.
+// The migration and the version record share a transaction, with the advisory lock held to its end.
 //
 // The transaction uses a connection directly (Pool.acquire), not through Tx, because the runner
 // resets the session before returning the connection to the pool (releaseMigrationConn).
-func (s *Store) apply(ctx context.Context, migration migrations.Migration, restoreSQL ...string) (bool, error) {
+func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool, error) {
 	conn, unmark, err := s.pool.acquire(ctx)
 	if err != nil {
 		return false, err
@@ -538,11 +506,6 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration, resto
 		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
-		}
-		for _, sql := range restoreSQL {
-			if _, err := tx.Exec(ctx, sql); err != nil {
-				return fmt.Errorf("restore final outbox kind check: %w", err)
-			}
 		}
 		if migration.Version > math.MaxInt32 {
 			if err := widenSchemaVersion(ctx, tx); err != nil {

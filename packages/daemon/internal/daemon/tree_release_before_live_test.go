@@ -94,8 +94,8 @@ type treeWorld struct {
 	Issues map[string]string `json:"issues,omitempty"`
 	// Claims is each claim a session registered, by its token, with what the session acts with.
 	Claims map[claim.Token]treeClaim `json:"claims,omitempty"`
-	// OutboxKinds is every kind the release before runs: its own outbox_kind_check admits it
-	// and its record package defines it in a lane (k44).
+	// OutboxKinds is every kind the release before runs: its schema admits it and its record
+	// package defines it in a lane (k44).
 	OutboxKinds []string `json:"outboxKinds,omitempty"`
 	// Queued is the id of the effect of each of OutboxKinds the head driver queued (k44).
 	Queued map[string]int64 `json:"queued,omitempty"`
@@ -763,15 +763,32 @@ func treeCleanups(rt *fake.Runtime) []string {
 	return trees
 }
 
-// outboxKinds intersects the migrated database's outbox_kind_check with the release before's
-// lane definitions. Main's check admits close_read, close_wait_publish and merge_read ahead of
-// their code; the release before runs no effect of a kind it has not defined.
+// outboxKinds intersects the admitted kinds with the release before's lane definitions. A
+// release before outbox_kinds admits them with a check instead of rows in that table.
 func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
-	var definition string
-	if err := pool.QueryRow(t.Context(), `select pg_get_constraintdef(oid) from pg_constraint where conname = 'outbox_kind_check'`).
-		Scan(&definition); err != nil {
-		t.Fatalf("read the outbox's kind check: %v", err)
+	ctx := t.Context()
+	var table bool
+	if err := pool.QueryRow(ctx, `select to_regclass('outbox_kinds') is not null`).Scan(&table); err != nil {
+		t.Fatalf("check for the outbox_kinds table: %v", err)
+	}
+	var admitted []string
+	if table {
+		rows, err := pool.Query(ctx, `select kind from outbox_kinds`)
+		if err != nil {
+			t.Fatalf("query outbox_kinds: %v", err)
+		}
+		admitted, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read outbox_kinds: %v", err)
+		}
+	} else {
+		var definition string
+		if err := pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
+			where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&definition); err != nil {
+			t.Fatalf("read the outbox's kind check: %v", err)
+		}
+		admitted = strings.Split(definition, "'")
 	}
 	defined := make(map[string]struct{})
 	for _, lane := range record.OutboxLanes() {
@@ -780,7 +797,7 @@ func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 		}
 	}
 	var kinds []string
-	for part := range strings.SplitSeq(definition, "'") {
+	for _, part := range admitted {
 		if _, ok := defined[part]; ok {
 			kinds = append(kinds, part)
 		}
@@ -788,7 +805,7 @@ func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 	slices.Sort(kinds)
 	kinds = slices.Compact(kinds)
 	if len(kinds) == 0 {
-		t.Fatalf("the outbox's kind check %q admits none of the kinds the release before runs", definition)
+		t.Fatalf("the outbox admits none of the kinds the release before runs: %v", admitted)
 	}
 	return kinds
 }

@@ -20,9 +20,9 @@ import (
 
 // releaseBeforeMigrations are this release's own migrations, the ones main, the release before the
 // one that stores no tree, does not carry, as `comm` reads the up.sql files of this tree against
-// those of main's tip (whose newest is 20261201223438). A store migrated with every migration but
+// those of main's tip (whose newest is 20261203030347). A store migrated with every migration but
 // these is the store main leaves.
-var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261128030241, 20261129055642, 20261203033814}
+var releaseBeforeMigrations = []int{20261122154644, 20261122154645, 20261126035722, 20261129055642, 20261203033814}
 
 // oldestReleaseNewest is the newest migration that legion-v22.16.2, the oldest release a project's
 // daemon runs before the upgrade, holds: 20261119003157_conflict_reads_and_merge_forward, the last

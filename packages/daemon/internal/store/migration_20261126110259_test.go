@@ -15,15 +15,10 @@ const mergeHoldsChangedVersion = 20261126110259
 // could not be queued before this migration, and the transaction that applied the document's event
 // would fail with it: the negative control is that refusal, read before the migration, on a
 // database that carries the basis seeds' list (20261122154643), which this version stands above.
-// dispatch://INFRA-4730's 20261122154645, which stands between the two, names the kind as well
-// (its file says why), so the control is read before it. After the migration the row is queued,
-// and so is every kind the constraint already named, thirty-three in all, conflict_confirm,
-// merge_forward, design_changes, phase_ended, pending_basis_seed and reparent_seed among them,
-// since the migration rewrites the list whole and a kind left out would stop its own effect. The
-// list is main's, which names no retention_end, the kind 20261122154645 adds:
-// 20261128030241 and 20261203033814, applied after it on every database, name it again (each
-// file says why). A kind that is none is still refused, and so is a kind of the merge the daemon
-// no longer submits.
+// After the migration the row is queued, and so is every kind the check already named,
+// thirty-three in all, including conflict_confirm, merge_forward, design_changes, phase_ended,
+// pending_basis_seed and reparent_seed. A kind that is none is still refused, as is a retired
+// merge-lane kind.
 func TestTheOutboxTakesTheMergeHoldsKindWith20261126110259(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

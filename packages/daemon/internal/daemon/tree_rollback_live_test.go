@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -346,12 +347,13 @@ func parentWaitWayBack(t *testing.T, guide string, carries func(int) bool) []str
 }
 
 // rollbackStep runs the rollback step of docs/kubernetes.md over the world's database with this
-// release stopped: its SQL block through psql, which prints each session write held and what the
-// step does with it and each issue with a claim not retired and its stored tree, and then its
-// relabel loop, with a `kubectl` first on PATH that records each label the loop sets, applied to
-// the labels of the world's pods. It answers what the SQL block printed of the held writes. Where
-// the release before does not carry INFRA-4728 (parentWaitMigration is not among its migrations),
-// the rollback crosses that release too, so its step runs right after, as an operator runs the
+// release stopped: the database-wide way backs the rollback crosses, then the per-project SQL,
+// which prints each session write held, what the step does with it, and the stored tree for
+// each issue with a claim not retired. The relabel loop follows, with a `kubectl` first on PATH
+// that records each label the loop sets on the world's pods. rollbackStep answers what the SQL
+// printed of the held writes. If the release before does not carry INFRA-4728
+// (parentWaitMigration is not among its migrations), the rollback crosses that release too,
+// so its step runs right after this one, as an operator runs the
 // steps of two releases in the guide's order (parentWaitWayBack).
 func (r *treeDaemon) rollbackStep() []string {
 	t := r.t
@@ -385,6 +387,33 @@ func (r *treeDaemon) rollbackStep() []string {
 		}
 		treeNote("%s printed:\n%s", what, printed)
 		return printed
+	}
+	if len(r.world.Migrations) == 0 {
+		t.Fatal("the release before recorded no migration of its own, so the proof cannot tell which steps the rollback crosses")
+	}
+	for _, back := range []struct {
+		page, heading string
+		version       int
+	}{
+		{"20261203033814_retention_end.md", "## Removing the retention end kind", 20261203033814},
+		{"20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table", migrations.OutboxKinds},
+	} {
+		if slices.Contains(r.world.Migrations, back.version) {
+			continue
+		}
+		page, err := os.ReadFile(filepath.Join(root, "docs", "rollbacks", back.page))
+		if err != nil {
+			t.Fatalf("read %s: %v", back.page, err)
+		}
+		blocks := guideSection(string(page), back.heading)
+		if len(blocks) != 1 || blocks[0].language != "sql" {
+			t.Fatalf("%s: want one fenced SQL block under %s", back.page, back.heading)
+		}
+		path := filepath.Join(dir, back.page+".sql")
+		if err := os.WriteFile(path, []byte(blocks[0].text), 0o600); err != nil {
+			t.Fatalf("write the way back from %s: %v", back.page, err)
+		}
+		run(back.page, path)
 	}
 	printed := run("the step's SQL block", file)
 	var held []string
@@ -435,9 +464,6 @@ func (r *treeDaemon) rollbackStep() []string {
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatalf("read the kubectl calls the step's relabel loop made: %v", err)
-	}
-	if len(r.world.Migrations) == 0 {
-		t.Fatal("the release before recorded no migration of its own, so the proof cannot tell which steps the rollback crosses")
 	}
 	if slices.Contains(r.world.Migrations, parentWaitMigration) {
 		return held

@@ -2,48 +2,11 @@ package store
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
-
-// migrateAllBut applies every embedded migration but versions, in version order: the database of
-// the release before the one that adds versions, with each migration that sorts above them and
-// landed beside it. A caller names each version it leaves out, and with each every version that
-// depends on it: the merged-new-work migration alters the done-by-checks one's table of defects, so
-// leaving out 20261201223437 leaves out 20261201223438 too. Task copies and the branch's
-// final kind check also follow those migrations; leave both out when modeling a release
-// before either close migration, so the upgrade installs the checks in release order.
-func migrateAllBut(t *testing.T, store *Store, versions ...int) {
-	t.Helper()
-	ctx := context.Background()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if slices.Contains(versions, migration.Version) {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
-}
-
-// recordKindCheckVersion records this branch's kind check after the merge holds
-// (kindsAfterTheMergeHoldsVersion) on store without applying it: the row a way back of main's
-// leaves standing on a database this release migrated, since that migration carries no way back
-// and its version stays recorded above main's (its file says so). A store that migrateAllBut
-// built without that migration, with this row, is the store such a way back ends at.
-func recordKindCheckVersion(t *testing.T, store *Store) {
-	t.Helper()
-	if _, err := store.Pool().Exec(t.Context(), "insert into schema_version (version) values ($1::bigint)", kindsAfterTheMergeHoldsVersion); err != nil {
-		t.Fatalf("record the version of the kind check after the merge holds: %v", err)
-	}
-}
 
 // verifyingOutboxKinds are the outbox kinds the done-by-checks migration (close_read and
 // close_wait_publish) and the merged-new-work migration (merge_read) add. They are on no lane of
@@ -51,9 +14,11 @@ func recordKindCheckVersion(t *testing.T, store *Store) {
 // reads its kinds from the lanes, leaves them out.
 var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish", "merge_read"}
 
-// The final outbox check admits the lane kinds and the three verifying kinds, and refuses
-// merge_holds_changed on fresh databases and upgrades, including one from before done-by-checks.
-// Neither the pull requests by task migration nor branch refusals rewrites the check.
+// The outbox admits every lane kind, including retention_end, and the three verifying kinds.
+// It refuses merge_holds_changed. This exercises the same database shapes as
+// TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan and one more: a database
+// migrated through the release before done-by-checks. TaskCopies writes the last kind check,
+// OutboxKinds moves its kinds into outbox_kinds, and later migrations add their own rows.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -73,12 +38,12 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !inThisRelease(m.Version) }},
 		{"a database at the idle release", func(m migrations.Migration) bool {
-			return !thisRelease[m.Version] && m.Version <= idleRelease
+			return !inThisRelease(m.Version) && m.Version <= idleRelease
 		}},
-		{"a database with every migration below done_by_checks", func(m migrations.Migration) bool {
-			return !slices.Contains(aboveEveryOther, m.Version)
+		{"a database of every migration below done_by_checks", func(m migrations.Migration) bool {
+			return m.Version < doneByChecksVersion
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

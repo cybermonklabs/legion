@@ -13,10 +13,10 @@ body: |-
   `launch_owner` (the architect the claim's last launch was addressed to, its own where that
   launch had a root architect's prompt), `published_since` and `unpublished_since`, the outbox's
   `attempt_number`, `attempt_body` and `returns` (the count its issue stood at when the row was
-  queued, which the insert trigger `outbox_returns` writes), the outbox kind `retention_end`, and
-  the design-news reads keyed by an issue's gate root on the Dispatch chain.
-  `20261203033814_outbox_kinds_after_the_merge_holds` writes the outbox's kind check last, with
-  every kind.
+  queued, which the insert trigger `outbox_returns` writes), and the design-news reads keyed by
+  an issue's gate root on the Dispatch chain.
+  `20261203033814_retention_end` inserts `retention_end` into `outbox_kinds`. Its way back
+  deletes its queued rows, the kind and the version row so a roll forward inserts it again.
   `20261122154644_issue_holds_gate` adds `issues.holds_gate`. The old tree columns stay written,
   so the release before can run again: `docs/kubernetes.md`, "Rolling back the release that stores
   no tree", gives the step a rollback runs first.

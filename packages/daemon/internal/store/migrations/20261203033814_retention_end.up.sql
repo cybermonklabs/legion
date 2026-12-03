@@ -1,0 +1,20 @@
+-- 20261203033814_retention_end.up.sql — admit the outbox kind for the end of an issue's retention.
+--
+-- This runs after 20261203030347_outbox_kinds, which creates the table. It changes no other kind.
+-- The first boot announces this version, above every migration of the release before, so
+-- Dispatch reads the daemon whole and sees the tree the Dispatch chain gives instead of the one
+-- the daemon stored (record.ObservedTrees, INFRA-3320 R22).
+--
+-- There is no down file. To roll back the whole database, run the last paragraph of this header
+-- with every daemon of the database stopped, before any older migration's way back. Its first
+-- delete clears the rows the earlier daemon cannot run and that the foreign key still holds to
+-- the kind. It then removes the kind and this version's record, so a roll forward inserts the
+-- kind again. Then run the per-project way back of 20261122154645_issue_facts for every project
+-- of the database, as the rollback guide gives it.
+--
+-- begin;
+-- delete from outbox where kind = 'retention_end';
+-- delete from outbox_kinds where kind = 'retention_end';
+-- delete from schema_version where version = 20261203033814;
+-- commit;
+insert into outbox_kinds (kind) values ('retention_end') on conflict do nothing;

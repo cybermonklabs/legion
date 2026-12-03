@@ -3,98 +3,106 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
-	// conflictNoticeVersion is main's pull request conflict notice migration (20261129140936), the
-	// newest migration main at 73fb109d embeds.
-	conflictNoticeVersion = 20261129140936
-	// claimReviewLaunchVersion is main's claim review launch migration (20261130050204, #6377),
-	// the newest migration main at a4e7a55b embeds.
-	claimReviewLaunchVersion = 20261130050204
-	// controllerPublicationRevisionVersion is main's controller publication revision migration
-	// (20261201022640, #6622), the newest migration main at 5da5c22c embeds.
+	conflictNoticeVersion                = 20261129140936
+	claimReviewLaunchVersion             = 20261130050204
 	controllerPublicationRevisionVersion = 20261201022640
-	// kindsAfterTheMergeHoldsVersion is newer than main's recorded stacked merge migration.
-	// It distinguishes the first boot's schema version and adds retention_end to the final check.
-	kindsAfterTheMergeHoldsVersion = 20261203033814
+	retentionEndVersion                  = 20261203033814
 )
 
-// The final migration advances the schema version past main's recorded stacked merge migration.
-// That migration writes no kind check. Main's task copies check still admits task_branch but not
-// retention_end.
-// Every pending row survives it, and afterward the check adds retention_end and still
-// refuses merge_holds_changed and unknown kinds.
-func TestTheOutboxKindsAfterTheMergeHoldsMovesTheSchemaVersionAboveConflictNotice(t *testing.T) {
+// Rolling back the kind removes its queued rows before deleting the referenced kind, and re-arms
+// the insert for the next boot. Exercise that both with main's table left in place and when
+// main's way back takes the table and foreign key away.
+func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store := emptyStore(t)
-	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion-1)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != mergedIntoIssueBaseVersion {
-		t.Fatalf("the schema version before the migration = %d, %v; want main's recorded stacked merge %d", version, err, mergedIntoIssueBaseVersion)
-	}
-	var lanes []string
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			lanes = append(lanes, string(kind))
-		}
-	}
-	slices.Sort(lanes)
-	if len(lanes) != 39 {
-		t.Fatalf("OutboxLanes() names %d kinds, want 39", len(lanes))
-	}
-	queue := func(kind string) error {
-		issue := "LEGION-208"
-		if strings.HasPrefix(kind, "state_") {
-			issue = "LEGION"
-		}
-		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, $2, '{}', 0, now(), '')`, kind, issue)
-		return err
-	}
-	retentionEnd := string(record.OutboxKindRetentionEnd)
-	if err := queue(retentionEnd); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a %s row before the migration = %v, want main's task copies list to refuse it", retentionEnd, err)
-	}
-	mains := slices.DeleteFunc(slices.Clone(lanes), func(kind string) bool { return kind == retentionEnd })
-	for _, kind := range verifyingOutboxKinds {
-		mains = append(mains, string(kind))
-	}
-	for _, kind := range mains {
-		if err := queue(kind); err != nil {
-			t.Fatalf("queue a %s row before the migration: %v", kind, err)
-		}
-	}
-	migrateThrough(t, store, kindsAfterTheMergeHoldsVersion)
-	if version, err := store.SchemaVersion(ctx); err != nil || version != kindsAfterTheMergeHoldsVersion {
-		t.Fatalf("the schema version after the migration = %d, %v; want %d, above main's recorded stacked merge", version, err, kindsAfterTheMergeHoldsVersion)
-	}
-	for _, kind := range mains {
-		var pending int
-		if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
-			t.Fatalf("count the %s rows the migration left: %v", kind, err)
-		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the migration = %d, want the one queued before it kept", kind, pending)
-		}
-	}
-	if _, err := store.Pool().Exec(ctx, `delete from outbox`); err != nil {
-		t.Fatalf("clear the rows kept through the migration: %v", err)
-	}
-	admitted := admittedOutboxKinds(t, store)
-	slices.Sort(admitted)
-	want := append(slices.Clone(mains), retentionEnd)
-	slices.Sort(want)
-	if !slices.Equal(admitted, want) {
-		t.Fatalf("after the migration the kind check admits %v, want %v", admitted, want)
-	}
-	for _, refused := range []string{"merge_holds_changed", "quiesce"} {
-		if err := queue(refused); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-			t.Fatalf("queueing a %s row after the migration = %v, want outbox_kind_check to refuse it", refused, err)
-		}
+	for _, tc := range []struct {
+		name            string
+		pastOutboxKinds bool
+		version         int
+	}{
+		{"to main's outbox kinds table", false, migrations.OutboxKinds},
+		{"past main's outbox kinds table", true, mergedIntoIssueBaseVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := emptyStore(t)
+			migrateThrough(t, st, migrations.OutboxKinds)
+			const kinds = `select kind from outbox_kinds order by kind`
+			mainKinds := rowsAsText(t, st, kinds)
+			if err := queueRowOfKind(st, "retention_end"); !refusedForItsKind(err) {
+				t.Fatalf("queue retention_end before the insert: %v, want a foreign-key refusal", err)
+			}
+			if _, err := st.Migrate(ctx); err != nil {
+				t.Fatalf("migrate to the release that adds retention_end: %v", err)
+			}
+			want := append(slices.Clone(mainKinds), "retention_end")
+			slices.Sort(want)
+			if got := rowsAsText(t, st, kinds); !slices.Equal(got, want) {
+				t.Fatalf("admitted kinds after migrate = %v, want %v", got, want)
+			}
+			for _, kind := range []string{"issue_branch", "retention_end"} {
+				if err := queueRowOfKind(st, kind); err != nil {
+					t.Fatalf("queue %s: %v", kind, err)
+				}
+			}
+			conn := openWayBackConn(t, st)
+			back := wayBackOf(t, retentionEndVersion, conversionRelease)
+			for run := range 2 {
+				if _, err := conn.run(t, back, ""); err != nil {
+					t.Fatalf("way back of retention_end, run %d: %v", run+1, err)
+				}
+			}
+			const queued = `select kind from outbox order by id`
+			if got := rowsAsText(t, st, queued); !slices.Equal(got, []string{"issue_branch"}) {
+				t.Fatalf("queued after rollback = %v, want only issue_branch", got)
+			}
+			if got := rowsAsText(t, st, kinds); !slices.Equal(got, mainKinds) {
+				t.Fatalf("admitted kinds after rollback = %v, want %v", got, mainKinds)
+			}
+			if tc.pastOutboxKinds {
+				runTheOutboxKindsWayBack(t, conn)
+				if tableExists(t, st, "outbox_kinds") {
+					t.Fatal("the outbox_kinds table survived its way back")
+				}
+				if err := queueRowOfKind(st, "retention_end"); !refusedBy(err, "23514", "outbox_kind_check") {
+					t.Fatalf("queue retention_end under the old check: %v, want a check refusal", err)
+				}
+			}
+			if version, err := st.SchemaVersion(ctx); err != nil || version != tc.version {
+				t.Fatalf("schema version after rollback = %d (%v), want %d", version, err, tc.version)
+			}
+			execAll(t, st, `insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,linger_until)
+				values ('LEGION-500','LEGION-500','LEGION','retained','done',1,'done','B',1,now()+interval '1 hour')`)
+			if _, err := st.Migrate(ctx); err != nil {
+				t.Fatalf("roll forward: %v", err)
+			}
+			if version, err := st.SchemaVersion(ctx); err != nil || version != retentionEndVersion {
+				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, retentionEndVersion)
+			}
+			if got := rowsAsText(t, st, kinds); !slices.Equal(got, want) {
+				t.Fatalf("admitted kinds after roll forward = %v, want %v", got, want)
+			}
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.RetainLingers(ctx, tx, record.NewStore(), "LEGION", time.Now())
+				return err
+			}); err != nil {
+				t.Fatalf("convert lingers on boot: %v", err)
+			}
+			if got := rowsAsText(t, st, queued); !slices.Equal(got, []string{"issue_branch", "retention_end"}) {
+				t.Fatalf("queued on roll-forward boot = %v, want the old branch row and the converted retention end", got)
+			}
+			if err := queueRowOfKind(st, "merge_holds_changed"); !refusedForItsKind(err) {
+				t.Fatalf("queue merge_holds_changed after roll forward: %v, want a foreign-key refusal", err)
+			}
+		})
 	}
 }
