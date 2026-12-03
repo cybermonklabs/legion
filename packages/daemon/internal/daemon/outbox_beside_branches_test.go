@@ -13,15 +13,17 @@ import (
 )
 
 // The log lines of the deletion of a branch beside a fix: a deletion, an absence GitHub answered
-// 404 to the delete, an absence the exact read confirmed after a 422, a deletion that failed, and
-// a ref GitHub listed outside the prefix asked, which is refused; and the outbox's line of a row
-// whose run failed and that it keeps for its retry.
+// 404 to the delete, an absence the exact read confirmed after a 422, a deletion that failed for
+// good or transiently, a ref GitHub listed outside the prefix asked, the row dropped with its
+// architect told, and the outbox's line of a row whose run failed and that it keeps for its retry.
 const (
 	besideDeletedLine = "outbox deleted a branch beside a fix"
 	beside404Line     = "outbox found a branch beside a fix already absent: GitHub answered its delete 404"
 	beside422Line     = "outbox found a branch beside a fix already absent: GitHub answered its delete 422 and its ref 404"
 	besideFailedLine  = "outbox could not delete a branch beside a fix; the row keeps it for its retry"
-	besideRefusedLine = "outbox refused a ref GitHub listed outside the branches beside a fix; it deletes nothing for it, and the row keeps it for its retry"
+	besideForGoodLine = "outbox could not delete a branch beside a fix; GitHub refused it for good"
+	besideRefusedLine = "outbox refused a ref GitHub listed outside the branches beside a fix; it deletes nothing for it"
+	besideDroppedLine = "outbox beside-branches delete refused and dropped; its architect is told"
 	rowFailedLine     = "outbox row failed"
 )
 
@@ -97,18 +99,6 @@ func (d *ciDaemon) besideLines(msg, branch string) []int {
 	return at
 }
 
-// logged is where in the daemon's log the first line of msg that names branch stands, -1 for none.
-func (d *ciDaemon) logged(msg, branch string) int {
-	at := -1
-	for i, line := range strings.Split(d.logs.String(), "\n") {
-		if strings.Contains(line, `"msg":"`+msg+`"`) && strings.Contains(line, `"branch":"`+branch+`"`) {
-			at = i
-			break
-		}
-	}
-	return at
-}
-
 // requestsOf is each status refs answered to method on the path that ends with branch, in order.
 func requestsOf(refs *githubtest.Refs, method, branch string) []int {
 	var statuses []int
@@ -126,13 +116,13 @@ func requestsOf(refs *githubtest.Refs, method, branch string) []int {
 // beside another task and the issue's own branch stand, and GitHub is asked no delete of fix 2's. A
 // delete GitHub answers 404 finishes that branch as absent with a line of its own. The row through
 // fix 2 then deletes the branch beside fix 2 too, and leaves the other task's and the issue's. A
-// delete GitHub answers 422 is read again by the branch's exact ref: where the ref still stands, the
-// row fails and is kept for its retry, logging a failure and no deletion of it, and its replay
-// deletes it; where the ref reads 404, the branch finishes as absent, not as deleted. A 500 keeps
-// the row for its retry too. A ref the list answers outside the prefix it was asked for, the
-// issue's own branch or a tag, is refused before either request: it is logged at WARN by its ref,
-// GitHub is asked no delete of it, and the row fails and is kept for its retry, while the list's
-// branches of fix 1 are deleted. A branch whose name holds a character a URL path reads as its own
+// delete GitHub answers 422 is read again by the branch's exact ref: where the ref reads 404, the
+// branch finishes as absent, not as deleted; where the ref still stands, a 422 is a refusal for
+// good that ends the row without retry and tells the issue's architect. A non-rate-limited 403 and
+// a listed ref outside the prefix are refusals for good too, each ending the row without retry and
+// telling the architect while still deleting fix 1's valid branches. A transient 500 keeps the row
+// for its retry while younger than besideBranchesDeleteBound, and at or after that bound ends the
+// row and tells the architect. A branch whose name holds a character a URL path reads as its own
 // syntax, a `#` or a `%`, is asked of GitHub by its own name, escaped as a path, and deleted. Each
 // runs on a whole daemon (besideDaemon), the row on its role-message lane. The red of the fence is
 // a row that listed the whole task's prefix, which deleted fix 2's branch with fix 1's.
@@ -174,26 +164,55 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 			t.Fatalf("after the task's row %v stand, want the other task's and the issue's alone", held)
 		}
 	})
-	t.Run("a 422 whose ref still stands keeps the row, and its replay deletes it", func(t *testing.T) {
+	t.Run("a 422 whose ref still stands is refused for good and tells the architect", func(t *testing.T) {
 		t.Parallel()
 		d, refs, b := besideDaemon(t)
+		architect := d.token(d.key, claim.RoleArchitect)
+		d.listener.hold(architect)
 		refs.Fail(http.MethodDelete, liveRepo, b.fix1[2], http.StatusUnprocessableEntity, false)
 		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
-		d.until("", "the row's replay to finish it", func() bool { return !d.rowLeft(id) })
-		if deletes, reads := requestsOf(refs, http.MethodDelete, b.fix1[2]), requestsOf(refs, http.MethodGet, b.fix1[2]); len(deletes) != 2 ||
-			deletes[0] != http.StatusUnprocessableEntity || len(reads) == 0 || reads[0] != http.StatusOK {
-			t.Fatalf("GitHub answered the deletes of %s %v and its exact reads %v, want a 422, a read that found it, then the replay's delete", b.fix1[2], deletes, reads)
+		d.until(architect, "the row to finish refused and tell its architect", func() bool {
+			return !d.rowLeft(id) && len(d.listener.takenTo(architect, "")) >= 1
+		})
+		if deletes, reads := requestsOf(refs, http.MethodDelete, b.fix1[2]), requestsOf(refs, http.MethodGet, b.fix1[2]); len(deletes) != 1 ||
+			deletes[0] != http.StatusUnprocessableEntity || len(reads) != 1 || reads[0] != http.StatusOK {
+			t.Fatalf("GitHub answered the deletes of %s %v and its exact reads %v, want one 422 and one 200 read with no retry", b.fix1[2], deletes, reads)
 		}
-		failed, deleted := d.logged(besideFailedLine, b.fix1[2]), d.logged(besideDeletedLine, b.fix1[2])
-		if failed < 0 || deleted < 0 || deleted < failed || len(d.besideLines(besideDeletedLine, b.fix1[2])) != 1 || len(d.ciLines(rowFailedLine, id)) == 0 {
-			t.Fatalf("the lines of %s: its failure at %d, its deletion at %d (%d deletions), %d failures of the row; want the failure and the row kept for its retry, then one deletion at the replay",
-				b.fix1[2], failed, deleted, len(d.besideLines(besideDeletedLine, b.fix1[2])), len(d.ciLines(rowFailedLine, id)))
+		if len(d.besideLines(besideForGoodLine, b.fix1[2])) != 1 || len(d.ciLines(besideDroppedLine, id)) != 1 || len(d.ciLines(rowFailedLine, id)) != 0 {
+			t.Fatalf("for-good lines %v, dropped lines %v, retry-failed lines %v; want one permanent refusal, one drop line, and no retry",
+				d.besideLines(besideForGoodLine, b.fix1[2]), d.ciLines(besideDroppedLine, id), d.ciLines(rowFailedLine, id))
 		}
-		if held := standing(refs, b.fix1...); len(held) != 0 {
-			t.Fatalf("after the replay %v of fix 1 stand, want none", held)
+		notices := d.listener.takenTo(architect, "")
+		if len(notices) != 1 || notices[0].message != "message-refused on "+d.key || !strings.Contains(notices[0].payload, b.fix1[2]) {
+			t.Fatalf("architect notices = %+v, want one message-refused on %s naming %s", notices, d.key, b.fix1[2])
 		}
-		if held := standing(refs, b.fix2, b.other, b.issue); len(held) != 3 {
-			t.Fatalf("after the replay %v stand, want every branch outside fix 1's", held)
+		if held := standing(refs, b.fix1...); !slices.Equal(held, []string{b.fix1[2]}) {
+			t.Fatalf("after the refusal %v of fix 1 stand, want only the refused branch %s", held, b.fix1[2])
+		}
+	})
+	t.Run("a 403 is refused for good and tells the architect", func(t *testing.T) {
+		t.Parallel()
+		d, refs, b := besideDaemon(t)
+		architect := d.token(d.key, claim.RoleArchitect)
+		d.listener.hold(architect)
+		refs.Fail(http.MethodDelete, liveRepo, b.fix1[1], http.StatusForbidden, false)
+		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
+		d.until(architect, "the 403 row to finish refused and tell its architect", func() bool {
+			return !d.rowLeft(id) && len(d.listener.takenTo(architect, "")) >= 1
+		})
+		if deletes := requestsOf(refs, http.MethodDelete, b.fix1[1]); len(deletes) != 1 || deletes[0] != http.StatusForbidden {
+			t.Fatalf("GitHub answered the deletes of %s %v, want one 403 with no retry", b.fix1[1], deletes)
+		}
+		if len(d.besideLines(besideForGoodLine, b.fix1[1])) != 1 || len(d.ciLines(besideDroppedLine, id)) != 1 || len(d.ciLines(rowFailedLine, id)) != 0 {
+			t.Fatalf("for-good lines %v, dropped lines %v, retry-failed lines %v; want one permanent refusal, one drop line, and no retry",
+				d.besideLines(besideForGoodLine, b.fix1[1]), d.ciLines(besideDroppedLine, id), d.ciLines(rowFailedLine, id))
+		}
+		notices := d.listener.takenTo(architect, "")
+		if len(notices) != 1 || notices[0].message != "message-refused on "+d.key || !strings.Contains(notices[0].payload, "403") {
+			t.Fatalf("architect notices = %+v, want one message-refused on %s naming 403", notices, d.key)
+		}
+		if held := standing(refs, b.fix1...); !slices.Equal(held, []string{b.fix1[1]}) {
+			t.Fatalf("after the 403 %v of fix 1 stand, want only %s", held, b.fix1[1])
 		}
 	})
 	t.Run("a 422 whose ref reads 404 finishes as absent", func(t *testing.T) {
@@ -207,23 +226,61 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 				d.besideLines(beside422Line, b.fix1[2]), d.besideLines(besideDeletedLine, b.fix1[2]), len(d.ciLines(rowFailedLine, id)))
 		}
 	})
-	t.Run("a 500 keeps the row for its retry", func(t *testing.T) {
+	t.Run("a 500 keeps the row for its retry inside the bound", func(t *testing.T) {
 		t.Parallel()
 		d, refs, b := besideDaemon(t)
 		refs.Fail(http.MethodDelete, liveRepo, b.fix1[1], http.StatusInternalServerError, false)
 		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
 		d.until("", "the row's retry to finish it", func() bool { return !d.rowLeft(id) })
-		if deletes := requestsOf(refs, http.MethodDelete, b.fix1[1]); len(deletes) != 2 || deletes[0] != http.StatusInternalServerError || len(d.ciLines(rowFailedLine, id)) == 0 {
-			t.Fatalf("GitHub answered the deletes of %s %v, the row failed %d times; want a 500 that kept the row, then its retry's delete",
-				b.fix1[1], deletes, len(d.ciLines(rowFailedLine, id)))
+		if deletes := requestsOf(refs, http.MethodDelete, b.fix1[1]); len(deletes) != 2 || deletes[0] != http.StatusInternalServerError || len(d.besideLines(besideFailedLine, b.fix1[1])) != 1 || len(d.ciLines(rowFailedLine, id)) == 0 {
+			t.Fatalf("GitHub answered the deletes of %s %v, failed lines %v, the row failed %d times; want a 500 that kept the row, then its retry's delete",
+				b.fix1[1], deletes, d.besideLines(besideFailedLine, b.fix1[1]), len(d.ciLines(rowFailedLine, id)))
 		}
 		if held := standing(refs, b.fix1...); len(held) != 0 {
 			t.Fatalf("after the retry %v of fix 1 stand, want none", held)
 		}
 	})
-	t.Run("a listed ref outside the prefix is refused, and nothing is deleted for it", func(t *testing.T) {
+	t.Run("a transient 500 past besideBranchesDeleteBound ends the row and tells the architect", func(t *testing.T) {
 		t.Parallel()
 		d, refs, b := besideDaemon(t)
+		architect := d.token(d.key, claim.RoleArchitect)
+		d.listener.hold(architect)
+		// Two planned 500s: the first runs inside the bound and keeps the row; once the row's
+		// created_at is aged past besideBranchesDeleteBound, the second ends the row and tells the
+		// architect.
+		refs.Fail(http.MethodDelete, liveRepo, b.fix1[1], http.StatusInternalServerError, false)
+		refs.Fail(http.MethodDelete, liveRepo, b.fix1[1], http.StatusInternalServerError, false)
+		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
+		d.until("", "the first 500 inside the bound to fail and keep the row", func() bool {
+			return len(d.ciLines(rowFailedLine, id)) >= 1
+		})
+		if !d.rowLeft(id) || len(d.listener.takenTo(architect, "")) != 0 {
+			t.Fatalf("after the first 500 inside the bound: rowLeft=%t notices=%+v; want row kept and no architect notice yet",
+				d.rowLeft(id), d.listener.takenTo(architect, ""))
+		}
+		if _, err := d.pool.Exec(d.ctx, `update outbox set created_at = created_at - interval '3 minutes', next_at = now() where id = $1`, id); err != nil {
+			t.Fatalf("age beside_branches_delete row %d past its bound: %v", id, err)
+		}
+		d.wake(record.OutboxKindBesideBranchesDelete)
+		d.until(architect, "the aged row to finish at the bound and tell its architect", func() bool {
+			return !d.rowLeft(id) && len(d.listener.takenTo(architect, "")) >= 1
+		})
+		if deletes := requestsOf(refs, http.MethodDelete, b.fix1[1]); len(deletes) != 2 || deletes[0] != http.StatusInternalServerError || deletes[1] != http.StatusInternalServerError {
+			t.Fatalf("GitHub answered the deletes of %s %v, want two 500s (one retry inside the bound, then stopped at the bound)", b.fix1[1], deletes)
+		}
+		if len(d.ciLines(besideDroppedLine, id)) != 1 {
+			t.Fatalf("dropped lines = %v, want one at the bound", d.ciLines(besideDroppedLine, id))
+		}
+		notices := d.listener.takenTo(architect, "")
+		if len(notices) != 1 || notices[0].message != "message-refused on "+d.key || !strings.Contains(notices[0].payload, "500") {
+			t.Fatalf("architect notices = %+v, want one message-refused on %s naming 500", notices, d.key)
+		}
+	})
+	t.Run("a listed ref outside the prefix is refused for good, nothing is deleted for it, and the architect is told", func(t *testing.T) {
+		t.Parallel()
+		d, refs, b := besideDaemon(t)
+		architect := d.token(d.key, claim.RoleArchitect)
+		d.listener.hold(architect)
 		prefix, err := claim.BesideFixPrefix(d.key, 1, "default", 1)
 		if err != nil {
 			t.Fatalf("fix 1's prefix: %v", err)
@@ -232,7 +289,9 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		refs.ListAlso(liveRepo, prefix, issueRef, "f000000000000000000000000000000000000000")
 		refs.ListAlso(liveRepo, prefix, tagRef, "f100000000000000000000000000000000000000")
 		id := d.queue(record.BesideBranchesDelete{Generation: 1, Task: "default", Through: 1})
-		d.until("", "the row's first run to end", func() bool { return !d.rowLeft(id) || len(d.ciLines(rowFailedLine, id)) > 0 })
+		d.until(architect, "the refused row to finish and tell its architect", func() bool {
+			return !d.rowLeft(id) && len(d.listener.takenTo(architect, "")) >= 1
+		})
 		if held := standing(refs, b.issue); len(held) != 1 {
 			t.Fatalf("after the row the issue's own branch %s stands %v, want it standing: GitHub listed it outside fix 1's prefix", b.issue, held)
 		}
@@ -265,8 +324,13 @@ func TestTheBranchesBesideAFixAreDeleted(t *testing.T) {
 		if held := standing(refs, b.fix1...); len(held) != 0 {
 			t.Fatalf("after the row %v of fix 1 stand, want none: the refusal leaves the list's own branches to their deletes", held)
 		}
-		if !d.rowLeft(id) || len(d.ciLines(rowFailedLine, id)) == 0 {
-			t.Fatalf("after the refusal the row left %t with %d failures, want it failed and kept for its retry", d.rowLeft(id), len(d.ciLines(rowFailedLine, id)))
+		if len(d.ciLines(besideDroppedLine, id)) != 1 || len(d.ciLines(rowFailedLine, id)) != 0 {
+			t.Fatalf("after the refusal: dropped lines %v, retry-failed lines %v; want one drop line and no retry",
+				d.ciLines(besideDroppedLine, id), d.ciLines(rowFailedLine, id))
+		}
+		notices := d.listener.takenTo(architect, "")
+		if len(notices) != 1 || notices[0].message != "message-refused on "+d.key || !strings.Contains(notices[0].payload, issueRef) || !strings.Contains(notices[0].payload, tagRef) {
+			t.Fatalf("architect notices = %+v, want one message-refused on %s naming %s and %s", notices, d.key, issueRef, tagRef)
 		}
 	})
 	t.Run("a branch whose name holds a character of a URL's own syntax is deleted by its own name", func(t *testing.T) {
