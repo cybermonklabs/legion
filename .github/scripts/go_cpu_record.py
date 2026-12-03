@@ -198,6 +198,9 @@ gives idle and delayed bursts, load percentiles and the hop between `localhost` 
 A window with no sample uses the last sample before it and the first after it if either is
 within 10 s. The `alone` job is ordinarily not sampled; `--alone-runs` gives its loaded timings
 from the `sample-alone` mode.
+Each row with a package-level `storetest clones:` event gives the clone count, admin wait,
+create and pool-open seconds, and the wall seconds with a clone active. `mostly_clones` is
+`yes` when that last figure is at least half the row's wall, and `-` if there is no summary.
 
 All arms must be from one head SHA. With `--delay-runs` (`delay-1ms`), the wall growth divided by
 the measured extra latency gives N, the number of round trips on the wall's critical path. N
@@ -1588,6 +1591,29 @@ def widened_steps(job: dict) -> list[tuple[str, int, int]]:
     return windows
 
 
+CLONE_SECONDS = r"[0-9]+\.[0-9]{3}"
+CLONE_SUMMARY = re.compile(
+    rf"storetest clones: n=([0-9]+) wait_s=({CLONE_SECONDS}) wait_max_s={CLONE_SECONDS} "
+    rf"create_s=({CLONE_SECONDS}) create_max_s={CLONE_SECONDS} open_s=({CLONE_SECONDS}) "
+    rf"in_progress_s=({CLONE_SECONDS}) tests_s={CLONE_SECONDS}\n?"
+)
+CLONE_COLUMNS = ("clones_n", "clones_wait_s", "clones_create_s", "clones_open_s",
+                 "clones_in_progress_s", "mostly_clones")
+
+
+@dataclass
+class CloneSummary:
+    count: int
+    wait_s: float
+    create_s: float
+    open_s: float
+    in_progress_s: float
+
+    def columns(self, wall_s: float) -> list[str]:
+        return [str(self.count), number(self.wait_s), number(self.create_s), number(self.open_s),
+                number(self.in_progress_s), "yes" if self.in_progress_s >= wall_s / 2 else "no"]
+
+
 @dataclass
 class Invocation:
     raw_name: str
@@ -1597,6 +1623,7 @@ class Invocation:
     packages: set[str]
     elapsed: dict[str, float]
     ran: set[str]
+    clones: dict[str, CloneSummary]
 
 
 def artifact_invocations(artifact: Path) -> list[Invocation]:
@@ -1605,7 +1632,7 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
     for path in sorted(artifact.glob("*.jsonl")):
         first, last = None, None
         packages, ran, no_binary = set(), set(), set()
-        elapsed = {}
+        elapsed, clones = {}, {}
         with path.open(encoding="utf-8", errors="replace") as events:
             for line in events:
                 try:
@@ -1628,6 +1655,11 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
                         ran.add(package)
                 else:
                     output = event.get("Output")
+                    if event.get("Action") == "output" and isinstance(output, str) and (
+                        match := CLONE_SUMMARY.fullmatch(output)
+                    ):
+                        count, *seconds = match.groups()
+                        clones[package] = CloneSummary(int(count), *map(float, seconds))
                     if "FailedBuild" in event or (
                         isinstance(output, str)
                         and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
@@ -1638,7 +1670,7 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
         if start_ns is not None and end_ns is not None:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
-                                          (ran | elapsed.keys()) - no_binary))
+                                          (ran | elapsed.keys()) - no_binary, clones))
     for inv in sorted(invocations, key=lambda inv: (inv.first_ns, inv.raw_name)):
         writer, sep, part = inv.raw_name.rpartition("-")
         if sep and writer in RANDOM_INVOCATIONS and len(part) == RANDOM_INVOCATIONS[writer]:
@@ -1672,6 +1704,7 @@ class InvocationRow:
     cpu_s: float
     cpu_wall_s: float
     selector: str
+    clones: CloneSummary | None
 
     @property
     def wall_s(self) -> float:
@@ -1715,6 +1748,7 @@ def invocation_rows(
             name, raw_name = inv.name, inv.raw_name
             key = f"{job}:{name}:{package}"
             elapsed = inv.elapsed.get(path)
+            clones = inv.clones.get(path)
         else:
             inside = [name for name, lo, hi in steps if lo <= start < hi]
             if inside != [SKIP_COUNTER_STEP]:
@@ -1722,9 +1756,10 @@ def invocation_rows(
             name = raw_name = "control"
             key = f"{job}:control:{package}:{kind}"
             elapsed = None
+            clones = None
         groups[key].append(InvocationRow(
             key, name, raw_name, package, kind, row_id, test_run_arg(row["args"]), start, end,
-            elapsed, row["user_s"] + row["sys_s"], row["wall_s"], key,
+            elapsed, row["user_s"] + row["sys_s"], row["wall_s"], key, clones,
         ))
     result = []
     for key, group in groups.items():
@@ -3157,6 +3192,7 @@ def print_trip_runs(arms: dict[str, list[dict]], verdicts: dict[str, str]) -> No
                         figures[arm, "row", key, f"{path}_{metric}"].append(value)
                     values.append(number(idle))
                     figures[arm, "row", key, f"{path}_idle_us"].append(idle)
+                values.extend(binary.clones.columns(binary.wall_s) if binary.clones else ["-"] * len(CLONE_COLUMNS))
                 rows.append(values)
             for service, bursts in trip.bursts.items():
                 measurements = dict(bursts)
@@ -3178,7 +3214,7 @@ def print_trip_runs(arms: dict[str, list[dict]], verdicts: dict[str, str]) -> No
     table("roundtrips jobs", columns + ("attempt", "mode", "head_sha", "conclusion", "wall_s", "cpu_s"), jobs)
     table("roundtrips rows", columns + ("key", "invocation", "package", "class", "row_id", "test_run",
           "service", "shared", "start", "end", "wall_s", "cpu_s", "verdict")
-          + tuple(f"{path}_{name}" for path in PG_PATHS for name in load_columns), rows)
+          + tuple(f"{path}_{name}" for path in PG_PATHS for name in load_columns) + CLONE_COLUMNS, rows)
     table("roundtrips probe", columns + ("service", "kind", "path", "pattern") + stats_names, probe_rows)
     table("roundtrips hops", columns + ("service", "idle_us", "load_us"), hops)
     ranges = []

@@ -26,6 +26,10 @@
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
+//
+// Run reports the number of per-test databases made, the time spent acquiring admin connections,
+// creating databases and opening pools, and the wall time with at least one database being made.
+// The summary excludes template creation and teardown.
 package storetest
 
 import (
@@ -164,14 +168,20 @@ func ready(t testing.TB) {
 func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, cloneStatement(name, template)); err != nil {
+	var timing cloneTiming
+	defer timing.record()
+	if err := timedAdminExec(t, cloneStatement(name, template), &timing); err != nil {
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
+	if err := timedAdminExec(t, testdb.WithoutJIT(name), &timing); err != nil {
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
-	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
+	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+	opening := time.Now()
+	database, err := store.Open(context.Background(), url)
+	timing.end = time.Now()
+	timing.open = timing.end.Sub(opening)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -247,11 +257,13 @@ func Empty(t testing.TB) string {
 	t.Helper()
 	ready(t)
 	name := randomName(t, "dispatch_test_")
-	if err := adminExec(t, "create database "+name+" strategy file_copy"); err != nil {
+	var timing cloneTiming
+	defer timing.record()
+	if err := timedAdminExec(t, "create database "+name+" strategy file_copy", &timing); err != nil {
 		t.Fatalf("create empty database: %v", err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
+	if err := timedAdminExec(t, testdb.WithoutJIT(name), &timing); err != nil {
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
 	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
@@ -360,23 +372,8 @@ func cloneStatement(name, template string) string {
 // (TestATestsAdminStatementPastTheConnectEndStillRuns skips only on the first). The wait is
 // measured from before its deadline is set, so one that ran out reads at least its bound.
 func adminExec(t testing.TB, statement string) error {
-	began := time.Now()
-	ctx, cancel := context.Background(), func() {}
-	bound := "no"
-	if end, bounded := testdb.ConnectEnd(t); bounded {
-		timeout := testdb.TimeoutUntil(end)
-		bound = "a " + timeout.String()
-		ctx, cancel = context.WithTimeout(context.Background(), timeout)
-	}
-	connection, err := shared.admin.Acquire(ctx)
-	waited := time.Since(began)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("wait for an admin connection (waited %s of %s bound): %w", waited.Round(time.Millisecond), bound, err)
-	}
-	defer connection.Release()
-	_, err = connection.Exec(context.Background(), statement)
-	return err
+	var untimed cloneTiming
+	return timedAdminExec(t, statement, &untimed)
 }
 
 // DefaultParallel is how many tests of a package run at once when its TestMain calls
@@ -430,6 +427,7 @@ func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
 	code := run()
+	printCloneSummary(cloneSummaryOutput, time.Since(started))
 	if shared.admin == nil {
 		return code
 	}

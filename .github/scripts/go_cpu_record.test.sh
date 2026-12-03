@@ -1050,6 +1050,15 @@ rt_run 91008 sample-alone 2
 rt_run 91009 default 1
 full=(--runs 91001 91002 --delay-runs 91003 91004 --half-delay-runs 91005 91006)
 
+# This package spends exactly half the wall in its roundtrips row making clones.
+clone_invocation=race-impossible-internal-dispatch-api
+clone_art="$rt/artifacts/go-test-events-$(rt_job 91001 6)"
+clone_events="$work/storetest-clones.hand-made.jsonl"
+jq -cs --arg summary $'storetest clones: n=12 wait_s=1.250 wait_max_s=0.500 create_s=7.750 create_max_s=1.000 open_s=0.875 in_progress_s=5.000 tests_s=6.000\n' \
+  '.[0], (.[0] | .Action="output" | .Time |= sub("000000001Z"; "900000000Z") | .Output=$summary), .[1]' \
+  "$clone_art/$clone_invocation.jsonl" > "$clone_events"
+cp "$clone_events" "$clone_art/$clone_invocation.jsonl"
+
 read_with "$rt" roundtrips --runs 91001
 check "one plain run exits 0, prints no error and removes downloads" "$(is "$status:$err:$left" 0::)"
 check "leg 2 uses the real rerun job; the carried-over leg 1 uses the original job and artifact" \
@@ -1067,6 +1076,12 @@ check "the p50/p90 exclude samples one microsecond past each end, include the en
     $'4\t1\t700\t900\t1000\t800')"
 check "race-impossible's port-5433 invocation reads its own service" \
   "$(is "$(pick 'roundtrips rows' "key=$pg_stat" service localhost_p50_us)" $'pg-stat-statements\t3100')"
+clone_columns=(clones_n clones_wait_s clones_create_s clones_open_s clones_in_progress_s mostly_clones)
+check "clone figures belong to the package invocation and half its row wall counts as mostly clones" \
+  "$(is "$(pick 'roundtrips rows' "key=$race:$clone_invocation:internal/dispatch/api" "${clone_columns[@]}")" \
+    $'12\t1.25\t7.75\t0.875\t5\tyes')"
+check "a second invocation of the same package with no summary has no clone figures" \
+  "$(is "$(pick 'roundtrips rows' "key=$pg_stat" "${clone_columns[@]}")" $'-\t-\t-\t-\t-\t-')"
 check "alone without its sampler reads not sampled" \
   "$(is "$(pick 'roundtrips rows' "key=$solo" localhost_sampling verdict)" $'not sampled (alone)\tnot judged')"
 check "the first two API controls retain separate selectors, and an outside list has no -test.run" \
