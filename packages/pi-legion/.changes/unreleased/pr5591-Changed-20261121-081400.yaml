@@ -1,5 +1,5 @@
 kind: Changed
-body: 'The skills read each structured notice by its fields, answer a session by the id at the start of a card''s `from` (a session''s card carries no `reply_with`), and say which `low` cards wait for the reader''s next turn and which notices are `low` for each role.'
+body: 'The Legion skills read each structured notice by its fields, and say which notices are `low` to an architect or a worker.'
 time: 2026-11-21T08:14:00.151187335Z
 custom:
     Issue: pr5591

@@ -52,7 +52,7 @@ Send no role a message, park nothing and write no status.
 
 ## `provider-errors`
 
-Six turns of `role` in a row ended in a provider error; with `retry_every`, the daemon keeps prompting (`last_turn_unprompted: true` sends no task again).
+Six turns of `role` in a row ended in a provider error; with `retry_every`, the daemon keeps prompting; with `last_turn_unprompted: true` instead, it has no task to send again.
 It tells an architect too, except for a tree root architect's own run, which comes to you alone.
 Name the run and its model in the day's report, and send no architect anything.
 When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused.

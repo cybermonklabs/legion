@@ -52,7 +52,7 @@ The question and one recommendation (`skill://dispatch-writing-specs`).
 Outside Legion, claim your issue (`dispatch claim`) and move it and your children: `in_progress` at implementation, `testing` on a production-like surface, `needs_review` while its PR waits, `done` with `--reason` once driven in production. Never write or route the status of a `legion`-labelled issue or one under it, and claim one only as a role of its tree: an outside claim can take the tree out of the workflow. A status write is set back or stands.
 
 A claim (or `dispatch issue-update --route session:<your id>`, `--route ''` to release) brings a person's answers, comments and messages; `envoy_subscribe notifications.dispatch.issue.<KEY>.>` adds agents' activity, no quiet event.
-Events whose actor is the Legion daemon's session (`legion-daemon:…`), such as status moves, arrive at urgency `low` (wait for your next turn), except `ask.*`, `issue.released` and `issue.closed`, which keep the default; every other actor's events keep the default.
+Events whose actor is the Legion daemon's session (`legion-daemon:…`), such as status moves, arrive at urgency `low` (under Oh My Pi, they wait for your next turn), except `ask.*`, `issue.released` and `issue.closed`, which keep the default; every other actor's events keep the default.
 
 ## Close what you opened
 

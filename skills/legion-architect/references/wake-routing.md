@@ -21,7 +21,7 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `phase-finished` | The next phase started, or `retro-held` came too. Your role prompt lists when it is `low`. Read `dispatch results`, the pull request and its review; tell the working role of any gap. A departure in `plan.md` under `## Departures from the spec`: keep the plan while the Summary, requirements, checks, scope and settled decisions hold, else change the spec ("After approval" in design-gate.md). When the step before `acceptance:owner` finishes, section 6 applies. A worker reporting no surface reaches the changed path: build one in this tree, then tell it to continue. |
 | `retro-held`, `task-stopped`, `plan-not-taken` | Act as "The notices" in `skill://legion-architect/references/plan-changes.md` says; `retro-held` and `plan-not-taken` are `low`. |
 | `pr-blocked` | Decide in this turn, as `skill://legion-architect/references/capped-pull-request.md` says. |
-| `checks-red` | It is `low` while a worker holds the issue's phase. Start nothing ("A conflicting head" in acceptance.md). |
+| `checks-red` | It is `low` when it names a `head` and no `hold` while a planner, implementer, tester, reviewer or merger works the issue's phase; at the `step` of a role the deployment defines it is `med`. Start nothing ("A conflicting head" in acceptance.md). |
 | `review-stuck` | No review decides the round, or the approval is of other code: tell the reviewer on the notice's `topic` to approve the head or request changes; ask a person when it answers again with no review. GitHub will not merge the head (no `topic`): sort its `merge_state`, `not_passed` and the other fields as your role prompt says. |
 | `pr-merged` | Merged, not closed: it is `low`. Start nothing. |
 | `base-merged` | Stacked work's base merged: act as your prompt's acceptance part says. |
@@ -41,5 +41,5 @@ Where a row says to ask a person, a child's own architect asks the architect abo
 | `held` | No `reason`: answer the `worker-died` that comes with it. Only your `escalate` hands it to the controller. `reason: "escalated"`: the controller has it; start nothing; with `hold: escalation` it is `low`. |
 | `message-refused` | Post what a person still needs yourself. Where Dispatch refused the status itself, ask a person to set it. |
 | `status-reasserted` | Ask a person when the status write the daemon set back reads as a wish to stop the tree. |
-| `volume-near-full` | Read the issue and pod its `volume` names, then act as "A full issue volume" in wake-routing-steps.md says. |
+| `volume-near-full` | Read the issue and the pod that `volume.podUid` names, then act as "A full issue volume" in wake-routing-steps.md says. |
 | A reply on an ask you follow | Answer in its thread (`dispatch comment --reply-to <comment id>`) when it carries a question, a disagreement, a correction or a fact you lack. Under an approval request you must revise or hand back, `--reply-to-ask <ask id> --turn agent`, since a default reply gives the turn to the person. An approval or a settled answer draws no reply. Relay it to the responsible role. |
