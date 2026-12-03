@@ -58,6 +58,42 @@ func TestExpertPressRouteTrace(t *testing.T) {
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 }
 
+func TestExpertPressStatementCounts(t *testing.T) {
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	issueKey, askID := seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
+
+	// Exercise list hydration with distinct cold bodies, and thread hydration with
+	// two replies and two followers. Setup stays outside the measured requests.
+	body := unshownText("A **second** top-level comment for the statement count.")
+	response := sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+		"body":  body,
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create second comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	forgetExpertPressCommentTree(t, rig.database, body)
+	replyToAskAs(t, rig.handler, issueKey, askID, expertPressSession, unshownText("I **checked** the sample."))
+	replyToAskAs(t, rig.handler, issueKey, askID, "s2", unshownText("I **checked** it too."))
+
+	// Nonempty ask reply chains add one batched side-table read to each ask GET.
+	rig.wantStatements = map[string]int{
+		"cookie-get-ask":        11,
+		"bearer-get-ask":        9,
+		expertPressColdComments: 5,
+		"cookie-post-answer":    37,
+		"cookie-post-comment":   34,
+		expertPressSendName:     35,
+	}
+	reads, writes := smallExpertPressCases(issueKey, askID)
+	for _, cases := range [][]expertPressCase{reads, writes} {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
+		}
+	}
+	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
+}
+
 const (
 	expertPressSendName        = "cookie-keyed-send"
 	expertPressCommentsTree    = "0.body_tree"
@@ -111,11 +147,16 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 
 	// No GET has filled the list cache. The seed write does not fill the process tree
 	// cache, but it stores the tree in Postgres. Remove that row for a cold tree read too.
-	sum := pmdoc.TextSum(commentBody)
-	if _, err := rig.database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
+	forgetExpertPressCommentTree(t, rig.database, commentBody)
+	return issueKey, askID
+}
+
+func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
+	t.Helper()
+	sum := pmdoc.TextSum(body)
+	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}
-	return issueKey, askID
 }
 
 func smallExpertPressCases(issueKey, askID string) (reads, writes []expertPressCase) {
@@ -135,6 +176,8 @@ type expertPressRig struct {
 	sends       *broadcastListener
 	sendTrace   expertPressRequestTrace // One Send per rig, the only listener request we time.
 	responseDir string
+
+	wantStatements map[string]int // Only set for TestExpertPressStatementCounts.
 }
 
 func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string) *expertPressRig {
@@ -192,7 +235,8 @@ func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.R
 	started := time.Now()
 	rig.handler.ServeHTTP(response, request)
 	elapsed := time.Since(started)
-	trace.log(t, request, response, started, elapsed, observeListener)
+	statements := trace.statementCounter.mark()
+	trace.log(t, request, response, started, elapsed, statements, observeListener)
 
 	body := response.Body.Bytes()
 	if rig.responseDir != "" {
@@ -205,6 +249,15 @@ func (rig *expertPressRig) request(t *testing.T, tc expertPressCase) *httptest.R
 	if response.Code != tc.status {
 		snippet := body[:min(512, len(body))]
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)
+	}
+	if rig.wantStatements != nil {
+		want, ok := rig.wantStatements[tc.name]
+		if !ok {
+			t.Fatalf("no expected statement count for %s", tc.name)
+		}
+		if statements != want {
+			t.Errorf("statement count = %d, want %d", statements, want)
+		}
 	}
 	return response
 }
@@ -397,7 +450,7 @@ func (trace *expertPressRequestTrace) listenerFirstByte() {
 	}
 }
 
-func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration, observeListener bool) {
+func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, response *httptest.ResponseRecorder, started time.Time, elapsed time.Duration, statements int, observeListener bool) {
 	t.Helper()
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
@@ -416,7 +469,7 @@ func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, r
 	// once in the sum. Query spans include consumption of rows, not just server work.
 	t.Logf("%s %s status=%d bytes=%d sha256=%x handler_started_utc=%s handler_elapsed=%s statements=%d db_client_calls=%d db_client_elapsed_sum=%s db_pool_acquire_elapsed_sum=%s",
 		request.Method, request.URL.Path, response.Code, response.Body.Len(), sha256.Sum256(response.Body.Bytes()),
-		started.UTC().Format(time.RFC3339Nano), elapsed, trace.mark(), calls, dbElapsed, acquireElapsed)
+		started.UTC().Format(time.RFC3339Nano), elapsed, statements, calls, dbElapsed, acquireElapsed)
 	for _, event := range trace.events {
 		offset := event.start.Sub(started)
 		switch {

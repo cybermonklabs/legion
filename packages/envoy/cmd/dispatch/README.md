@@ -1386,6 +1386,25 @@ The log records each response's byte count and SHA-256, not its body.
 To keep the raw bytes for comparison, set `DISPATCH_EXPERT_PRESS_RESPONSE_DIR` to an existing private output directory outside the repository, such as one under `$TMPDIR`.
 The test logs the files it writes in a new subdirectory there; delete them when the comparison is complete.
 
+Run the statement-count regression test separately on a small fixture; it does not need a seeded clone:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go test -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+```
+
+Each of the six route subtests checks an exact SQL statement count, including every statement in a batch.
+The fixture has multiple comments, ask replies, and ask followers so that a query per row changes the count.
+These counts set no timing bound.
+
+Check the same six response bodies against the pre-change bytes:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go test -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+```
+
+For the negative control, add `-args -expert-press-drop-claimant`.
+The browser ask read must fail the byte comparison because the control removes its `claimant` field.
+
 ## Running locally
 
 Run `bun run dispatch:local` at the repository root.

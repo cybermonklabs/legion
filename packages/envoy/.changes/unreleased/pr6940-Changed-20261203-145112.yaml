@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch makes fewer database calls when it opens or answers an ask, reads or posts an issue comment, or sends a new message to a session.
+  These requests keep their response format, and Send still returns its first delivery attempt.
+  The dispatch-seed command can build a synthetic corpus the size of production for these request traces without copying production data.
+time: 2026-12-03T14:51:12Z
+custom:
+  Issue: pr6940
