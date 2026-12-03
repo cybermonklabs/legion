@@ -119,7 +119,10 @@ func Hold(ids []string, texts []*string) ([]string, []int, []int) {
 //   - a version that writes only deletions, and one no block-aware build indexed;
 //   - a version of more than 2,000 rows;
 //   - multibyte text before and inside a held span, two equal paragraphs in one version, and an
-//     empty text.
+//     empty text;
+//   - documents of production's shape (shaped.go), which bring the whole fixture's text rows a
+//     version, indexed versions a document, raw bytes of a text at its 50th, 90th and 99th
+//     percentiles and held share near production's (Production*).
 func History(t testing.TB, database *store.Store) *Fixture {
 	t.Helper()
 	return HistoryWatched(t, database, nil)
@@ -200,6 +203,21 @@ func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, V
 	long := newDocument("long-list")
 	write(long, longList(t, 2100, ""))
 	write(long, longList(t, 700, "Item 350 — this item was edited."))
+
+	// Documents of production's shape (shaped.go), which bring the fixture's text rows a version,
+	// versions a document, sizes of a text and held share near production's: each a title and
+	// sections of lists, half of them in a blockquote, written in 7 or 8 versions, each version
+	// after the first a leaf edit.
+	for number := range shapedDocuments {
+		d := newDocument(fmt.Sprintf("shaped-%02d", number))
+		shaped := newShapedDocument(number)
+		for version := 1; version <= shapedVersions(number); version++ {
+			if version > 1 {
+				shaped.edit(version)
+			}
+			write(d, shaped.markdown())
+		}
+	}
 	return fixture
 }
 

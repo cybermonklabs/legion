@@ -512,7 +512,7 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 		}
 	})
 
-	t.Run("database holding document_block_texts before Migration B sets sweeping true and fails C1", func(t *testing.T) {
+	t.Run("database holding document_block_texts before Migration B sets sweeping true, fails C1 until the copy ends, and then commits C1 and C2", func(t *testing.T) {
 		t.Parallel()
 		s := openMigratedTestStore(t, blockSpansMigration-1)
 		doc := seedBlockSpansDocument(t, s, "spec")
@@ -532,10 +532,29 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 		}
 		err := execSQLTx(ctx, s, c1SQL)
 		requireConstraintError(t, err, "document_block_spans_copy_done")
-		// Running the copy arm's ticks until the copy and verification sweeps end and then
-		// committing C1 waits for Task 5's copy arm.
+		if CopyBlockTextsToTheEnd == nil {
+			t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
+		}
+		CopyBlockTextsToTheEnd(t, s)
+		if err := execSQLTx(ctx, s, c1SQL); err != nil {
+			t.Fatalf("apply C1 once the copy has ended: %v", err)
+		}
+		if err := execSQLTx(ctx, s, c2SQL); err != nil {
+			t.Fatalf("apply C2 once the copy has ended: %v", err)
+		}
+		var text string
+		if err := s.Pool.QueryRow(ctx, `select text from document_block_history where artifact_id = $1 and block_id = 'b1' and version = 1`, doc).Scan(&text); err != nil || text != "pre-existing text" {
+			t.Fatalf("after the contract migrations b1 reads %q (%v), want the pre-existing text", text, err)
+		}
 	})
 }
+
+// CopyBlockTextsToTheEnd runs the real tick of docs' block-index reconciliation on s, whose last
+// arm copies document_block_texts into document_block_spans, until the copy owes nothing: no
+// document owed and both of its sweeps ended. block_spans_copy_tick_test.go sets it: that file is
+// an external test of this package, which may import docs, where this package's own tests may not,
+// since docs imports store.
+var CopyBlockTextsToTheEnd func(t *testing.T, s *Store)
 
 func TestARemovedDocumentLeavesNothingOwed(t *testing.T) {
 	t.Parallel()

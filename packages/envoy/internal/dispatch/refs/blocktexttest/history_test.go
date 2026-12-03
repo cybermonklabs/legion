@@ -2,6 +2,7 @@ package blocktexttest_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"testing"
 
@@ -15,12 +16,14 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// The fixture stores its block texts in the proportion production's versions do: production's
-// held rows hold 41.5 % of its stored text bytes (5,196,865 of 12,529,795 in 148 sampled
-// versions, dispatch://INFRA-7336/comment/1dd57cfe-7015-437e-b1d6-fe2865424bce), and the
-// fixture's must hold between 30 % and 55 % of its own, so a drift of the fixture fails here
-// rather than moving the bound measured on it unseen. It also holds each shape History promises,
-// each read from the rows it wrote.
+// The fixture's block texts are shaped as production's (blocktexttest.Production*), within the
+// tolerances below, so a drift of the fixture fails here rather than moving the bounds measured on
+// it unseen: the raw bytes of a text row at the 50th percentile within 15 % of production's 248,
+// at the 90th within 20 % of 1,651 and at the 99th within 25 % of 10,789, the tail being the
+// fewest rows; text rows a version that wrote any within 15 % of 19; indexed versions a document
+// within 5 % of 7.40; and the share of stored text bytes in rows another row of the same version
+// holds within 5 points of 41.5 %. The table's bytes a row is logged beside production's 1,260.
+// It also holds each shape History promises, each read from the rows it wrote.
 func TestTheFixtureIsShapedLikeProductionsVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -45,12 +48,42 @@ func TestTheFixtureIsShapedLikeProductionsVersions(t *testing.T) {
 	`).Scan(&heldBytes, &storedBytes, &heldRows, &textRows); err != nil {
 		t.Fatalf("read the fixture's held share: %v", err)
 	}
+	var p50, p90, p99, rowsAVersion, versionsADocument, tableBytesARow float64
+	if err := database.Pool.QueryRow(ctx, `
+		select p[1], p[2], p[3],
+		       (select count(*)::float8 / count(distinct (artifact_id, version)) from document_block_history where present),
+		       (select count(*)::float8 / count(distinct artifact_id) from document_indexed_versions),
+		       (select pg_total_relation_size('public.document_block_texts')::float8 / count(*) from document_block_texts)
+		from (
+			select percentile_disc(array[0.5, 0.9, 0.99]) within group (order by octet_length(text))::float8[] as p
+			from document_block_history where present
+		) percentiles
+	`).Scan(&p50, &p90, &p99, &rowsAVersion, &versionsADocument, &tableBytesARow); err != nil {
+		t.Fatalf("read the fixture's shape: %v", err)
+	}
 	share := float64(heldBytes) / float64(storedBytes)
 	t.Logf("block-text fixture: %d documents, %d text rows, %d held (%.1f %%), %d stored text bytes, %d held (%.1f %%)",
 		len(fixture.Documents), textRows, heldRows, 100*float64(heldRows)/float64(textRows), storedBytes, heldBytes, 100*share)
-	if share < 0.30 || share > 0.55 {
-		t.Errorf("the fixture's held rows hold %.1f %% of its stored text bytes (%d of %d), want 30 %% to 55 %%, as production's 41.5 %%",
-			100*share, heldBytes, storedBytes)
+	t.Logf("block-text fixture: document_block_texts holds %.0f bytes a row, production's %.0f (13,160,087,552 bytes for 10,441,877 rows at 2026-12-01T23:58:40Z)",
+		tableBytesARow, blocktexttest.ProductionTableBytesARow)
+	for _, measure := range []struct {
+		what            string
+		got, want, near float64
+	}{
+		{"bytes of a text row at the 50th percentile", p50, blocktexttest.ProductionTextBytesP50, 0.15},
+		{"bytes of a text row at the 90th percentile", p90, blocktexttest.ProductionTextBytesP90, 0.20},
+		{"bytes of a text row at the 99th percentile", p99, blocktexttest.ProductionTextBytesP99, 0.25},
+		{"text rows a version that wrote any", rowsAVersion, blocktexttest.ProductionTextRowsAVersion, 0.15},
+		{"indexed versions a document", versionsADocument, blocktexttest.ProductionVersionsADocument, 0.05},
+	} {
+		t.Logf("block-text fixture: %s %.2f, production's %.2f", measure.what, measure.got, measure.want)
+		if math.Abs(measure.got-measure.want) > measure.near*measure.want {
+			t.Errorf("the fixture holds %.2f %s, want within %.0f %% of production's %.2f", measure.got, measure.what, 100*measure.near, measure.want)
+		}
+	}
+	if math.Abs(share-blocktexttest.ProductionHeldShare) > 0.05 {
+		t.Errorf("the fixture's held rows hold %.1f %% of its stored text bytes (%d of %d), want within 5 points of production's %.1f %%",
+			100*share, heldBytes, storedBytes, 100*blocktexttest.ProductionHeldShare)
 	}
 
 	for _, shape := range []struct {

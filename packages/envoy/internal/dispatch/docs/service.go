@@ -415,6 +415,10 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
+	// blockTextsCopy is the block-index tick's copy of the old block texts into
+	// document_block_spans (block_spans_copy.go): its limits and test hooks, which only a test
+	// sets, and the caps a missed deadline halved. Its zero value copies by the copy's constants.
+	blockTextsCopy blockTextsCopy
 	// beforeSettleCommit runs once a settlement's room has taken in the versions the settlement
 	// appended and before the settlement's transaction commits (commitSettlement). Nil outside
 	// tests; tests use it to find the room ahead of the store's head in that window.

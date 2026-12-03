@@ -56,10 +56,14 @@ const BlockIndexLease = "block-index"
 // ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
 // to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
 // after.
+//
+// BlockTexts is the document the copy of the old block texts starts after in the documents
+// document_block_spans_owed names (copyBlockTexts).
 type BlockIndexCursors struct {
-	Documents string
-	Windows   map[string]string
-	Retire    map[string]string
+	Documents  string
+	Windows    map[string]string
+	Retire     map[string]string
+	BlockTexts string
 }
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
@@ -138,6 +142,9 @@ type BlockIndexTick struct {
 	// own, and the walk would then advance one slice every BlockIndexReconcileInterval instead
 	// of every blockIndexStep.
 	Full bool
+	// BlockTexts is what the tick's copy of the old block texts into document_block_spans did
+	// (copyBlockTexts), which its own line logs.
+	BlockTexts BlockTextsCopied
 }
 
 // OldestOwedDocumentAge is how long the oldest document owed a block index has been owed one,
@@ -285,7 +292,9 @@ type liveAheadDocuments map[string]owedDocument
 // owners the same way. A document, item or source it cannot index for a reason of its own is
 // logged and left owed, so one never holds back the rest of its batch. liveAhead is the
 // documents the calling loop's earlier ticks found live ahead, which this tick counts again
-// without reading and keeps up to date.
+// without reading and keeps up to date. Last, the tick runs the copy of the old block texts into
+// document_block_spans from cursors.BlockTexts (copyBlockTexts), which does nothing once the
+// contract migration has dropped document_block_texts.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
 	// A caller outside this package can only pass nil, since liveAheadDocuments is unexported:
 	// the api package's tests and cmd/dispatch's memory harness, which
@@ -422,9 +431,21 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
+	// The copy of the old block texts runs last, under the same lease: it copies what a build of
+	// an earlier release wrote to document_block_texts into document_block_spans, a bounded
+	// share of it a tick (block_spans_copy.go). A failure of its own reads is logged and holds
+	// back nothing else of the tick; a document it cannot copy stays owed for the next.
+	copied, copiedAfter, err := s.copyBlockTexts(ctx, cursors.BlockTexts)
+	tick.BlockTexts, tick.Cursor.BlockTexts = copied, copiedAfter
+	switch {
+	case ctx.Err() != nil:
+		return tick, ctx.Err()
+	case err != nil:
+		s.log().Error("dispatch: block texts copy", "error", err)
+	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull
+		windowsFull || tick.Retired > 0 || eventsFull || copied.Full
 
 	// What is owed after the tick, and how old the oldest document's debt is, in the one
 	// statement: a tick pays one round trip for the whole backlog. The owed documents come
