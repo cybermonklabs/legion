@@ -74,7 +74,7 @@ No person reads a child's spec: review every version of it and of its Verificati
 1. Read the child's spec and its Verification document, at the versions you review, against your own spec (a root's at its approved version, a child's at the version its parent approved).
    Ask whether the version serves each requirement of your spec that it names, whether it narrows or contradicts any of them, whether it adds scope your spec does not ask for, and whether each fact it states holds in the code, the docs or a read-only command.
    Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
-   Refuse `unknown` unless the text says why it stays open; see `skill://legion-worker/references/results.md` and `skill://legion-architect/references/design-gate.md`.
+   Refuse `unknown` that says only what is missing per `skill://legion-worker/references/results.md`; get a pass per `skill://legion-architect/references/design-gate.md`.
 
 2. Approve or request changes, with a reason either way.
 
