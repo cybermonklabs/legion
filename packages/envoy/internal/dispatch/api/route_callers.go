@@ -60,10 +60,7 @@ const (
 	callerPersonApprove
 	// callerOwnSession admits the caller's own session: a credential that proved a session is held
 	// to the session the path names (refusesSessionOtherThanProved), and to the sessions and the
-	// actor its body names once the body is read (gateV2Authorities, gateCallerRuleLate). With a
-	// Refusal of FOLLOWER_FORBIDDEN, the rule of an ask's followers and a comment thread's, it
-	// admits a person, at a browser or on a credential that holds person, for any session, and
-	// every other credential for the session its path names alone (gateCallerRuleLate).
+	// actor its body names once the body is read (gateV2Authorities, gateCallerRuleLate).
 	callerOwnSession
 	// callerLegionDaemon admits the Legion daemon, as isIssueDaemon decides it with
 	// Deps.LegionStatusScope.
@@ -80,6 +77,13 @@ const (
 	// is the credential those reads call nobody: what it wrote would be nobody's to read. It is the
 	// rule of a going request, whose run is read back by its author alone (goingAsker).
 	callerAuthor
+	// callerFollower is the rule of an ask's followers and a comment thread's: it admits a person,
+	// at a browser or on a credential that holds person, for any session, and every other
+	// credential for the session its path names alone, refusing the rest with the rule's Refusal,
+	// FOLLOWER_FORBIDDEN (gateCallerRuleLate). Its routes write an ask's or a thread's followers,
+	// not the rows of one session, so it is no callerOwnSession rule, and a route that states it
+	// with no Refusal is refused at register (refusesWithItsOwnCode).
+	callerFollower
 )
 
 // String is the kind's name as this file declares it.
@@ -107,14 +111,15 @@ func (kind callerKind) String() string {
 		return "callerResultsToken"
 	case callerAuthor:
 		return "callerAuthor"
+	case callerFollower:
+		return "callerFollower"
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
 
 // callerRule is who may call a route: the kind of caller it admits, and, where the code a refused
 // caller gets depends on the route rather than on the kind (a bearer route, a daemon route, a
-// results token's route, an author's route, and a follower's route of the caller's own session),
-// that code.
+// results token's route, an author's route and a follower's route), that code.
 type callerRule struct {
 	Kind    callerKind
 	Refusal apicode.Code
@@ -184,10 +189,10 @@ func (rule callerRule) scopes() routeScopeSet {
 
 // callerRuleRefusals names, sorted, each route of the table and each socket of sockets whose
 // caller rule register cannot mount: one that states no rule (callerUndeclared), and a
-// callerBearer, callerLegionDaemon, callerResultsToken or callerAuthor rule that names no Refusal,
-// the code such a route gives the caller it refuses. register refuses to mount a table this names
-// anything for, so a route or a socket added later is mounted only once its declaration says who
-// may call it.
+// callerBearer, callerLegionDaemon, callerResultsToken, callerAuthor or callerFollower rule that
+// names no Refusal, the code such a route gives the caller it refuses. register refuses to mount a
+// table this names anything for, so a route or a socket added later is mounted only once its
+// declaration says who may call it.
 func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	var refused []string
 	refuse := func(name string, rule callerRule) {
@@ -213,7 +218,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 // (callerRule.Refusal), which callerRuleRefusals then requires the declaration to name.
 func refusesWithItsOwnCode(kind callerKind) bool {
 	switch kind {
-	case callerBearer, callerLegionDaemon, callerResultsToken, callerAuthor:
+	case callerBearer, callerLegionDaemon, callerResultsToken, callerAuthor, callerFollower:
 		return true
 	}
 	return false
@@ -347,9 +352,9 @@ func (s *server) passed(r *http.Request, layer chainLayer) {
 //     (addressesOneSession), a credential that proved a session other than that one, 403
 //     SESSION_SCOPE (refusesSessionOtherThanProved), reading the path value as it was sent, before
 //     anything looked it up. A credential that proves no session, a cookie or a personal token,
-//     names the session it writes as in its body, and the route judges that. The follower rule (a
-//     Refusal of FOLLOWER_FORBIDDEN) is held by the late part alone: its routes write an ask's or
-//     a comment thread's followers, not the rows of one session.
+//     names the session it writes as in its body, and the route judges that.
+//   - callerFollower is held by the late part alone: its routes write an ask's or a comment
+//     thread's followers, not the rows of one session.
 //   - callerLegionDaemon refuses a credential that holds person with the rule's Refusal: a person
 //     at a browser, a personal token, a broker token that acts for its person. No such credential
 //     writes an issue's records as its daemon, whatever session its body names (isIssueDaemon).
@@ -430,10 +435,9 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 // The results token's rule and the follower rule refuse a caller its credential, or its own
 // session against the path's, already tells apart, but they run here and not in the early gate
 // because the project check answers first: a credential that names another project than the
-// path's object is answered 403 PROJECT_SCOPE, as it was when each route's handler made the check
-// behind the project check (dispatch://INFRA-7328, "No answer to a valid request changes"). The
-// early gate cannot tell that credential apart without the path's project, which the project
-// check reads. By the rule's kind:
+// path's object is answered 403 PROJECT_SCOPE before the rule judges it (dispatch://INFRA-7328, "No
+// answer to a valid request changes"). The early gate cannot tell that credential apart without
+// the path's project, which the project check reads. By the rule's kind:
 //
 //   - callerLegionDaemon builds the actor the write records from the caller and that member as the
 //     handler builds it (recordedActor, which requireActor and requestWriter run), and answers its
@@ -446,8 +450,8 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 //   - callerResultsToken refuses every credential but a CI job's results token, one that names the
 //     run it was minted for (model.Credential.ResultsOnly and CI), with the rule's Refusal. It
 //     reads no body.
-//   - callerOwnSession with a Refusal of FOLLOWER_FORBIDDEN, the follower rule, admits a person at
-//     a browser and a credential that holds person, for any session. Every other credential acts
+//   - callerFollower admits a person at a browser and a credential that holds person, for any
+//     session. Every other credential acts
 //     as the session bearerSessionActor names, the one its broker token proved, else the one its
 //     body's actor names, read as the handler reads it (bodyActor, which answers a /api/v1 body
 //     that is no JSON 415 as decodeJSON does). It refuses that session, when it is not the
@@ -494,7 +498,7 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 			}
 			next(w, r)
 		}
-	case rule.Kind == callerOwnSession && rule.Refusal == apicode.FollowerForbidden:
+	case rule.Kind == callerFollower:
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := s.optionalActor(r)
 			if human || caller.Credential.Holds(model.ScopePerson) {
@@ -590,8 +594,7 @@ func roleHoldersDaemonProven(credential *model.Credential, key string, issueDaem
 }
 
 // bearerRefusalMessage is the message of the 403 a callerBearer route answers a person at a
-// browser with, by the rule's Refusal, in the words each route's handler wrote it in before the
-// gate took the check over.
+// browser with, by the rule's Refusal.
 func bearerRefusalMessage(refusal apicode.Code) string {
 	switch refusal {
 	case apicode.AcceptForbidden:
@@ -605,9 +608,7 @@ func bearerRefusalMessage(refusal apicode.Code) string {
 }
 
 // ruleRefusalMessage is the message of the 403 a callerResultsToken rule, a callerAuthor rule and
-// the follower rule answer a caller they do not admit with, by the rule's Refusal, in the words
-// each route's handler wrote it in before the gate took the check over: recordSpecCheckResult's,
-// goingAsker's and askFollowerActor's.
+// a callerFollower rule answer a caller they do not admit with, by the rule's Refusal.
 func ruleRefusalMessage(refusal apicode.Code) string {
 	switch refusal {
 	case apicode.ResultsScopeRequired:

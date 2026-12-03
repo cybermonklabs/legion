@@ -62,6 +62,19 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			t.Logf("%s %s (%s): caller %s, owner rules %v", mount.method, mount.pattern, mount.where(),
 				mount.caller.Kind, mount.ownerRules)
 		}
+		// register refuses a table that holds a declaration with no rule (callerRuleRefusals), by a
+		// panic, so such a declaration is named here, before register is called.
+		var undeclared []string
+		for _, mount := range mounts {
+			if mount.caller.Kind == callerUndeclared {
+				undeclared = append(undeclared, mount.name()+" ("+mount.where()+")")
+			}
+		}
+		if len(undeclared) > 0 {
+			t.Fatalf("%d of the %d declarations state no caller rule (callerUndeclared):\n\t%s\n"+
+				"State the rule of each in its declaration's Caller (routeDecl.Caller, routeRow.Caller, socketMounts).",
+				len(undeclared), len(mounts), strings.Join(undeclared, "\n\t"))
+		}
 		for _, hooks := range []bool{false, true} {
 			mux := newRecordingMux()
 			register(mux, t.Context(), Deps{TestHooksEnabled: hooks, Docs: sweepDocumentSocket{}})
@@ -86,17 +99,6 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			}
 			t.Logf("with the test hooks %s: %s; %d sockets declared, %d mounts register makes",
 				callerSetting(hooks), routeCallerCounts(mounts, hooks), len(socketMounts), len(mounted))
-		}
-		var undeclared []string
-		for _, mount := range mounts {
-			if mount.caller.Kind == callerUndeclared {
-				undeclared = append(undeclared, mount.name()+" ("+mount.where()+")")
-			}
-		}
-		if len(undeclared) > 0 {
-			t.Errorf("%d of the %d declarations state no caller rule (callerUndeclared):\n\t%s\n"+
-				"State the rule of each in its declaration's Caller (routeDecl.Caller, routeRow.Caller, socketMounts).",
-				len(undeclared), len(mounts), strings.Join(undeclared, "\n\t"))
 		}
 	})
 	t.Run("owner operations", func(t *testing.T) {
@@ -170,8 +172,8 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 // nobody has said who may call, so register refuses a table that holds one, naming it
 // (callerRuleRefusals, plan B3 of INFRA-7328): a route file's declaration, a row file's row at
 // both of its versions, a test hook at both of its paths on a server that mounts the hooks, and a
-// socket, each planted with no rule, and a bearer rule and a Legion daemon's rule planted with no
-// Refusal. With every plant at once, the one refusal names each of them. The table as it stands
+// socket, each planted with no rule, and a bearer rule, a Legion daemon's rule, a results token's
+// rule, an author's rule and a follower's rule planted with no Refusal. With every plant at once, the one refusal names each of them. The table as it stands
 // is refused nothing, with the test hooks off and on.
 func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	// Not parallel: it writes the package variables routeRegistry, rowRegistry and socketMounts,
@@ -191,6 +193,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		daemon  = "PUT /api/v1/issues/{key}/steps/{id}"
 		results = "POST /api/v1/projects/{key}/results"
 		author  = "POST /api/v1/going/requests"
+		follow  = "PUT /api/v1/asks/{id}/followers/{session_id}"
 	)
 	undeclared := func(route *routeDecl) { route.Caller = callerRule{} }
 	unrefused := func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }
@@ -205,6 +208,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{why: "a Legion daemon's rule with no refusal", declarations: []routeChange{{daemon, unrefused}}, named: []string{daemon}},
 		{why: "a results token's rule with no refusal", declarations: []routeChange{{results, unrefused}}, named: []string{results}},
 		{why: "an author's rule with no refusal", declarations: []routeChange{{author, unrefused}}, named: []string{author}},
+		{why: "a follower's rule with no refusal", declarations: []routeChange{{follow, unrefused}}, named: []string{follow}},
 	}
 	for _, plant := range plants {
 		t.Run(plant.why, func(t *testing.T) { requireCallerRuleRefusals(t, plant) })

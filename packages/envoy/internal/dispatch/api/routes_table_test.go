@@ -176,7 +176,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		}
 		switch route.Caller.Kind {
 		case callerNone, callerSignedIn, callerBearer, callerBrowser, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon,
-			callerResultsToken, callerAuthor:
+			callerResultsToken, callerAuthor, callerFollower:
 		default:
 			t.Fatalf("route %q has caller rule %s", key, route.Caller.Kind)
 		}

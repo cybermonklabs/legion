@@ -10,7 +10,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerOwnSession, Refusal: apicode.FollowerForbidden}, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower, Refusal: apicode.FollowerForbidden}, Versions: onlyV2,
 		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerCitedTuples, store.OwnerNamedSessionNode, store.OwnerSessionProject},
 		Description: "Follow an ask, so its answer, edits, resolution and replies reach the session: a session's own " +
 			"credential for itself, and a credential holding the person scope for any session; a bearer that holds no " +

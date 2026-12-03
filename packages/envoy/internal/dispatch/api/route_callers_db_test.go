@@ -631,7 +631,7 @@ func (mount callerMount) refusal(kind capturedCaller, reply callerReply, daemon 
 	case route.Caller.Kind == callerAuthor && answers(route.Caller.Refusal):
 		return refusalEarly
 	case route.Caller.Kind == callerResultsToken && answers(route.Caller.Refusal),
-		route.Caller.Kind == callerOwnSession && route.Caller.Refusal == apicode.FollowerForbidden && answers(apicode.FollowerForbidden):
+		route.Caller.Kind == callerFollower && answers(route.Caller.Refusal):
 		return refusalLate
 	}
 	for code := range callerItemRefusals {
@@ -1047,13 +1047,13 @@ func (mount callerMount) refusalName(code apicode.Code) string {
 }
 
 // ownersSend is whether pass (d) sends kind to the mount on server: each route whose rule is
-// callerOwnSession as its own session, another session and a personal token, which proves none,
+// callerOwnSession or callerFollower as its own session, another session and a personal token, which proves none,
 // on a server with Deps.LegionStatusScope off; and each route whose rule is callerLegionDaemon as
 // its project's daemon, another project's daemon, a person's token and the shared token, with the
 // setting off and on.
 func (mount callerMount) ownersSend(server callerServer, kind capturedCaller) bool {
 	switch mount.rule().Kind {
-	case callerOwnSession:
+	case callerOwnSession, callerFollower:
 		return !server.legionStatusScope && slices.Contains([]string{"session-own", "session-other", "personal-person"}, kind.id)
 	case callerLegionDaemon:
 		return slices.Contains([]string{"daemon", "daemon-other", "personal-person", "shared"}, kind.id)
@@ -1261,7 +1261,7 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 	var verdict string
 	var ok bool
 	switch {
-	case rule.Kind == callerOwnSession && rule.Refusal == apicode.FollowerForbidden && kind.id == "session-other":
+	case rule.Kind == callerFollower && kind.id == "session-other":
 		if held && want.Code == mount.refusalName(rule.Refusal) {
 			verdict = "refused by the late part with the rule's code: its token proves another session than the path names, and it holds no person"
 			ok = gate && !handler && refused(rule.Refusal)
@@ -1272,7 +1272,7 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 	case rule.Kind == callerOwnSession && kind.id == "session-other":
 		verdict = "refused by the early part, 403 SESSION_SCOPE: its token proves another session than the path names"
 		ok = !gate && !handler && refused(apicode.SessionScope)
-	case rule.Kind == callerOwnSession:
+	case rule.Kind == callerOwnSession, rule.Kind == callerFollower:
 		verdict = "admitted: its token proves the session the path names, or it proves none and names it in its body"
 		ok = gate && (handler || held && reply.same(want))
 	case kind.id == "daemon":

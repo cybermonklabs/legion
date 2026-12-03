@@ -26,7 +26,7 @@ import (
 // cookie, or a token of theirs that holds it, may add or remove any session and sends no body
 // of its own, and the write is recorded as the person with the agent beside them. The routes'
 // caller rule refuses every other credential that, 403 FOLLOWER_FORBIDDEN, before the handler
-// runs (callerOwnSession with that Refusal, gateCallerRuleLate).
+// runs (callerFollower, gateCallerRuleLate).
 
 func parseAskID(r *http.Request) (string, error) {
 	id := r.PathValue("id")
@@ -108,7 +108,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 // itself, or a person holding the person scope acting on another session; it writes a refusal
 // itself and answers false. person is whether the credential holds the person scope. The route's
 // caller rule has refused a credential that holds no person scope and acts as another session
-// than the addressed one (callerOwnSession, gateCallerRuleLate). The follower routes of an ask and
+// than the addressed one (callerFollower, gateCallerRuleLate). The follower routes of an ask and
 // of a comment thread take it through followerActor, and /api/v2's ask follower routes call it
 // themselves (changeAskFollowerV2).
 func (s *server) askFollowerActor(
@@ -143,7 +143,7 @@ func (s *server) askFollowerActor(
 	// refusal, so a route that reaches here is mounted without that rule: a fault of the table's,
 	// which records nothing.
 	s.writeHandlerError(w, r, fmt.Errorf(
-		"%s %s: session %s acts for session %s without the person scope, which the route's caller rule refuses (callerOwnSession, FOLLOWER_FORBIDDEN)",
+		"%s %s: session %s acts for session %s without the person scope, which the route's caller rule refuses (callerFollower, FOLLOWER_FORBIDDEN)",
 		r.Method, r.URL.Path, asTheSession.ID, sessionID))
 	return model.Actor{}, false
 }
@@ -257,7 +257,7 @@ func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx que
 // (thread_followers.go), and ok is false once it has written the refusal. A credential acting as
 // sessionID itself acts as that session; acting on any other session is the person's act, which
 // needs the `person` scope; the route's caller rule has refused every other credential 403
-// FOLLOWER_FORBIDDEN (callerOwnSession, gateCallerRuleLate).
+// FOLLOWER_FORBIDDEN (callerFollower, gateCallerRuleLate).
 func (s *server) followerActor(w http.ResponseWriter, r *http.Request, sessionID string) (model.Actor, bool) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {

@@ -10,7 +10,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
-	Caller:      callerRule{Kind: callerOwnSession, Refusal: apicode.FollowerForbidden},
+	Caller:      callerRule{Kind: callerFollower, Refusal: apicode.FollowerForbidden},
 	OwnerRules:  []store.OwnerRule{store.OwnerActorFacts, store.OwnerCitedTuples, store.OwnerNamedSessionNode, store.OwnerSessionProject},
 	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone). " + sessionSightDescription("A follow for a session", "the ask's"),
 	Handler:     (*server).followAsk,

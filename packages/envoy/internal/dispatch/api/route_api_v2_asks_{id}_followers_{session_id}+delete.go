@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerOwnSession, Refusal: apicode.FollowerForbidden}, Versions: onlyV2,
+		Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerFollower, Refusal: apicode.FollowerForbidden}, Versions: onlyV2,
 		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerCitedTuples, store.OwnerNamedSessionNode, store.OwnerSessionProject},
 		Description: "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for " +
 			"any session; a bearer that holds no person scope names its session in actor, and acting on another session is " +

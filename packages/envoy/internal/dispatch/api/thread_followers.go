@@ -23,7 +23,7 @@ import (
 // delivery of its own.
 //
 // Who may act is the ask followers' rule, which the routes' caller rule holds before the handler
-// runs (callerOwnSession with FOLLOWER_FORBIDDEN, gateCallerRuleLate) and followerActor records:
+// runs (callerFollower, gateCallerRuleLate) and followerActor records:
 // a credential acting as the addressed session for that session alone, and a person, with the
 // `person` scope, for any session. An ask's thread is the ask's, so a comment in one is refused
 // 409 ASK_THREAD, naming the ask its followers route serves.
