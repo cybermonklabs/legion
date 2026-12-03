@@ -157,6 +157,90 @@ test("a cut leaves no opening bracket and no separator hanging before its ellips
   expect(alone("theorem-labs/agent-infra#4693 adds a cut at a word.", 141).line).toBe(
     "theorem-labs/agent-"
   );
+  // A comma and a semicolon part a word from what follows it: each goes with the space before
+  // the next word, "Sami,…" and "Keep the page;…" in rooms that hold them.
+  expect(alone("Sami, may the work go on now?", 6 * 7 + 1).line).toBe("Sami");
+  expect(alone("Keep the page; drop the old one.", 15 * 7 + 1).line).toBe("Keep the page");
+  // A straight quote that starts a word opens it, and goes; one that ends a word closes it, and
+  // stays: 'Press the "…' and 'Press "Ready"…' fit their rooms.
+  expect(alone('Press the "Ready" control on the card.', 11 * 7 + 1).line).toBe("Press the");
+  expect(alone('Press "Ready" now and then again.', 14 * 7 + 1).line).toBe('Press "Ready"');
+});
+
+/** The line a one-line entry `room` px wide draws of `text`, as a Contents entry draws it
+ *  (`IssueContents.tsx`): cut with each reference stood in for, measured and drawn with each
+ *  named. */
+function entryLine(text: string, room: number, names: LineNames): string {
+  const references = referenceStandIns(names);
+  const cut = oneLineCut({
+    after: 0,
+    before: 0,
+    room,
+    text: references.standIn(text),
+    widthOf: (line) => widthOf(references.named(line)),
+  });
+  return references.named(drawnLine(cut));
+}
+
+/**
+ * The preview's third use at dae86557 (its item 12): a cut stood the marks a reference's name
+ * ends a word with in its token, so a cut after that word left the mark before the ellipsis -
+ * "Sami, may the INFRA-2639 model-gateway/…", "…ask INFRA-481 ·…" and "May INFRA-5707 Press
+ * part of INFRA-1196:…". Each room below holds the run with the mark and its ellipsis, one pixel
+ * kept for rounding; the line ends at the word before the mark, with the space before it.
+ */
+test("a cut leaves no mark that ends a word of a name hanging before its ellipsis", () => {
+  const names = published({
+    names: new Map([
+      ["dispatch://KEY-7", "model-gateway/ joins the tailnet in CI"],
+      ["dispatch://KEY-4/ask/ask-1", "KEY-4 · question by Legion architect"],
+      ["dispatch://KEY-5", "Press part of KEY-1: pressing a counted phase"],
+    ]),
+  });
+  // "Sami, may the KEY-7 model-gateway/…" is 35 characters.
+  expect(entryLine("Sami, may the dispatch://KEY-7 go on?", 35 * 7 + 1, names)).toBe(
+    "Sami, may the KEY-7 model-gateway…"
+  );
+  // "Sami, a correction to my ask KEY-4 ·…" is 37.
+  expect(
+    entryLine("Sami, a correction to my ask dispatch://KEY-4/ask/ask-1 holds.", 37 * 7 + 1, names)
+  ).toBe("Sami, a correction to my ask KEY-4…");
+  // "May KEY-5 Press part of KEY-1:…" is 31.
+  expect(entryLine("May dispatch://KEY-5 go first?", 31 * 7 + 1, names)).toBe(
+    "May KEY-5 Press part of KEY-1…"
+  );
+  // A wider room cuts after the words that follow each mark, with the mark drawn inside.
+  expect(entryLine("Sami, may the dispatch://KEY-7 go on?", 41 * 7 + 1, names)).toBe(
+    "Sami, may the KEY-7 model-gateway/ joins…"
+  );
+});
+
+/**
+ * The preview's third use at dae86557: a first line that ends on a mark of its own text - its
+ * first block's end, or the 100-character limit's cut at a word - draws it at every width where
+ * the whole line fits, since its text ends there and no width cut it.
+ */
+test("a first line that ends on a mark of its own keeps it", () => {
+  expect(alone("Please approve the root job of this run:", 400)).toEqual({
+    cut: false,
+    line: "Please approve the root job of this run:",
+    sentence: false,
+  });
+  // 80 characters, then "or by an identifier:", which ends at the 100th, with a space after it.
+  const limited = `${"word ".repeat(16)}or by an identifier: then the words after it carry on.`;
+  expect(alone(limited, 1000)).toEqual({
+    cut: true,
+    line: `${"word ".repeat(16)}or by an identifier:`,
+    sentence: false,
+  });
+  // A reference's name that ends the line keeps its mark too.
+  expect(
+    entryLine(
+      "Ask dispatch://KEY-5",
+      400,
+      published({ names: new Map([["dispatch://KEY-5", "The run waits on:"]]) })
+    )
+  ).toBe("Ask KEY-5 The run waits on:");
 });
 
 /** A heading's box `width` px wide, in a face that draws every character 7 px wide at every size

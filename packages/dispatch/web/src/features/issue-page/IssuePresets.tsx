@@ -79,9 +79,10 @@ export interface FilterMenu {
  * 760 px and below the row is Outline, the one control and Filter, and Keys is not drawn; the row
  * stays at the top of the screen at every width (`slots/view-row.tsx`, which `identity-block.ts`
  * finds by `FILTER_ROW_ATTRIBUTE`). Where its controls do not fit its one line, they give way in
- * one order, read from the row's own width (`useGivingWay`): the one control's signal, then the
- * Filter control's words, then the Outline control's word, so the row never wraps and cuts no
- * word (root R2, R18).
+ * one order, read from the row's own width (`useGivingWay`): the Filter control's words, then the
+ * one control's signal, then the Outline control's word, and each comes back wherever it fits
+ * again, so the row never wraps, cuts no word (root R2, R18) and draws a control's icon form only
+ * where its words do not fit.
  *
  * One view is on at a time or none. The row is a toolbar of toggle buttons, each carrying
  * `aria-pressed`: pressing a view turns it on and any other off, pressing the view that is on
@@ -175,16 +176,16 @@ export function IssuePresets({
   const activeSignal = drawnSignal(active);
   // The state of the view's Filter menu that is on, read once for the row and its control.
   const chosen = filterStateOf(filterMenu?.states, filterMenu?.stateOn)?.state;
-  // How many of the row's parts give way to keep it one line (`YIELDING`), read from the row's
-  // own width and its controls' once the browser has laid them out (`useGivingWay`). A part's
-  // widths are its own while the words it holds stay the same; a part drawn small is measured
-  // small at every reading, so the icon's box, which a finger widens, is always read as drawn.
+  // Which of the row's parts give way to keep it one line (`YIELDING`), read from the row's own
+  // width and its controls' once the browser has laid them out (`useGivingWay`). A part's widths
+  // are its own while the words it holds stay the same; a part drawn small is measured small at
+  // every reading, so the icon's box, which a finger widens, is always read as drawn.
   const given = useGivingWay(wrapper, {
     filter: chosen?.word ?? "",
     outline: "",
     signal: `${active} ${JSON.stringify(activeSignal?.signal)}`,
   });
-  const small = (part: Yielding): boolean => given > YIELDING.indexOf(part);
+  const small = (part: Yielding): boolean => given.includes(part);
 
   useEffect(() => {
     const opened = wasOpen.current === undefined && open === "presets";
@@ -748,13 +749,18 @@ export function rowLayerControl(compact: boolean): string {
  * order they do (design part 5): the Filter control's words first, which leave its icon form, so
  * Spec at 390 px with a state on keeps its count beside Filter's icon; then the one control's
  * signal, which its menu draws beside each view as well; then the Outline control's word, last,
- * so it is found at once (O5). Each is the element of the row that carries
- * `ROW_YIELDS_ATTRIBUTE`, where it is drawn: the signal is the one control's, below 1280 px; the
- * Outline control stands where the Contents pane does not.
+ * so it is found at once (O5). A part that gave way comes back wherever its words fit beside the
+ * rest as they stand (`nextGiven`), so Filter's words stand beside a one control whose signal
+ * gave way. Each is the element of the row that carries `ROW_YIELDS_ATTRIBUTE`, where it is
+ * drawn: the signal is the one control's, below 1280 px; the Outline control stands where the
+ * Contents pane does not.
  */
 const YIELDING = ["filter", "signal", "outline"] as const;
-type Yielding = (typeof YIELDING)[number];
+export type Yielding = (typeof YIELDING)[number];
 const ROW_YIELDS_ATTRIBUTE = "data-row-yields";
+
+/** The parts of the row that gave way at its first draw: none. */
+const NONE_GIVEN: readonly Yielding[] = [];
 
 /** One part's widths as the row measured them, drawn whole and drawn small; each undefined until
  *  the part has been drawn so for what it holds now. */
@@ -768,14 +774,19 @@ export interface PartWidths {
 const ROW_ROUNDING = 0.5;
 
 /**
- * How many of the row's parts give way after a draw in which `given` of them did (the first
- * `given` of `YIELDING`): `needed` is how wide the row's controls and the gaps between them were
- * drawn, `room` the row's own width, and `parts` each part's widths (`PartWidths`), undefined for
- * a part the row does not draw. Where the controls run past the row, the next part drawn gives
- * way, and the row is measured again; where they fit, the last part that gave way comes back
- * where its whole width fits too, or where it has not been drawn whole for what it holds yet,
- * which the next measure says. So the row settles on the fewest parts given way that fit, one
- * part at a time, and no part comes back to run past the row again.
+ * Which of the row's parts give way after a draw in which `given` did, in `YIELDING`'s order:
+ * `needed` is how wide the row's controls and the gaps between them were drawn, `room` the row's
+ * own width, and `parts` each part's widths (`PartWidths`), none for a part the row does not
+ * draw, which gives no way. Where the controls run past the row, the first part in `YIELDING`'s
+ * order that is drawn whole gives way, and the row is measured again. Where they fit, a part that
+ * gave way comes back, the last in that order first: where its whole width fits beside the rest
+ * as they are drawn, or where it has not been drawn whole for what it holds yet, which the next
+ * measure says; where it does not fit, the part before it is read the same way. So a part takes
+ * its small form only where its words do not fit: Filter's words come back beside a one control
+ * whose signal gave way, where they fit (Verification at 390 px, 316 of its 362 px), and a
+ * Filter that was drawn small for a state's words is drawn whole again once the state goes off.
+ * The row settles one part at a time, and no part comes back to run past the row again. `given`
+ * itself where nothing changes.
  */
 export function nextGiven({
   given,
@@ -783,51 +794,65 @@ export function nextGiven({
   parts,
   room,
 }: {
-  given: number;
+  given: readonly Yielding[];
   needed: number;
-  parts: readonly (PartWidths | undefined)[];
+  parts: Readonly<Partial<Record<Yielding, PartWidths>>>;
   room: number;
-}): number {
+}): readonly Yielding[] {
+  const drawn = given.filter((part) => parts[part] !== undefined);
+  const held = drawn.length === given.length ? given : drawn;
   if (needed > room + ROW_ROUNDING) {
-    for (let at = given; at < parts.length; at += 1) {
-      if (parts[at] !== undefined) return at + 1;
+    const next = YIELDING.find((part) => parts[part] !== undefined && !held.includes(part));
+    return next === undefined
+      ? held
+      : YIELDING.filter((part) => part === next || held.includes(part));
+  }
+  // From the last part to give way to the first: `held` stands in `YIELDING`'s order.
+  for (let at = held.length - 1; at >= 0; at -= 1) {
+    const part = held[at];
+    const widths = part === undefined ? undefined : parts[part];
+    if (widths === undefined) continue;
+    if (
+      widths.whole === undefined ||
+      widths.small === undefined ||
+      needed - widths.small + widths.whole <= room + ROW_ROUNDING
+    ) {
+      return held.filter((one) => one !== part);
     }
-    return given;
   }
-  for (let at = given - 1; at >= 0; at -= 1) {
-    const part = parts[at];
-    if (part === undefined) continue;
-    if (part.whole === undefined || part.small === undefined) return at;
-    return needed - part.small + part.whole <= room + ROW_ROUNDING ? at : given;
-  }
-  return 0;
+  return held;
 }
 
 /**
- * How many of the view row's parts give way (`YIELDING`, `nextGiven`), read from the row's own
+ * Which of the view row's parts give way (`YIELDING`, `nextGiven`), read from the row's own
  * width and its controls' as the browser laid them out, never from the window's, and never in
- * the commit that draws them, where the page around the row may not have taken its place yet: a
- * `ResizeObserver` reads the row once it has settled, and again whenever the row or one of its
- * controls changes size - a part drawn whole or small, a control whose words or count change, the
- * row's own width - or the document's fonts finish loading, which draws every word at another
+ * the commit that first draws them, where the page around the row may not have taken its place
+ * yet: a `ResizeObserver` reads the row once it has settled, and again whenever the row or one of
+ * its controls changes size - a part drawn whole or small, a control whose words or count change,
+ * the row's own width - or the document's fonts finish loading, which draws every word at another
  * width. So a reading taken while the page was still laying itself out is read again once it
  * has, and a part that gave way then comes back where the row has room for it. Each part's widths
  * are kept for what it holds (`keys`), so a part that changes its words is measured again. A row
  * laid out at no width - a document that lays out nothing - gives nothing way.
  *
- * A reading that changes how many parts give way reads the row again once that draw is laid out,
- * observer or not: a part may give way and draw nothing different - the one control of a view
- * with no signal, Conversation's - and then no size changes for the observer to report, where
- * the next part must still give way, or the row runs past the screen at 320 px.
+ * Two draws are read once they are laid out, observer or not, since each may change no size for
+ * the observer to report. One a reading asked for: a part may give way and draw nothing
+ * different - the one control of a view with no signal, Conversation's - where the next part
+ * must still give way, or the row runs past the screen at 320 px. And one that changes what a
+ * part holds (`keys`): Filter's icon form is one 36 px box with a state on and with none, so as
+ * a state goes off at 390 px no size changed, and its words, which fit again, stayed away until
+ * a reload (the preview's third use at dae86557).
  */
 function useGivingWay(
   row: RefObject<HTMLElement | null>,
   keys: Readonly<Record<Yielding, string>>
-): number {
-  const [given, setGiven] = useState(0);
+): readonly Yielding[] {
+  const [given, setGiven] = useState(NONE_GIVEN);
   const widths = useRef(new Map<Yielding, PartWidths & { readonly key: string }>());
-  // The count the last reading asked for, until the draw that holds it has been read.
-  const asked = useRef<number | undefined>(undefined);
+  // The parts the last reading asked to give way, until the draw that holds them has been read.
+  const asked = useRef<readonly Yielding[] | undefined>(undefined);
+  // What each part held at the last draw, by which a draw that changes it is read.
+  const drawnKeys = useRef(keys);
   const fit = useRef(() => {});
   fit.current = () => {
     const element = row.current;
@@ -839,16 +864,19 @@ function useGivingWay(
     const needed =
       items.reduce((sum, item) => sum + item.getBoundingClientRect().width, 0) +
       gap * Math.max(0, items.length - 1);
-    const parts = YIELDING.map((part, at) => {
+    const parts: Partial<Record<Yielding, PartWidths>> = {};
+    for (const part of YIELDING) {
       const box = element.querySelector(`[${ROW_YIELDS_ATTRIBUTE}="${part}"]`);
-      if (box === null) return undefined;
+      if (box === null) continue;
       const held = widths.current.get(part);
       const known = held?.key === keys[part] ? held : { key: keys[part] };
       const width = box.getBoundingClientRect().width;
-      const measured = at < given ? { ...known, small: width } : { ...known, whole: width };
+      const measured = given.includes(part)
+        ? { ...known, small: width }
+        : { ...known, whole: width };
       widths.current.set(part, measured);
-      return measured;
-    });
+      parts[part] = measured;
+    }
     const next = nextGiven({ given, needed, parts, room });
     if (next === given) return;
     asked.current = next;
@@ -872,8 +900,11 @@ function useGivingWay(
     for (const gone of watched.current) if (!now.has(gone)) sizes.current.unobserve(gone);
     for (const drawn of now) if (!watched.current.has(drawn)) sizes.current.observe(drawn);
     watched.current = now;
-    // The draw the last reading asked for is laid out now: read it.
-    if (asked.current !== given) return;
+    // The draw the last reading asked for, or one that changed what a part holds, is laid out
+    // now: read it.
+    const changed = YIELDING.some((part) => keys[part] !== drawnKeys.current[part]);
+    drawnKeys.current = keys;
+    if (!changed && asked.current !== given) return;
     asked.current = undefined;
     fit.current();
   });

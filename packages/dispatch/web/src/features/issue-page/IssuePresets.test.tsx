@@ -703,3 +703,96 @@ test("at 280 px Conversation's row, which has no signal to give, goes on past it
     restoreMatchMedia();
   }
 });
+
+// The preview's third use at dae86557: Spec at 390 px with a state on drew Filter in its icon
+// form, and once the state went off its words did not come back until a reload, though they fit.
+// The icon form is one 36 px box with a state on and with none, so no size changed for the
+// observer to report, and the row was not read again. A draw that changes what a part holds is
+// read once it is laid out. The widths are the design's by touch, with no gaps: a row of 362 px,
+// the Outline control 96 px, Spec's one control 146 px, "Filter · Could not read" 192 px,
+// "Filter" 86 px and its icon 36 px; the stand-in observer reports each element once, as it is
+// first watched.
+test("at 390 px Filter takes its words back once its state goes off, though its icon kept its size", async () => {
+  const restoreMatchMedia = stubViewport(390);
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(private readonly report: ResizeObserverCallback) {}
+    disconnect(): void {}
+    observe(): void {
+      queueMicrotask(() => this.report([], this));
+    }
+    unobserve(): void {}
+  };
+  const widthOf = (element: Element): number => {
+    if (element.matches("[data-filter-row]")) return 362;
+    const part = element.matches("[data-row-yields]")
+      ? element
+      : element.parentElement?.matches("[data-filter-row]") === true
+        ? element.querySelector("[data-row-yields]")
+        : null;
+    const words = part?.textContent ?? "";
+    switch (part?.getAttribute("data-row-yields")) {
+      case "outline":
+        return 96;
+      case "signal":
+        return 146;
+      case "filter":
+        if (!words.includes(CONTROL_LABELS.filter)) return 36;
+        return words.includes(CONTROL_LABELS.target_separator) ? 192 : 86;
+      default:
+        return 0;
+    }
+  };
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return new DOMRect(0, 0, widthOf(this), 36);
+  });
+  const row = (stateOn: string | undefined) => (
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets
+        active="spec"
+        filter=""
+        filterMenu={{
+          onFilterChange: () => {},
+          onStateChange: () => {},
+          ...(stateOn === undefined ? {} : { stateOn }),
+          states: {
+            groups: [
+              { heading: "Checks", states: [{ token: "could_not_read", word: "Could not read" }] },
+            ],
+          },
+        }}
+        issueKey="CORE-1"
+        outline={() => <button type="button">{CONTROL_LABELS.outline}</button>}
+        signals={SIGNALS}
+      />
+    </MemoryRouter>
+  );
+  const view = render(row("could_not_read"));
+  const filterWords = () =>
+    view.container.querySelector('[data-row-yields="filter"]')?.textContent ?? "";
+  try {
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: `${CONTROL_LABELS.filter}: Could not read` }),
+        "Filter kept the state's words in a row they run past"
+      ).toBeTruthy()
+    );
+    expect(filterWords(), "Filter's icon form drew words").toBe("");
+    view.rerender(row(undefined));
+    await waitFor(() =>
+      expect(filterWords(), "Filter stayed an icon where its words fit").toContain(
+        CONTROL_LABELS.filter
+      )
+    );
+    expect(filterWords(), "Filter still names the state that went off").not.toContain(
+      CONTROL_LABELS.target_separator
+    );
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+    globalThis.ResizeObserver = original;
+    restoreMatchMedia();
+  }
+});

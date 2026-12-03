@@ -5,8 +5,9 @@ import { chipWords } from "./node-row-chip";
 /**
  * The pure rules of a node's one line, which the outline and every place that draws one line of
  * a node read (R1): where its first sentence ends (`firstSentenceLength`), where its first line
- * ends (`firstLineOf`), how it is drawn with its ellipsis (`drawnLine`), and the words a chip
- * names its target by (`chipName`).
+ * ends (`firstLineOf`), how it is drawn with its ellipsis (`drawnLine`), after which segment of
+ * its words a cut to a row's width may end (`cutMayEndAfter`), and the words a chip names its
+ * target by (`chipName`).
  *
  * They hold no React, make no request, and import no code of the tree's model - `tree-drafts.ts`,
  * `issue-tree.ts`, `useIssueTree.ts` - so a node's words drawn with `RowText` on Dashboard cut a
@@ -196,6 +197,43 @@ export function drawnLine({
   readonly sentence: boolean;
 }): string {
   return cut && !sentence && !line.endsWith("…") ? `${line}…` : line;
+}
+
+/** A mark no cut leaves last before its ellipsis: one that opens what follows it, a bracket or a
+ *  quote, or joins a name to what follows it or parts it from what follows it, a separator - `#`,
+ *  `/`, `\`, `@`, `:`, `;`, `,`, `·`, `•`, `|`, a dash - and so says nothing once that is cut away:
+ *  "cybermonklabs/legion#4034 (…", "theorem-labs/agent-infra#…", "INFRA-481 ·…" and
+ *  "model-gateway/…" left a mark hanging before the ellipsis. A hyphen stays, since it ends a part
+ *  of a word: "theorem-labs/agent-…" (design part 3.2). */
+const MARK = String.raw`[\p{Ps}\p{Pi}#/\\@:;,·•|–—―]`;
+const DANGLING = new RegExp(`${MARK}$`, "u");
+
+/** The marks a word ends with that no cut leaves last (`MARK`): "INFRA-1196:" ends with one, and
+ *  a citation's "·" is one alone. */
+export const TRAILING_MARKS = new RegExp(`${MARK}+$`, "u");
+
+/** A straight quote, which opens what follows it where it starts a word: at the line's start, or
+ *  after white space or an opening mark (`OPENS_A_WORD`), as in `the "Ready` cut short of its
+ *  closing quote, so no cut leaves it last either. Anywhere else it closes what it follows, and
+ *  is that word's own end. */
+const STRAIGHT_QUOTE = /^["']$/u;
+const OPENS_A_WORD = /[\s\p{Ps}\p{Pi}]/u;
+
+/**
+ * Whether a cut of a one-line entry's line to its row's width may end right after `segment`, a
+ * segment of `line` that starts at `index` (design part 3.2, `one-line.ts`'s `oneLineCut`): after
+ * any segment but white space, so the cut leaves no space before its ellipsis, and a mark that
+ * opens what follows it or joins or parts it from what follows it (`DANGLING`, `STRAIGHT_QUOTE`),
+ * which the cut drops with the space before it, so the line ends on a word and then "…". The
+ * segments are `Intl.Segmenter`'s, at word granularity (UAX #29), or at grapheme granularity
+ * where no word end falls inside the room.
+ */
+export function cutMayEndAfter(line: string, index: number, segment: string): boolean {
+  if (segment.trim() === "" || DANGLING.test(segment)) return false;
+  return !(
+    STRAIGHT_QUOTE.test(segment) &&
+    (index === 0 || OPENS_A_WORD.test(line.charAt(index - 1)))
+  );
 }
 
 /** The words a chip draws for a target `name` names: a block's first line, as a row draws one

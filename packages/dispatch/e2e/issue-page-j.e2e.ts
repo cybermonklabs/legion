@@ -118,6 +118,7 @@ import {
   theDrag,
   threeThings,
   wheelPastTop,
+  wordCutEnds,
 } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
@@ -483,9 +484,13 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
       expect(first.startsWith(cut), `the entry ${entry.id} draws other than its first line`).toBe(
         true
       );
+      // The cut falls at a word end as `Intl.Segmenter`'s word granularity gives them (design
+      // part 3.2, UAX #29), one a cut may end at (`wordCutEnds`): a mark the cut drops - a
+      // separator, an opening bracket or quote - stands between it and the next word, so the
+      // character after the cut need not be a space.
       expect(
-        cut.length === first.length || first.charAt(cut.length) === " ",
-        `the entry ${entry.id} is cut inside a word: "${entry.line}"`
+        cut.length === first.length || wordCutEnds(first).includes(cut.length),
+        `the entry ${entry.id} is cut inside a word, or after a mark the cut drops: "${entry.line}"`
       ).toBe(true);
     }
   });

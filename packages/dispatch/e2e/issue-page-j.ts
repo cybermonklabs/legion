@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { cutMayEndAfter, drawnLine, firstLineOf } from "../web/src/features/issue-page/first-line";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createComment, createIssue, createProject, editArtifact, getArtifact } from "./api";
@@ -236,45 +237,73 @@ export function focusBranchControl(scope: Locator): Locator {
 }
 
 /**
+ * Where the page may cut `line` short of its end to a row's width (design part 3.2): right after
+ * each segment of it by `Intl.Segmenter`'s word granularity (UAX #29) that a cut may end after
+ * (`cutMayEndAfter`), so a mark the cut drops - a separator, an opening bracket or quote - stands
+ * between the cut and the next word, and a space need not follow the cut.
+ */
+export function wordCutEnds(line: string): number[] {
+  const ends: number[] = [];
+  for (const { index, segment } of new Intl.Segmenter(undefined, { granularity: "word" }).segment(
+    line
+  )) {
+    const end = index + segment.length;
+    if (end < line.length && cutMayEndAfter(line, index, segment)) ends.push(end);
+  }
+  return ends;
+}
+
+/**
  * What is wrong with the line a Contents entry draws of `text`, read from the browser's own
  * layout in the face the page draws in now: the line must fit the box the entry leaves it, and
- * must hold the next word of `text` too wherever that word and the ellipsis fit there (R1's
- * first-line rule, cut at a word to the entry's width). Empty where the line is the right one.
+ * must hold the next word of `text`'s first line too wherever that word and the ellipsis fit
+ * there (R1's first-line rule, cut at a word to the entry's width). The next word is the page's
+ * next cut (`wordCutEnds`), past any mark the cut drops, laid out as the page would draw it: the
+ * first line to that word and "…", or the whole first line as drawn (`drawnLine`). Empty where
+ * the line is the right one.
  */
 export function contentsLineFaults(entry: Locator, text: string): Promise<string[]> {
-  return entry.evaluate((element, text) => {
-    const line = element.querySelector<HTMLElement>("[data-contents-line]");
-    if (line === null) return ["the entry draws no line"];
-    const shown = line.textContent ?? "";
-    const words = shown.endsWith("…") ? shown.slice(0, -1) : shown;
-    if (!text.startsWith(words)) {
-      return [`the entry draws "${shown}", which "${text}" does not begin with`];
-    }
-    const room = line.getBoundingClientRect().width;
-    const drawn = document.createRange();
-    drawn.selectNodeContents(line);
-    const width = drawn.getBoundingClientRect().width;
-    const faults: string[] = [];
-    if (width > room + 1) {
-      faults.push(`"${shown}" is ${width.toFixed(1)} px, past its ${room.toFixed(1)} px box`);
-    }
-    const next = text.slice(words.length).trim().split(" ")[0] ?? "";
-    if (next === "") return faults;
-    // The line with its next word, laid out beside it in the same face and size.
-    const probe = line.cloneNode(false) as HTMLElement;
-    probe.textContent = `${words} ${next}…`;
-    probe.style.cssText =
-      "position: absolute; visibility: hidden; flex: none; width: auto; white-space: nowrap";
-    line.after(probe);
-    const longer = probe.getBoundingClientRect().width;
-    probe.remove();
-    if (longer <= room - 2) {
-      faults.push(
-        `"${shown}" leaves out "${next}", though "${words} ${next}…" is ${longer.toFixed(1)} px, inside its ${room.toFixed(1)} px box`
-      );
-    }
-    return faults;
-  }, text);
+  const first = firstLineOf(text);
+  const cuts = [
+    ...wordCutEnds(first.line).map((end) => ({ drawn: `${first.line.slice(0, end)}…`, end })),
+    { drawn: drawnLine(first), end: first.line.length },
+  ];
+  return entry.evaluate(
+    (element, { cuts, line: whole }) => {
+      const line = element.querySelector<HTMLElement>("[data-contents-line]");
+      if (line === null) return ["the entry draws no line"];
+      const shown = line.textContent ?? "";
+      const words = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+      if (!whole.startsWith(words)) {
+        return [`the entry draws "${shown}", which "${whole}" does not begin with`];
+      }
+      const room = line.getBoundingClientRect().width;
+      const drawn = document.createRange();
+      drawn.selectNodeContents(line);
+      const width = drawn.getBoundingClientRect().width;
+      const faults: string[] = [];
+      if (width > room + 1) {
+        faults.push(`"${shown}" is ${width.toFixed(1)} px, past its ${room.toFixed(1)} px box`);
+      }
+      const next = cuts.find((cut) => cut.end > words.length);
+      if (next === undefined) return faults;
+      // The longer cut, laid out beside the line in the same face and size.
+      const probe = line.cloneNode(false) as HTMLElement;
+      probe.textContent = next.drawn;
+      probe.style.cssText =
+        "position: absolute; visibility: hidden; flex: none; width: auto; white-space: nowrap";
+      line.after(probe);
+      const longer = probe.getBoundingClientRect().width;
+      probe.remove();
+      if (longer <= room - 2) {
+        faults.push(
+          `"${shown}" leaves out "${whole.slice(words.length, next.end).trim()}", though "${next.drawn}" is ${longer.toFixed(1)} px, inside its ${room.toFixed(1)} px box`
+        );
+      }
+      return faults;
+    },
+    { cuts, line: first.line }
+  );
 }
 
 /** One decision's line under a statement of the Spec view (dispatch://INFRA-6968's design part

@@ -2,7 +2,7 @@ import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
-import { drawnLine, firstLineOf } from "./first-line";
+import { cutMayEndAfter, drawnLine, firstLineOf, TRAILING_MARKS } from "./first-line";
 import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
@@ -135,26 +135,15 @@ function cutsNoToken(line: string, at: number): boolean {
   return before < STAND_IN || before > STAND_IN + STAND_INS - 1 || line.charCodeAt(at) !== before;
 }
 
-/** A last character no cut leaves before its ellipsis: one that opens what follows it, a bracket
- *  or a quote, or joins a name to what follows it, a separator - `#`, `/`, `\`, `@`, `:`, `·`, a
- *  dash - and so says nothing once that is cut away: "cybermonklabs/legion#4034 (…" and
- *  "theorem-labs/agent-infra#…" left a mark hanging before the ellipsis. A hyphen stays, since it
- *  ends a part of a word: "theorem-labs/agent-…" (design part 3.2). */
-const DANGLING = /[\p{Ps}\p{Pi}#/\\@:·–—]$/u;
-
 /** Where `line` may be cut short of its end, in order: after each of its segments by `segments`
- *  that is not white space, so a cut leaves no space before its ellipsis, nor a dangling mark
- *  (`DANGLING`), and inside no token. */
+ *  that a cut may end after (`cutMayEndAfter`: no white space, and no mark the cut drops), and
+ *  inside no token. A name's word is a token here, and the marks it ends with stand after it as
+ *  written (`referenceStandIns`), so the cut drops them too. */
 function cutsOf(line: string, segments: Intl.Segmenter): number[] {
   const ends: number[] = [];
   for (const { index, segment } of segments.segment(line)) {
     const end = index + segment.length;
-    if (
-      end < line.length &&
-      segment.trim() !== "" &&
-      !DANGLING.test(segment) &&
-      cutsNoToken(line, end)
-    ) {
+    if (end < line.length && cutMayEndAfter(line, index, segment) && cutsNoToken(line, end)) {
       ends.push(end);
     }
   }
@@ -371,6 +360,9 @@ export interface LineNames
  *   rather than dropped whole or carried past the limit whole. A limit that falls inside a
  *   token, which only a token run into the words before it with no space can make, draws the
  *   whole word;
+ * - the marks a word of a name ends with (`TRAILING_MARKS`) stand after its token as written - a
+ *   title's "INFRA-1196:", a citation's "·" - so a cut reads them as the line draws them and
+ *   ends before them, never after (`cutsOf`);
  * - a line draws one ellipsis, never two (below).
  *
  * One holder may stand in for the references of several texts whose lines are read together, as
@@ -457,12 +449,16 @@ export function referenceStandIns({
         held += ownStandIns(words.slice(at, one.start));
         const { key, words: name } = rowReferenceWords(one, known, issue, edited);
         // Each word of the name a token as long as the word, with the name's own spaces between
-        // them, so a cut falls between two of its words and inside none.
+        // them, so a cut falls between two of its words and inside none; the marks a word ends
+        // with stand after its token as written, so no cut leaves them hanging.
         held += (key === undefined ? name : `${key} ${name}`)
           .split(" ")
-          .map((word) =>
-            names.length < STAND_INS ? tokenOf(word).repeat(word.length) : ownStandIns(word)
-          )
+          .map((word) => {
+            if (names.length >= STAND_INS) return ownStandIns(word);
+            const marks = TRAILING_MARKS.exec(word)?.[0] ?? "";
+            const stem = word.slice(0, word.length - marks.length);
+            return `${stem === "" ? "" : tokenOf(stem).repeat(stem.length)}${marks}`;
+          })
           .join(" ");
         at = one.end;
       }
