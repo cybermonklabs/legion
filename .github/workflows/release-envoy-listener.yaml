@@ -580,8 +580,8 @@ jobs:
           IMAGE: ${{ env.LOADTEST_SMOKE_IMAGE }}
         run: |
           # loadgen and cluster.sh both print their usage and exit 2 (loadgen's unknown-command
-          # default, common.sh's usage()), so each is run for its usage, not its status: a usage that
-          # names the command proves the binary is present and loads (cluster.sh also sources
+          # default, common.sh's usage()), so each must exit 2 and print a usage that names the
+          # command, which proves the binary is present and loads (cluster.sh also sources
           # /usr/local/common.sh at start).
           out=$(docker run --rm "$IMAGE" loadgen --help 2>&1) && lg=0 || lg=$?
           [ "$lg" = 2 ] || { echo "::error::loadgen --help exited $lg, not 2 (usage)"; exit 1; }

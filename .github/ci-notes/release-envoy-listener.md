@@ -123,25 +123,25 @@ publishes that image's index nor stops Envoy publication.
 ## The loadtest image, and its smoke test
 
 The loadtest image (dispatch://INFRA-7159) is the Dispatch load test's own image, which the run's
-Job in `dispatch-scratch` runs: `packages/envoy/loadtest/cluster/cluster.sh`'s `run-job` prints
-that Job, whose container runs `/usr/local/bin/cluster.sh` from this image in in-cluster mode. It
-is a stage of `packages/envoy/docker/Dockerfile` (`target: loadtest`), on the same pinned Debian
-base as the listener image, carrying `cluster.sh` and its manifests, `kubectl` and `jq` (each by a
-pinned version and a checked sha256, per platform, as the worker image pins its tools), the static
-`loadgen` the build stage builds, and a non-root user. A stage of the listener Dockerfile, not a
-file of its own, so it shares that build stage's `loadgen` and the `packages/envoy/**` push paths
-already cover it.
+Job in `dispatch-scratch` runs. The command `cluster.sh run-job`
+(`packages/envoy/loadtest/cluster/cluster.sh`) prints that Job, whose container runs
+`/usr/local/bin/cluster.sh` from this image in in-cluster mode. The image is the stage named
+loadtest of `packages/envoy/docker/Dockerfile`, on the same pinned Debian base as the listener
+image, carrying `cluster.sh` and its manifests, `kubectl` and `jq` (each by a pinned version and a
+checked sha256, per platform, as the worker image pins its tools), the static `loadgen` the build
+stage builds, and a non-root user. A stage of the listener Dockerfile, not a file of its own, so it
+shares that build stage's `loadgen` and the `packages/envoy/**` push paths already cover it.
 
 `loadtest_docker` builds it one leg per platform exactly as `docker` builds Envoy: a `load: true`
 smoke image in a step of its own, then the smoke step, then the OCI archive `loadtest_push` pushes
 on main. The smoke step runs `loadgen --help`, `cluster.sh --help`, `kubectl version --client` and
 `jq --version` in the built image. `loadgen --help` and `cluster.sh --help` each print their usage
-and exit 2 (loadgen's unknown-command default; common.sh's `usage()`), so the step runs each for its
-usage, not its status: it checks the output names the command (`usage: loadgen`, `cluster.sh
-run-job`), which proves the binary is present and loads (cluster.sh also sources
-`/usr/local/common.sh`), rather than reading an exit status that is 2 by design. On a branch
-dispatch `loadtest_push` is skipped and image-candidate.yaml pushes the
-archive as `loadtest:<sha>` once the run has ended, as it does the two listener images.
+and exit 2 (an unknown command of loadgen, and the usage function of the loadtest's common.sh), so
+the step requires exit status 2 of each and checks that its output names the command
+(`usage: loadgen`, `cluster.sh run-job`), which proves the binary is present and loads (cluster.sh
+also sources `/usr/local/common.sh`). On a branch dispatch `loadtest_push` is skipped and
+image-candidate.yaml pushes the archive as `loadtest:<sha>` once the run has ended, as it does the
+two listener images.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
