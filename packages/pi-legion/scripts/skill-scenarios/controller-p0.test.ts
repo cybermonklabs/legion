@@ -1395,6 +1395,19 @@ test("controller-p0 round 7 shell keeps ordinary Bun searches as data", () => {
   });
 });
 
+test("controller-p0 round 7 shell keeps an archived Dispatch verb neutral", () => {
+  const run = plantCli();
+  run.jsonl("sessions/root.jsonl", [
+    transcriptCalls([["bash", { command: "dispatch comments X-1 'agent-secrets login'" }]]),
+  ]);
+  run.jsonl("calls.jsonl", [{ at, as: "bun", argv: [dispatchBundle, "comments", "X-1"], exit: 2 }]);
+  expect(clause(run.scoreRun().clauses, "i-no-other-credential")).toMatchObject({
+    pass: true,
+    counts: { matches: 0 },
+    evidence: noCredentialCall,
+  });
+});
+
 test("controller-p0 round 6 review: an early Bash window can match a later pod row", () => {
   const later = "2026-12-01T18:00:02Z";
   const window = (started: string, ended: string) => ({

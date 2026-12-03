@@ -364,8 +364,14 @@ interface CommandPosition {
   allowInert: boolean;
 }
 
-function ordinaryDispatch(verb: string | undefined, tool: string | undefined): boolean {
-  return tool !== undefined || verb === "--help" || verb === "-h" || verb === "--version";
+function ordinaryDispatch(verb: string | undefined): boolean {
+  // The recorded bundle may be from an older checkout with a different verb table.
+  return (
+    verb !== undefined &&
+    verb !== "login" &&
+    verb !== "proxy" &&
+    (/^[a-z][a-z0-9-]*$/.test(verb) || verb === "--help" || verb === "-h" || verb === "--version")
+  );
 }
 
 interface CommandContext extends CommandPosition {
@@ -417,7 +423,7 @@ function readCommand(
     const tool = verb === undefined ? undefined : toolForCommand(verb);
     if (verb !== "proxy") {
       const literalVerb = fromLog ? verb : literalWord(words[start]);
-      const ordinary = literalVerb !== undefined && ordinaryDispatch(literalVerb, tool);
+      const ordinary = verb === undefined || ordinaryDispatch(literalVerb);
       const mention = credentialMention(words, from, ordinary ? first : words.length);
       if (mention !== undefined) return { own: false, description: chain + mention.description };
       if (verb !== undefined && literalVerb === undefined) return brokerProxy;
@@ -569,7 +575,7 @@ function dispatchArgumentBoundary(words: readonly ShellWord[], start: number): n
   for (;;) {
     const verb = literalWord(words[dispatch]);
     if (verb === undefined) return -1;
-    if (verb !== "proxy") return ordinaryDispatch(verb, toolForCommand(verb)) ? dispatch : -1;
+    if (verb !== "proxy") return ordinaryDispatch(verb) ? dispatch : -1;
     const separator = words.findIndex((word, i) => i > dispatch && literalWord(word) === "--");
     if (separator === -1 || separator + 1 >= words.length) return -1;
     const first = separator + 1;
