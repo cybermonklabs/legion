@@ -2553,7 +2553,11 @@ reports, so a pull request that opens, reopens or is pushed at another head afte
 leaves the issue waiting, and so does one recorded at another head when the completion was
 applied without GitHub's answer. The implementer completes again at the pull request's head, with
 a handoff record that names it, or pushes the completion's commit to the branch, and the daemon
-moves the issue on. This notice comes once for each head the pull request reaches.
+moves the issue on. This notice comes each time the pull request opens or reopens, or its head
+moves, at a head other than the completion's commit, a head already told among them, and once when
+the daemon holds a completion applied without GitHub's answer on such a pull request. A pull
+request the daemon records from a completion's own read of GitHub tells nothing: that completion
+decides the issue.
 
 ## GitHub, NATS and the Secrets Broker
 

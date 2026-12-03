@@ -650,8 +650,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   until one is open on its branch, and so is one whose completion names another commit than the
   open pull request's head. A completion the daemon held while GitHub could not be read moves its
   issue only once the pull request stands at the completion's commit. The daemon tells its
-  architect `pull-request-missing`, once per handoff commit and once for each other head the pull
-  request stands at, so an issue never waits in `implementing` unnoticed.
+  architect `pull-request-missing`, once per handoff commit while GitHub lists no open pull
+  request, and each time the pull request opens or reopens, or its head moves, at a head other
+  than the completion's commit, so an issue never waits in `implementing` unnoticed.
 - **Review threads** close one by one, and only once the thread's opener (or, for a thread a bot
   opened, Legion's reviewer, or the implementer on a task with no reviewer step) accepts the reply.
 - One limit flags a loop: after `review_round_cap` counted rounds (three by default) the daemon

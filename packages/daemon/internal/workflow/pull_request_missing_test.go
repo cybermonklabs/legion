@@ -108,7 +108,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		applyRefusingNothing(t, pool, engine, synchronized("", pushed, time.Minute), synchronized(pushed, later, 2*time.Minute))
 		assertPhase(t, pool, phase.Implementing)
 		if reasons = told(t, pool); len(reasons) != 2 {
-			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for each head: %q", pushed, later, len(reasons), reasons)
+			t.Fatalf("after a synchronize at %s and one to %s the architect was told pull-request-missing %d times, want twice, once for the opened and once for the move: %q", pushed, later, len(reasons), reasons)
 		}
 		namesBoth(t, reasons[1], later)
 

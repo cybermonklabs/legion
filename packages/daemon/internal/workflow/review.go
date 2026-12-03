@@ -1530,11 +1530,13 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 // implementationPullRequest), one open at another head (handoff). A pull request opened, reopened
 // or moved to another head moves nothing: the completion waits for one at its own commit, or for
 // the implementer's next completion. tells is whether a pull request open at another head is told
-// to the architect (tellPullRequestAtAnotherHead): for an event that brought pr's head to the
-// record, an opened, a reopen or a synchronize that moved the head, so each head is told once,
-// since a synchronize that moves nothing tells nothing again; and not for the opened the
-// completion route applies for its own read (intake.PullRequestOpened.ForCompletion), whose
-// completion follows in the same request and decides the issue.
+// to the architect (tellPullRequestAtAnotherHead): for each event that brought pr's head to the
+// record, an opened, a reopen or a synchronize that moved the head, so the architect is told each
+// time the pull request opens or reopens, or its head moves, at a head other than the completion's
+// commit, a head already told among them, while a synchronize that moves nothing tells nothing;
+// and not for the opened the completion route applies for its own read
+// (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
+// decides the issue.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, tells bool) error {
 	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
