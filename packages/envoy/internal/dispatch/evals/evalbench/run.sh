@@ -623,12 +623,20 @@ if [ "$command" = tab ]; then
   start_server "$recompute_log"
   step_flags_of "$recompute_log"
   recompute_cpu=$(cpu_stat)
-  # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
+  # The drive's output streams to this script's stdout as it runs, and a copy goes to drive_log,
+  # whose phase C boundaries the days-read summary reads. The drive writes into tee's pipe, so it
+  # cannot leave this script's stdout non-blocking; an earlier bun step may have, so stdout is set
+  # back to blocking first, or a burst of lines fails with EAGAIN and set -e ends the script there.
   drive=0
   drive_log=$work/server-recompute.drive
-  bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
-    --token-file "$token_file" --pgdata "${EVALBENCH_PGDATA:-$work}" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} >"$drive_log" 2>&1 || drive=$?
-  cat "$drive_log"
+  python3 -c 'import os; os.set_blocking(1, True)'
+  # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
+  {
+    bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
+      --token-file "$token_file" --pgdata "${EVALBENCH_PGDATA:-$work}" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} 2>&1 |
+      tee "$drive_log"
+    drive=${PIPESTATUS[0]}
+  } || true
   tab_drive_status recompute.ts "" "$drive"
   driver_cpu recompute "$recompute_cpu"
   stop_server
