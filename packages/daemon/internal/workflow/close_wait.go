@@ -1120,8 +1120,11 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // waits in verifying, where a next change of it runs (record.OnNextChange), or where its pull
 // request row merged: each clear of a generation deletes every row that is not open
 // (clearPullRequests), so a merged row is this generation's, as it is for an issue whose pull
-// request merged before it reached merging. It is the one statement of the rule for a child's
-// architect's done (closesByChecks) and a root's close_root (closeRoot).
+// request merged before it reached merging. A row whose merge was recorded as one into another
+// issue's branch (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it moved no
+// phase, and its architect ends the issue with done (otherIssueBaseReason). It is the one
+// statement of the rule for a child's architect's done (closesByChecks) and a root's close_root
+// (closeRoot).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
@@ -1131,7 +1134,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 		return false, err
 	}
 	row, ok := rows[issue.Key]
-	return ok && row.State == record.PullRequestMerged, nil
+	return ok && row.State == record.PullRequestMerged && !row.MergedIntoIssueBase, nil
 }
 
 // architectsDoneSetBack tells the architect whose session wrote done on issue, a merged child, that

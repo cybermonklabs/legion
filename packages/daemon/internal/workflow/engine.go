@@ -3338,9 +3338,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	//
 	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
 	// the merge is taken at once (closeMerged): the issue waits in verifying, or closes where its
-	// close waits for nothing, unless it went into a known non-default branch
-	// (mergedIntoNonDefaultBase), in which case the issue stays in merging until a person or the
-	// architect writes done and ends the standing step. The move reads merging's rule
+	// close waits for nothing, unless the merge was recorded as one into another issue's branch
+	// (record.PullRequest.MergedIntoIssueBase). Then the issue stays in merging until a person or
+	// the architect writes done and ends the standing step. The move reads merging's rule
 	// (record.MergedInMerging) at the phase it enters.
 	mergedAlready := record.MergedInMerging(pr, row.To)
 	// The gate's opening of a next change starts its first phase, whose task names each reason the
@@ -3378,6 +3378,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if mergedAlready {
+		if pr.MergedIntoIssueBase {
+			return nil
+		}
 		return e.closeMerged(ctx, tx, issue, pr)
 	}
 	if row.To == phase.Done {

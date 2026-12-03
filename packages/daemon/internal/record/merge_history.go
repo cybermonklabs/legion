@@ -19,12 +19,13 @@ type MergeHistoryClass string
 
 const (
 	// MergeHistoryAnswered is positive merge evidence: the issue's merge snapshot, its retained pull
-	// request row in state merged, or a production check row of a nonzero pull request, which only
-	// a merge writes.
+	// request row in state merged whose merge did not go into another issue's branch, or a
+	// production check row of a nonzero pull request, which only a merge writes.
 	MergeHistoryAnswered MergeHistoryClass = "ANSWERED"
 	// MergeHistoryPartial is rows that bear on the merge and name the issue, none of them positive:
-	// a pull request row that is not merged, a cleared pull request's clock, or a production check
-	// of pull request 0. They are candidates of a merge read, and prove no merge either way.
+	// a pull request row that is not merged or whose merge went into another issue's branch, a
+	// cleared pull request's clock, or a production check of pull request 0. They are candidates of a
+	// merge read, and prove no merge either way.
 	MergeHistoryPartial MergeHistoryClass = "PARTIAL"
 	// MergeHistoryNone is no row that bears on the merge. Silence proves no never-merged work: a
 	// clear before the snapshot was kept, or a rename, can have taken every row.
@@ -35,15 +36,17 @@ const (
 var MergeHistoryClasses = []MergeHistoryClass{MergeHistoryAnswered, MergeHistoryPartial, MergeHistoryNone}
 
 // MergeEvidencePullRequest is an issue's own pull_requests row, its row on the issue's branch
-// (mergeHistory), as the evidence reads it: its repository, number and state, and the base, final
-// head and merge commit it holds, each empty where unread.
+// (mergeHistory), as the evidence reads it: its repository, number and state, the base, final
+// head and merge commit it holds, each empty where unread, and whether its merge went into another
+// issue's branch (PullRequest.MergedIntoIssueBase), false where the schema records no such decision.
 type MergeEvidencePullRequest struct {
-	Repo     string
-	Number   int
-	State    PullRequestState
-	Base     string
-	Head     string
-	MergeSHA string
+	Repo                string
+	Number              int
+	State               PullRequestState
+	Base                string
+	Head                string
+	MergeSHA            string
+	MergedIntoIssueBase bool
 }
 
 // MergeEvidenceCheck is an issue's production_checks row as the evidence reads it, closed or open:
@@ -62,14 +65,15 @@ type MergeEvidenceClock struct {
 }
 
 // MergeEvidence is what one issue's rows show of its merge. Snapshot says the issue's merge_number
-// is set, MergedRow that its own pull_requests row (MergeEvidencePullRequest) is merged, and
-// MergeOnlyCheck that its production_checks row names a nonzero pull request. OtherRows says a row
-// bears on the merge and proves none: that pull request row where it is not merged, a cleared clock
-// the issue column gives it, or a production check of pull request 0. Merge is the known positive
-// merge: the snapshot where Snapshot holds, else the merged row's fields, else the merge-only
-// check's, and the zero Merge where none holds. A field no row holds stays empty. PullRequest,
-// Check and Clocks are the rows themselves, nil or empty for none, which a merge read takes its
-// candidates from.
+// is set, MergedRow that its own pull_requests row (MergeEvidencePullRequest) is merged and its merge
+// did not go into another issue's branch, and MergeOnlyCheck that its production_checks row names a
+// nonzero pull request. OtherRows says a row bears on the merge and proves none: that pull request
+// row where it is not merged or its merge went into another issue's branch, which is no merge of
+// the issue, a cleared clock the issue column gives it, or a production check of pull request 0.
+// Merge is the known positive merge: the snapshot where Snapshot holds, else the merged row's
+// fields, else the merge-only check's, and the zero Merge where none holds. A field no row holds
+// stays empty. PullRequest, Check and Clocks are the rows themselves, nil or empty for none, which a
+// merge read takes its candidates from.
 type MergeEvidence struct {
 	Snapshot       bool
 	MergedRow      bool
@@ -165,8 +169,12 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		clockColumns, clockJoin = "cl.repos, cl.numbers", ` left join (select issue, array_agg(repo order by repo, number) as repos,
 			array_agg(number order by repo, number) as numbers from cleared_pull_requests group by issue) cl on cl.issue = i.key`
 	}
+	intoIssueBaseColumn := "false"
+	if schema.intoIssueBase {
+		intoIssueBaseColumn = "coalesce(pr.merged_into_issue_base, false)"
+	}
 	rows, err := tx.Query(ctx, `select i.key, i.repo, i.phase, i.dispatch_status, `+snapshotColumns+`,
-		pr.branch, pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+checkColumns+`, `+clockColumns+`
+		pr.branch, pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+intoIssueBaseColumn+`, `+checkColumns+`, `+clockColumns+`
 		from issues i left join pull_requests pr on pr.issue = i.key`+checkJoin+clockJoin+`
 		where `+where+` order by i.key`, args...)
 	if err != nil {
@@ -181,12 +189,13 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			number, prNumber, checkNumber                                              *int
 			head, sha, base, repo                                                      *string
 			prBranch, prRepo, prState, prBase, prHead, prMergeSHA, checkRepo, checkSHA *string
+			prIntoIssueBase                                                            bool
 			mergedAt                                                                   *time.Time
 			clockRepos                                                                 []string
 			clockNumbers                                                               []int
 		)
 		if err := rows.Scan(&row.Key, &row.Repo, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
-			&prBranch, &prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &checkNumber, &checkRepo, &checkSHA,
+			&prBranch, &prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &prIntoIssueBase, &checkNumber, &checkRepo, &checkSHA,
 			&clockRepos, &clockNumbers); err != nil {
 			return nil, err
 		}
@@ -205,7 +214,7 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		var pullRequest *MergeEvidencePullRequest
 		if own {
 			pullRequest = &MergeEvidencePullRequest{Repo: textOf(prRepo), Number: *prNumber, State: PullRequestState(textOf(prState)),
-				Base: textOf(prBase), Head: textOf(prHead), MergeSHA: textOf(prMergeSHA)}
+				Base: textOf(prBase), Head: textOf(prHead), MergeSHA: textOf(prMergeSHA), MergedIntoIssueBase: prIntoIssueBase}
 		}
 		var check *MergeEvidenceCheck
 		if checkNumber != nil {
@@ -233,15 +242,18 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 
 // mergeEvidenceOf is the evidence of an issue's rows: its snapshot, its pull request row, its
 // production check row and its clocks, each nil or empty where it holds none. Positive evidence is
-// the snapshot, a merged row, or a check of a nonzero pull request, and the known merge is the
-// first of them that holds. Every other row bears on the merge and proves none (OtherRows).
+// the snapshot, a merged row whose merge did not go into another issue's branch, or a check of a
+// nonzero pull request, and the known merge is the first of them that holds. Every other row bears
+// on the merge and proves none (OtherRows): a merge into another issue's branch is no merge of the
+// issue (PullRequest.MergedIntoIssueBase), so its row is a candidate of a merge read, which judges
+// its base again, and never the issue's merge.
 func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, check *MergeEvidenceCheck, clocks []MergeEvidenceClock) MergeEvidence {
 	e := MergeEvidence{PullRequest: pullRequest, Check: check, Clocks: clocks, OtherRows: len(clocks) > 0}
 	if snapshot != nil {
 		e.Snapshot, e.Merge = true, *snapshot
 	}
 	if pullRequest != nil {
-		if pullRequest.State == PullRequestMerged {
+		if pullRequest.State == PullRequestMerged && !pullRequest.MergedIntoIssueBase {
 			e.MergedRow = true
 			if !e.Merge.Merged() {
 				e.Merge = Merge{Number: pullRequest.Number, Head: pullRequest.Head, SHA: pullRequest.MergeSHA, Base: pullRequest.Base, Repo: pullRequest.Repo}
@@ -264,10 +276,11 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 }
 
 // mergeSchema is what the catalog shows of the parts of the record the projection reads that a
-// release before this one can lack: the merge snapshot's columns of issues (snapshot), and the
-// tables cleared_pull_requests (cleared) and production_checks (checks).
+// release before this one can lack: the merge snapshot's columns of issues (snapshot), the column
+// pull_requests.merged_into_issue_base (intoIssueBase), and the tables cleared_pull_requests
+// (cleared) and production_checks (checks).
 type mergeSchema struct {
-	snapshot, cleared, checks bool
+	snapshot, intoIssueBase, cleared, checks bool
 }
 
 // readMergeSchema reads the catalog before the projection reads the record, so a part the catalog
@@ -281,8 +294,9 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 	)
 	if err := tx.QueryRow(ctx, `select to_regclass('issues') is not null, to_regclass('pull_requests') is not null,
 		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_number' and attnum > 0 and not attisdropped),
+		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_into_issue_base' and attnum > 0 and not attisdropped),
 		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null`).
-		Scan(&issues, &pullRequests, &schema.snapshot, &schema.cleared, &schema.checks); err != nil {
+		Scan(&issues, &pullRequests, &schema.snapshot, &schema.intoIssueBase, &schema.cleared, &schema.checks); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}
 	if !issues || !pullRequests {

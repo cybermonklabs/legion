@@ -137,10 +137,11 @@ type mergeReader struct {
 // and returns. Its candidates are the issue's cleared clocks, its retained pull request and the
 // pull request of its production check, the pull requests its external links name, and those
 // GitHub lists for each merge commit Dispatch's results compare a check with. Each candidate is read
-// from GitHub. The newest merged candidate that names no other issue answers the read, and the turn
-// carries it back as one intake.MergeRead fact of the row's issue and generation, and the row
-// finishes. A search that ends with no answering candidate posts nothing: an unread merge is no
-// merge. It saves its progress as unread, and the row waits for a door's refresh.
+// from GitHub. The newest merged candidate that names no other issue and did not merge into another
+// issue's branch (judgeCandidateBase) answers the read, and the turn carries it back as one
+// intake.MergeRead fact of the row's issue and generation, and the row finishes. A search that ends
+// with no answering candidate posts nothing: an unread merge is no merge. It saves its progress as
+// unread, and the row waits for a door's refresh.
 //
 // Every request takes the one database-wide slot (store.MergeReadSlot) and one attempt of the
 // daemon's pass (mergeReadPassCount). The attempt is reserved in the row's progress, committed on
@@ -228,6 +229,11 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 		return errors.Join(r.saveMergeRead(ctx, row, progress, now), mergeReadLimit(sendErr))
 	}
 	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
+	// A record that cannot be read leaves the attempt reserved, which the next turn counts
+	// uncertain, as a stop after the send does.
+	if err := r.judgeCandidateBase(ctx, *issue, &progress, request); err != nil {
+		return fmt.Errorf("judge the base of a merge candidate of %s: %w", row.Issue, err)
+	}
 	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
 		return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 	}
@@ -532,6 +538,35 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 		}
 	}
 	return newest, newest.Merged()
+}
+
+// judgeCandidateBase judges the candidate whose read request just answered: a merged pull request
+// whose base is another issue's branch is no merge of the issue, so it never answers the read, and
+// its answer is kept as one that does not (record.MergeReadAnswer.Names), with nothing more to
+// store. The base is judged by workflow's Engine.OtherIssueBase, the one judge of that question,
+// which the merge itself records its answer by (record.PullRequest.MergedIntoIssueBase), over the
+// issue's default branch and the candidate's repository, in a read-only transaction of its own. A
+// request of another stage, a pull request not merged, and one that names another issue already
+// read nothing.
+func (r *outbox) judgeCandidateBase(ctx context.Context, issue record.Issue, progress *record.MergeReadProgress, request mergeRequest) error {
+	if request.stage != mergeStageCandidates {
+		return nil
+	}
+	candidate := progress.Candidates[request.candidate]
+	answer := candidate.Answer
+	if answer == nil || !answer.Merged || !answer.Names {
+		return nil
+	}
+	if r.engine == nil {
+		return errors.New("the merge read executor has no workflow engine to judge the base")
+	}
+	return store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		base, err := r.engine.OtherIssueBase(ctx, tx, issue.DefaultBranch, &record.PullRequest{Issue: issue.Key, Repo: candidate.Repo, Base: answer.Base})
+		if err == nil && base != nil {
+			answer.Names = false
+		}
+		return err
+	})
 }
 
 // send makes request's one GET: Dispatch's read of the issue or of its results, one page of the

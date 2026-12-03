@@ -1384,7 +1384,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, repo, number, branch
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, merged_at`
+	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, merged_at, merged_into_issue_base`
 
 // pullRequestPlan is the tasks of the plan of a pull_requests row's issue at the issue's
 // generation, each as its id, its branch, its needs, its state and its place, in task id order, as
@@ -1743,8 +1743,9 @@ func (s *Postgres) PullRequestsOf(ctx context.Context, tx pgx.Tx, issues []strin
 // PutPullRequest writes pr as its issue's row on pr.Branch (Store.PutPullRequest). A later pull
 // request opened from that branch replaces the branch's row with no clear: where that row is merged
 // and pr names another number, its merge is saved as the issue's snapshot first (PutMergeSnapshot),
-// as a clear saves it (clearPullRequests), so the merge outlives the row. The row of every other
-// branch of the issue is neither read nor written.
+// as a clear saves it (clearPullRequests), so the merge outlives the row. A row whose merge went
+// into another issue's branch (PullRequest.MergedIntoIssueBase) is no merge of the issue, so its
+// merge is not saved. The row of every other branch of the issue is neither read nor written.
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request for %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
@@ -1752,17 +1753,18 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			pr.Issue, pr.readBy)
 	}
 	var (
-		stored      Merge
-		storedState PullRequestState
-		storedAt    *time.Time
+		stored              Merge
+		storedState         PullRequestState
+		storedAt            *time.Time
+		storedIntoIssueBase bool
 	)
-	switch err := tx.QueryRow(ctx, `select state, number, head_sha, merge_sha, base, repo, merged_at from pull_requests
+	switch err := tx.QueryRow(ctx, `select state, number, head_sha, merge_sha, base, repo, merged_at, merged_into_issue_base from pull_requests
 		where issue = $1 and branch = $2 for update`, pr.Issue, pr.Branch).
-		Scan(&storedState, &stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt); {
+		Scan(&storedState, &stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt, &storedIntoIssueBase); {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return fmt.Errorf("put pull request for %s: read the row it replaces: %w", pr.Issue, err)
-	case storedState == PullRequestMerged && stored.Number != pr.Number:
+	case storedState == PullRequestMerged && !storedIntoIssueBase && stored.Number != pr.Number:
 		stored.MergedAt = utcOrZero(storedAt)
 		if _, err := s.PutMergeSnapshot(ctx, tx, pr.Issue, stored); err != nil {
 			return fmt.Errorf("put pull request for %s: keep the merge of the row it replaces: %w", pr.Issue, err)
@@ -1833,9 +1835,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, conflict_notice, merged_at, fix_attempts, blocked_attempts, head_counted)
+		merge_forward, conflict_notice, merged_at, merged_into_issue_base, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, 0, 0, '')
 		on conflict (issue, branch) do update set repo = excluded.repo, number = excluded.number,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -1850,7 +1852,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
 		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice,
-		merged_at = excluded.merged_at,
+		merged_at = excluded.merged_at, merged_into_issue_base = excluded.merged_into_issue_base,
 		stacked_check_base = case when pull_requests.number = excluded.number and excluded.state = 'merged'
 			then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when pull_requests.number = excluded.number and excluded.state = 'merged'
@@ -1861,7 +1863,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice, mergedAt,
+		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice, mergedAt, pr.MergedIntoIssueBase,
 	)
 	if err != nil {
 		return fmt.Errorf("put pull request for %s: %w", pr.Issue, err)
@@ -2836,9 +2838,11 @@ func notOpen(where string) string {
 //
 // Before the delete it locks those rows and saves, of each issue among them, the merge of one
 // merged row as the issue's snapshot (PutMergeSnapshot): the row's number, repository, merge
-// commit, base, final head and merged_at. Every row of the issue stands until the delete, and
-// PutMergeSnapshot lets any merged row's merge replace a snapshot of another, so a save of each
-// would keep whichever the read gave last, in an order nothing fixes. The one row saved is the
+// commit, base, final head and merged_at. A row whose merge went into another issue's branch
+// (PullRequest.MergedIntoIssueBase) is no merge of the issue and is never saved: only its clock is
+// kept. Every row of the issue stands until the delete, and PutMergeSnapshot lets any merged row's
+// merge replace a snapshot of another, so a save of each would keep whichever the read gave last,
+// in an order nothing fixes. The one row saved is the
 // same in any order (clearedMerge): the row of the task that merges in the plan of the generation
 // the clear leaves (StoredPlan.MergingTask, as MergePullRequest reads it), else the row on the
 // issue's own branch (claim.IssueBranch), else the one with the latest known merged_at, then the
@@ -2851,7 +2855,7 @@ func notOpen(where string) string {
 // (Issue.Merge), which no clear touches, so the merge outlives the row this deletes and the issue
 // keeps its positive evidence (MergeHistoryOf).
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
-	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at,
+	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, merged_into_issue_base,
 		(select i.generation from issues i where i.key = pull_requests.issue) from pull_requests
 		where `+selects+` order by issue for update`, args...)
 	if err != nil {
@@ -2860,17 +2864,18 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 	var merged [][]clearedRow // each issue's merged rows, the issues in the read's order
 	for rows.Next() {
 		var (
-			row      clearedRow
-			state    PullRequestState
-			mergedAt *time.Time
-			current  int64
+			row           clearedRow
+			state         PullRequestState
+			mergedAt      *time.Time
+			intoIssueBase bool
+			current       int64
 		)
 		if err := rows.Scan(&row.issue, &row.branch, &state, &row.merge.Number, &row.merge.Head, &row.merge.SHA, &row.merge.Base, &row.merge.Repo,
-			&mergedAt, &current); err != nil {
+			&mergedAt, &intoIssueBase, &current); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
-		if state != PullRequestMerged {
+		if state != PullRequestMerged || intoIssueBase {
 			continue
 		}
 		row.merge.MergedAt, row.generation = utcOrZero(mergedAt), uint64(current)
@@ -2986,7 +2991,7 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &conflictNotice, &mergedAt); err != nil {
+		&conflictRead, &mergeForward, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase); err != nil {
 		return nil, err
 	}
 	if mergedAt != nil {

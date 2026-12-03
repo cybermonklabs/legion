@@ -255,10 +255,11 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // beneath it, and the boot moves it into verifying, whose close waits for those issues as a term
 // (closeMerged; D16, door 4). Each is re-read before its move: a child's close may have moved the
 // merged issues above it. An issue it moves is told close-waits once, at that move. The sweep skips
-// merges into known non-default bases (mergedIntoNonDefaultBase). Then it reads again and judges
-// each issue that stands in verifying (judgeEachVerifying): a read whose row a restart stopped runs
-// again as the durable row it is, and one queued where none stands answers a read the release
-// before never made. Nothing is told again of a wait that stood in verifying before the boot.
+// merges recorded as merges into the branches of other issues' pull requests
+// (record.PullRequest.MergedIntoIssueBase). Then it reads again and judges each issue that stands
+// in verifying (judgeEachVerifying): a read whose row a restart stopped runs again as the durable
+// row it is, and one queued where none stands answers a read the release before never made.
+// Nothing is told again of a wait that stood in verifying before the boot.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -276,10 +277,13 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) || mergedIntoNonDefaultBase(*issue, pr) {
+		if err != nil || issue == nil || !awaitsMerge(*issue) {
 			if err != nil {
 				return err
 			}
+			continue
+		}
+		if pr.MergedIntoIssueBase {
 			continue
 		}
 		if !issue.Merge.Merged() {

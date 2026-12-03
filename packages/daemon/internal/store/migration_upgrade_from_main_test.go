@@ -222,6 +222,9 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // upgrade applies all of them whatever main's newest version is: Store.apply asks each migration
 // whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
+	// The baseline predates the stacked merge record, which writes no kind list.
+	mergedIntoIssueBaseVersion: true,
+
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
 	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.

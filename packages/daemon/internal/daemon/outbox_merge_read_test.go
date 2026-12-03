@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // mergeReadIssue is the closed issue every merge read test reads the merge of, at generation 3.
@@ -83,11 +84,12 @@ func (d *mergeReadBoard) counted(read string) int {
 	return d.reads[read]
 }
 
-// mergeReadPull is one pull request as the GitHub stand-in answers it.
+// mergeReadPull is one pull request as the GitHub stand-in answers it: its base is main where base
+// is empty.
 type mergeReadPull struct {
-	branch, head, merge string
-	merged              bool
-	at                  time.Time
+	branch, head, merge, base string
+	merged                    bool
+	at                        time.Time
 }
 
 // mergeReadGitHub is GitHub as a merge read reads it: each pull request it holds, the pages of
@@ -147,8 +149,12 @@ func (g *mergeReadGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Re
 			return
 		}
 		number, _ := strconv.Atoi(parts[4])
+		base := pull.base
+		if base == "" {
+			base = "main"
+		}
 		answer := map[string]any{"number": number, "state": "closed", "merged": pull.merged, "merge_commit_sha": pull.merge,
-			"head": map[string]string{"ref": pull.branch, "sha": pull.head}, "base": map[string]string{"ref": "main"}}
+			"head": map[string]string{"ref": pull.branch, "sha": pull.head}, "base": map[string]string{"ref": base}}
 		if pull.merged {
 			answer["merged_at"] = pull.at.Format(time.RFC3339)
 		}
@@ -221,10 +227,12 @@ func newMergeReadRig(t *testing.T) *mergeReadRig {
 }
 
 // restart is a new runner over the same record and stand-ins: a daemon that started again, whose
-// pass begins empty and whose only memory of the read is the row's progress.
+// pass begins empty and whose only memory of the read is the row's progress. Its workflow engine
+// judges the base of each merged candidate (judgeCandidateBase).
 func (r *mergeReadRig) restart() {
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: r.board, handlers: []intake.Handler{r.handler},
-		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock}
+		tokens: outboxTokens{}, githubAPI: r.github.url, dispatchProject: "ACME", project: "acme", now: r.clock,
+		engine: workflow.New(r.records, workflow.Config{Project: "ACME"}, quietLogger())}
 }
 
 func (r *mergeReadRig) clock() time.Time {
@@ -813,4 +821,60 @@ func TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst(t *testing
 	if _, _, standing := r.pending(); standing {
 		t.Fatal("the merge_read row still stands after its fact, want it finished")
 	}
+}
+
+// A candidate that merged into another issue's branch is no merge of the issue. The read judges each
+// merged candidate's base with the workflow's one judge of that question (workflow's
+// Engine.OtherIssueBase): the later merge of #42 into legion/ACME-0, which the record holds as the
+// head of ACME-0's pull request #50, answers nothing, so the issue's earlier merge of #41 into main
+// answers the read. Read alone, #42 leaves the read unread.
+//
+// The fault to plant is judgeCandidateBase without its `answer.Names = false`: the read then posts
+// #42 in both cases.
+func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
+	t.Parallel()
+	const otherBranch = "legion/ACME-0"
+	stacked := mergeReadStart.Add(-24 * time.Hour)
+	rig := func(t *testing.T) *mergeReadRig {
+		t.Helper()
+		r := newMergeReadRig(t)
+		putOutboxIssue(t, r.pool, r.records, record.Issue{Key: "ACME-0", Tree: "ACME-0", Project: "ACME", Title: "ACME-0", Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
+		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "ACME-0", Repo: "acme/widgets", Number: 50, Branch: otherBranch,
+				Base: "main", HeadSHA: "h50", State: record.PullRequestOpen})
+		}); err != nil {
+			t.Fatalf("record ACME-0's pull request on %s: %v", otherBranch, err)
+		}
+		r.clearedClock(42)
+		r.github.pulls["acme/widgets#42"] = mergeReadPull{branch: "legion/ACME-1", head: "h42", merge: "m42", base: otherBranch, merged: true, at: stacked}
+		return r
+	}
+	t.Run("beside the issue's own merge into main", func(t *testing.T) {
+		t.Parallel()
+		r := rig(t)
+		own := mergeReadStart.Add(-48 * time.Hour)
+		r.clearedClock(41)
+		r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41", merge: "m41", merged: true, at: own}
+		r.queue()
+		r.drain(20)
+		want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 41, Head: "h41", SHA: "m41", Base: "main",
+			Repo: "acme/widgets", MergedAt: own}}}
+		if got := r.facts(); !slices.Equal(got, want) {
+			t.Fatalf("the read posted %+v, want %+v: the later merge into %s is no merge of the issue", got, want, otherBranch)
+		}
+	})
+	t.Run("alone", func(t *testing.T) {
+		t.Parallel()
+		r := rig(t)
+		r.queue()
+		r.drain(20)
+		if got := r.facts(); len(got) != 0 {
+			t.Fatalf("the read posted %+v, want nothing: its one merged candidate went into %s", got, otherBranch)
+		}
+		if progress, _, standing := r.pending(); !standing || progress.State != record.MergeReadStateUnread {
+			t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
+		}
+	})
 }

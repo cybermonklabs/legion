@@ -123,9 +123,10 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 }
 
 // carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
-// carries issue's change to the default branch (stackedCheckPath.carrier): the issue's own merge
-// (mergeOf) where carrier is the issue's own pull request, which merged into the default branch,
-// and carrier's merge where a later merge of a base the issue merged into carried it there.
+// carries issue's change into a base that is not another issue's branch, the default branch or a
+// base of the project's own (stackedCheckPath.carrier): the issue's own merge (mergeOf) where
+// carrier is the issue's own pull request, which merged into such a base, and carrier's merge
+// where a later merge of a base the issue merged into carried it there.
 func carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
 	if carrier.Issue == issue.Key {
 		return mergeOf(issue, carrier)
