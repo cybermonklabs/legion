@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -46,7 +47,6 @@ type copyTargetInfo struct {
 	Tier            string
 	PostgresVersion string
 	DatabaseName    string
-	DataDiskBytes   int64
 }
 
 // copyTargetProbe reads read-only identity facts from the target Postgres server.
@@ -249,13 +249,13 @@ func (t inClusterCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (
 	}
 	svc := strings.TrimSpace(t.ServiceName)
 	if svc == "" {
-		svc = "postgres"
+		svc = copyDefaultPGService
 	}
-	u, err := url.Parse(t.DSN)
+	cfg, err := pgx.ParseConfig(t.DSN)
 	if err != nil {
 		return copyTargetInfo{}, errors.New("incluster target DSN does not parse")
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	host := strings.ToLower(strings.TrimSuffix(cfg.Host, "."))
 	wantShort := strings.ToLower(svc + "." + ns + ".svc")
 	wantFull := wantShort + ".cluster.local"
 	if host != wantShort && host != wantFull {
@@ -334,7 +334,7 @@ func readInClusterRunLabels(ctx context.Context, namespace, serviceName string) 
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		},
 	}
-	base := "https://" + host + ":" + port
+	base := "https://" + net.JoinHostPort(host, port)
 	return fetchInClusterRunLabels(ctx, client, base, strings.TrimSpace(string(tokenBytes)), namespace, serviceName)
 }
 

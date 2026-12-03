@@ -82,6 +82,10 @@ type copyRecord struct {
 	// replay follows for a write whose body names its target.
 	WriteTargets copyWriteTargets `json:"write_targets"`
 	Disk         copyDisk         `json:"disk"`
+	// Checks are the verdicts loadgen copy -rank -rank-side copy computes: whether the copy's 20
+	// largest issues (checkCopyLargest) and its size distributions (checkCopySizes) hold the copy
+	// rule, so c-copy reads a result the command made rather than re-deriving the rule.
+	Checks *copyChecks `json:"checks,omitempty"`
 }
 
 // copyClone is the point-in-time clone the copy was made from.
@@ -267,8 +271,36 @@ type copyWriteTarget struct {
 	Count     int64  `json:"count"`
 }
 
-// copyDisk is the copy database's size on disk and the instance's free disk once it is made.
+// copyDisk is the copy database's size on disk.
 type copyDisk struct {
-	DatabaseBytes     int64 `json:"database_bytes"`
-	InstanceFreeBytes int64 `json:"instance_free_bytes"`
+	DatabaseBytes int64 `json:"database_bytes"`
+}
+
+// copyChecks are the copy rule's verdicts the copy's ranking computes.
+type copyChecks struct {
+	Largest copyCheckResult `json:"largest"`
+	Sizes   copyCheckResult `json:"sizes"`
+}
+
+// copyCheckResult is one verdict: Pass, and the failure's text when it does not pass.
+type copyCheckResult struct {
+	Pass   bool   `json:"pass"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// copyCheckResultOf turns a copy-rule check's error into a verdict: pass when nil, else the
+// failure's text.
+func copyCheckResultOf(err error) copyCheckResult {
+	if err != nil {
+		return copyCheckResult{Pass: false, Detail: err.Error()}
+	}
+	return copyCheckResult{Pass: true}
+}
+
+// verdict is the one-line form of a verdict for the copy's log.
+func (r copyCheckResult) verdict() string {
+	if r.Pass {
+		return "pass"
+	}
+	return "fail: " + r.Detail
 }

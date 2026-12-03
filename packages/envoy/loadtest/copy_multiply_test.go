@@ -729,6 +729,36 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 }
 
+// TestCopyRebuildsTheEmbeddingsIndex copies a small source and finds the HNSW index
+// embeddings_cosine present after the copy, and checkCopyComplete refusing a copy whose buildindex
+// step is missing. The copy drops the index before writing the embeddings' replicas and rebuilds
+// it after, so a replica's vectors are not inserted one at a time into the live index.
+func TestCopyRebuildsTheEmbeddingsIndex(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "HNSW", 2)
+	opts := copyOptions{CopyID: "hnsw-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	var reg *string
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.embeddings_cosine')::text`).Scan(&reg); err != nil {
+		t.Fatal(err)
+	}
+	if reg == nil {
+		t.Fatal("the copy left no embeddings_cosine index")
+	}
+	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err != nil {
+		t.Fatalf("checkCopyComplete on a finished copy: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from public.loadtest_copy_progress where copy_id = 'hnsw-test' and step = $1`, copyStepBuildIndex); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCopyComplete(ctx, database, "hnsw-test", nil); err == nil {
+		t.Fatal("checkCopyComplete passed a copy whose buildindex step is missing")
+	}
+}
+
 // TestEachReplicaTakesARankOfItsOwnInOrder copies two projects at m = 3 and verifies that every
 // issue in each project holds a distinct base-62 rank, every replica's rank sits strictly between
 // its source's rank and the next source's rank (and after the last source's rank for the project's

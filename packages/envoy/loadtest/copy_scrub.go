@@ -34,6 +34,15 @@ var (
 	scrubUUIDRE         = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
+// copyScrubBatchRows and copyScrubEmbeddingBatch bound how many rewritten rows the private-text
+// scrub and the private-embeddings scrub hold in memory and send in one pgx.Batch, so a table ten
+// times production's size never buffers every rewritten value before the first write. Each vector
+// update carries a whole embedding, so its chunk is smaller.
+const (
+	copyScrubBatchRows      = 500
+	copyScrubEmbeddingBatch = 100
+)
+
 // replacePrivateString deterministically replaces src with made-up prose of the exact same byte
 // length, the exact same number of lines ('\n'), and the exact same count of "dispatch://" links.
 // No substring of src outside '\n' and the literal "dispatch://" scheme survives.
@@ -238,15 +247,12 @@ func resolvePrivateProjects(ctx context.Context, pool *store.Pool, explicit []st
 //  4. Deletes Yjs rows (doc_updates, doc_snapshots, doc_checkpoints) for every private/author doc
 //     and reseeds doc_updates from its replaced newest markdown via docs.CopySeedUpdate +
 //     PgVersioned.AppendUpdateTx, aligning artifact_versions.doc_update_version in the same tx.
-//  5. Empties every omit, derived, and cache table (including text_trees, document_search,
-//     search_text_versions, request_keys) so no cached or derived private text survives.
+//  5. Empties every omit and cache table (including text_trees, search_term_stats, request_keys)
+//     so no cached private text survives.
 func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivate []string, seedBase uint64) ([]string, error) {
 	privateProjects, err := resolvePrivateProjects(ctx, database.Pool, explicitPrivate)
 	if err != nil {
 		return nil, err
-	}
-	if privateProjects == nil {
-		privateProjects = []string{}
 	}
 
 	colTypes, err := loadColumnTypes(ctx, database.Pool)
@@ -376,7 +382,7 @@ func scrubWhereClause(rule copyTableRule) (string, error) {
 	return "(" + strings.Join(clauses, " or ") + ")", nil
 }
 func quoteIdent(name string) string {
-	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	return pgx.Identifier{name}.Sanitize()
 }
 
 func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rule copyTableRule, types map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
@@ -396,56 +402,12 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 	for _, col := range rule.TextCols {
 		selectCols = append(selectCols, "t."+quoteIdent(col))
 	}
-	selectSQL := fmt.Sprintf("select %s from %s t where %s",
+	selectSQL := fmt.Sprintf("select %s from %s t where %s order by %s",
 		strings.Join(selectCols, ", "),
 		quoteIdent(table),
 		where,
+		strings.Join(selectCols[:len(rule.PKCols)], ", "),
 	)
-
-	type rowUpdate struct {
-		pkVals  []any
-		newVals []any
-	}
-
-	rows, err := pool.Query(ctx, selectSQL, privateProjects)
-	if err != nil {
-		return fmt.Errorf("select private rows (%s): %w", selectSQL, err)
-	}
-	var updates []rowUpdate
-	rowIdx := uint64(0)
-	for rows.Next() {
-		rawVals, err := rows.Values()
-		if err != nil {
-			rows.Close()
-			return fmt.Errorf("read row values: %w", err)
-		}
-		pkVals := make([]any, len(rule.PKCols))
-		copy(pkVals, rawVals[:len(rule.PKCols)])
-
-		newVals := make([]any, len(rule.TextCols))
-		for i, col := range rule.TextCols {
-			orig := rawVals[len(rule.PKCols)+i]
-			colSeed := hashScrubSeed(seedBase, table, col, rowIdx)
-			ct := types[col]
-			scrubbed, err := scrubColumnValue(orig, ct, colSeed)
-			if err != nil {
-				rows.Close()
-				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
-			}
-			newVals[i] = scrubbed
-		}
-		updates = append(updates, rowUpdate{pkVals: pkVals, newVals: newVals})
-		rowIdx++
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	if len(updates) == 0 {
-		return nil
-	}
 
 	// Build UPDATE statement: SET col1 = $1, ... WHERE pk1 = $N AND pk2 = $N+1 ...
 	setParts := make([]string, len(rule.TextCols))
@@ -462,17 +424,73 @@ func scrubTableTextCols(ctx context.Context, pool *store.Pool, table string, rul
 		strings.Join(whereParts, " and "),
 	)
 
+	// Stream the private rows in primary-key order (so each row's scrub seed is a function of its
+	// key rather than its physical read position) and write the rewritten texts back in bounded
+	// pgx.Batch chunks within one transaction, so a table ten times production's size never holds
+	// every rewritten text in memory before the first write.
+	rows, err := pool.Query(ctx, selectSQL, privateProjects)
+	if err != nil {
+		return fmt.Errorf("select private rows (%s): %w", selectSQL, err)
+	}
+	defer rows.Close()
+
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	for _, u := range updates {
-		args := append(slices.Clone(u.newVals), u.pkVals...)
-		if _, err := tx.Exec(ctx, updateSQL, args...); err != nil {
-			return fmt.Errorf("update %s: %w", table, err)
+	batch := &pgx.Batch{}
+	flush := func() error {
+		n := batch.Len()
+		if n == 0 {
+			return nil
 		}
+		br := tx.SendBatch(ctx, batch)
+		for range n {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return fmt.Errorf("update %s: %w", table, err)
+			}
+		}
+		if err := br.Close(); err != nil {
+			return err
+		}
+		batch = &pgx.Batch{}
+		return nil
+	}
+
+	rowIdx := uint64(0)
+	for rows.Next() {
+		rawVals, err := rows.Values()
+		if err != nil {
+			return fmt.Errorf("read row values: %w", err)
+		}
+		pkVals := make([]any, len(rule.PKCols))
+		copy(pkVals, rawVals[:len(rule.PKCols)])
+		newVals := make([]any, len(rule.TextCols))
+		for i, col := range rule.TextCols {
+			orig := rawVals[len(rule.PKCols)+i]
+			scrubbed, err := scrubColumnValue(orig, types[col], hashScrubSeed(seedBase, table, col, rowIdx))
+			if err != nil {
+				return fmt.Errorf("scrub %s.%s: %w", table, col, err)
+			}
+			newVals[i] = scrubbed
+		}
+		batch.Queue(updateSQL, append(newVals, pkVals...)...)
+		rowIdx++
+		if batch.Len() >= copyScrubBatchRows {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if err := flush(); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -525,24 +543,29 @@ func scrubColumnValue(orig any, ct colTypeInfo, seed uint64) (any, error) {
 		}
 		return []byte(replacePrivateString(string(b), seed)), nil
 	case dt == "json" || dt == "jsonb" || udt == "json" || udt == "jsonb":
-		var raw []byte
 		switch v := orig.(type) {
 		case []byte:
-			raw = v
-		case string:
-			raw = []byte(v)
-		default:
-			var err error
-			raw, err = json.Marshal(v)
+			scrubbed, err := replacePrivateJSON(v, seed)
 			if err != nil {
 				return nil, err
 			}
+			return string(scrubbed), nil
+		case string:
+			scrubbed, err := replacePrivateJSON([]byte(v), seed)
+			if err != nil {
+				return nil, err
+			}
+			return string(scrubbed), nil
+		default:
+			// pgx hands jsonb over already decoded, so scrub the value directly instead of
+			// marshalling it only to parse it again.
+			seq := seed
+			out, err := json.Marshal(scrubJSONValue(v, &seq))
+			if err != nil {
+				return nil, err
+			}
+			return string(out), nil
 		}
-		scrubbed, err := replacePrivateJSON(raw, seed)
-		if err != nil {
-			return nil, err
-		}
-		return string(scrubbed), nil
 	default:
 		s, ok := orig.(string)
 		if !ok {
@@ -561,21 +584,25 @@ func scrubPrivateEmbeddings(ctx context.Context, pool *store.Pool, privateProjec
 	type embRow struct {
 		kind         string
 		id           string
-		textSnapshot string
+		hashHex      string
 		hasEmbedding bool
 	}
-	rows, err := pool.Query(ctx, `select t.kind, t.id, t.text_snapshot, (t.embedding is not null) from embeddings t where `+where, privateProjects)
+	// Order by the primary key so each row's vector seed is a function of its key, not its physical
+	// read position, and hash the text_snapshot in the scan loop so the whole snapshot is never held.
+	rows, err := pool.Query(ctx, `select t.kind, t.id, t.text_snapshot, (t.embedding is not null) from embeddings t where `+where+` order by t.kind, t.id`, privateProjects)
 	if err != nil {
 		return fmt.Errorf("select private embeddings: %w", err)
 	}
 	var list []embRow
 	for rows.Next() {
-		var r embRow
-		if err := rows.Scan(&r.kind, &r.id, &r.textSnapshot, &r.hasEmbedding); err != nil {
+		var kind, id, snapshot string
+		var has bool
+		if err := rows.Scan(&kind, &id, &snapshot, &has); err != nil {
 			rows.Close()
 			return err
 		}
-		list = append(list, r)
+		sum := sha256.Sum256([]byte(snapshot))
+		list = append(list, embRow{kind: kind, id: id, hashHex: hex.EncodeToString(sum[:]), hasEmbedding: has})
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -592,30 +619,43 @@ func scrubPrivateEmbeddings(ctx context.Context, pool *store.Pool, privateProjec
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	for i, r := range list {
-		sum := sha256.Sum256([]byte(r.textSnapshot))
-		hashHex := hex.EncodeToString(sum[:])
-		vec := stubEmbedVectorOf(fmt.Sprintf("copy-private:%d:%s:%s:%d", seedBase, r.kind, r.id, i))
-		vecText := formatPgVector(vec)
-		if r.hasEmbedding {
-			if _, err := tx.Exec(ctx, `
-				update embeddings
-				set content_hash = $3,
-				    embedded_hash = $3,
-				    embedding = $4::vector
-				where kind = $1 and id = $2
-			`, r.kind, r.id, hashHex, vecText); err != nil {
-				return fmt.Errorf("update private embedding (%s, %s): %w", r.kind, r.id, err)
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `
-				update embeddings
-				set content_hash = $3
-				where kind = $1 and id = $2
-			`, r.kind, r.id, hashHex); err != nil {
-				return fmt.Errorf("update private embedding hash (%s, %s): %w", r.kind, r.id, err)
+	batch := &pgx.Batch{}
+	flush := func() error {
+		n := batch.Len()
+		if n == 0 {
+			return nil
+		}
+		br := tx.SendBatch(ctx, batch)
+		for range n {
+			if _, err := br.Exec(); err != nil {
+				_ = br.Close()
+				return fmt.Errorf("update private embedding: %w", err)
 			}
 		}
+		if err := br.Close(); err != nil {
+			return err
+		}
+		batch = &pgx.Batch{}
+		return nil
+	}
+
+	for i, r := range list {
+		vecText := formatPgVector(stubEmbedVectorOf(fmt.Sprintf("copy-private:%d:%s:%s:%d", seedBase, r.kind, r.id, i)))
+		if r.hasEmbedding {
+			batch.Queue(`update embeddings set content_hash = $3, embedded_hash = $3, embedding = $4::vector where kind = $1 and id = $2`,
+				r.kind, r.id, r.hashHex, vecText)
+		} else {
+			batch.Queue(`update embeddings set content_hash = $3 where kind = $1 and id = $2`,
+				r.kind, r.id, r.hashHex)
+		}
+		if batch.Len() >= copyScrubEmbeddingBatch {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -731,40 +771,55 @@ func reseedOneDocumentRoom(ctx context.Context, pool *store.Pool, persist *docs.
 	return tx.Commit(ctx)
 }
 
+// sendCopyBatch runs every statement queued in b on tx and returns the first error, draining the
+// rest so the batch is closed cleanly.
+func sendCopyBatch(ctx context.Context, tx pgx.Tx, b *pgx.Batch) error {
+	br := tx.SendBatch(ctx, b)
+	var err error
+	for range b.Len() {
+		if _, e := br.Exec(); e != nil && err == nil {
+			err = e
+		}
+	}
+	if cerr := br.Close(); cerr != nil && err == nil {
+		err = cerr
+	}
+	return err
+}
+
 func reseedOneDocumentRoomTx(ctx context.Context, tx pgx.Tx, persist *docs.PgVersioned, artifactID string, seedUpdate []byte) error {
+	deletes := &pgx.Batch{}
 	for _, stmt := range []string{
 		`delete from doc_updates where artifact_id = $1`,
 		`delete from doc_snapshots where artifact_id = $1`,
 		`delete from doc_checkpoints where artifact_id = $1`,
 		`delete from doc_settlements_pending where artifact_id = $1`,
 	} {
-		if _, err := tx.Exec(ctx, stmt, artifactID); err != nil {
-			return err
-		}
+		deletes.Queue(stmt, artifactID)
+	}
+	if err := sendCopyBatch(ctx, tx, deletes); err != nil {
+		return err
 	}
 	ver, err := persist.AppendUpdateTx(ctx, tx, artifactID, seedUpdate, true)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
+	after := &pgx.Batch{}
+	after.Queue(`
 		update artifact_versions
 		set doc_update_version = $2
 		where artifact_id = $1
 		  and number = (select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, int64(ver)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
-		return err
-	}
-	return nil
+	`, artifactID, int64(ver))
+	after.Queue(`delete from doc_settlements_pending where artifact_id = $1`, artifactID)
+	return sendCopyBatch(ctx, tx, after)
 }
 
 func truncateNonKeptTables(ctx context.Context, pool *store.Pool) error {
 	var tables []string
 	for table, rule := range copyRules {
 		switch rule.Table {
-		case copyRuleOmit, copyRuleDerived, copyRuleCache:
+		case copyRuleOmit, copyRuleCache:
 			tables = append(tables, quoteIdent(table))
 		}
 	}

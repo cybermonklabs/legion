@@ -104,3 +104,23 @@ func TestCheckCompleteRefusesADatabaseWithNoProgressTable(t *testing.T) {
 		t.Errorf("no-progress-table refusal = %v, want it to name the missing table", err)
 	}
 }
+
+// TestCheckCompleteRefusesAnUndecodableCensusRecord writes every single-step progress row of a copy
+// but leaves the census row's record null, so its multiple cannot be read. -check-complete must
+// refuse it rather than read the multiple as zero and pass on the handful of single-step rows.
+func TestCheckCompleteRefusesAnUndecodableCensusRecord(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	prog := copyProgress{pool: database.Pool, copyID: "broken-census"}
+	if err := prog.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{copyStepCensus, copyStepScrub, copyStepMaps, copyStepDropIndex, copyStepBuildIndex, copyStepNumbers, copyStepRebuild} {
+		if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record) values ($1, $2, '', 0, null)`, "broken-census", step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkCopyComplete(ctx, database, "broken-census", nil); err == nil {
+		t.Fatal("checkCopyComplete passed a copy whose census record does not decode")
+	}
+}

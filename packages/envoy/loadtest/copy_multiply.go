@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"regexp"
 	"slices"
 	"strconv"
@@ -42,14 +41,16 @@ const copyProgressDDL = `create table if not exists public.loadtest_copy_progres
 
 // The steps of public.loadtest_copy_progress.
 const (
-	copyStepCensus    = "census"
-	copyStepScrub     = "scrub"
-	copyStepMaps      = "maps"
-	copyStepShift     = "shift"
-	copyStepReplicate = "replicate"
-	copyStepRooms     = "rooms"
-	copyStepNumbers   = "numbers"
-	copyStepRebuild   = "rebuild"
+	copyStepCensus     = "census"
+	copyStepScrub      = "scrub"
+	copyStepMaps       = "maps"
+	copyStepShift      = "shift"
+	copyStepDropIndex  = "dropindex"
+	copyStepReplicate  = "replicate"
+	copyStepRooms      = "rooms"
+	copyStepBuildIndex = "buildindex"
+	copyStepNumbers    = "numbers"
+	copyStepRebuild    = "rebuild"
 )
 
 // errCopyStopped is what a copy that its StopAfterSteps seam stopped returns.
@@ -403,8 +404,6 @@ type copyMultiplier struct {
 	db       *store.Store
 	progress copyProgress
 	rec      *copyRecord
-	m        int
-	logger   *log.Logger
 	meta     map[string]*copyTableMeta
 	stopper  *copyStopper
 	remap    *copyRemapper
@@ -430,12 +429,12 @@ func (s *copyStopper) step() error {
 // multiplyCopy runs step 4 and the cleanup after it: the maps, the time shift, each replica of
 // each table, each replica's rooms, the projects' numbers, and the cleanup of the omit, derived
 // and cache tables the copy's own writes filled.
-func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions, progress copyProgress, logger *log.Logger) error {
+func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions, progress copyProgress) error {
 	meta, err := loadCopyTableMeta(ctx, database.Pool)
 	if err != nil {
 		return err
 	}
-	mp := &copyMultiplier{db: database, progress: progress, rec: rec, m: rec.Multiple, logger: logger, meta: meta}
+	mp := &copyMultiplier{db: database, progress: progress, rec: rec, meta: meta}
 	if opts.StopAfterSteps > 0 {
 		mp.stopper = &copyStopper{left: opts.StopAfterSteps}
 	}
@@ -448,7 +447,10 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.shiftTimes(ctx); err != nil {
 		return err
 	}
-	for r := 1; r < mp.m; r++ {
+	if err := mp.dropEmbeddingsIndex(ctx); err != nil {
+		return err
+	}
+	for r := 1; r < mp.rec.Multiple; r++ {
 		for _, table := range tables {
 			if err := mp.replicate(ctx, table, r); err != nil {
 				return fmt.Errorf("replicate %s replica %d: %w", table, r, err)
@@ -463,104 +465,164 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 			return fmt.Errorf("seed rooms of replica %d: %w", r, err)
 		}
 	}
+	if err := mp.buildEmbeddingsIndex(ctx); err != nil {
+		return err
+	}
 	if err := mp.numbers(ctx); err != nil {
 		return err
 	}
 	return mp.rebuild(ctx)
 }
 
-func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
-	done, err := mp.progress.done(ctx, copyStepMaps, "", 0)
+// runStep runs one resumable step of the multiply in its own transaction: it skips when the step's
+// row of public.loadtest_copy_progress is already present, else begins a transaction, runs fn with
+// it, marks the step done and commits. A deferred rollback uses context.WithoutCancel so a cancelled
+// ctx still rolls the transaction back. It reports whether it ran (false when the step was already
+// done) so a caller can act only on a step it actually ran.
+func (mp *copyMultiplier) runStep(ctx context.Context, step, table string, replica int, fn func(tx pgx.Tx) error) (bool, error) {
+	done, err := mp.progress.done(ctx, step, table, replica)
 	if err != nil || done {
-		return err
+		return false, err
 	}
 	tx, err := mp.db.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	stmts := []string{
-		`drop schema if exists loadtest_copy cascade`,
-		`create schema loadtest_copy`,
-		`create table loadtest_copy.projects as
-			select p.key, greatest(p.next_number - 1, coalesce(max(i.number), 0))::integer as n_p,
+	if err := fn(tx); err != nil {
+		return false, err
+	}
+	if err := mp.progress.mark(ctx, tx, step, table, replica, nil); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// dropEmbeddingsIndex drops the HNSW index embeddings_cosine before the embeddings' replicas are
+// written, and buildEmbeddingsIndex rebuilds it once every replica is written. Writing each
+// replica's embeddings under the live index puts pgvector back on the per-row on-disk insertions
+// that dominate the copy's run time at ten times production, the same reason cmd/dispatch-seed's
+// writeEmbeddings drops the index around its own vector writes; both steps are resumable rows of
+// public.loadtest_copy_progress, so a copy resumed between them rebuilds the index once, and
+// checkCopyComplete refuses a copy whose buildindex row is missing.
+func (mp *copyMultiplier) dropEmbeddingsIndex(ctx context.Context) error {
+	_, err := mp.runStep(ctx, copyStepDropIndex, "", 0, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `drop index if exists embeddings_cosine`); err != nil {
+			return fmt.Errorf("drop the HNSW index: %w", err)
+		}
+		return nil
+	})
+	return err
+}
+
+// buildEmbeddingsIndex rebuilds embeddings_cosine with the same statement cmd/dispatch-seed's
+// writeEmbeddings uses, serial (max_parallel_maintenance_workers = 0) so the build holds its graph
+// in the backend's own memory and asks the host's shared memory for nothing.
+func (mp *copyMultiplier) buildEmbeddingsIndex(ctx context.Context) error {
+	_, err := mp.runStep(ctx, copyStepBuildIndex, "", 0, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local max_parallel_maintenance_workers = 0`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `create index embeddings_cosine on embeddings using hnsw (embedding vector_cosine_ops) where (embedding is not null)`); err != nil {
+			return fmt.Errorf("build the HNSW index: %w", err)
+		}
+		return nil
+	})
+	return err
+}
+
+func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
+	_, err := mp.runStep(ctx, copyStepMaps, "", 0, func(tx pgx.Tx) error {
+		stmts := []string{
+			`drop schema if exists loadtest_copy cascade`,
+			`create schema loadtest_copy`,
+			`create table loadtest_copy.projects as
+			select p.key, ` + copyProjectNP + ` as n_p,
 			       greatest(p.last_seq, coalesce((select max(e.seq) from events e where e.project_key = p.key and e.issue_key is null and e.artifact_id is null), 0))::integer as s_p
 			from projects p left join issues i on i.project_key = p.key
 			group by p.key`,
-		`alter table loadtest_copy.projects add primary key (key)`,
-		`create table loadtest_copy.issue_map as
+			`alter table loadtest_copy.projects add primary key (key)`,
+			`create table loadtest_copy.issue_map as
 			select i.key as old_key, r, i.project_key || '-' || (i.number + r * lp.n_p) as new_key
 			from issues i join loadtest_copy.projects lp on lp.key = i.project_key
 			cross join generate_series(1, $1::integer - 1) r`,
-		`alter table loadtest_copy.issue_map add primary key (old_key, r)`,
-		`create table loadtest_copy.event_map as
+			`alter table loadtest_copy.issue_map add primary key (old_key, r)`,
+			`create table loadtest_copy.event_map as
 			select old_id, r, nextval('events_id_seq') as new_id
 			from (select e.id as old_id, r from events e cross join generate_series(1, $1::integer - 1) r order by r, e.id) s`,
-		`alter table loadtest_copy.event_map add primary key (old_id, r)`,
-		`create table loadtest_copy.project_docs as
+			`alter table loadtest_copy.event_map add primary key (old_id, r)`,
+			`create table loadtest_copy.project_docs as
 			select distinct project_key, slug from artifacts where issue_key is null and project_key is not null`,
-		`create table loadtest_copy.uuid_set (id uuid primary key)`,
-	}
-	// A serial whose sequence stands below its table's largest id (a row written with its id,
-	// as a seed or a restore writes) would give a replica row an id the table holds already.
-	for _, table := range append(slices.Clone(tables), "events") {
-		for _, c := range mp.meta[table].Columns {
-			if !c.Serial {
+			`create table loadtest_copy.uuid_set (id uuid primary key)`,
+		}
+		// A serial whose sequence stands below its table's largest id (a row written with its id,
+		// as a seed or a restore writes) would give a replica row an id the table holds already.
+		// tables already holds events, whose sequence is moved here once.
+		for _, table := range tables {
+			for _, c := range mp.meta[table].Columns {
+				if !c.Serial {
+					continue
+				}
+				var seq *string
+				if err := tx.QueryRow(ctx, `select pg_get_serial_sequence($1, $2)`, "public."+quoteIdent(table), c.Name).Scan(&seq); err != nil {
+					return fmt.Errorf("sequence of %s.%s: %w", table, c.Name, err)
+				}
+				if seq == nil {
+					continue
+				}
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`select setval(%s::regclass, greatest((select coalesce(max(%s), 0) from %s), (select last_value from %s), 1))`,
+					store.QuoteLiteral(*seq), quoteIdent(c.Name), quoteIdent(table), *seq)); err != nil {
+					return fmt.Errorf("move sequence of %s.%s: %w", table, c.Name, err)
+				}
+			}
+		}
+		for _, stmt := range stmts {
+			args := []any{}
+			if strings.Contains(stmt, "$1") {
+				args = append(args, mp.rec.Multiple)
+			}
+			if _, err := tx.Exec(ctx, stmt, args...); err != nil {
+				return fmt.Errorf("copy maps (%s): %w", firstLine(stmt), err)
+			}
+		}
+		for _, table := range tables {
+			meta := mp.meta[table]
+			if len(meta.PK) == 1 && meta.column(meta.PK[0]).UDT == "uuid" {
+				if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.uuid_set select %s from %s on conflict do nothing`,
+					quoteIdent(meta.PK[0]), quoteIdent(table))); err != nil {
+					return fmt.Errorf("uuid set of %s: %w", table, err)
+				}
+			}
+			// events' replicas read loadtest_copy.event_map, never a src_events table, so skip it.
+			if table == "events" {
 				continue
 			}
-			var seq *string
-			if err := tx.QueryRow(ctx, `select pg_get_serial_sequence($1, $2)`, "public."+quoteIdent(table), c.Name).Scan(&seq); err != nil {
-				return fmt.Errorf("sequence of %s.%s: %w", table, c.Name, err)
+			src := quoteIdent("src_" + table)
+			var err error
+			if len(meta.PK) == 0 {
+				_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select * from %s`, src, quoteIdent(table)))
+			} else {
+				_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select %s from %s`, src, quotedList(meta.PK), quoteIdent(table)))
+				if err == nil {
+					_, err = tx.Exec(ctx, fmt.Sprintf(`alter table loadtest_copy.%s add primary key (%s)`, src, quotedList(meta.PK)))
+				}
 			}
-			if seq == nil {
-				continue
-			}
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`select setval(%s::regclass, greatest((select coalesce(max(%s), 0) from %s), (select last_value from %s), 1))`,
-				quoteLiteral(*seq), quoteIdent(c.Name), quoteIdent(table), *seq)); err != nil {
-				return fmt.Errorf("move sequence of %s.%s: %w", table, c.Name, err)
-			}
-		}
-	}
-	for _, stmt := range stmts {
-		args := []any{}
-		if strings.Contains(stmt, "$1") {
-			args = append(args, mp.m)
-		}
-		if _, err := tx.Exec(ctx, stmt, args...); err != nil {
-			return fmt.Errorf("copy maps (%s): %w", firstLine(stmt), err)
-		}
-	}
-	for _, table := range tables {
-		meta := mp.meta[table]
-		if len(meta.PK) == 1 && meta.column(meta.PK[0]).UDT == "uuid" {
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.uuid_set select %s from %s on conflict do nothing`,
-				quoteIdent(meta.PK[0]), quoteIdent(table))); err != nil {
-				return fmt.Errorf("uuid set of %s: %w", table, err)
+			if err != nil {
+				return fmt.Errorf("source rows of %s: %w", table, err)
 			}
 		}
-		src := quoteIdent("src_" + table)
-		if len(meta.PK) == 0 {
-			_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select * from %s`, src, quoteIdent(table)))
-		} else {
-			_, err = tx.Exec(ctx, fmt.Sprintf(`create table loadtest_copy.%s as select %s from %s`, src, quotedList(meta.PK), quoteIdent(table)))
-			if err == nil {
-				_, err = tx.Exec(ctx, fmt.Sprintf(`alter table loadtest_copy.%s add primary key (%s)`, src, quotedList(meta.PK)))
-			}
+		if err := populateIssueRankMap(ctx, tx, mp.rec.Multiple); err != nil {
+			return err
 		}
-		if err != nil {
-			return fmt.Errorf("source rows of %s: %w", table, err)
+		if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
+			return fmt.Errorf("copy functions: %w", err)
 		}
-	}
-	if err := populateIssueRankMap(ctx, tx, mp.m); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, copyFunctionsSQL); err != nil {
-		return fmt.Errorf("copy functions: %w", err)
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepMaps, "", 0, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+		return nil
+	})
+	return err
 }
 
 // populateIssueRankMap computes a distinct base-62 rank for every replica of every source issue,
@@ -660,28 +722,14 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 		if len(sets) == 0 {
 			continue
 		}
-		done, err := mp.progress.done(ctx, copyStepShift, table, 0)
-		if err != nil {
-			return err
-		}
-		if done {
-			continue
-		}
-		tx, err := mp.db.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if shift >= 1 || shift <= -1 {
-			if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
-				_ = tx.Rollback(ctx)
-				return fmt.Errorf("shift times of %s: %w", table, err)
+		if _, err := mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
+			if shift >= 1 || shift <= -1 {
+				if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
+					return fmt.Errorf("shift times of %s: %w", table, err)
+				}
 			}
-		}
-		if err := mp.progress.mark(ctx, tx, copyStepShift, table, 0, nil); err != nil {
-			_ = tx.Rollback(ctx)
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -849,10 +897,6 @@ func (mp *copyMultiplier) writeDeferred(ctx context.Context, table string, r int
 		return nil
 	}
 	step := table + "#deferred"
-	done, err := mp.progress.done(ctx, copyStepReplicate, step, r)
-	if err != nil || done {
-		return err
-	}
 	meta := mp.meta[table]
 	rule := copyRules[table]
 	if len(meta.PK) == 0 {
@@ -871,18 +915,13 @@ func (mp *copyMultiplier) writeDeferred(ctx context.Context, table string, r int
 	}
 	stmt := fmt.Sprintf("update %s x set %s from (select %s %s where $1::integer > 0) sub where %s",
 		quoteIdent(table), strings.Join(sets, ", "), strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(conds, " and "))
-	tx, err := mp.db.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, stmt, r); err != nil {
-		return fmt.Errorf("%w\n%s", err, stmt)
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepReplicate, step, r, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := mp.runStep(ctx, copyStepReplicate, step, r, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, stmt, r); err != nil {
+			return fmt.Errorf("%w\n%s", err, stmt)
+		}
+		return nil
+	})
+	return err
 }
 
 // sourceKey is the source row's primary key as one jsonb value.
@@ -895,36 +934,35 @@ func (meta *copyTableMeta) sourceKey() string {
 }
 
 func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) error {
-	done, err := mp.progress.done(ctx, copyStepReplicate, table, r)
-	if err != nil || done {
-		return err
-	}
 	meta := mp.meta[table]
 	rule := copyRules[table]
-	tx, err := mp.db.Pool.Begin(ctx)
+	ran, err := mp.runStep(ctx, copyStepReplicate, table, r, func(tx pgx.Tx) error {
+		remapped, err := mp.remapTexts(ctx, tx, meta, rule, r)
+		if err != nil {
+			return err
+		}
+		insert := meta.replicaInsertSQL(rule, remapped, mp.deferred[table])
+		if _, err := tx.Exec(ctx, insert, r); err != nil {
+			return fmt.Errorf("%w\n%s", err, insert)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	remapped, err := mp.remapTexts(ctx, tx, meta, rule, r)
-	if err != nil {
-		return err
-	}
-	insert := meta.replicaInsertSQL(rule, remapped, mp.deferred[table])
-	if _, err := tx.Exec(ctx, insert, r); err != nil {
-		return fmt.Errorf("%w\n%s", err, insert)
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepReplicate, table, r, nil); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
+	if !ran {
+		return nil
 	}
 	return mp.stopper.step()
 }
 
 // copyRemapCandidate is the SQL test of a text that may hold a reference the remap rewrites.
 const copyRemapCandidate = `[A-Z][A-Z0-9]{1,9}-[0-9]|dispatch://|https?://|agent/|[0-9a-f]{8}-[0-9a-f]{4}-`
+
+// copyRemapBatch bounds how many of a table's rewritten texts remapTexts holds in memory and writes
+// into loadtest_copy_remap at once, so a table ten times production's size never buffers every
+// rewritten value before the first write.
+const copyRemapBatch = 500
 
 // remapTexts reads the text columns of table's source rows (TextCols of a text type; JSON ones the
 // insert rewrites through loadtest_copy.idsj) that may hold a reference, rewrites each reference
@@ -948,60 +986,9 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 	if err := mp.loadRemapper(ctx, tx); err != nil {
 		return nil, err
 	}
-	selects := []string{meta.sourceKey() + "::text"}
-	var where []string
-	for _, c := range textCols {
-		col := "t." + quoteIdent(c.Name)
-		selects = append(selects, col)
-		where = append(where, fmt.Sprintf("%s::text ~ $2", col))
-	}
-	query := fmt.Sprintf("select %s %s where $1::integer > 0 and (%s)", strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(where, " or "))
-	rows, err := tx.Query(ctx, query, r, copyRemapCandidate)
-	if err != nil {
-		return nil, fmt.Errorf("read texts to remap: %w\n%s", err, query)
-	}
-	var changed [][]any
-	for rows.Next() {
-		vals, err := rows.Values()
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		row := make([]any, len(textCols)+1)
-		row[0] = vals[0]
-		differs := false
-		for i := range textCols {
-			switch old := vals[i+1].(type) {
-			case string:
-				if nv := mp.remap.remapText(old, r); nv != old {
-					row[i+1] = nv
-					differs = true
-				}
-			case []any:
-				out := make([]string, len(old))
-				elementDiffers := false
-				for j, e := range old {
-					s, _ := e.(string)
-					out[j] = mp.remap.remapText(s, r)
-					elementDiffers = elementDiffers || out[j] != s
-				}
-				if elementDiffers {
-					row[i+1] = out
-					differs = true
-				}
-			}
-		}
-		if differs {
-			changed = append(changed, row)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(changed) == 0 {
-		return nil, nil
-	}
+	// The temporary table loadtest_copy_remap and the column names the CopyFrom targets, built once
+	// and created lazily when the first changed row appears, so a table with no remapped text adds no
+	// join to the insert and this function answers none.
 	defs := []string{"k text primary key"}
 	names := []string{"k"}
 	for i, c := range textCols {
@@ -1012,11 +999,89 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 		defs = append(defs, fmt.Sprintf("c%d %s", i, typ))
 		names = append(names, fmt.Sprintf("c%d", i))
 	}
-	if _, err := tx.Exec(ctx, "create temporary table loadtest_copy_remap ("+strings.Join(defs, ", ")+") on commit drop"); err != nil {
-		return nil, err
+
+	selects := []string{meta.sourceKey() + "::text"}
+	var where []string
+	for _, c := range textCols {
+		col := "t." + quoteIdent(c.Name)
+		selects = append(selects, col)
+		where = append(where, fmt.Sprintf("%s::text ~ $2", col))
 	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_copy_remap"}, names, pgx.CopyFromRows(changed)); err != nil {
-		return nil, fmt.Errorf("write remapped texts: %w", err)
+	key := meta.sourceKey() + "::text"
+	// Page the source rows in primary-key order and rewrite each page into loadtest_copy_remap, so a
+	// table ten times production's size never holds every rewritten text in memory before the first
+	// write. $3 is the key the previous page ended on, $4 the page size.
+	query := fmt.Sprintf("select %s %s where $1::integer > 0 and (%s) and %s > $3 order by %s limit $4",
+		strings.Join(selects, ", "), meta.replicaFrom(), strings.Join(where, " or "), key, key)
+
+	created := false
+	cursor := ""
+	for {
+		rows, err := tx.Query(ctx, query, r, copyRemapCandidate, cursor, copyRemapBatch)
+		if err != nil {
+			return nil, fmt.Errorf("read texts to remap: %w\n%s", err, query)
+		}
+		var changed [][]any
+		pageCount := 0
+		lastKey := cursor
+		for rows.Next() {
+			vals, err := rows.Values()
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			pageCount++
+			lastKey, _ = vals[0].(string)
+			row := make([]any, len(textCols)+1)
+			row[0] = vals[0]
+			differs := false
+			for i := range textCols {
+				switch old := vals[i+1].(type) {
+				case string:
+					if nv := mp.remap.remapText(old, r); nv != old {
+						row[i+1] = nv
+						differs = true
+					}
+				case []any:
+					out := make([]string, len(old))
+					elementDiffers := false
+					for j, e := range old {
+						s, _ := e.(string)
+						out[j] = mp.remap.remapText(s, r)
+						elementDiffers = elementDiffers || out[j] != s
+					}
+					if elementDiffers {
+						row[i+1] = out
+						differs = true
+					}
+				}
+			}
+			if differs {
+				changed = append(changed, row)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(changed) > 0 {
+			if !created {
+				if _, err := tx.Exec(ctx, "create temporary table loadtest_copy_remap ("+strings.Join(defs, ", ")+") on commit drop"); err != nil {
+					return nil, err
+				}
+				created = true
+			}
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_copy_remap"}, names, pgx.CopyFromRows(changed)); err != nil {
+				return nil, fmt.Errorf("write remapped texts: %w", err)
+			}
+		}
+		if pageCount < copyRemapBatch {
+			break
+		}
+		cursor = lastKey
+	}
+	if !created {
+		return nil, nil
 	}
 	return textCols, nil
 }
@@ -1026,16 +1091,8 @@ func (mp *copyMultiplier) remapTexts(ctx context.Context, tx pgx.Tx, meta *copyT
 // on the emptied room with the version's doc_update_version set in the same transaction. A
 // replica document whose text the remap left as it was keeps the copy of its source's room.
 func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
-	done, err := mp.progress.done(ctx, copyStepRooms, "", r)
-	if err != nil || done {
-		return err
-	}
-	tx, err := mp.db.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(ctx, `
+	_, err := mp.runStep(ctx, copyStepRooms, "", r, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
 		select ra.id::text, rv.markdown
 		from loadtest_copy.src_artifacts s
 		join artifacts sa on sa.id = s.id
@@ -1044,60 +1101,51 @@ func (mp *copyMultiplier) rooms(ctx context.Context, r int) error {
 		join lateral (select markdown from artifact_versions where artifact_id = ra.id order by number desc limit 1) rv on true
 		where sa.kind = 'doc' and rv.markdown is not null and sv.markdown is distinct from rv.markdown
 		order by ra.id`, r)
-	if err != nil {
-		return err
-	}
-	type room struct{ id, markdown string }
-	var seeds []room
-	for rows.Next() {
-		var x room
-		if err := rows.Scan(&x.id, &x.markdown); err != nil {
-			rows.Close()
+		if err != nil {
 			return err
 		}
-		seeds = append(seeds, x)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	persist := docs.NewPgVersioned(mp.db)
-	for _, x := range seeds {
-		seed, err := docs.CopySeedUpdate(x.markdown)
-		if err != nil {
-			return fmt.Errorf("CopySeedUpdate for %s: %w", x.id, err)
+		type room struct{ id, markdown string }
+		var seeds []room
+		for rows.Next() {
+			var x room
+			if err := rows.Scan(&x.id, &x.markdown); err != nil {
+				rows.Close()
+				return err
+			}
+			seeds = append(seeds, x)
 		}
-		if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
-			return fmt.Errorf("seed room of %s: %w", x.id, err)
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
 		}
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepRooms, "", r, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+		persist := docs.NewPgVersioned(mp.db)
+		for _, x := range seeds {
+			seed, err := docs.CopySeedUpdate(x.markdown)
+			if err != nil {
+				return fmt.Errorf("CopySeedUpdate for %s: %w", x.id, err)
+			}
+			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
+				return fmt.Errorf("seed room of %s: %w", x.id, err)
+			}
+		}
+		return nil
+	})
+	return err
 }
 
 // numbers moves each project's next_number past its replicas' numbers and its event counter
 // past its replicas' project events.
 func (mp *copyMultiplier) numbers(ctx context.Context) error {
-	done, err := mp.progress.done(ctx, copyStepNumbers, "", 0)
-	if err != nil || done {
-		return err
-	}
-	tx, err := mp.db.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `
+	_, err := mp.runStep(ctx, copyStepNumbers, "", 0, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
 		update projects p
 		set next_number = greatest(p.next_number, lp.n_p * $1 + 1),
 		    last_seq = greatest(p.last_seq, lp.s_p * $1)
 		from loadtest_copy.projects lp
-		where lp.key = p.key`, mp.m); err != nil {
-		return fmt.Errorf("move project numbers: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `
+		where lp.key = p.key`, mp.rec.Multiple); err != nil {
+			return fmt.Errorf("move project numbers: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
 		update search_text_versions_fill
 		set event_id = coalesce((select max(id) from events), event_id),
 		    event_at = coalesce((select created_at from events where id = (select max(id) from events)), event_at),
@@ -1105,24 +1153,23 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 		    holder = null,
 		    updated_at = now()
 		where id = 1`); err != nil {
-		return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
-	}
-	// search_items (migrations 20261201082431 and 20261201082432) is emptied by the copy (its omit
-	// rule, truncated in the rebuild step below) and rebuilt by the server's fill over the multiplied
-	// items (store.FillSearchItems). The clone recorded its own fill done once production filled every
-	// item, so reset the cursor to the start of a pass here - a fresh row holds no kind or id and done
-	// false (store/search_items.go, migration 20261201082431's default) - so a server booted on the
-	// copy walks every multiplied item again rather than reading the pass done and leaving the table
-	// empty. seed-finish waits for that pass to finish (loadtest/seedfinish.go).
-	if _, err := tx.Exec(ctx, `
+			return fmt.Errorf("move search_text_versions_fill cursor: %w", err)
+		}
+		// search_items (migrations 20261201082431 and 20261201082432) is emptied by the copy (its omit
+		// rule, truncated in the rebuild step below) and rebuilt by the server's fill over the multiplied
+		// items (store.FillSearchItems). The clone recorded its own fill done once production filled every
+		// item, so reset the cursor to the start of a pass here - a fresh row holds no kind or id and done
+		// false (store/search_items.go, migration 20261201082431's default) - so a server booted on the
+		// copy walks every multiplied item again rather than reading the pass done and leaving the table
+		// empty. seed-finish waits for that pass to finish (loadtest/seedfinish.go).
+		if _, err := tx.Exec(ctx, `
 		update search_items_fill
 		set kind = '', id = '', done = false, completed_at = null`); err != nil {
-		return fmt.Errorf("reset search_items_fill cursor: %w", err)
-	}
-	if err := mp.progress.mark(ctx, tx, copyStepNumbers, "", 0, nil); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+			return fmt.Errorf("reset search_items_fill cursor: %w", err)
+		}
+		return nil
+	})
+	return err
 }
 
 // rebuild empties again every omit, derived and cache table that the copy's own writes filled
@@ -1153,7 +1200,7 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 	if mp.remap != nil {
 		return nil
 	}
-	x := &copyRemapper{issues: map[string][]string{}, uuids: map[[16]byte]struct{}{}, projectDocs: map[string]struct{}{}, m: mp.m}
+	x := &copyRemapper{issues: map[string][]string{}, uuids: map[[16]byte]struct{}{}, projectDocs: map[string]struct{}{}}
 	rows, err := tx.Query(ctx, `select old_key, r, new_key from loadtest_copy.issue_map order by old_key, r`)
 	if err != nil {
 		return err
@@ -1167,7 +1214,7 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 		}
 		keys := x.issues[oldKey]
 		if keys == nil {
-			keys = make([]string, mp.m)
+			keys = make([]string, mp.rec.Multiple)
 			x.issues[oldKey] = keys
 		}
 		keys[r] = newKey
@@ -1205,8 +1252,11 @@ func (mp *copyMultiplier) loadRemapper(ctx context.Context, tx pgx.Tx) error {
 		x.projectDocs[doc] = struct{}{}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	mp.remap = x
-	return rows.Err()
+	return nil
 }
 
 // copyRemapper rewrites the references of a copied text for its replica: it finds each with the
@@ -1218,7 +1268,6 @@ type copyRemapper struct {
 	issues      map[string][]string
 	uuids       map[[16]byte]struct{}
 	projectDocs map[string]struct{}
-	m           int
 }
 
 // Issues is text.Resolver's: a bare key the copy holds is a mention.
@@ -1457,8 +1506,4 @@ func checkCopySizes(rec *copyRecord) error {
 		return fmt.Errorf("the copy's sizes are not the clone's times %d: %s", m, strings.Join(failures, "; "))
 	}
 	return nil
-}
-
-func quoteLiteral(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }

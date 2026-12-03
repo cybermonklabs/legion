@@ -6,7 +6,6 @@ type copyRuleKind string
 const (
 	copyRuleReplicate copyRuleKind = "replicate"
 	copyRuleGlobal    copyRuleKind = "global"
-	copyRuleDerived   copyRuleKind = "derived"
 	copyRuleCache     copyRuleKind = "cache"
 	copyRuleOmit      copyRuleKind = "omit"
 )
@@ -36,10 +35,6 @@ type copyTableRule struct {
 	// delete and reseed via docs.CopySeedUpdate). Every text-bearing column on a replicate table
 	// must appear in TextCols, KeyCols, IDCols, or MetaTextCols so no column escapes classification.
 	MetaTextCols []string
-	// OwnerJoin, required for any replicate table with TextCols that lacks both ProjectKeyCol and
-	// IssueKeyCol, is a SQL FROM/JOIN clause from alias `t` that binds `owner_project_key` (or
-	// joins to an owner table exposing `project_key` / `issue_key`).
-	OwnerJoin string
 	// PrivateScrubWhere, when non-empty, is a SQL predicate (with table alias `t` and `$1::text[]`
 	// as the private project keys) selecting rows of `t` that belong to a private project or have
 	// an author-visibility graph node.
@@ -156,17 +151,13 @@ var copyRules = map[string]copyTableRule{
 	},
 
 	// -------------------------------------------------------------------------
-	// Cache tables (emptied by the copy and rebuilt on read by the server)
+	// Cache tables (emptied by the copy and rebuilt on read by the server).
+	// Each one has a subtest of TestCacheTablesRebuildOnRead.
 	// -------------------------------------------------------------------------
 	"text_trees": {
 		Table: copyRuleCache,
 		Why:   "content-keyed display tree cache with no project/issue key; emptied by the copy and rebuilt on read from stored text",
 	},
-
-	// -------------------------------------------------------------------------
-	// Cache tables (emptied by the copy and rebuilt on read by the server).
-	// Each one has a subtest of TestCacheTablesRebuildOnRead.
-	// -------------------------------------------------------------------------
 	"search_term_stats": {
 		Table: copyRuleCache,
 		Why:   "per-project term counts of the project's stored text; GET /api/v1/projects/{key}/related rebuilds a project's rows when it finds no search_term_totals row (ensureSearchTermStats, api/related_terms.go)",
@@ -177,8 +168,10 @@ var copyRules = map[string]copyTableRule{
 	},
 
 	// -------------------------------------------------------------------------
-	// Derived tables (emptied by the copy, rebuilt by a server function the copy
-	// calls after it writes). Each one has a subtest of TestDerivedTablesRebuildAfterTheCopy.
+	// The keyword-search tables: search_text_versions is replicated with each
+	// replica's keys, ids and search vectors (FillToHorizon stops at the first
+	// unreadable event payload); search_text_versions_fill and search_items_fill
+	// are the single global fill cursor rows, moved to the copy's newest event.
 	// -------------------------------------------------------------------------
 	"search_text_versions": {
 		Table:         copyRuleReplicate,
@@ -615,7 +608,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"search"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id"},
 		KeptBy:       "artifact_versions_document_search",
 	},
@@ -659,12 +651,7 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"owner_key"},
 		MetaTextCols: []string{"kind", "block_state"},
-		OwnerJoin: `left join artifacts a on t.kind = 'document_block' and a.id::text = t.owner_key
-			left join comments c on t.kind = 'comment_block' and 'comment/' || c.id::text = t.owner_key
-			left join messages m on t.kind = 'message_block' and 'message/' || m.id::text = t.owner_key
-			left join asks k on t.kind = 'ask_part' and 'ask/' || k.id::text = t.owner_key
-			left join issues i on i.key = coalesce(a.issue_key, c.issue_key, m.issue_key, k.issue_key)`,
-		PKCols: []string{"kind", "owner_key"},
+		PKCols:       []string{"kind", "owner_key"},
 	},
 	"session_projects": {
 		Table:         copyRuleReplicate,
@@ -691,25 +678,21 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"comment_id"},
 		MetaTextCols: []string{"body_sha256"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 	},
 	"ask_block_state": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"ask_id"},
 		MetaTextCols: []string{"body_sha256"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 	},
 	"message_block_state": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"message_id"},
 		MetaTextCols: []string{"body_sha256"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 	},
 	"doc_closed_edit_sources": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"last_actor"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 	},
 
 	// -------------------------------------------------------------------------
@@ -797,7 +780,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "artifact_id", "renamed_by_delete", "accepted_from"},
 		TextCols:     []string{"markdown", "content", "summary"},
 		MetaTextCols: []string{"mime", "sha256", "authors", "search", "doc_update_row", "document_token"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
@@ -813,7 +795,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "artifact_id", "ask_id"},
 		TextCols:     []string{"reason"},
 		MetaTextCols: []string{"state", "actor", "kind", "content_sha256", "content_sha256_source"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
@@ -828,7 +809,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"update"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "version"},
 		Why:          "Yjs state deleted and rebuilt via docs.CopySeedUpdate for scrubbed/remapped documents",
 	},
@@ -836,7 +816,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"name", "state"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "name"},
 		Why:          "Yjs snapshots deleted for scrubbed/remapped documents",
 	},
@@ -844,7 +823,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"state"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id"},
 		Why:          "Yjs checkpoints deleted for scrubbed/remapped documents",
 	},
@@ -853,14 +831,12 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id"},
 		MetaTextCols: []string{"actor"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 	},
 	"decision_keeps": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id"},
 		MetaTextCols: []string{"text_sha256", "kept_by"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "block_id"},
 	},
 	"document_blocks": {
@@ -869,7 +845,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id", "node_address", "parent_block_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256", "node_kind"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "block_id"},
 		PrivateScrubWhere: `(
 			exists (
@@ -884,12 +859,11 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"document_block_texts": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"artifact_id"},
-		IDCols:    []string{"block_id"},
-		TextCols:  []string{"text"},
-		OwnerJoin: `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
-		PKCols:    []string{"artifact_id", "block_id", "version"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"artifact_id", "block_id", "version"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
 			where a.id = t.artifact_id and (
@@ -905,7 +879,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id", "node_address"},
 		MetaTextCols: []string{"to_kind", "kind", "to_types", "node_kind"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"comments": {
@@ -931,7 +904,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -943,12 +915,11 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"comment_block_texts": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"comment_id"},
-		IDCols:    []string{"block_id"},
-		TextCols:  []string{"text"},
-		OwnerJoin: `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
-		PKCols:    []string{"comment_id", "block_id", "revision"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"comment_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"comment_id", "block_id", "revision"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 			where c.id = t.comment_id and (
@@ -963,7 +934,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id"},
 		MetaTextCols: []string{"to_kind", "kind"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"comment_deliveries": {
@@ -972,7 +942,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"target", "session_id", "envelope_id"},
 		TextCols:     []string{"error", "resolve_error"},
 		MetaTextCols: []string{"delivery", "state"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "target", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -987,7 +956,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:    []string{"comment_id"},
 		EventIDCols: []string{"event_id"},
 		IDCols:      []string{"destination", "session_id", "target"},
-		OwnerJoin:   `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:      []string{"comment_id", "destination"},
 	},
 	"comment_mentions": {
@@ -995,15 +963,13 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id"},
 		IDCols:       []string{"target", "resolved_session_id"},
 		MetaTextCols: []string{"delivery"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "target"},
 	},
 	"comment_thread_follows": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"comment_id"},
-		IDCols:    []string{"session_id"},
-		OwnerJoin: `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
-		PKCols:    []string{"comment_id", "session_id"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"comment_id"},
+		IDCols:   []string{"session_id"},
+		PKCols:   []string{"comment_id", "session_id"},
 	},
 	"asks": {
 		Table:        copyRuleReplicate,
@@ -1028,7 +994,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256", "made_by"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"ask_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
@@ -1040,12 +1005,11 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"ask_block_texts": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"ask_id"},
-		IDCols:    []string{"block_id"},
-		TextCols:  []string{"text"},
-		OwnerJoin: `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
-		PKCols:    []string{"ask_id", "block_id", "revision"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"ask_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"ask_id", "block_id", "revision"},
 		PrivateScrubWhere: `exists (
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 			where k.id = t.ask_id and (
@@ -1060,7 +1024,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"ask_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id"},
 		MetaTextCols: []string{"to_kind", "kind"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"ask_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"ask_followers": {
@@ -1068,7 +1031,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"ask_id"},
 		IDCols:       []string{"session_id", "node_address"},
 		MetaTextCols: []string{"node_kind"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"ask_id", "session_id"},
 	},
 	"messages": {
@@ -1092,7 +1054,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"message_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from messages m left join issues i on i.key = m.issue_key
@@ -1108,7 +1069,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"message_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id"},
 		MetaTextCols: []string{"to_kind", "kind"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"message_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"message_deliveries": {
@@ -1117,7 +1077,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"session_id", "envelope_id"},
 		TextCols:     []string{"error"},
 		MetaTextCols: []string{"delivery", "state", "requested_by", "accepted_as", "urgency", "connected_only"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"message_id", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from messages m left join issues i on i.key = m.issue_key
@@ -1132,7 +1091,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id", "message_id"},
 		TextCols:     []string{"body"},
 		MetaTextCols: []string{"edited_by"},
-		OwnerJoin:    `left join comments c on c.id = t.comment_id left join messages m on m.id = t.message_id left join issues i on i.key = coalesce(c.issue_key, m.issue_key) left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (
@@ -1186,7 +1144,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		EventIDCols:  []string{"event_id"},
 		MetaTextCols: []string{"principal", "owner", "visibility"},
-		OwnerJoin:    `join events e on e.id = t.event_id`,
 		PKCols:       []string{"event_id"},
 	},
 	"check_results": {
@@ -1209,7 +1166,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"session"},
 		TextCols:     []string{"reason"},
 		MetaTextCols: []string{"actor"},
-		OwnerJoin:    `join check_results cr on cr.id = t.result_id join issues i on i.key = cr.issue_key`,
 		PKCols:       []string{"result_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from check_results cr join issues i on i.key = cr.issue_key
@@ -1243,7 +1199,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"from_id", "to_id", "excerpt_block_id"},
 		TextCols:     []string{"excerpt_text"},
 		MetaTextCols: []string{"from_kind", "to_kind", "kind"},
-		OwnerJoin:    `left join issues i on (t.from_kind = 'issue' and i.key = t.from_id) left join artifacts a on (t.from_kind = 'artifact' and (a.ref_key = t.from_id or a.id::text = t.from_id))`,
 		PKCols:       []string{"from_kind", "from_id", "to_kind", "to_id"},
 		PrivateScrubWhere: `(
 			(t.from_kind = 'issue' and exists (select 1 from issues i where i.key = t.from_id and i.project_key = any($1::text[])))
@@ -1273,7 +1228,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"from_id", "to_id"},
 		EventIDCols:  []string{"source_event"},
 		MetaTextCols: []string{"from_kind", "kind", "to_kind", "who"},
-		OwnerJoin:    `left join graph_nodes gn on gn.kind = t.from_kind and gn.id = t.from_id`,
 		PKCols:       []string{"seq"},
 	},
 	"priority_tuples": {
@@ -1281,7 +1235,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"from_id", "to_id"},
 		EventIDCols:  []string{"source_event"},
 		MetaTextCols: []string{"from_kind", "kind", "to_kind", "who"},
-		OwnerJoin:    `left join issues i on t.from_kind = 'issue' and i.key = t.from_id`,
 		PKCols:       []string{"seq"},
 	},
 	"embeddings": {
@@ -1344,11 +1297,10 @@ var copyRules = map[string]copyTableRule{
 		Why:           "facts of a project's components, kept once with them",
 	},
 	"session_titles": {
-		Table:     copyRuleReplicate,
-		IDCols:    []string{"session_id"},
-		TextCols:  []string{"title"},
-		OwnerJoin: `left join session_projects sp on sp.session_id = t.session_id`,
-		PKCols:    []string{"session_id"},
+		Table:    copyRuleReplicate,
+		IDCols:   []string{"session_id"},
+		TextCols: []string{"title"},
+		PKCols:   []string{"session_id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from session_projects sp where sp.session_id = t.session_id and sp.project_key = any($1::text[]))
 			or exists (select 1 from session_reached_projects srp where srp.session_id = t.session_id and srp.project_key = any($1::text[]))
@@ -1360,20 +1312,17 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 	},
 	"user_agent_pin": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "session_id"},
 	},
 	"user_agent_read": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "session_id"},
 	},
 	"user_agent_reply_read": {
@@ -1381,35 +1330,30 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"reply_id"},
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "reply_id"},
 	},
 	"user_agent_state": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "session_id"},
 	},
 	"user_agent_thread_dismissed": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"message_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `join messages m on m.id = t.message_id join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"login", "message_id"},
 	},
 	"user_ask_snooze": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"ask_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"login", "ask_id"},
 	},
 	"user_document_reads": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"login", "artifact_id"},
 	},
 	"user_issue_state": {

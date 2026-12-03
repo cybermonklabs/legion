@@ -31,5 +31,5 @@
       {"event_type": "issue.created", "project": "FIXT2", "count": 10}
     ]
   },
-  "disk": {"database_bytes": 0, "instance_free_bytes": 0}
+  "disk": {"database_bytes": 0}
 }

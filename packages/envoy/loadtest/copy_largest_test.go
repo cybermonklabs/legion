@@ -37,7 +37,7 @@ func TestTheCopysLargestAreCopiesOfTheClonesLargest(t *testing.T) {
 	}
 	rec := &copyRecord{Multiple: 3, ProjectSpans: spans, Largest: copyLargest{Clone: clone, Copy: good}}
 	for _, issue := range good {
-		source, _, err := copySourceOf(issue.Key, rec.projectSpans())
+		source, err := copySourceOf(issue.Key, rec.projectSpans())
 		if err != nil || source != issue.Source {
 			t.Fatalf("copySourceOf(%s) = %s, %v; want %s", issue.Key, source, err, issue.Source)
 		}
@@ -387,5 +387,44 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	}
 	if !defaultOpts.Rank || defaultOpts.Candidates != 500 || defaultOpts.ServerURL != srv.URL {
 		t.Fatalf("parseCopyCLI -rank opts = %+v, want Rank=true Candidates=500 ServerURL=%s", defaultOpts, srv.URL)
+	}
+}
+
+// TestCopyJSONCarriesTheCopyVerdict proves the copy's ranking writes the c-copy largest verdict into
+// copy.json for c-copy to read: a copy that holds the rule records a pass that survives a write and
+// read of copy.json, and a flawed copy records a fail naming the reason. Before loadgen copy computed
+// the verdict, copy.json held no such result.
+func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
+	clone := make([]copyLargeIssue, 20)
+	for i := range clone {
+		clone[i] = copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1), AnswerBytes: int64(100000 - i*1000)}
+	}
+	spans := []copyProjectSpan{{Project: "ACME", Issues: 200}}
+	var good []copyLargeIssue
+	for i := range 7 {
+		for r := 0; r < 3 && len(good) < 20; r++ {
+			good = append(good, copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1+r*200), AnswerBytes: clone[i].AnswerBytes, Source: clone[i].Key})
+		}
+	}
+	rec := &copyRecord{Multiple: 3, ProjectSpans: spans, Largest: copyLargest{Clone: clone, Copy: good}}
+	rec.Checks = &copyChecks{Largest: copyCheckResultOf(checkCopyLargest(rec))}
+	outDir := t.TempDir()
+	if err := writeCopyRecordFile(outDir, rec); err != nil {
+		t.Fatal(err)
+	}
+	back, err := readCopyRecordFile(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Checks == nil || !back.Checks.Largest.Pass {
+		t.Fatalf("copy.json largest verdict = %+v, want a recorded pass", back.Checks)
+	}
+
+	smaller := append([]copyLargeIssue(nil), good...)
+	smaller[0].AnswerBytes = clone[0].AnswerBytes * 8 / 10
+	rec.Largest.Copy = smaller
+	verdict := copyCheckResultOf(checkCopyLargest(rec))
+	if verdict.Pass || !strings.Contains(verdict.Detail, smaller[0].Key+" answers") {
+		t.Fatalf("a flawed copy's largest verdict = %+v, want a fail naming %s", verdict, smaller[0].Key)
 	}
 }

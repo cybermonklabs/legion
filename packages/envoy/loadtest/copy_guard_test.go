@@ -183,6 +183,18 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses a host= query parameter that overrides the DSN host", func(t *testing.T) {
+		tgt := inClusterCopyTarget{
+			DSN:             "postgres://dispatch:secret@postgres.loadtest-ns.svc:5432/dispatch?host=127.0.0.1&sslmode=disable",
+			Namespace:       "loadtest-ns",
+			ServiceName:     "postgres",
+			LookupRunLabels: lookup,
+		}
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: cleanProbe}); err == nil || !strings.Contains(err.Error(), "DSN host") {
+			t.Fatalf("expected DSN host refusal for a host= override, got %v", err)
+		}
+	})
+
 	t.Run("refuses mismatched run label between Service and lock ConfigMap", func(t *testing.T) {
 		svcRunLabel = "run-other"
 		lockRun = "run-20261202-a"

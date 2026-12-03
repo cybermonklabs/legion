@@ -39,20 +39,13 @@ type copyOptions struct {
 	ServiceUser      string
 	HTTPClient       *http.Client
 	SkipMigrate      bool
-	Logger           *log.Logger
 	// Probe overrides pgCopyProbe{database.Pool} in unit tests that check guard rules without
 	// dropping databases on the shared test Postgres server.
 	Probe copyTargetProbe
-	// AfterScrub is the seam of the steps after the multiply (probe projects, step 6, and the
-	// largest-issue rankings, step 7). Nil invokes copyAfterScrubHook.
-	AfterScrub func(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions) error
 	// StopAfterSteps, in tests only, stops the copy with errCopyStopped once it has written that
 	// many replicate steps (one table of one replica each), so a test can resume it.
 	StopAfterSteps int
 }
-
-// copyAfterScrubHook is the package-level seam of the steps after the multiply.
-var copyAfterScrubHook func(ctx context.Context, database *store.Store, rec *copyRecord, opts copyOptions) error
 
 // copyDatabase is the copy's one core (Part B step 1). It ALWAYS runs target.guard before any
 // write, migration, or mutation. Under opts.CheckTargetOnly (-check-target) it returns right
@@ -63,13 +56,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if target == nil {
 		return nil, errors.New("copyDatabase requires a non-nil target")
 	}
-	logger := opts.Logger
-	if logger == nil {
-		logger = newLogger("copy")
-	}
+	logger := newLogger("copy")
 
 	var database *store.Store
-	var closeStore bool
 	if existing := target.existingStore(); existing != nil {
 		database = existing
 	} else if opts.Probe == nil {
@@ -78,10 +67,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("open target database: %w", err)
 		}
 		database = opened
-		closeStore = true
-	}
-	if closeStore {
-		defer database.Pool.Close()
+		defer opened.Pool.Close()
 	}
 
 	probe := opts.Probe
@@ -119,7 +105,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	seed := opts.ScrubSeed
 	if seed == 0 {
-		seed = 20261201
+		seed = copyDefaultScrubSeed
 	}
 
 	// The copy is resumable: a copy that stopped is run again under the same copy id and finds its
@@ -140,7 +126,8 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if rec != nil {
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	} else {
-		// Step 2: Census — pure SQL read before any migration or mutation runs.
+		// Step 2: Census — a pure SQL read of the clone before any migration or mutation of its own
+		// data (progress.ensure above has already created public.loadtest_copy_progress).
 		rec, err = runCopyCensus(ctx, database.Pool, opts.RecoveryPoint, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
 		if err != nil {
 			return nil, fmt.Errorf("census: %w", err)
@@ -197,7 +184,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 
 	// Step 4: multiply within each project, then rebuild what the server derives.
-	if err := multiplyCopy(ctx, database, rec, opts, progress, logger); err != nil {
+	if err := multiplyCopy(ctx, database, rec, opts, progress); err != nil {
 		return nil, fmt.Errorf("multiply: %w", err)
 	}
 	if err := countCopySide(ctx, database.Pool, rec); err != nil {
@@ -205,38 +192,19 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	logger.Printf("multiplied the clone by %d", multiple)
 
-	// Steps 6 and 7 (probe projects, largest-issue rankings).
-	afterScrub := opts.AfterScrub
-	if afterScrub == nil {
-		afterScrub = copyAfterScrubHook
-	}
-	if afterScrub != nil {
-		if err := afterScrub(ctx, database, rec, opts); err != nil {
-			return nil, err
-		}
-	}
+	// Steps 6 and 7 (probe projects, largest-issue rankings) run as their own commands
+	// (-probe-projects and -rank), each updating copy.json; this core writes the record they build on.
 
 	rec.FinishedAt = time.Now().UTC()
 	if err := database.Pool.QueryRow(ctx, `select pg_database_size(current_database())::bigint`).Scan(&rec.Disk.DatabaseBytes); err != nil {
 		return nil, fmt.Errorf("read final database size: %w", err)
 	}
-	if targetInfo.DataDiskBytes > rec.Disk.DatabaseBytes {
-		rec.Disk.InstanceFreeBytes = targetInfo.DataDiskBytes - rec.Disk.DatabaseBytes
-	}
 
-	if opts.OutDir != "" {
-		if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing != nil {
-			if len(rec.Largest.Clone) == 0 && len(rec.Largest.Copy) == 0 {
-				rec.Largest = existing.Largest
-			}
-			if len(rec.Probe.Projects) == 0 {
-				rec.Probe = existing.Probe
-			}
-		}
-		if err := writeCopyRecordFile(opts.OutDir, rec); err != nil {
-			return nil, err
-		}
-		logger.Printf("wrote %s", filepath.Join(opts.OutDir, copyRecordFile))
+	if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing != nil {
+		rec.Largest, rec.Probe, rec.Checks = existing.Largest, existing.Probe, existing.Checks
+	}
+	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
+		return nil, err
 	}
 	return rec, nil
 }
@@ -246,23 +214,16 @@ func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyO
 	if err != nil {
 		return nil, err
 	}
-	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+	header, client, err := copyServer(opts)
 	if err != nil {
 		return nil, err
-	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
 	}
 	if err := writeProbeProjects(ctx, database, rec, client, opts.ServerURL, header, opts.ProbeNonce); err != nil {
 		return nil, fmt.Errorf("probe projects: %w", err)
 	}
 	logger.Printf("wrote probe projects %v (nonce=%s, expectations=%d)", rec.Probe.Projects, rec.Probe.Nonce, len(rec.Probe.Expected))
-	if opts.OutDir != "" {
-		if err := writeCopyRecordFile(opts.OutDir, rec); err != nil {
-			return nil, err
-		}
-		logger.Printf("wrote %s", filepath.Join(opts.OutDir, copyRecordFile))
+	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
+		return nil, err
 	}
 	return rec, nil
 }
@@ -272,17 +233,13 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	if err != nil {
 		return nil, err
 	}
-	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+	header, client, err := copyServer(opts)
 	if err != nil {
 		return nil, err
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 60 * time.Second}
-	}
 	candidates := opts.Candidates
 	if candidates <= 0 {
-		candidates = 500
+		candidates = copyDefaultCandidates
 	}
 	read := httpAnswerReader(client, opts.ServerURL, header)
 	side := strings.ToLower(strings.TrimSpace(opts.RankSide))
@@ -307,14 +264,16 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 			return nil, fmt.Errorf("rank copy largest: %w", err)
 		}
 		logger.Printf("ranked %d copy largest issues (candidates=%d)", len(rec.Largest.Copy), candidates)
+		largest := copyCheckResultOf(checkCopyLargest(rec))
+		sizes := copyCheckResultOf(checkCopySizes(rec))
+		rec.Checks = &copyChecks{Largest: largest, Sizes: sizes}
+		logger.Printf("c-copy largest verdict: %s", largest.verdict())
+		logger.Printf("c-copy sizes verdict: %s", sizes.verdict())
 	default:
 		return nil, fmt.Errorf("unsupported -rank-side %q: must be auto, clone, or copy", opts.RankSide)
 	}
-	if opts.OutDir != "" {
-		if err := writeCopyRecordFile(opts.OutDir, rec); err != nil {
-			return nil, err
-		}
-		logger.Printf("wrote %s", filepath.Join(opts.OutDir, copyRecordFile))
+	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
+		return nil, err
 	}
 	return rec, nil
 }
@@ -335,10 +294,36 @@ func copyServiceHeader(tokenFile, serviceUser string) (http.Header, error) {
 	}
 	user := strings.TrimSpace(serviceUser)
 	if user == "" {
-		user = "dispatch-copy"
+		user = copyDefaultServiceUser
 	}
 	h.Set("X-Dispatch-User", user)
 	return h, nil
+}
+
+// copyServer is the service header and HTTP client the probe and rank commands read -server with:
+// the credential copyServiceHeader builds and opts.HTTPClient, or a 60s default.
+func copyServer(opts copyOptions) (http.Header, *http.Client, error) {
+	header, err := copyServiceHeader(opts.TokenFile, opts.ServiceUser)
+	if err != nil {
+		return nil, nil, err
+	}
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	return header, client, nil
+}
+
+// saveCopyRecord writes rec to outDir's copy.json and logs the path, unless outDir is empty.
+func saveCopyRecord(outDir string, rec *copyRecord, logger *log.Logger) error {
+	if strings.TrimSpace(outDir) == "" {
+		return nil
+	}
+	if err := writeCopyRecordFile(outDir, rec); err != nil {
+		return err
+	}
+	logger.Printf("wrote %s", filepath.Join(outDir, copyRecordFile))
+	return nil
 }
 
 func readCopyRecordFile(outDir string) (*copyRecord, error) {
@@ -386,7 +371,7 @@ func writeCopyRecordFile(outDir string, rec *copyRecord) error {
 	return nil
 }
 
-// copyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
+// copyCLIConfig holds the parsed flags of `loadgen copy`.
 type copyCLIConfig struct {
 	dsnFile          string
 	target           string
@@ -416,6 +401,7 @@ type copyCLIConfig struct {
 	serviceUser      string
 }
 
+// newCopyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := flag.NewFlagSet("copy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -427,7 +413,7 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
 	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL clone instance name prefix (required for -target cloudsql)")
 	fs.StringVar(&cfg.namespace, "namespace", "", "Kubernetes namespace of the copy's Postgres Service (required for -target incluster)")
-	fs.StringVar(&cfg.pgService, "pg-service", "postgres", "Postgres Service name in -namespace (for -target incluster)")
+	fs.StringVar(&cfg.pgService, "pg-service", copyDefaultPGService, "Postgres Service name in -namespace (for -target incluster)")
 	fs.IntVar(&cfg.multiple, "multiple", 1, "corpus multiple m (>= 1)")
 	fs.StringVar(&cfg.privateProjects, "private-projects", "", "comma-separated private project keys to scrub, or 'none' (required)")
 	fs.StringVar(&cfg.outDir, "out", "", "output directory for copy.json and census-<recovery point>.md (required)")
@@ -436,22 +422,36 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs.StringVar(&cfg.writeTargetsFrom, "write-targets-from", "", "start of write_targets window in RFC3339 UTC (inclusive)")
 	fs.StringVar(&cfg.writeTargetsTo, "write-targets-to", "", "end of write_targets window in RFC3339 UTC (exclusive)")
 	fs.StringVar(&cfg.copyID, "copy-id", "", "identifier recorded in copy.json and public.loadtest_copy_progress")
-	fs.IntVar(&cfg.candidates, "candidates", 500, "candidate list size per ranking arm for largest issues")
-	fs.Uint64Var(&cfg.scrubSeed, "scrub-seed", 20261201, "deterministic seed for private-text replacement")
+	fs.IntVar(&cfg.candidates, "candidates", copyDefaultCandidates, "candidate list size per ranking arm for largest issues")
+	fs.Uint64Var(&cfg.scrubSeed, "scrub-seed", copyDefaultScrubSeed, "deterministic seed for private-text replacement")
 	fs.BoolVar(&cfg.probeProjects, "probe-projects", false, "write the PROBEA and PROBEB probe projects through -server and update copy.json")
 	fs.StringVar(&cfg.probeNonce, "probe-nonce", "", "optional fixed nonce for probeb<nonce> and probepop<nonce>")
 	fs.BoolVar(&cfg.rank, "rank", false, "rank the largest issues through -server and update copy.json")
 	fs.StringVar(&cfg.rankSide, "rank-side", "auto", "ranking side for -rank: auto, clone, or copy")
 	fs.StringVar(&cfg.serverURL, "server", "", "Dispatch server base URL (required for -probe-projects and -rank)")
 	fs.StringVar(&cfg.tokenFile, "token-file", "", "optional file holding the service bearer token for -server")
-	fs.StringVar(&cfg.serviceUser, "service-user", "dispatch-copy", "X-Dispatch-User value for -server when -token-file is empty")
+	fs.StringVar(&cfg.serviceUser, "service-user", copyDefaultServiceUser, "X-Dispatch-User value for -server when -token-file is empty")
 	return fs
 }
+
+// The defaults of loadgen copy's flags, which copyDatabase and the target's guard apply too when a
+// caller leaves an option unset.
+const (
+	copyDefaultScrubSeed   uint64 = 20261201
+	copyDefaultCandidates         = 500
+	copyDefaultServiceUser        = "dispatch-copy"
+	copyDefaultPGService          = "postgres"
+)
 
 func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	var cfg copyCLIConfig
 	fs := newCopyFlagSet(&cfg)
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(os.Stderr)
+			fmt.Fprintln(os.Stderr, "Usage of loadgen copy:")
+			fs.PrintDefaults()
+		}
 		return nil, copyOptions{}, err
 	}
 	if fs.NArg() > 0 {
@@ -669,9 +669,11 @@ func parseWriteTargetsWindow(day, fromRaw, toRaw string) (time.Time, time.Time, 
 func runCopy(args []string) error {
 	target, opts, err := parseCopyCLI(args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
-	opts.Logger = newLogger("copy")
 	_, err = copyDatabase(context.Background(), target, opts)
 	return err
 }

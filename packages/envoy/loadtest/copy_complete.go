@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -22,8 +21,8 @@ import (
 // still pending), or that the copy id holds no rows at all.
 //
 // A copy's last recorded step is the rebuild: copyMultiplier.rebuild writes its row with
-// copyProgress.mark(copyStepRebuild) at copy_multiply.go:1146, the last progress write of
-// multiplyCopy, so the copy already records that it finished every step and nothing new is needed.
+// copyProgress.mark(copyStepRebuild), the last progress write of multiplyCopy, so the copy already
+// records that it finished every step and nothing new is needed.
 // Every step gates on the prior step's row (copyProgress.done), so the pipeline is strictly
 // sequential: every expected row being present up to and including the rebuild means the copy ran
 // to the end. The walk below reports the earliest missing row so a stopped copy names where it
@@ -59,29 +58,19 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(ctx, `select step, table_name, replica, record
+	rows, err := tx.Query(ctx, `select step, table_name, replica
 		from public.loadtest_copy_progress where copy_id = $1`, copyID)
 	if err != nil {
 		return fmt.Errorf("read public.loadtest_copy_progress for %q: %w", copyID, err)
 	}
 	present := map[copyProgressStep]bool{}
-	multiple := 0
 	for rows.Next() {
 		var k copyProgressStep
-		var raw []byte
-		if err := rows.Scan(&k.step, &k.table, &k.replica, &raw); err != nil {
+		if err := rows.Scan(&k.step, &k.table, &k.replica); err != nil {
 			rows.Close()
 			return err
 		}
 		present[k] = true
-		// The census row carries the record the census wrote, whose multiple is m: the copy writes
-		// replicas 1..m-1, so m sets how many replicate and rooms rows a finished copy holds.
-		if k.step == copyStepCensus && raw != nil {
-			var rec copyRecord
-			if err := json.Unmarshal(raw, &rec); err == nil {
-				multiple = rec.Multiple
-			}
-		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -95,9 +84,23 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 		return fmt.Errorf("copy %q is not complete: public.loadtest_copy_progress holds no row for it (a foreign or never-run copy id)", copyID)
 	}
 
+	// The census row carries the record the census wrote, whose multiple is m: the copy writes
+	// replicas 1..m-1, so m sets how many replicate and rooms rows a finished copy holds. savedRecord
+	// names a census record that does not decode, so a check never passes a copy whose census row is
+	// unreadable by reading its multiple as zero.
+	rec, err := (copyProgress{pool: database.Pool, copyID: copyID}).savedRecord(ctx)
+	if err != nil {
+		return err
+	}
+	multiple := 0
+	if rec != nil {
+		multiple = rec.Multiple
+	}
+
 	// Walk the copy's steps in the order it writes them; the first with no row is where the copy
-	// stopped. census, the private-text scrub and the maps run once; then each replica of each
-	// replicate table, then each replica's rooms, then the project numbers and the rebuild.
+	// stopped. census, the private-text scrub and the maps run once; the HNSW index is dropped; then,
+	// per replica, each replicate table and that replica's rooms, as multiplyCopy writes them; then
+	// the index is rebuilt and the project numbers and the rebuild run once.
 	var missing *copyProgressStep
 	need := func(step, table string, replica int) {
 		if missing != nil {
@@ -111,14 +114,14 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	need(copyStepCensus, "", 0)
 	need(copyStepScrub, "", 0)
 	need(copyStepMaps, "", 0)
+	need(copyStepDropIndex, "", 0)
 	for r := 1; r < multiple; r++ {
 		for _, table := range replicaTables {
 			need(copyStepReplicate, table, r)
 		}
-	}
-	for r := 1; r < multiple; r++ {
 		need(copyStepRooms, "", r)
 	}
+	need(copyStepBuildIndex, "", 0)
 	need(copyStepNumbers, "", 0)
 	need(copyStepRebuild, "", 0)
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,8 +64,9 @@ func isKeyNamedColumn(name string) bool {
 
 // TestEveryTableOfTheSchemaHasACopyRule is the inventory test of Part B step 5: every base table
 // of the migrated public schema has a rule in copyRules; every rule names an existing table;
-// every omit rule states why; every replicate table with text columns that lacks a project or
-// issue key of its own names OwnerJoin; and every text-bearing column, uuid column, and key-named
+// every omit rule states why; every replicate table with TextCols lets scrubWhereClause select its
+// private rows (it has PrivateScrubWhere, ProjectKeyCol, or IssueKeyCol); and every text-bearing
+// column, uuid column, and key-named
 // column of a replicate table is classified by its rule.
 func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	database := storetest.Open(t)
@@ -125,16 +127,8 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		}
 		cols := colsByTable[table]
 		colSet := map[string]bool{}
-		hasText := false
-		hasProjectOrIssueKey := false
 		for _, c := range cols {
 			colSet[c.Name] = true
-			if isTextBearingType(c.DataType, c.UDTName) {
-				hasText = true
-			}
-			if c.Name == "project_key" || c.Name == "issue_key" {
-				hasProjectOrIssueKey = true
-			}
 		}
 
 		switch rule.Table {
@@ -173,10 +167,12 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 					failures = append(failures, fmt.Sprintf("replicate table %q key-named column %q (%s/%s) is not classified", table, c.Name, c.DataType, c.UDTName))
 				}
 			}
-			if hasText && !hasProjectOrIssueKey && rule.ProjectKeyCol == "" && rule.IssueKeyCol == "" && strings.TrimSpace(rule.OwnerJoin) == "" {
-				failures = append(failures, fmt.Sprintf("replicate table %q holds text columns without a project_key/issue_key column and names no OwnerJoin", table))
+			if len(rule.TextCols) > 0 {
+				if _, err := scrubWhereClause(rule); err != nil {
+					failures = append(failures, fmt.Sprintf("replicate table %q holds TextCols but scrubWhereClause selects none (needs PrivateScrubWhere, ProjectKeyCol, or IssueKeyCol): %v", table, err))
+				}
 			}
-		case copyRuleGlobal, copyRuleDerived, copyRuleCache:
+		case copyRuleGlobal, copyRuleCache:
 			// Valid.
 		case copyRuleOmit:
 			if strings.TrimSpace(rule.Why) == "" {
@@ -369,10 +365,10 @@ func testRelatedCheckRebuildsTermCounts(t *testing.T, table string) {
 	})
 }
 
-// TestDerivedTablesRebuildAfterTheCopy proves that each table copyRules marks derived holds rows
-// again after the copy has emptied it and run the rebuild it names (principle 4 of the copy
-// rules): search_text_versions and its cursor, by textversions.FillToHorizon over the copied
-// event log, for the source issue and for its replica.
+// TestDerivedTablesRebuildAfterTheCopy proves the keyword-search tables hold rows again after the
+// copy has written them: search_text_versions is replicated with each replica's keys and search
+// vectors (textversions.FillToHorizon over the copied event log) for the source issue and for its
+// replica, and the single search_text_versions_fill cursor row survives the copy.
 func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -382,9 +378,10 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 		copyTestPost(t, handler, "/api/v1/issues", `{"project":"DRV","title":"Rebuild the keyword rows","spec":"# Spec\n\nKeyword rows come back.\n"}`)
 		copyTestPost(t, handler, "/api/v1/issues/DRV-1/comments", `{"body":"A comment the keyword fill reads."}`)
 	})
-	checks := map[string]string{
-		"search_text_versions":      `select count(*) from search_text_versions where issue_key = $1`,
-		"search_text_versions_fill": `select count(*) from search_text_versions_fill where $1 <> ''`,
+	// Populate search_text_versions (and its fill cursor) from the server writes, as the running
+	// server would, so the copy has source rows to replicate.
+	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple:        2,
@@ -393,28 +390,25 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	var derived []string
-	for table, rule := range copyRules {
-		if rule.Table == copyRuleDerived {
-			derived = append(derived, table)
+	// search_text_versions is replicated per key, so it holds keyword rows for the source issue and
+	// its replica after the copy; this fails if the keyword rows are not rebuilt.
+	for _, key := range []string{"DRV-1", "DRV-2"} {
+		var n int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from search_text_versions where issue_key = $1`, key).Scan(&n); err != nil {
+			t.Fatalf("count search_text_versions for %s: %v", key, err)
+		}
+		if n == 0 {
+			t.Errorf("search_text_versions holds no row for %s after the copy", key)
 		}
 	}
-	slices.Sort(derived)
-	for _, table := range derived {
-		query, ok := checks[table]
-		if !ok {
-			t.Errorf("derived table %q has no rebuild check", table)
-			continue
-		}
-		for _, key := range []string{"DRV-1", "DRV-2"} {
-			var n int
-			if err := database.Pool.QueryRow(ctx, query, key).Scan(&n); err != nil {
-				t.Fatalf("count %s for %s: %v", table, key, err)
-			}
-			if n == 0 {
-				t.Errorf("derived table %s holds no row for %s after the copy's rebuild", table, key)
-			}
-		}
+	// search_text_versions_fill is the fill's single cursor row with no key column, so check it once,
+	// outside the per-key loop: the copy keeps it and moves it to the copy's newest event.
+	var fill int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_text_versions_fill`).Scan(&fill); err != nil {
+		t.Fatalf("count search_text_versions_fill: %v", err)
+	}
+	if fill == 0 {
+		t.Error("search_text_versions_fill holds no cursor row after the copy")
 	}
 }
 

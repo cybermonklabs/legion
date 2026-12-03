@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,10 +69,6 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 	if err := pool.QueryRow(ctx, `select pg_database_size(current_database())::bigint`).Scan(&dbBytes); err != nil {
 		return nil, fmt.Errorf("census pg_database_size: %w", err)
 	}
-	var freeBytes int64
-	if targetInfo.DataDiskBytes > dbBytes {
-		freeBytes = targetInfo.DataDiskBytes - dbBytes
-	}
 
 	rec := &copyRecord{
 		Schema:    copySchema,
@@ -97,8 +92,7 @@ func runCopyCensus(ctx context.Context, pool *store.Pool, recoveryPoint, writeTa
 		},
 		WriteTargets: writeTargets,
 		Disk: copyDisk{
-			DatabaseBytes:     dbBytes,
-			InstanceFreeBytes: freeBytes,
+			DatabaseBytes: dbBytes,
 		},
 	}
 	return rec, nil
@@ -344,7 +338,7 @@ func measureIssueAgeBands(ctx context.Context, pool *store.Pool, recoveryPoint t
 			return nil, fmt.Errorf("scan issue created_at: %w", err)
 		}
 		ageDays := recoveryPoint.Sub(createdAt.UTC()).Hours() / 24.0
-		if math.IsNaN(ageDays) || ageDays < 0 {
+		if ageDays < 0 {
 			ageDays = 0
 		}
 		placed := false
@@ -364,7 +358,7 @@ func measureIssueAgeBands(ctx context.Context, pool *store.Pool, recoveryPoint t
 
 // countWriteTargets counts the named day's events [from, to) by event type and by the project
 // resolved through Dispatch's own owner join coalesce(e.project_key, i.project_key, ar.project_key)
-// (internal/dispatch/api/events.go:39-42).
+// (internal/dispatch/api's eventSelect).
 func countWriteTargets(ctx context.Context, pool *store.Pool, from, to time.Time) (copyWriteTargets, error) {
 	rows, err := pool.Query(ctx, `
 		select e.type,
