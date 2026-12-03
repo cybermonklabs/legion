@@ -145,7 +145,7 @@ jobs:
       - uses: ./.github/actions/pull-test-images
       - run: docker pull $REGISTRY@$NATS
 YAML
-  # Use both IMAGE_FROM entries for the smoke job: the pull input and the local image it runs.
+  # The stale-entry check rejects a fixture that leaves either smoke-job entry unused.
   cat > "$root/.github/workflows/ci-job-envoy-smoke.yaml" <<'YAML'
 name: CI job envoy-smoke
 on: [workflow_call]
@@ -832,7 +832,6 @@ check "says what to delete" "$(contains "$out" 'Delete the entry')"
 
 echo "case: an IMAGE_FROM expression is only part of the pull input"
 root=$(fixture image-from-step-input-stale)
-# Keep the expression but append a pinned image to the same input.
 printf '            %s\n' "$REGISTRY@$NATS" >> "$root/.github/workflows/ci-job-envoy-smoke.yaml"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"

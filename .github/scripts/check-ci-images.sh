@@ -356,8 +356,8 @@ REACH = (
     "tools/quality/internal/tools/sqruff.go",
 )
 
-# Images read elsewhere: a shell variable in a docker command or an expression in a pull
-# step's images input. Each key is (file, variable name or expression), with its source as the value.
+# Each key is (file, variable name or expression). Its value gives the image's
+# source and why this check does not need to read the image here.
 IMAGE_FROM = {
     (".github/actions/pull-test-images/action.yml", "image"): (
         "each image is read from a Go string constant the caller's `consts:` input names "
