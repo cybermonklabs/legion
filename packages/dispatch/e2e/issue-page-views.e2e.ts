@@ -364,6 +364,7 @@ function seeded(): ViewsSeed {
  *  each menu the design draws that the page does not, which the row names among its failures. */
 interface ControlsRead {
   readonly controls: {
+    readonly composer: boolean;
     readonly control: string;
     readonly height: number;
     /** The group of links that stand on their own it belongs to, if it is one. */
@@ -390,9 +391,12 @@ const LAYERS = {
 const COMPOSER_STATE = "Conversation's box with the caret in it";
 const COMPOSER_CONTROLS = [CONTROL_LABELS.send, CONTROL_LABELS.composer_question] as const;
 
-/** Whether `control`, as `controlTargets` names it, is one of the box's two. */
-function isComposerControl(control: string): boolean {
-  return COMPOSER_CONTROLS.some((word) => control.includes(`"${word}`));
+/** Whether `one`, as `controlTargets` reads it, is one of the box's two: a control inside the box
+ *  (`[data-issue-composer]`) named by one of their words. The Question chip draws its mark, "?",
+ *  before its word, so its name is "?Question" and the word is looked for in the name, not at its
+ *  start. */
+function isComposerControl(one: { readonly composer: boolean; readonly control: string }): boolean {
+  return one.composer && COMPOSER_CONTROLS.some((word) => one.control.includes(word));
 }
 
 /** Reads every control and list line of A1's states at `size`: Conversation with the pane or the
@@ -476,7 +480,7 @@ async function readEveryControl(
     requireRead(
       COMPOSER_STATE,
       `control named "${word}", a control of the box at the foot of Conversation`,
-      (one) => one.control.includes(`"${word}`)
+      (one) => one.composer && one.control.includes(word)
     );
   }
   await page.locator("[data-issue-composer] textarea").first().blur();
@@ -599,7 +603,7 @@ test("A1 by touch, every control of part 4's first row is at most 36 px tall and
           failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
         // The box's Send and Question chip are drawn at the page's control height, 36 px by
         // touch, and not under it: the preview read them 24 px tall with a mouse at 1440.
-        if (one.state === COMPOSER_STATE && isComposerControl(one.control) && one.height < 35.5)
+        if (one.state === COMPOSER_STATE && isComposerControl(one) && one.height < 35.5)
           failures.push(
             `${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall, not the page's 36 px by touch`
           );
@@ -690,7 +694,7 @@ test("A2 with a mouse, every control is at most 28 px tall and a list line at mo
           failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
         // The box's Send and Question chip are drawn at the page's control height, 28 px with a
         // mouse, and not under it: the preview read them 24 px tall at 1440.
-        if (one.state === COMPOSER_STATE && isComposerControl(one.control) && one.height < 27.5)
+        if (one.state === COMPOSER_STATE && isComposerControl(one) && one.height < 27.5)
           failures.push(
             `${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall, not the page's 28 px with a mouse`
           );
@@ -4961,6 +4965,7 @@ test("A30 each view's first screen at a cold load, Enter into the 12,000-word st
             await expectPageQuiet(page);
             await armAct(page, "enter", seed.long);
             await statement.press("Enter");
+            // The act's record is frozen once the page answered it, which `actReading` waits for.
             const act = await actReading(page);
             take(
               `Enter in ${PRESET_NAMES[view]}`,
@@ -4984,6 +4989,7 @@ test("A30 each view's first screen at a cold load, Enter into the 12,000-word st
               await actReading(page);
             });
             await expectPageQuiet(page);
+            // The act's record is frozen once the page answered it, which `actReading` waits for.
             const act = await actReading(page);
             take(
               `press of ${PRESET_NAMES[view]}`,

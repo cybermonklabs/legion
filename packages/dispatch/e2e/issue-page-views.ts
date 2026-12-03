@@ -33,7 +33,7 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { contentsPane, gotoIssue, issuePage, outlineSheet } from "./issue-page";
+import { contentsPane, expectRowsDrawn, gotoIssue, issuePage, outlineSheet } from "./issue-page";
 import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
@@ -137,9 +137,9 @@ export async function withViews(
 }
 
 /** Opens `view` of issue `key` (the seed's parent where none is named) and waits until the
- *  page's reads have gone quiet, so what the row reads next is the whole seed drawn. `search` is
- *  what follows the view's path: the address's query, `?state=unreadable` or `?comment=<id>`, or
- *  a group's fragment, `#part-yours`. */
+ *  page's reads have gone quiet and the outline has drawn every row, so what the row reads next
+ *  is the whole seed drawn. `search` is what follows the view's path: the address's query,
+ *  `?state=unreadable` or `?comment=<id>`, or a group's fragment, `#part-yours`. */
 export async function openView(
   page: Page,
   seed: ViewsSeed,
@@ -149,13 +149,17 @@ export async function openView(
   const traffic = watchApiRequests(page);
   await gotoIssue(page, `${presetPath(options.key ?? seed.key, view)}${options.search ?? ""}`);
   await expectLoadSettled(traffic);
+  // The outline's rows come after the reads, in chunks (`useRowChunks.ts`).
+  await expectRowsDrawn(page);
 }
 
-/** Waits until the page's reads have gone quiet after an act. */
+/** Waits until the page's reads have gone quiet after an act, and the outline has drawn every
+ *  row the act drew. */
 export async function settleAfter(page: Page, act: () => Promise<void>): Promise<void> {
   const traffic = watchApiRequests(page);
   await act();
   await expectLoadSettled(traffic);
+  await expectRowsDrawn(page);
 }
 
 /** Presses the chord `keys` (letters) as a reader's keyboard does: every key's down and up is
@@ -442,6 +446,9 @@ export interface ControlTarget {
   /** The group of `STANDALONE_LINKS` it belongs to where it is a link that stands on its own;
    *  undefined for a control of part 4's first row by role. */
   readonly link: StandaloneLink | undefined;
+  /** Whether it stands in the box at the foot of Conversation (`[data-issue-composer]`): its
+   *  Send and its kind chips, which A1 and A2 find by that and by their words. */
+  readonly composer: boolean;
   /** Each corner of the 44 px square centred on it, 1 px inside, at which `elementFromPoint`
    *  answered neither the control nor a node inside it. */
   readonly missed: readonly string[];
@@ -470,6 +477,7 @@ export function controlTargets(
     async ({ controls, groups, lists, outside, regions, sentence }) => {
       const seen = new Set<Element>();
       const found: {
+        composer: boolean;
         control: string;
         height: number;
         link: StandaloneLink | undefined;
@@ -485,6 +493,13 @@ export function controlTargets(
           for (const control of scope.querySelectorAll<HTMLElement>(controls)) {
             if (seen.has(control)) continue;
             seen.add(control);
+            // The heading line's press while the next group's first line pushes the line up under
+            // the view row (part 5, `headingAt`): the line is leaving the screen, its box moved
+            // up by a transform and its top clipped by the row it hangs from, so the top of its
+            // 44 px square stands over the row and no hit area of the press is the page's to give
+            // there. Read at rest, with no push, it is a control like any other.
+            const line = control.closest<HTMLElement>("[data-heading-line]");
+            if (line !== null && line.style.transform !== "") continue;
             // A link that stands on its own is a target in its own right wherever it stands: in
             // a chart row opened in place, which is a line of a list, the statements it serves
             // are links of their own (part 4's last row), and not the line's second target.
@@ -524,6 +539,7 @@ export function controlTargets(
               .map(([corner]) => corner);
             const role = control.getAttribute("role") ?? control.tagName.toLowerCase();
             found.push({
+              composer: control.closest("[data-issue-composer]") !== null,
               control: `${role} "${words(control)}" in ${region}`,
               height: Math.round(box.height * 10) / 10,
               link: groups.find(([, selector]) => control.matches(selector))?.[0] as
@@ -976,21 +992,39 @@ export function headingReading(page: Page, view: View): Promise<HeadingReading> 
         ].filter(
           (one) => one.closest('[data-testid="issue-contents"], [data-heading-line]') === null
         );
-        const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > rowBottom + 1);
-        const top = rows[at];
-        let expected: string | null = null;
-        if (top !== undefined) {
-          const grouped = top.closest("[data-group]")?.getAttribute("data-group") ?? null;
-          if (grouped !== null) expected = grouped;
-          else if (view === "conversation") {
-            for (let index = at; index >= 0; index -= 1) {
-              if (rows[index]?.getAttribute("aria-level") === "1") {
-                expected = rows[index]?.getAttribute("data-node-id") ?? null;
-                break;
+        // The view row's foot: the sticky row's lower edge, its rule included, which is where a
+        // group brought to the column's top stands and the edge the line reads a group's first
+        // line against (`heading-line.tsx`'s `lineFoot`, `headingAt`: a first line at or above it,
+        // within a pixel). The filter row ends a pixel above it, over the row's rule.
+        const foot = rowBottom + 1;
+        const at = rows.findIndex((one) => one.getBoundingClientRect().bottom > foot);
+        /** The group a row stands in, and the element whose first line starts that group. */
+        const groupAt = (index: number): { id: string | null; start: Element | null } => {
+          const row = rows[index];
+          if (row === undefined) return { id: null, start: null };
+          const grouped = row.closest("[data-group]");
+          if (grouped !== null) return { id: grouped.getAttribute("data-group"), start: grouped };
+          if (view === "conversation") {
+            for (let above = index; above >= 0; above -= 1) {
+              if (rows[above]?.getAttribute("aria-level") === "1") {
+                return {
+                  id: rows[above]?.getAttribute("data-node-id") ?? null,
+                  start: rows[above] ?? null,
+                };
               }
             }
-          } else expected = top.getAttribute("data-node-id");
+            return { id: null, start: null };
+          }
+          return { id: row.getAttribute("data-node-id"), start: row };
+        };
+        let named = groupAt(at);
+        // The first row below the foot may start a group whose first line is still under it: in
+        // the room between two groups, the group the line names is the one whose first line has
+        // gone under the row, the group before (`headingAt`), and that is the group at the top.
+        if (at > 0 && named.start !== null && named.start.getBoundingClientRect().top > foot + 1) {
+          named = groupAt(at - 1);
         }
+        const expected = named.id;
         return { expected, stuck: stuck.map(({ id, text }) => ({ id, text })) };
       },
       { bodies: Object.values(VIEW_BODIES).join(", "), view }
@@ -3221,22 +3255,23 @@ export async function coldLoad(page: Page, path: string): Promise<LoadRecord> {
     if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
     window.__acts.stop();
   });
-  return settledValue("the load's record", () =>
-    page.evaluate(() => {
-      if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
-      return window.__acts.load();
-    })
-  );
+  // The record is frozen once stopped (`stop` takes the observers out and closes the load), so
+  // one read is the record: on a page slowed four times that stays busy past the load's end, a
+  // second read did not come within a poll's 15 s, and two reads a poll apart never agreed.
+  return page.evaluate(() => {
+    if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+    return window.__acts.load();
+  });
 }
 
-/** `window.find` of the last row's last word, searched backwards from the document's end. */
+/** `window.find` of the last row's last word, searched backwards from the document's end. It is
+ *  read once the load has ended (`coldLoad`: every row drawn and the rows' count and the page's
+ *  height unchanged for a second), so one read is the reading, as `coldLoad`'s record is. */
 export function findLastWord(page: Page): Promise<FindReading> {
-  return settledValue("the browser's find of the last row's last word", () =>
-    page.evaluate(() => {
-      if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
-      return window.__acts.find();
-    })
-  );
+  return page.evaluate(() => {
+    if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+    return window.__acts.find();
+  });
 }
 
 /** Arms the recorder for an act the row makes next: `press` of the view control that takes the
@@ -3268,13 +3303,13 @@ export async function actReading(page: Page): Promise<ActRecord> {
       }
     )
     .toBe(true);
-  return settledValue("the act's record", () =>
-    page.evaluate(() => {
-      const act = window.__acts?.act();
-      if (act === undefined || act === null) throw new Error("no act was armed");
-      return act;
-    })
-  );
+  // An act's record is frozen once the page has answered it: each of its times is set once. So
+  // one read is the record, as `coldLoad`'s is.
+  return page.evaluate(() => {
+    const act = window.__acts?.act();
+    if (act === undefined || act === null) throw new Error("no act was armed");
+    return act;
+  });
 }
 
 /** Fails, for each reading of A29 that `record` and `find` break, with the reading named. */

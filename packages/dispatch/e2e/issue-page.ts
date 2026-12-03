@@ -12,6 +12,7 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
+import { ROWS_PENDING } from "../web/src/features/issue-page/row-chunks";
 import { withIssuePage } from "./issue-page-option";
 import { resetDatabase } from "./seed";
 import { asUser } from "./users";
@@ -89,11 +90,25 @@ export async function phase<T>(
  *  its own and not a navigation that never settled (decision 26 of the parts). The root is drawn
  *  in its first frame, while it still says "Loading issue…", so this waits on until the read has
  *  answered: for the loaded issue's column, or the refused address's heading. A check of absence
- *  made next reads the page, not its loading state. */
+ *  made next reads the page, not its loading state. An outline that already draws its rows in
+ *  chunks has drawn them all before this returns (`expectRowsDrawn`); one the page has not drawn
+ *  yet is waited for where a row waits for the page's reads to go quiet (`openView`). */
 export async function gotoIssue(page: Page, path: string): Promise<void> {
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
   await issueRead(page, path);
+  await expectRowsDrawn(page);
+}
+
+/** Waits until no outline on the page carries `ROWS_PENDING`: the outline draws the first rows of
+ *  a view in the frame that opens the page and the rest in chunks after it, each in a task of its
+ *  own (`useRowChunks.ts`), and a row that reads the rows reads the whole list once the mark is
+ *  gone, with every row in the document. */
+export async function expectRowsDrawn(page: Page): Promise<void> {
+  await expect(
+    page.locator(ROWS_PENDING),
+    "an outline is still drawing the rest of its rows in chunks"
+  ).toHaveCount(0);
 }
 
 /** Waits until the page's read of its issue has answered, as `gotoIssue` does after `goto`: for
