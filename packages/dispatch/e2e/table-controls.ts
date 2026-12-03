@@ -428,6 +428,18 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
   expect(Math.abs(height - PHONE_BAR_HEIGHT), `${where}: ${height}px high`).toBeLessThanOrEqual(1);
 }
 
+/** The opened item's own box starts right under the 44 px bar over it (the reading strip, or the
+ *  selection bar in its place), within 1 px: nothing stands between them. Its words start inside
+ *  the item's own top, which its card draws (`AskCard`), so the box is what the bar holds to. */
+async function expectPhoneItemUnderBar(locator: Locator, where: string): Promise<void> {
+  await expect(locator, where).toBeVisible();
+  const top = await locator.evaluate((element) => element.getBoundingClientRect().top);
+  expect(
+    Math.abs(top - PHONE_BAR_HEIGHT),
+    `${where}: the item starts at ${top}px`
+  ).toBeLessThanOrEqual(1);
+}
+
 const PHONE_SELECTION_BUTTONS = [
   "Back to the Inbox list",
   "Previous item",
@@ -547,10 +559,11 @@ export async function expectPhoneInboxOneRow(
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
-  await expectPhoneWords(
-    view.getByText(scene.question, { exact: true }),
-    `${where}: opened question`
-  );
+  // The opened question's card (`AskCard`) draws its own header line above the question since
+  // main's one ask card (#6310), so what the bar holds to is the card's box, right under it.
+  const openedItem = view.getByRole("article").first();
+  await expect(openedItem).toContainText(scene.question);
+  await expectPhoneItemUnderBar(openedItem, `${where}: opened question`);
   await expectPhoneFixedPart(page, `${where}: opened question`);
   await expect(view.getByRole("checkbox")).toHaveCount(0);
 
@@ -559,10 +572,7 @@ export async function expectPhoneInboxOneRow(
   await expect(selection).toContainText("1 selected");
   await expect(strip).toBeHidden();
   await expectPhoneHeight(selection, `${where}: replacement for the reading strip`);
-  await expectPhoneWords(
-    view.getByText(scene.question, { exact: true }),
-    `${where}: opened question, one row marked`
-  );
+  await expectPhoneItemUnderBar(openedItem, `${where}: opened question, one row marked`);
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
   // Next item comes first so the control without the portal fails on its locator.
@@ -581,10 +591,7 @@ export async function expectPhoneInboxOneRow(
   await answer.click();
   await expect(answer).toBeFocused();
   await expect(selection).toContainText("1 selected");
-  await expectPhoneWords(
-    view.getByText(scene.question, { exact: true }),
-    `${where}: one row marked, answer box focused`
-  );
+  await expectPhoneItemUnderBar(openedItem, `${where}: one row marked, answer box focused`);
   await expectPhoneFixedPart(page, `${where}: one row marked, answer box focused`);
 
   await selectionButton(nextId == null ? "Previous item" : "Next item").click();
