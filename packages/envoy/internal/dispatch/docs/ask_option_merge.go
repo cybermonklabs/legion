@@ -322,11 +322,7 @@ func holdsOnlyItsOptionLine(item *pmdoc.Node) bool {
 	if len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
 		return false
 	}
-	attrs := item.Attrs
-	if core, ok := attrs.Core.(pmdoc.ListItemAttrs); ok {
-		core.Checked = pmdoc.Attr[bool]{}
-		attrs.Core = core
-	}
+	attrs := item.Attrs.WithoutTaskChecked()
 	return rendersTheSame(itemInAListOfItsOwn(item), itemInAListOfItsOwn(&pmdoc.Node{
 		Type:     "list_item",
 		Attrs:    attrs,

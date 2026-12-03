@@ -26,7 +26,7 @@ func markAttributeKey(mark Mark) string {
 	if !anchorMarkTypes[mark.Type] {
 		return mark.Type
 	}
-	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.entries(mark.Type))})
+	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.asMap(mark.Type, false))})
 	digest := sha256.Sum256(canonical)
 	return mark.Type + "--" + base64.StdEncoding.EncodeToString(digest[:6])
 }

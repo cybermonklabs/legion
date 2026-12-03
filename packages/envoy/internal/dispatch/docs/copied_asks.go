@@ -494,8 +494,9 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 // or the closing brace. The last character keeps a longer id from matching.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	ends := [...]string{` %`, `}%`}
-	prefixes := pmdoc.WaitingTypes()
-	for i, typeName := range prefixes {
+	waiting := pmdoc.WaitingTypes()
+	prefixes := make([]string, len(waiting))
+	for i, typeName := range waiting {
 		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
 	}
 	count := len(ends) * len(blockIDs) * len(prefixes)

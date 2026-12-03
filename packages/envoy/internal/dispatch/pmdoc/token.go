@@ -6,7 +6,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -71,15 +70,10 @@ type tokenEncoder struct {
 	blocks *[]TokenSpan
 	// entries holds the entries of every object being written, innermost last: each object pushes
 	// its own, sorts and writes them, and pops them before its enclosing object goes on.
-	entries []tokenEntry
+	entries []attrEntry
 	// marks and markRanges hold the encodings of one node's marks while they are put in order.
 	marks      []byte
 	markRanges []tokenRange
-}
-
-type tokenEntry struct {
-	name  string
-	value any
 }
 
 type tokenRange struct {
@@ -160,11 +154,10 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 	dst = append(dst, `{"type":`...)
 	dst = appendTokenString(dst, mark.Type)
 	start := len(e.entries)
-	for _, attr := range mark.Attrs.entries(mark.Type) {
-		if attr.value != nil {
-			e.entries = append(e.entries, tokenEntry{name: attr.name, value: attr.value})
-		}
-	}
+	e.entries = mark.Attrs.appendEntries(e.entries, mark.Type, tokenAttrsOnly)
+	e.filterEntries(start, func(entry attrEntry) bool {
+		return entry.kind != tokenBoxed || entry.value != nil
+	})
 	if len(e.entries) > start {
 		dst = append(dst, `,"attrs":`...)
 		var err error
@@ -177,20 +170,42 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {
 	start = len(e.entries)
-	server := serverAttributes(nodeType)
-	for _, attr := range attrs.entries(nodeType, false) {
-		if tokenAttrKept(server, attr.name, attr.value) {
-			e.entries = append(e.entries, tokenEntry{name: attr.name, value: attr.value})
+	server := typedAttributesOf(nodeType)
+	// Block identity never enters the token stack.
+	e.entries = attrs.appendCoreEntries(e.entries, nodeType, tokenAttrsOnly, false)
+	e.filterEntries(start, func(entry attrEntry) bool {
+		return tokenAttrKept(server, entry.name, entry.kind != tokenBoxed || entry.value != nil)
+	})
+	// Discard raw values before they can grow the stack.
+	for _, values := range [...]map[string]any{attrs.Block, attrs.carried} {
+		for name, value := range values {
+			if tokenAttrKept(server, name, value != nil) {
+				e.entries = append(e.entries, attrEntry{name: name, value: value})
+			}
 		}
 	}
 	return start
+}
+
+func (e *tokenEncoder) filterEntries(start int, keep func(attrEntry) bool) {
+	end := start
+	for index := start; index < len(e.entries); index++ {
+		if keep(e.entries[index]) {
+			if end != index {
+				e.entries[end] = e.entries[index]
+			}
+			end++
+		}
+	}
+	clear(e.entries[end:])
+	e.entries = e.entries[:end]
 }
 
 func (e *tokenEncoder) pushEntries(attrs map[string]any) (start int) {
 	start = len(e.entries)
 	for name, value := range attrs {
 		if value != nil {
-			e.entries = append(e.entries, tokenEntry{name: name, value: value})
+			e.entries = append(e.entries, attrEntry{name: name, value: value})
 		}
 	}
 	return start
@@ -199,9 +214,7 @@ func (e *tokenEncoder) pushEntries(attrs map[string]any) (start int) {
 // object appends the object of the entries from start to the top of the stack, in the order of
 // their names as encoding/json sorts a map's keys (by the bytes of the Go string), and pops them.
 func (e *tokenEncoder) object(dst []byte, start int) ([]byte, error) {
-	slices.SortFunc(e.entries[start:], func(left, right tokenEntry) int {
-		return strings.Compare(left.name, right.name)
-	})
+	slices.SortFunc(e.entries[start:], compareAttrEntries)
 	dst = append(dst, '{')
 	// A value's own objects push above end and pop before it returns, and may move the stack, so
 	// the entries are read by index.
@@ -214,7 +227,15 @@ func (e *tokenEncoder) object(dst []byte, start int) ([]byte, error) {
 		dst = appendTokenString(dst, entry.name)
 		dst = append(dst, ':')
 		var err error
-		if dst, err = e.value(dst, entry.value); err != nil {
+		switch entry.kind {
+		case tokenString:
+			dst = appendTokenString(dst, entry.text)
+		case tokenNumber:
+			dst, err = appendTokenFloat(dst, entry.number)
+		default:
+			dst, err = e.value(dst, entry.value)
+		}
+		if err != nil {
 			return dst, err
 		}
 	}
@@ -363,17 +384,17 @@ func appendTokenFloat(dst []byte, f float64) ([]byte, error) {
 	return dst, nil
 }
 
-func serverAttributes(nodeType string) BlockAttributes {
+func typedAttributesOf(nodeType string) BlockAttributes {
 	typ, _ := typedBlock(nodeType)
 	return typ.Attributes
 }
 
 // tokenAttrKept reports whether a token keeps a node's attribute name holding value: the block id,
-// the attributes the server owns (server is serverAttributes of the node's type) and nil values are
+// the attributes the server owns (server is typedAttributesOf the node's type) and nil values are
 // left out. The encoder and tokenAttrs share it, so the representation the readback compares is the
 // one tokens hash.
-func tokenAttrKept(server BlockAttributes, name string, value any) bool {
-	return value != nil && name != BlockIDAttr && !server.Get(name).Server
+func tokenAttrKept(server BlockAttributes, name string, held bool) bool {
+	return held && name != BlockIDAttr && !server.Get(name).Server
 }
 
 type tokenMark struct {
@@ -382,24 +403,27 @@ type tokenMark struct {
 }
 
 func tokenAttrs(nodeType string, attrs Attrs) map[string]any {
-	server := serverAttributes(nodeType)
+	server := typedAttributesOf(nodeType)
 	out := make(map[string]any)
-	for _, attr := range attrs.entries(nodeType, false) {
-		if tokenAttrKept(server, attr.name, attr.value) {
+	attrs.BlockID = Attr[string]{}
+	for _, attr := range attrs.appendEntries(nil, nodeType, false) {
+		if tokenAttrKept(server, attr.name, attr.value != nil) {
 			out[attr.name] = canonicalTokenValue(attr.value)
 		}
 	}
 	return out
 }
 
-func canonicalAttrs(entries []attrEntry) map[string]any {
-	out := make(map[string]any)
-	for _, attr := range entries {
-		if attr.value != nil {
-			out[attr.name] = canonicalTokenValue(attr.value)
+// canonicalAttrs canonicalises a freshly built attribute map in place.
+func canonicalAttrs(attrs map[string]any) map[string]any {
+	for name, value := range attrs {
+		if value == nil {
+			delete(attrs, name)
+		} else {
+			attrs[name] = canonicalTokenValue(value)
 		}
 	}
-	return out
+	return attrs
 }
 
 func canonicalTokenValue(value any) any {

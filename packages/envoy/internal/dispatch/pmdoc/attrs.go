@@ -14,9 +14,9 @@ import (
 type attrState uint8
 
 const (
-	absent attrState = iota
-	null
-	held
+	attrAbsent attrState = iota
+	attrNull
+	attrHeld
 )
 
 // Attr distinguishes an absent attribute, an explicit null and a held value.
@@ -26,13 +26,13 @@ type Attr[T any] struct {
 	state attrState
 }
 
-func Null[T any]() Attr[T]       { return Attr[T]{state: null} }
-func Some[T any](v T) Attr[T]    { return Attr[T]{value: v, state: held} }
-func (a Attr[T]) Get() (T, bool) { return a.value, a.state == held }
+func Null[T any]() Attr[T]       { return Attr[T]{state: attrNull} }
+func Some[T any](v T) Attr[T]    { return Attr[T]{value: v, state: attrHeld} }
+func (a Attr[T]) Get() (T, bool) { return a.value, a.state == attrHeld }
 func (a Attr[T]) Value() T       { return a.value }
-func (a Attr[T]) Present() bool  { return a.state != absent }
+func (a Attr[T]) Present() bool  { return a.state != attrAbsent }
 func (a Attr[T]) Or(def T) T {
-	if a.state == held {
+	if a.state == attrHeld {
 		return a.value
 	}
 	return def
@@ -40,7 +40,7 @@ func (a Attr[T]) Or(def T) T {
 
 // IntOr reads a numeric attribute as the integer a renderer uses, truncating fractions.
 func (a Attr[T]) IntOr(def int) int {
-	if v, ok := any(a.value).(float64); ok && a.state == held {
+	if v, ok := any(a.value).(float64); ok && a.state == attrHeld {
 		return int(v)
 	}
 	return def
@@ -289,13 +289,13 @@ func boxedWeight(value any) int64 {
 	return 0
 }
 
-// A struct with no held fields compares equal to a missing Core, as a map
-// holding nulls compared equal to a map with no corresponding keys.
 func attrsOf[T any](core any) T {
 	v, _ := core.(T)
 	return v
 }
 
+// A struct with no held fields compares equal to a missing Core, as a map
+// holding nulls compared equal to a map with no corresponding keys.
 func comparableCore[T any](core any) (T, bool) {
 	if core == nil {
 		var zero T
@@ -306,7 +306,7 @@ func comparableCore[T any](core any) (T, bool) {
 }
 
 func equalAttr[T comparable](a, b Attr[T]) bool {
-	return (a.state == held) == (b.state == held) && a.value == b.value
+	return (a.state == attrHeld) == (b.state == attrHeld) && a.value == b.value
 }
 
 func (a HeadingAttrs) equal(other CoreAttrs) bool {
@@ -344,7 +344,7 @@ func (a ListItemAttrs) equal(other CoreAttrs) bool {
 func (a TableCellAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[TableCellAttrs](other)
 	return ok && equalAttr(a.Colspan, b.Colspan) && equalAttr(a.Rowspan, b.Rowspan) && equalAttr(a.Alignment, b.Alignment) &&
-		(a.Colwidth.state == held) == (b.Colwidth.state == held) && slices.Equal(a.Colwidth.value, b.Colwidth.value)
+		(a.Colwidth.state == attrHeld) == (b.Colwidth.state == attrHeld) && slices.Equal(a.Colwidth.value, b.Colwidth.value)
 }
 func (a FootnoteAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[FootnoteAttrs](other)
@@ -384,39 +384,21 @@ type attrDecl struct {
 	liveNone      any // non-nil only where the browser writes a sentinel instead of a null
 }
 
+type tokenScalar uint8
+
+const (
+	tokenBoxed tokenScalar = iota
+	tokenString
+	tokenNumber
+)
+
 type attrEntry struct {
-	name  string
-	value any
-	decl  *attrDecl // nil for a block value, block id or carried value
-}
-
-type attrField[C any] struct {
-	decl attrDecl
-	get  func(*C) (any, attrState)
-	set  func(*C, any) bool
-}
-
-func field[C, T any](decl attrDecl, ptr func(*C) *Attr[T], decode func(any) (T, bool)) attrField[C] {
-	return attrField[C]{decl: decl,
-		get: func(c *C) (any, attrState) {
-			a := ptr(c)
-			if a.state != held {
-				return nil, a.state
-			}
-			return a.value, held
-		},
-		set: func(c *C, raw any) bool {
-			if raw == nil {
-				*ptr(c) = Null[T]()
-				return true
-			}
-			v, ok := decode(raw)
-			if ok {
-				*ptr(c) = Some(v)
-			}
-			return ok
-		},
-	}
+	name   string
+	value  any
+	core   bool // declared core field, not a block value, block id or carried value
+	kind   tokenScalar
+	text   string  // unboxed token string
+	number float64 // unboxed token number
 }
 
 func valueAs[T any](v any) (T, bool) { out, ok := v.(T); return out, ok }
@@ -457,198 +439,383 @@ func def(name string, value any, omit bool) attrDecl {
 	return attrDecl{name: name, editorDefault: value, hasDefault: true, omit: omit}
 }
 
-var (
-	headingFields = []attrField[HeadingAttrs]{
-		field(def("id", "", true), func(a *HeadingAttrs) *Attr[string] { return &a.ID }, valueAs[string]),
-		field(def("level", 1.0, true), func(a *HeadingAttrs) *Attr[float64] { return &a.Level }, coreNumber),
-	}
-	codeBlockFields = []attrField[CodeBlockAttrs]{
-		field(attrDecl{name: "language", editorDefault: "", hasDefault: true, omit: true, liveNone: ""}, func(a *CodeBlockAttrs) *Attr[string] { return &a.Language }, valueAs[string]),
-	}
-	imageFields = []attrField[ImageAttrs]{
-		field(def("src", "", true), func(a *ImageAttrs) *Attr[string] { return &a.Src }, valueAs[string]),
-		field(def("alt", "", true), func(a *ImageAttrs) *Attr[string] { return &a.Alt }, valueAs[string]),
-		field(attrDecl{name: "title", editorDefault: "", hasDefault: true, omit: true, liveNone: ""}, func(a *ImageAttrs) *Attr[string] { return &a.Title }, valueAs[string]),
-	}
-	hardbreakFields = []attrField[HardbreakAttrs]{
-		field(def("isInline", false, true), func(a *HardbreakAttrs) *Attr[bool] { return &a.IsInline }, valueAs[bool]),
-	}
-	htmlFields = []attrField[HTMLAttrs]{
-		field(def("value", "", true), func(a *HTMLAttrs) *Attr[string] { return &a.Value }, valueAs[string]),
-	}
-	bulletListFields = []attrField[BulletListAttrs]{
-		field(def("spread", false, true), func(a *BulletListAttrs) *Attr[bool] { return &a.Spread }, valueAs[bool]),
-	}
-	orderedListFields = []attrField[OrderedListAttrs]{
-		field(def("order", 1.0, true), func(a *OrderedListAttrs) *Attr[float64] { return &a.Order }, coreNumber),
-		field(def("spread", false, true), func(a *OrderedListAttrs) *Attr[bool] { return &a.Spread }, valueAs[bool]),
-	}
-	listItemFields = []attrField[ListItemAttrs]{
-		field(def("label", "•", true), func(a *ListItemAttrs) *Attr[string] { return &a.Label }, valueAs[string]),
-		field(def("listType", "bullet", true), func(a *ListItemAttrs) *Attr[string] { return &a.ListType }, valueAs[string]),
-		field(def("checked", nil, true), func(a *ListItemAttrs) *Attr[bool] { return &a.Checked }, valueAs[bool]),
-		field(def("spread", true, false), func(a *ListItemAttrs) *Attr[bool] { return &a.Spread }, valueAs[bool]),
-	}
-	tableCellFields = []attrField[TableCellAttrs]{
-		field(def("colspan", 1.0, true), func(a *TableCellAttrs) *Attr[float64] { return &a.Colspan }, coreNumber),
-		field(def("rowspan", 1.0, true), func(a *TableCellAttrs) *Attr[float64] { return &a.Rowspan }, coreNumber),
-		field(def("colwidth", nil, true), func(a *TableCellAttrs) *Attr[[]float64] { return &a.Colwidth }, coreWidths),
-		field(attrDecl{name: "alignment", editorDefault: "left", hasDefault: true, liveNone: "none"}, func(a *TableCellAttrs) *Attr[string] { return &a.Alignment }, valueAs[string]),
-	}
-	footnoteFields = []attrField[FootnoteAttrs]{
-		field(def("label", "", true), func(a *FootnoteAttrs) *Attr[string] { return &a.Label }, valueAs[string]),
-	}
-	linkFields = []attrField[LinkAttrs]{
-		field(attrDecl{name: "href"}, func(a *LinkAttrs) *Attr[string] { return &a.Href }, valueAs[string]),
-		field(def("title", nil, true), func(a *LinkAttrs) *Attr[string] { return &a.Title }, valueAs[string]),
-	}
-	strongFields = []attrField[StrongAttrs]{
-		field(def("marker", "*", false), func(a *StrongAttrs) *Attr[string] { return &a.Marker }, valueAs[string]),
-	}
-	emphasisFields = []attrField[EmphasisAttrs]{
-		field(def("marker", "*", false), func(a *EmphasisAttrs) *Attr[string] { return &a.Marker }, valueAs[string]),
-	}
-	suggestionFields = []attrField[SuggestionMarkAttrs]{
-		field(def("id", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.ID }, valueAs[string]),
-		field(def("kind", "replace", false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.Kind }, valueAs[string]),
-		field(def("by", "unknown", false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.By }, valueAs[string]),
-		field(def("content", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.Content }, valueAs[string]),
-		field(def("status", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.Status }, valueAs[string]),
-		field(def("createdAt", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.CreatedAt }, valueAs[string]),
-		field(def("runId", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.RunID }, valueAs[string]),
-		field(def("focusAreaId", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.FocusAreaID }, valueAs[string]),
-		field(def("focusAreaName", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.FocusAreaName }, valueAs[string]),
-		field(def("agentId", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.AgentID }, valueAs[string]),
-		field(def("proposalId", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.ProposalID }, valueAs[string]),
-		field(def("provisional", nil, false), func(a *SuggestionMarkAttrs) *Attr[bool] { return &a.Provisional }, valueAs[bool]),
-		field(def("orchestrator", nil, false), func(a *SuggestionMarkAttrs) *Attr[bool] { return &a.Orchestrator }, valueAs[bool]),
-		field(def("debugAutoFixedQuotes", nil, false), func(a *SuggestionMarkAttrs) *Attr[bool] { return &a.DebugAutoFixedQuotes }, valueAs[bool]),
-		field(def("debugAutoFixedQuotesReason", nil, false), func(a *SuggestionMarkAttrs) *Attr[string] { return &a.DebugAutoFixedQuotesReason }, valueAs[string]),
-	}
+func (d attrDecl) live(none string) attrDecl {
+	d.liveNone = none
+	return d
+}
+
+type attrAction uint8
+
+const (
+	registerAttrs attrAction = iota
+	decodeAttrs
+	appendAttrs
+	tokenAttrsOnly
+	mapAttrs
+	fillAttrs
+	rewriteAttrs
+	checkNul
+	matchAttrs
 )
 
-func recordMarkFields(by string) []attrField[RecordMarkAttrs] {
-	return []attrField[RecordMarkAttrs]{
-		field(def("id", nil, false), func(a *RecordMarkAttrs) *Attr[string] { return &a.ID }, valueAs[string]),
-		field(def("by", by, false), func(a *RecordMarkAttrs) *Attr[string] { return &a.By }, valueAs[string]),
+// A codec walks its concrete fields directly. Only the result that belongs to
+// the tree is boxed; field access never sends the address of a core struct
+// through a function value.
+type attrVisit struct {
+	action       attrAction
+	live         bool
+	omitDefaults bool
+	own          bool
+	found        bool
+	matched      int
+	raw          map[string]any
+	carried      carriedAttrs
+	entries      []attrEntry
+	object       map[string]any
+	decls        []attrDecl
+	change       func(string) string
+}
+
+func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(any) (T, bool)) {
+	switch v.action {
+	case registerAttrs:
+		v.decls = append(v.decls, decl)
+	case decodeAttrs:
+		raw, ok := v.raw[decl.name]
+		if !ok {
+			return
+		}
+		if v.live && decl.liveNone != nil && raw == decl.liveNone {
+			raw = nil
+		}
+		if !setDecodedAttr(attr, raw, decode) {
+			carry(&v.carried, decl.name, raw, v.own)
+		}
+	case matchAttrs:
+		if v.found {
+			return
+		}
+		raw := v.raw[decl.name]
+		if v.live && decl.liveNone != nil && raw == decl.liveNone {
+			raw = nil
+		}
+		if raw != nil {
+			if widths, ok := any(attr.value).([]float64); ok {
+				if equal, decoded := matchCoreWidths(widths, raw); decoded {
+					v.found = attr.state != attrHeld || !equal
+					return
+				}
+			} else if decoded, ok := decode(raw); ok {
+				v.found = attr.state != attrHeld || any(attr.value) != any(decoded)
+				return
+			}
+			v.found = !sameCarriedValue(raw, v.carried[decl.name])
+			v.matched++
+		}
+		v.found = v.found || attr.state == attrHeld
+	case appendAttrs:
+		if v.live && decl.liveNone != nil && attr.state != attrHeld {
+			if _, carried := v.carried[decl.name]; !carried {
+				v.entries = append(v.entries, attrEntry{name: decl.name, value: decl.liveNone, core: true})
+				return
+			}
+		}
+		if attr.state == attrHeld {
+			v.entries = append(v.entries, attrEntry{name: decl.name, value: attr.value, core: true})
+		} else if attr.state == attrNull {
+			v.entries = append(v.entries, attrEntry{name: decl.name, core: true})
+		}
+	case tokenAttrsOnly:
+		if attr.state == attrHeld {
+			e := attrEntry{name: decl.name}
+			switch value := any(attr.value).(type) {
+			case string:
+				e.kind, e.text = tokenString, value
+			case float64:
+				e.kind, e.number = tokenNumber, value
+			default:
+				e.value = attr.value
+			}
+			v.entries = append(v.entries, e)
+		}
+	case mapAttrs:
+		if attr.state == attrHeld {
+			if !v.omitDefaults || !decl.omit || any(attr.value) != decl.editorDefault {
+				putAttr(&v.object, decl.name, attr.value)
+			}
+		} else if attr.state == attrNull && (!v.omitDefaults || !decl.omit || decl.editorDefault != nil) {
+			putAttr(&v.object, decl.name, nil)
+		}
+	case fillAttrs:
+		if _, carried := v.carried[decl.name]; !carried && decl.omit && attr.state == attrAbsent {
+			setDecodedAttr(attr, decl.editorDefault, decode)
+		}
+	case rewriteAttrs, checkNul:
+		if text, ok := any(attr.value).(string); ok && attr.state == attrHeld {
+			if v.action == checkNul {
+				v.found = v.found || strings.IndexByte(text, 0) >= 0
+			} else if rewritten := v.change(text); rewritten != text {
+				attr.value = any(rewritten).(T)
+				v.found = true
+			}
+		}
 	}
 }
 
-// The same declaration drives decode, default filling, and encode. The generic
-// adapters are built once per type; a tree read never inspects struct tags.
-type attrCodec[I any] struct {
-	decls      []attrDecl
-	decode     func(map[string]any, bool, bool) (I, carriedAttrs)
-	append     func([]attrEntry, I, bool, carriedAttrs) []attrEntry
-	fill       func(I, carriedAttrs) I
-	mapStrings func(I, func(string) string) (I, bool)
-	accepts    func(I) bool
+// matchCoreWidths compares a raw list without constructing its []float64 form.
+// A list with a nonnumeric member is not a core value; it belongs to carried.
+func matchCoreWidths(want []float64, raw any) (equal, decoded bool) {
+	switch values := raw.(type) {
+	case []float64:
+		return slices.Equal(want, values), true
+	case []any:
+		equal = len(want) == len(values)
+		for i, value := range values {
+			number, ok := coreNumber(value)
+			if !ok {
+				return false, false
+			}
+			equal = equal && want[i] == number
+		}
+		return equal, true
+	default:
+		return false, false
+	}
 }
 
-func codec[I, C any](fields []attrField[C], wrap func(C) I, node bool) attrCodec[I] {
-	byName := make(map[string]int, len(fields))
-	decls := make([]attrDecl, len(fields))
-	for i, field := range fields {
-		byName[field.decl.name] = i
-		decls[i] = field.decl
+func setDecodedAttr[T any](attr *Attr[T], raw any, decode func(any) (T, bool)) bool {
+	if raw == nil {
+		*attr = Null[T]()
+		return true
+	}
+	value, ok := decode(raw)
+	if ok {
+		*attr = Some(value)
+	}
+	return ok
+}
+
+func putAttr(out *map[string]any, name string, value any) {
+	if *out == nil {
+		*out = make(map[string]any)
+	}
+	(*out)[name] = value
+}
+
+func headingFields(a HeadingAttrs, v attrVisit) (HeadingAttrs, attrVisit) {
+	visitAttr(&v, def("id", "", true), &a.ID, valueAs[string])
+	visitAttr(&v, def("level", 1.0, true), &a.Level, coreNumber)
+	return a, v
+}
+
+func codeBlockFields(a CodeBlockAttrs, v attrVisit) (CodeBlockAttrs, attrVisit) {
+	visitAttr(&v, def("language", "", true).live(""), &a.Language, valueAs[string])
+	return a, v
+}
+
+func imageFields(a ImageAttrs, v attrVisit) (ImageAttrs, attrVisit) {
+	visitAttr(&v, def("src", "", true), &a.Src, valueAs[string])
+	visitAttr(&v, def("alt", "", true), &a.Alt, valueAs[string])
+	visitAttr(&v, def("title", "", true).live(""), &a.Title, valueAs[string])
+	return a, v
+}
+
+func hardbreakFields(a HardbreakAttrs, v attrVisit) (HardbreakAttrs, attrVisit) {
+	visitAttr(&v, def("isInline", false, true), &a.IsInline, valueAs[bool])
+	return a, v
+}
+
+func htmlFields(a HTMLAttrs, v attrVisit) (HTMLAttrs, attrVisit) {
+	visitAttr(&v, def("value", "", true), &a.Value, valueAs[string])
+	return a, v
+}
+
+func bulletListFields(a BulletListAttrs, v attrVisit) (BulletListAttrs, attrVisit) {
+	visitAttr(&v, def("spread", false, true), &a.Spread, valueAs[bool])
+	return a, v
+}
+
+func orderedListFields(a OrderedListAttrs, v attrVisit) (OrderedListAttrs, attrVisit) {
+	visitAttr(&v, def("order", 1.0, true), &a.Order, coreNumber)
+	visitAttr(&v, def("spread", false, true), &a.Spread, valueAs[bool])
+	return a, v
+}
+
+func listItemFields(a ListItemAttrs, v attrVisit) (ListItemAttrs, attrVisit) {
+	visitAttr(&v, def("label", "•", true), &a.Label, valueAs[string])
+	visitAttr(&v, def("listType", "bullet", true), &a.ListType, valueAs[string])
+	visitAttr(&v, def("checked", nil, true), &a.Checked, valueAs[bool])
+	visitAttr(&v, def("spread", true, false), &a.Spread, valueAs[bool])
+	return a, v
+}
+
+func tableCellFields(a TableCellAttrs, v attrVisit) (TableCellAttrs, attrVisit) {
+	visitAttr(&v, def("colspan", 1.0, true), &a.Colspan, coreNumber)
+	visitAttr(&v, def("rowspan", 1.0, true), &a.Rowspan, coreNumber)
+	visitAttr(&v, def("colwidth", nil, true), &a.Colwidth, coreWidths)
+	visitAttr(&v, def("alignment", "left", false).live("none"), &a.Alignment, valueAs[string])
+	return a, v
+}
+
+func footnoteFields(a FootnoteAttrs, v attrVisit) (FootnoteAttrs, attrVisit) {
+	visitAttr(&v, def("label", "", true), &a.Label, valueAs[string])
+	return a, v
+}
+
+func linkFields(a LinkAttrs, v attrVisit) (LinkAttrs, attrVisit) {
+	visitAttr(&v, attrDecl{name: "href"}, &a.Href, valueAs[string])
+	visitAttr(&v, def("title", nil, true), &a.Title, valueAs[string])
+	return a, v
+}
+
+func strongFields(a StrongAttrs, v attrVisit) (StrongAttrs, attrVisit) {
+	visitAttr(&v, def("marker", "*", false), &a.Marker, valueAs[string])
+	return a, v
+}
+
+func emphasisFields(a EmphasisAttrs, v attrVisit) (EmphasisAttrs, attrVisit) {
+	visitAttr(&v, def("marker", "*", false), &a.Marker, valueAs[string])
+	return a, v
+}
+
+func suggestionFields(a SuggestionMarkAttrs, v attrVisit) (SuggestionMarkAttrs, attrVisit) {
+	visitAttr(&v, def("id", nil, false), &a.ID, valueAs[string])
+	visitAttr(&v, def("kind", "replace", false), &a.Kind, valueAs[string])
+	visitAttr(&v, def("by", "unknown", false), &a.By, valueAs[string])
+	visitAttr(&v, def("content", nil, false), &a.Content, valueAs[string])
+	visitAttr(&v, def("status", nil, false), &a.Status, valueAs[string])
+	visitAttr(&v, def("createdAt", nil, false), &a.CreatedAt, valueAs[string])
+	visitAttr(&v, def("runId", nil, false), &a.RunID, valueAs[string])
+	visitAttr(&v, def("focusAreaId", nil, false), &a.FocusAreaID, valueAs[string])
+	visitAttr(&v, def("focusAreaName", nil, false), &a.FocusAreaName, valueAs[string])
+	visitAttr(&v, def("agentId", nil, false), &a.AgentID, valueAs[string])
+	visitAttr(&v, def("proposalId", nil, false), &a.ProposalID, valueAs[string])
+	visitAttr(&v, def("provisional", nil, false), &a.Provisional, valueAs[bool])
+	visitAttr(&v, def("orchestrator", nil, false), &a.Orchestrator, valueAs[bool])
+	visitAttr(&v, def("debugAutoFixedQuotes", nil, false), &a.DebugAutoFixedQuotes, valueAs[bool])
+	visitAttr(&v, def("debugAutoFixedQuotesReason", nil, false), &a.DebugAutoFixedQuotesReason, valueAs[string])
+	return a, v
+}
+
+func recordMarkFields(by string) func(RecordMarkAttrs, attrVisit) (RecordMarkAttrs, attrVisit) {
+	byDecl := def("by", by, false)
+	return func(a RecordMarkAttrs, v attrVisit) (RecordMarkAttrs, attrVisit) {
+		visitAttr(&v, def("id", nil, false), &a.ID, valueAs[string])
+		visitAttr(&v, byDecl, &a.By, valueAs[string])
+		return a, v
+	}
+}
+
+type attrCodec[I any] struct {
+	decls   []attrDecl
+	byName  map[string]struct{}
+	visit   func(I, attrVisit) (I, attrVisit)
+	accepts func(I) bool
+}
+
+func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) attrCodec[I] {
+	var zero C
+	_, registered := fields(zero, attrVisit{action: registerAttrs})
+	byName := make(map[string]struct{}, len(registered.decls))
+	for _, d := range registered.decls {
+		byName[d.name] = struct{}{}
 	}
 	return attrCodec[I]{
-		decls: decls,
-		decode: func(raw map[string]any, live, own bool) (I, carriedAttrs) {
-			var out C
-			var carried carriedAttrs
-			for name, value := range raw {
-				if node && name == BlockIDAttr {
-					continue
-				}
-				if i, ok := byName[name]; ok {
-					f := fields[i]
-					if live && f.decl.liveNone != nil && value == f.decl.liveNone {
-						value = nil
-					}
-					if f.set(&out, value) {
-						continue
-					}
-				}
-				carry(&carried, name, value, own)
+		decls: registered.decls, byName: byName,
+		visit: func(value I, v attrVisit) (I, attrVisit) {
+			out, v := fields(attrsOf[C](value), v)
+			if v.action == decodeAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {
+				value = wrap(out)
 			}
-			return wrap(out), carried
-		},
-		append: func(dst []attrEntry, value I, live bool, carried carriedAttrs) []attrEntry {
-			out := attrsOf[C](value)
-			for i := range fields {
-				f := &fields[i]
-				v, state := f.get(&out)
-				if live && f.decl.liveNone != nil && state != held {
-					if _, ok := carried[f.decl.name]; !ok {
-						v, state = f.decl.liveNone, held
-					}
-				}
-				if state != absent {
-					dst = append(dst, attrEntry{f.decl.name, v, &f.decl})
-				}
-			}
-			return dst
-		},
-		fill: func(value I, carried carriedAttrs) I {
-			out := attrsOf[C](value)
-			for _, f := range fields {
-				if _, ok := carried[f.decl.name]; ok || !f.decl.omit {
-					continue
-				}
-				if _, state := f.get(&out); state == absent {
-					f.set(&out, f.decl.editorDefault)
-				}
-			}
-			return wrap(out)
-		},
-		mapStrings: func(value I, change func(string) string) (I, bool) {
-			out := attrsOf[C](value)
-			changed := false
-			for _, f := range fields {
-				if v, state := f.get(&out); state == held {
-					if text, ok := v.(string); ok {
-						if rewritten := change(text); rewritten != text {
-							f.set(&out, rewritten)
-							changed = true
-						}
-					}
-				}
-			}
-			if !changed {
-				return value, false
-			}
-			return wrap(out), true
+			return value, v
 		},
 		accepts: func(value I) bool { _, ok := any(value).(C); return ok },
 	}
 }
 
-func nodeCodec[C CoreAttrs](fields []attrField[C]) attrCodec[CoreAttrs] {
-	return codec(fields, func(a C) CoreAttrs { return a }, true)
+func (c attrCodec[I]) decode(raw map[string]any, live, own, node bool) (I, carriedAttrs) {
+	var zero I
+	core, v := c.visit(zero, attrVisit{action: decodeAttrs, raw: raw, live: live, own: own})
+	for name, value := range raw {
+		if _, known := c.byName[name]; !known && (!node || name != BlockIDAttr) {
+			carry(&v.carried, name, value, own)
+		}
+	}
+	return core, v.carried
 }
 
-func markCodec[C CoreMarkAttrs](fields []attrField[C]) attrCodec[CoreMarkAttrs] {
-	return codec(fields, func(a C) CoreMarkAttrs { return a }, false)
+func (c attrCodec[I]) matches(raw map[string]any, core I, carried carriedAttrs, live, skipID bool) bool {
+	if any(core) != nil && !c.accepts(core) {
+		return false
+	}
+	_, v := c.visit(core, attrVisit{action: matchAttrs, raw: raw, carried: carried, live: live})
+	return !v.found && matchCarried(raw, carried, c.byName, skipID, v.matched)
 }
+
+// matchCarried matches raw attributes outside the codec. matched accounts for
+// malformed declared attributes the codec compared already.
+func matchCarried(raw map[string]any, carried carriedAttrs, declared map[string]struct{}, skipID bool, matched int) bool {
+	for name, value := range raw {
+		if _, known := declared[name]; known || skipID && name == BlockIDAttr {
+			continue
+		}
+		if !sameCarriedValue(value, carried[name]) {
+			return false
+		}
+		if value != nil {
+			matched++
+		}
+	}
+	for _, value := range carried {
+		if value != nil {
+			matched--
+		}
+	}
+	return matched == 0
+}
+
+func (c attrCodec[I]) fill(core I, carried carriedAttrs) I {
+	core, _ = c.visit(core, attrVisit{action: fillAttrs, carried: carried})
+	return core
+}
+
+func (c attrCodec[I]) mapStrings(core I, change func(string) string) (I, bool) {
+	core, v := c.visit(core, attrVisit{action: rewriteAttrs, change: change})
+	return core, v.found
+}
+
+func (c attrCodec[I]) holdsNul(core I) bool {
+	_, v := c.visit(core, attrVisit{action: checkNul})
+	return v.found
+}
+
+func nodeCodec[C CoreAttrs](fields func(C, attrVisit) (C, attrVisit)) attrCodec[CoreAttrs] {
+	return codec(fields, func(a C) CoreAttrs { return a })
+}
+
+func markCodec[C CoreMarkAttrs](fields func(C, attrVisit) (C, attrVisit)) attrCodec[CoreMarkAttrs] {
+	return codec(fields, func(a C) CoreMarkAttrs { return a })
+}
+
+var (
+	tableCellCodec = nodeCodec(tableCellFields)
+	footnoteCodec  = nodeCodec(footnoteFields)
+	recordCodec    = markCodec(recordMarkFields("unknown"))
+)
 
 var nodeAttrCodecs = map[string]attrCodec[CoreAttrs]{
 	"heading": nodeCodec(headingFields), "code_block": nodeCodec(codeBlockFields),
 	"image": nodeCodec(imageFields), "hardbreak": nodeCodec(hardbreakFields), "html": nodeCodec(htmlFields),
 	"bullet_list": nodeCodec(bulletListFields), "ordered_list": nodeCodec(orderedListFields), "list_item": nodeCodec(listItemFields),
-	"table_cell": nodeCodec(tableCellFields), "table_header": nodeCodec(tableCellFields),
-	"footnote_definition": nodeCodec(footnoteFields), "footnote_reference": nodeCodec(footnoteFields),
+	"table_cell": tableCellCodec, "table_header": tableCellCodec,
+	"footnote_definition": footnoteCodec, "footnote_reference": footnoteCodec,
 }
 
-var recordCodec = markCodec(recordMarkFields("unknown"))
 var markAttrCodecs = map[string]attrCodec[CoreMarkAttrs]{
 	"link": markCodec(linkFields), "strong": markCodec(strongFields), "emphasis": markCodec(emphasisFields),
 	"proofComment": recordCodec, "proofFlagged": recordCodec, "proofApproved": recordCodec, "dispatchAsk": recordCodec,
 	"proofAuthored": markCodec(recordMarkFields("human:unknown")), "proofSuggestion": markCodec(suggestionFields),
 }
-
-func nodeAttrDecls(typ string) []attrDecl { return nodeAttrCodecs[typ].decls }
-func markAttrDecls(typ string) []attrDecl { return markAttrCodecs[typ].decls }
 
 func carry(dst *carriedAttrs, name string, value any, own bool) {
 	if *dst == nil {
@@ -671,17 +838,30 @@ func carryAll(raw map[string]any, own, node bool) carriedAttrs {
 	return carried
 }
 
+// A live read supplies the map returned by GetAttributeValues, which it owns;
+// the values must still be copied when the caller is not exclusive.
 func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
+	v, present := raw[BlockIDAttr]
+	if live {
+		delete(raw, BlockIDAttr)
+	}
 	var out Attrs
 	typ, typed := typedBlock(nodeType)
 	if typed {
-		out.Block = decodeBlockValues(typ, raw, own)
+		out.Block = decodeBlockValues(typ, raw, own, live)
 	} else if c, ok := nodeAttrCodecs[nodeType]; ok {
-		out.Core, out.carried = c.decode(raw, live, own)
+		out.Core, out.carried = c.decode(raw, live, own, true)
+	} else if live && len(raw) != 0 {
+		if own {
+			for name, value := range raw {
+				raw[name] = ownedValue(value)
+			}
+		}
+		out.carried = raw
 	} else {
 		out.carried = carryAll(raw, own, true)
 	}
-	if v, present := raw[BlockIDAttr]; present {
+	if present {
 		switch id := v.(type) {
 		case string:
 			out.BlockID = Some(id)
@@ -706,14 +886,17 @@ func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs 
 
 func decodeMarkAttrs(typ string, raw map[string]any, own bool) MarkAttrs {
 	if c, ok := markAttrCodecs[typ]; ok {
-		core, carried := c.decode(raw, false, own)
+		core, carried := c.decode(raw, false, own, false)
 		return MarkAttrs{Core: core, carried: carried}
 	}
 	return MarkAttrs{carried: carryAll(raw, own, false)}
 }
 
-func decodeBlockValues(typ BlockTypeSchema, raw map[string]any, own bool) BlockValues {
+func decodeBlockValues(typ BlockTypeSchema, raw map[string]any, own, reuse bool) BlockValues {
 	var out BlockValues
+	if reuse && len(raw) != 0 {
+		out = raw
+	}
 	for name, value := range raw {
 		if name == BlockIDAttr {
 			continue
@@ -729,11 +912,10 @@ func decodeBlockValues(typ BlockTypeSchema, raw map[string]any, own bool) BlockV
 func decodeBlockValue(definition BlockAttributeSchema, value any, own bool) any {
 	switch definition.Kind {
 	case BlockAttributeStringList, BlockAttributeBlockList:
-		if list, ok := stringSlice(value); ok {
-			if _, same := value.([]string); own && same {
-				return slices.Clone(list)
+		if items, ok := value.([]any); ok {
+			if list, ok := stringSlice(items); ok {
+				return list
 			}
-			return list
 		}
 	}
 	if own {
@@ -745,6 +927,18 @@ func decodeBlockValue(definition BlockAttributeSchema, value any, own bool) any 
 func (a Attrs) withID(id string) Attrs {
 	a.BlockID = Some(id)
 	return a.withoutCarried(BlockIDAttr)
+}
+
+// SetID replaces the block's id, including any malformed value read from Yjs.
+func (n *Node) SetID(id string) { n.Attrs = n.Attrs.withID(id) }
+
+// WithoutTaskChecked returns the attributes with the list item's task state removed.
+func (a Attrs) WithoutTaskChecked() Attrs {
+	if core, ok := a.Core.(ListItemAttrs); ok {
+		core.Checked = Attr[bool]{}
+		a.Core = core
+	}
+	return a.withoutCarried("checked")
 }
 
 func (a Attrs) withoutID() Attrs {
@@ -761,47 +955,80 @@ func (a Attrs) withoutCarried(name string) Attrs {
 }
 
 func (a Attrs) entries(typ string, live bool) []attrEntry {
-	var dst []attrEntry
+	dst := a.appendEntries(nil, typ, live)
+	slices.SortFunc(dst, compareAttrEntries)
+	return dst
+}
+
+func (a Attrs) appendEntries(dst []attrEntry, typ string, live bool) []attrEntry {
 	if id, ok := a.BlockID.Get(); ok {
 		dst = append(dst, attrEntry{name: BlockIDAttr, value: id})
 	} else if a.BlockID.Present() {
 		dst = append(dst, attrEntry{name: BlockIDAttr})
 	}
+	dst = a.appendCoreEntries(dst, typ, appendAttrs, live)
+	return appendMapEntries(appendMapEntries(dst, a.Block), a.carried)
+}
+
+func (a Attrs) appendCoreEntries(dst []attrEntry, typ string, action attrAction, live bool) []attrEntry {
 	if c, ok := nodeAttrCodecs[typ]; ok && (a.Core != nil || live) {
-		dst = c.append(dst, a.Core, live, a.carried)
+		_, v := c.visit(a.Core, attrVisit{action: action, entries: dst, live: live, carried: a.carried})
+		dst = v.entries
 	}
-	for name, value := range a.Block {
-		dst = append(dst, attrEntry{name: name, value: value})
-	}
-	return orderedEntries(dst, a.carried)
-}
-
-func (a MarkAttrs) entries(typ string) []attrEntry {
-	var dst []attrEntry
-	if c, ok := markAttrCodecs[typ]; ok && a.Core != nil {
-		dst = c.append(dst, a.Core, false, a.carried)
-	}
-	return orderedEntries(dst, a.carried)
-}
-
-func orderedEntries(dst []attrEntry, carried carriedAttrs) []attrEntry {
-	for name, value := range carried {
-		dst = append(dst, attrEntry{name: name, value: value})
-	}
-	slices.SortFunc(dst, func(a, b attrEntry) int { return strings.Compare(a.name, b.name) })
 	return dst
 }
 
-func entryMap(entries []attrEntry, display bool) map[string]any {
+func (a MarkAttrs) entries(typ string) []attrEntry {
+	dst := a.appendEntries(nil, typ, appendAttrs)
+	slices.SortFunc(dst, compareAttrEntries)
+	return dst
+}
+
+func (a MarkAttrs) appendEntries(dst []attrEntry, typ string, action attrAction) []attrEntry {
+	if c, ok := markAttrCodecs[typ]; ok && a.Core != nil {
+		_, v := c.visit(a.Core, attrVisit{action: action, entries: dst})
+		dst = v.entries
+	}
+	return appendMapEntries(dst, a.carried)
+}
+
+func appendMapEntries(dst []attrEntry, values map[string]any) []attrEntry {
+	for name, value := range values {
+		dst = append(dst, attrEntry{name: name, value: value})
+	}
+	return dst
+}
+
+func compareAttrEntries(a, b attrEntry) int { return strings.Compare(a.name, b.name) }
+
+func (a Attrs) asMap(typ string, display bool) map[string]any {
 	var out map[string]any
-	for _, entry := range entries {
-		if display && entry.decl != nil && entry.decl.omit && entry.value == entry.decl.editorDefault {
-			continue
-		}
-		if out == nil {
-			out = make(map[string]any, len(entries))
-		}
-		out[entry.name] = entry.value
+	if id, ok := a.BlockID.Get(); ok {
+		putAttr(&out, BlockIDAttr, id)
+	} else if a.BlockID.Present() {
+		putAttr(&out, BlockIDAttr, nil)
+	}
+	if c, ok := nodeAttrCodecs[typ]; ok && a.Core != nil {
+		_, v := c.visit(a.Core, attrVisit{action: mapAttrs, object: out, omitDefaults: display})
+		out = v.object
+	}
+	for name, value := range a.Block {
+		putAttr(&out, name, value)
+	}
+	for name, value := range a.carried {
+		putAttr(&out, name, value)
+	}
+	return out
+}
+
+func (a MarkAttrs) asMap(typ string, display bool) map[string]any {
+	var out map[string]any
+	if c, ok := markAttrCodecs[typ]; ok && a.Core != nil {
+		_, v := c.visit(a.Core, attrVisit{action: mapAttrs, omitDefaults: display})
+		out = v.object
+	}
+	for name, value := range a.carried {
+		putAttr(&out, name, value)
 	}
 	return out
 }
@@ -809,7 +1036,7 @@ func entryMap(entries []attrEntry, display bool) map[string]any {
 func cloneAttrs(a Attrs) Attrs {
 	a.Block = cloneAttrMap(a.Block)
 	a.carried = cloneAttrMap(a.carried)
-	if cell, ok := a.Core.(TableCellAttrs); ok && cell.Colwidth.state == held {
+	if cell, ok := a.Core.(TableCellAttrs); ok && cell.Colwidth.state == attrHeld {
 		cell.Colwidth.value = slices.Clone(cell.Colwidth.value)
 		a.Core = cell
 	}
@@ -959,14 +1186,9 @@ func (a MarkAttrs) mapStrings(typ string, lists bool, change func(string) string
 	return a, core || carried
 }
 
-// Strings visits the strings held by a node's attributes.
-func (n *Node) Strings() iter.Seq[string] {
-	return attrStrings(n.Attrs.entries(n.Type, false))
-}
-
 // Strings visits the strings held by a mark's attributes.
 func (m Mark) Strings() iter.Seq[string] {
-	return attrStrings(m.Attrs.entries(m.Type))
+	return attrStrings(m.Attrs.appendEntries(nil, m.Type, appendAttrs))
 }
 
 func attrStrings(entries []attrEntry) iter.Seq[string] {
@@ -1050,5 +1272,8 @@ func setListSpread(n *Node, spread Attr[bool]) {
 		a := attrsOf[ListItemAttrs](n.Attrs.Core)
 		a.Spread = spread
 		n.Attrs.Core = a
+	default:
+		return
 	}
+	n.Attrs = n.Attrs.withoutCarried("spread")
 }

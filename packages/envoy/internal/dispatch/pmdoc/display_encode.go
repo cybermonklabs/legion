@@ -26,16 +26,17 @@ package pmdoc
 // typed block, testdata/display.json's among them, and so raise DisplayTreeVersion; the change
 // that would read them from the manifest instead has to answer a schema
 // installed while the process runs first.
+
 // toDisplayJSON is node as a reader is sent it: its own JSON shape with every attribute that
 // stands at its omittable default left out, and nothing written where that leaves an
 // empty object or array (jsonNode's omitempty). The children are sized once rather than
 // appended to, since a display tree is encoded whole and often.
 func (n *Node) toDisplayJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: entryMap(n.Attrs.entries(n.Type, false), true), Text: n.Text}
+	j := &jsonNode{Type: n.Type, Attrs: n.Attrs.asMap(n.Type, true), Text: n.Text}
 	if len(n.Marks) > 0 {
 		j.Marks = make([]jsonMark, len(n.Marks))
 		for index, mark := range n.Marks {
-			j.Marks[index] = jsonMark{Type: mark.Type, Attrs: entryMap(mark.Attrs.entries(mark.Type), true)}
+			j.Marks[index] = jsonMark{Type: mark.Type, Attrs: mark.Attrs.asMap(mark.Type, true)}
 		}
 	}
 	if len(n.Children) > 0 {

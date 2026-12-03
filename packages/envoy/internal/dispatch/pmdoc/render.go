@@ -1188,20 +1188,28 @@ func holdsNul(node *Node) bool {
 	if strings.IndexByte(node.Text, 0) >= 0 {
 		return true
 	}
-	if attrsHoldNul(node.Attrs.entries(node.Type, false)) {
+	a := node.Attrs
+	id, held := a.BlockID.Get()
+	if held && strings.IndexByte(id, 0) >= 0 || attrsHoldNul(a.Block) || attrsHoldNul(a.carried) {
+		return true
+	}
+	if c, ok := nodeAttrCodecs[node.Type]; ok && a.Core != nil && c.holdsNul(a.Core) {
 		return true
 	}
 	for _, mark := range node.Marks {
-		if attrsHoldNul(mark.Attrs.entries(mark.Type)) {
+		if attrsHoldNul(mark.Attrs.carried) {
+			return true
+		}
+		if c, ok := markAttrCodecs[mark.Type]; ok && mark.Attrs.Core != nil && c.holdsNul(mark.Attrs.Core) {
 			return true
 		}
 	}
 	return false
 }
 
-func attrsHoldNul(attrs []attrEntry) bool {
-	for _, attr := range attrs {
-		if text, ok := attr.value.(string); ok && strings.IndexByte(text, 0) >= 0 {
+func attrsHoldNul(attrs map[string]any) bool {
+	for _, value := range attrs {
+		if text, ok := value.(string); ok && strings.IndexByte(text, 0) >= 0 {
 			return true
 		}
 	}

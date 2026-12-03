@@ -1682,7 +1682,7 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 			if !errors.As(err, &invalid) || invalid.Field != "replace_with" {
 				t.Fatalf("accept = %v, want an invalid op on replace_with", err)
 			}
-			for _, says := range []string{fmt.Sprintf("table %q %s", blockID(before.Children[0]), test.says), "reject the suggestion, or reply asking for text the cell can hold"} {
+			for _, says := range []string{fmt.Sprintf("table %q %s", before.Children[0].ID(), test.says), "reject the suggestion, or reply asking for text the cell can hold"} {
 				if !strings.Contains(invalid.Reason, says) {
 					t.Errorf("accept refused with %q, want it to say %q", invalid.Reason, says)
 				}

@@ -1077,7 +1077,7 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 				continue
 			}
 			search := wanted[MarkRef{Type: mark.Type, ID: id}]
-			// A run carrying one identity twice counts once, and MarkAttrs reads the first of them.
+			// A run carrying one identity twice counts once, and FindMarkAttrs reads the first of them.
 			if search == nil || search.run == run || search.state == markClosed {
 				continue
 			}
@@ -1334,7 +1334,7 @@ func (w *MarkWriter) Mark(txn *crdt.Transaction, r Range, mark Mark) error {
 	if !active.Load().marks[mark.Type] {
 		return fmt.Errorf("%w: mark %q", ErrSchema, mark.Type)
 	}
-	if err := attrNestingError("mark", mark.Type, mark.Attrs.entries(mark.Type), maxMarkAttrNesting); err != nil {
+	if err := attrNestingError("mark", mark.Type, maxMarkAttrNesting, nil, mark.Attrs.carried); err != nil {
 		return err
 	}
 
@@ -1381,10 +1381,9 @@ func markAllowedInTextblock(markType, textblock string) bool {
 }
 
 func markAttributeValue(mark Mark) crdt.Attributes {
-	entries := mark.Attrs.entries(mark.Type)
-	value := make(crdt.Attributes, len(entries))
-	for _, attr := range entries {
-		value[attr.name] = attr.value
+	value := mark.Attrs.asMap(mark.Type, false)
+	if value == nil {
+		return make(crdt.Attributes)
 	}
 	return value
 }

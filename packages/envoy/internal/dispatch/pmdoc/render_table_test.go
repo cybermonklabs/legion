@@ -233,8 +233,8 @@ func TestRenderWritesAColspanAsWideAsTheEditorDraws(t *testing.T) {
 	}
 }
 
-// A span reaches the renderer as the live Yjs tree holds it, where a peer's update decodes an
-// integer as an int64, so a colspan read from one is written across the columns it spans.
+// A peer's Yjs update carries an integer span as an int64. Read converts it to float64,
+// and the renderer writes the cell across the columns it spans.
 func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
 	t.Parallel()
 	source := crdt.New()
@@ -249,7 +249,14 @@ func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(source, nil), nil); err != nil {
 		t.Fatal(err)
 	}
-	read, err := Read(peer.GetXmlFragment("prosemirror"))
+	peerFragment := peer.GetXmlFragment("prosemirror")
+	table := peerFragment.Children()[0].(*crdt.YXmlElement)
+	row := table.Children()[1].(*crdt.YXmlElement)
+	cell := row.Children()[0].(*crdt.YXmlElement)
+	if colspan := cell.GetAttributeValues()["colspan"]; colspan != int64(2) {
+		t.Fatalf("peer Yjs colspan = %#v (%T), want int64(2)", colspan, colspan)
+	}
+	read, err := Read(peerFragment)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -90,7 +91,7 @@ func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 				return node, false
 			}
 			shown := *node
-			shown.Attrs = attributesOf(node).Attrs
+			shown.Attrs.Block = maps.Clone(node.Attrs.Block)
 			view := pmdoc.AskOf(&shown)
 			view.ClearSelected()
 			view.ClearAnswer()
@@ -203,12 +204,9 @@ func askOpenerMark(typeName string) string { return ":" + typeName + "{" }
 // holdsAskOpener reports whether markdown might hold a waiting type's opening line. A match
 // elsewhere, such as in a code block or a sentence, also sends the text through the parser.
 func holdsAskOpener(markdown string) bool {
-	for _, typeName := range pmdoc.WaitingTypes() {
-		if strings.Contains(markdown, askOpenerMark(typeName)) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(pmdoc.WaitingTypes(), func(name string) bool {
+		return strings.Contains(markdown, askOpenerMark(name))
+	})
 }
 
 // storedAskedText is askedText for stored, the markdown and the token of the document's latest

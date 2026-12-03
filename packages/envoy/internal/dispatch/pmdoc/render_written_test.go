@@ -91,13 +91,14 @@ func writtenCases() map[string]*Node {
 	}
 	return map[string]*Node{
 		"plain":                  doc(paragraph(text("plain text")), &Node{Type: "code_block", Children: []*Node{text("x := 1")}}),
+		"plain with attributes":  doc(&Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("p1")}, Children: []*Node{text("link", link("https://example.com/"))}}),
 		"anchor-only marks":      doc(paragraph(text("all of it", comment)), paragraph(text("a", ask, comment), text("b", comment))),
 		"an anchor in a word":    doc(paragraph(text("Use snake_"), text("ca", comment), text("se here."))),
 		"an anchor under strong": doc(paragraph(text("bo", strong), text("ld", strong, comment), text(" end"))),
 		"equal runs":             doc(paragraph(text("a", strong), text("b", strong), text("c"), text("d"))),
 		"empty text":             doc(paragraph(text("a", strong), text("", emphasis), text("b", strong)), paragraph(text(""))),
 		"text with attributes":   doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{carried: carriedAttrs{"note": "y"}}}, text("z"))),
-		"empty attributes":       doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{}, Marks: []Mark{}}), &Node{Type: "hr", Attrs: Attrs{}}),
+		"empty attributes":       doc(paragraph(&Node{Type: "text", Text: "x", Attrs: Attrs{carried: carriedAttrs{}}, Marks: []Mark{}}), &Node{Type: "hr", Attrs: Attrs{carried: carriedAttrs{}}}),
 		"hard breaks": doc(paragraph(text("a"), inlineBreak(), text("b"),
 			&Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, text("c"), &Node{Type: "hardbreak"}, text("d"))),
 		"line feed before text":       doc(paragraph(text("one\ntwo"), text(" three", strong))),
@@ -327,12 +328,16 @@ func TestAsWrittenIsTheOldPipelineOnRealSizeDocuments(t *testing.T) {
 // itself, written with no allocation, and beside a changed run every untouched block is shared.
 func TestAsWrittenSharesWhatItWritesAsItIs(t *testing.T) {
 	cases := writtenCases()
-	plain := cases["plain"]
-	if got := asWritten(plain); got != plain {
-		t.Fatal("asWritten copied a document it writes as it is")
-	}
-	if allocations := testing.AllocsPerRun(10, func() { asWritten(plain) }); allocations != 0 {
-		t.Fatalf("asWritten allocated %v times for a document it writes as it is", allocations)
+	for _, name := range []string{"plain", "plain with attributes"} {
+		t.Run(name, func(t *testing.T) {
+			plain := cases[name]
+			if got := asWritten(plain); got != plain {
+				t.Fatal("asWritten copied a document it writes as it is")
+			}
+			if allocations := testing.AllocsPerRun(10, func() { asWritten(plain) }); allocations != 0 {
+				t.Fatalf("asWritten allocated %v times for a document it writes as it is", allocations)
+			}
+		})
 	}
 	beside := cases["untouched beside one"]
 	got := asWritten(beside)

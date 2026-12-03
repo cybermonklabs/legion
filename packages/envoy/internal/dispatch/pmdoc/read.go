@@ -120,6 +120,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
+	// GetAttributeValues owns its map; its values still belong to the document.
 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
@@ -263,15 +264,23 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 }
 
 func attrsFromY(typ string, raw any, own bool) (MarkAttrs, error) {
+	attrs, ok := rawMarkAttrs(raw)
+	if !ok {
+		return MarkAttrs{}, fmt.Errorf("want object, got %T", raw)
+	}
+	return decodeMarkAttrs(typ, attrs, own), nil
+}
+
+func rawMarkAttrs(raw any) (map[string]any, bool) {
 	switch attrs := raw.(type) {
 	case nil:
-		return decodeMarkAttrs(typ, nil, own), nil
+		return nil, true
 	case map[string]any:
-		return decodeMarkAttrs(typ, attrs, own), nil
+		return attrs, true
 	case crdt.Attributes:
-		return decodeMarkAttrs(typ, attrs, own), nil
+		return attrs, true
 	default:
-		return MarkAttrs{}, fmt.Errorf("want object, got %T", raw)
+		return nil, false
 	}
 }
 

@@ -1745,7 +1745,7 @@ func TestApplyOperationRefusesCodeWithAPipeAfterABackslashInATableCell(t *testin
 			if !errors.As(err, &invalid) || invalid.Field != test.field {
 				t.Fatalf("%s = %v, want an invalid op on %s", test.op.Op, err, test.field)
 			}
-			for _, says := range []string{fmt.Sprintf("table %q %s", blockID(tree.Children[0]), test.says), "drop the backslash before the |, or end the code before the | and write the | as text"} {
+			for _, says := range []string{fmt.Sprintf("table %q %s", tree.Children[0].ID(), test.says), "drop the backslash before the |, or end the code before the | and write the | as text"} {
 				if !strings.Contains(invalid.Reason, says) {
 					t.Errorf("%s refused with %q, want it to say %q", test.op.Op, invalid.Reason, says)
 				}
@@ -2406,14 +2406,14 @@ func TestApplyOperationReplaceCarriesTheBlockIDOfTheParagraphItWroteOver(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			held := blockID(tree.Children[0])
+			held := tree.Children[0].ID()
 			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
 			if err != nil {
 				t.Fatalf("replace with %q: %v", test.with, err)
 			}
 			t.Logf("the document held %v; replace with %q left %v", writtenBlockIDs(tree), test.with, writtenBlockIDs(next))
 			if test.holds >= 0 {
-				if keeper := blockID(next.Children[test.holds]); keeper != held {
+				if keeper := next.Children[test.holds].ID(); keeper != held {
 					t.Fatalf("block %d of %v carries %q, want the paragraph's %q", test.holds, writtenBlockIDs(next), keeper, held)
 				}
 			}
@@ -2422,7 +2422,7 @@ func TestApplyOperationReplaceCarriesTheBlockIDOfTheParagraphItWroteOver(t *test
 				if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
 					return true
 				}
-				id := blockID(node)
+				id := node.ID()
 				if id == "" {
 					t.Fatalf("a %s of %v carries no id, want every block the write left to carry one", node.Type, writtenBlockIDs(next))
 				}
@@ -2453,7 +2453,7 @@ func writtenBlockIDs(tree *pmdoc.Node) []string {
 		if node.Type == "doc" || node.Type == "text" || isInlineLeaf(node) {
 			return true
 		}
-		ids = append(ids, node.Type+":"+blockID(node))
+		ids = append(ids, node.Type+":"+node.ID())
 		return true
 	})
 	return ids
@@ -2496,7 +2496,7 @@ func TestApplyOperationReplaceKeepsTheBlockIDAPinnedCommentNames(t *testing.T) {
 	t.Logf("the comment is pinned to %q; the document holds %v", pinned, writtenBlockIDs(live))
 	var holders []string
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		if blockID(node) == pinned {
+		if node.ID() == pinned {
 			holders = append(holders, pmdoc.TextContent(node))
 		}
 		return true
@@ -3777,7 +3777,7 @@ func TestApplyOperationReplaceWithNothingEmptiesTheParagraph(t *testing.T) {
 			var id string
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.Type == "paragraph" && pmdoc.TextContent(node) == "Body." {
-					id = blockID(node)
+					id = node.ID()
 				}
 				return true
 			})
@@ -3787,7 +3787,7 @@ func TestApplyOperationReplaceWithNothingEmptiesTheParagraph(t *testing.T) {
 			}
 			var emptied *pmdoc.Node
 			pmdoc.Walk(next, func(node *pmdoc.Node) bool {
-				if blockID(node) == id {
+				if node.ID() == id {
 					emptied = node
 				}
 				return true

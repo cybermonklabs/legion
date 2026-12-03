@@ -333,7 +333,7 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	}
 }
 
-func TestListMarksAndMarkAttrs(t *testing.T) {
+func TestListMarksAndFindMarkAttrs(t *testing.T) {
 	t.Parallel()
 	doc, err := FromJSON(fixtureNamed(t, "marks").PMJSON)
 	if err != nil {
@@ -349,7 +349,7 @@ func TestListMarksAndMarkAttrs(t *testing.T) {
 	}
 	attrs, ok := FindMarkAttrs(doc, "proofSuggestion", "s1")
 	if !ok || attrsOf[SuggestionMarkAttrs](attrs.Core).Kind.Value() != "replace" || attrs.By().Value() != "session:01a0" {
-		t.Fatalf("MarkAttrs = %v %v", attrs, ok)
+		t.Fatalf("FindMarkAttrs = %v %v", attrs, ok)
 	}
 	if _, ok := FindMarkAttrs(doc, "proofComment", "nope"); ok {
 		t.Fatal("unknown id must not resolve")

@@ -265,10 +265,5 @@ func unchangedAttrs(next, live *Node) bool {
 	if !typed {
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
-	if next.ID() == "" {
-		return attrsEqualBut(next.Attrs, live.Attrs, func(name string) bool {
-			return name == BlockIDAttr || typ.Attributes.Get(name).Server
-		})
-	}
-	return attrsEqualBut(next.Attrs, live.Attrs, func(name string) bool { return typ.Attributes.Get(name).Server })
+	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, next.ID() == "")
 }

@@ -239,9 +239,9 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 			e.heading(node, nodes[index+1:])
 		case "requirement":
 			body, held, notes := e.text(e.paragraphs(node)...)
-			e.add(blockID(node), KindStatement, body, held, notes)
+			e.add(node.ID(), KindStatement, body, held, notes)
 		case "check":
-			id := blockID(node)
+			id := node.ID()
 			body, held, notes := e.text(e.paragraphs(node)...)
 			e.add(id, KindClaim, body, held, notes)
 			check := pmdoc.CheckOf(node)
@@ -441,12 +441,6 @@ func (e *extraction) table(node *pmdoc.Node) {
 			e.add(node, KindPurpose, purpose, held, notes)
 		}
 	}
-}
-
-// blockID is the id of a typed block, which the parser gives each block that the markdown names
-// none for, as it does for every reader.
-func blockID(node *pmdoc.Node) string {
-	return node.ID()
 }
 
 // paragraphs is the reading of each paragraph of a typed block.

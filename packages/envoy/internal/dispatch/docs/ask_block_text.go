@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"strings"
 
@@ -417,8 +416,8 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	written := &pmdoc.Node{Type: node.Type, Attrs: node.Attrs, Children: children}
-	written.Attrs.Block = maps.Clone(node.Attrs.Block)
+	written := attributesOf(node)
+	written.Children = children
 	view := pmdoc.AskOf(written)
 	view.SetMultiple(decided.Multiple)
 	view.SetUrgency(pmdoc.AskUrgency(decided.Urgency))

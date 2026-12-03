@@ -99,8 +99,8 @@ func markLess(left, right Mark) bool {
 	if leftID != rightID {
 		return leftID < rightID
 	}
-	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.entries(left.Type)))
-	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.entries(right.Type)))
+	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.asMap(left.Type, false)))
+	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.asMap(right.Type, false)))
 	return string(leftJSON) < string(rightJSON)
 }
 
@@ -187,11 +187,11 @@ func validateNode(n *Node, depth int) error {
 				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
 			}
 		}
-		if err := attrNestingError("mark", m.Type, m.Attrs.entries(m.Type), maxMarkAttrNesting); err != nil {
+		if err := attrNestingError("mark", m.Type, maxMarkAttrNesting, nil, m.Attrs.carried); err != nil {
 			return err
 		}
 	}
-	if err := attrNestingError("node", n.Type, n.Attrs.entries(n.Type, false), maxNodeAttrNesting); err != nil {
+	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
 		return err
 	}
 	for _, child := range n.Children {
@@ -302,7 +302,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	if err := undeclaredAttributes(n.Type, n.Attrs.Block, typ.Attributes); err != nil {
 		return err
 	}
-	if _, malformed := n.Attrs.Block[BlockIDAttr]; malformed || n.Attrs.BlockID.state == null {
+	if _, malformed := n.Attrs.Block[BlockIDAttr]; malformed || n.Attrs.BlockID.state == attrNull {
 		return fmt.Errorf("%w: typed block %q blockId must be a string", ErrSchema, n.Type)
 	}
 	for name, value := range n.Attrs.Block {
@@ -330,7 +330,11 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 // own written rule (AskWrittenContentError) and every other such block by its content rule
 // (writtenContentError).
 func keepsAnyOrder(name string) bool {
-	return TypeWaitsOnPerson(name) || len(active.Load().admitted[name]) > 0
+	return TypeWaitsOnPerson(name) || admitsBlocksAfterContent(name)
+}
+
+func admitsBlocksAfterContent(name string) bool {
+	return len(active.Load().admitted[name]) > 0
 }
 
 // typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
@@ -379,7 +383,7 @@ func writtenContentError(doc *Node) error {
 		if found != nil {
 			return false
 		}
-		if !TypeWaitsOnPerson(node.Type) && len(active.Load().admitted[node.Type]) > 0 {
+		if !TypeWaitsOnPerson(node.Type) && admitsBlocksAfterContent(node.Type) {
 			typ, _ := typedBlock(node.Type)
 			found = typedContentError(node, typ)
 		}
@@ -684,7 +688,13 @@ func attrsEqualOutsideServerState(a, b *Node) bool {
 	if !typed {
 		return attrsEqual(a.Attrs, b.Attrs)
 	}
-	return attrsEqualBut(a.Attrs, b.Attrs, func(name string) bool { return typ.Attributes.Get(name).Server })
+	return attrsEqualButServerState(a.Attrs, b.Attrs, typ.Attributes, false)
+}
+
+func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool) bool {
+	return attrsEqualBut(a, b, func(name string) bool {
+		return ignoreID && name == BlockIDAttr || fields.Get(name).Server
+	})
 }
 
 // equalNode compares n and o, applying attrs to the attributes of each corresponding pair.
@@ -742,9 +752,9 @@ type jsonMark struct {
 }
 
 func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: entryMap(n.Attrs.entries(n.Type, false), false), Text: n.Text}
+	j := &jsonNode{Type: n.Type, Attrs: n.Attrs.asMap(n.Type, false), Text: n.Text}
 	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: entryMap(m.Attrs.entries(m.Type), false)})
+		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: m.Attrs.asMap(m.Type, false)})
 	}
 	for _, c := range n.Children {
 		j.Content = append(j.Content, c.toJSON())

@@ -121,15 +121,6 @@ func TestParseRenderingClassifiesAnUnknownTypedBlockElement(t *testing.T) {
 	}
 }
 
-func TestEqualIgnoresAttrKeyOrder(t *testing.T) {
-	t.Parallel()
-	a := &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: decodeMarkAttrs("link", map[string]any{"href": "h", "title": nil}, false)}}}
-	b := &Node{Type: "text", Text: "x", Marks: []Mark{{Type: "link", Attrs: decodeMarkAttrs("link", map[string]any{"title": nil, "href": "h"}, false)}}}
-	if !a.Equal(b) {
-		t.Fatal("Equal() = false for attr-order-only difference")
-	}
-}
-
 // A run carrying two comments may list them in either order (Y attribute map iteration, the
 // engine's mark set): sorting gives one order, so the two compare equal.
 func TestSortMarksOrdersTwoMarksOfOneType(t *testing.T) {

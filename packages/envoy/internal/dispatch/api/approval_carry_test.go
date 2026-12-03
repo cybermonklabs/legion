@@ -666,7 +666,7 @@ func TestARewordOfAnAnsweredBlockDoesNotCarryAndTheDecidedWordingWrittenBackDoes
 }
 
 // Stale: a server-owned attribute forged on a decided block - each of the eight a block of the
-// release before held (askServerAttributeNames), forged alone - in a version a person approved
+// release before held (pmdoc.ServerAttributes), forged alone - in a version a person approved
 // the document before. The human answered the first block, whose state the answer writes into the
 // block (R3); the agent added a second, and the human approved that version and answered the
 // second block. A browser's socket edit then puts a value on the first block, and the agent

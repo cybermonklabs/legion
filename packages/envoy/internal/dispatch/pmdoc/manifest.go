@@ -279,8 +279,9 @@ func TypeWaitsOnPerson(typeName string) bool {
 }
 
 // WaitingTypes returns the types that wait on a person's answer, in manifest order.
+// Callers must not modify the returned slice.
 func WaitingTypes() []string {
-	return slices.Clone(active.Load().waitingOrder)
+	return active.Load().waitingOrder
 }
 
 func compileManifest(raw []byte) (*compiledManifest, error) {

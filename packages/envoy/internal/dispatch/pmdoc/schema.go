@@ -649,7 +649,7 @@ func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string 
 	}
 	if len(parts) != len(attrs) {
 		for _, name := range slices.Sorted(maps.Keys(attrs)) {
-			if name != BlockIDAttr && !slices.ContainsFunc(typ.Attributes, func(attr BlockAttribute) bool { return attr.Name == name }) {
+			if name != BlockIDAttr && !typ.Attributes.Has(name) {
 				if value, ok := attrs[name].(string); ok {
 					parts = append(parts, formatDirectiveAttribute(name, value))
 				}

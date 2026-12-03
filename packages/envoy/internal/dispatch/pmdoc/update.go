@@ -339,10 +339,10 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // equalYElementPNode reports whether element already holds what node says, attributes and whole
 // subtree. It is the predicate that decides what every write rewrites, so it runs over every block
 // a write leaves alone: it groups node's children into the runs normalizePNodeContent would make
-// as it walks them, rather than building that slice at each level of the tree, and allocates
-// nothing of its own.
+// as it walks them, rather than building that slice at each level of the tree. It compares
+// raw attributes without building a temporary tree's typed fields or carried maps.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !attrsEqual(decodeNodeAttrs(element.NodeName, element.GetAttributeValues(), true, false), node.Attrs) {
+	if element.NodeName != node.Type || !equalYElementAttrs(element.GetAttributeValues(), node) {
 		return false
 	}
 	ychildren := element.Children()
@@ -370,6 +370,55 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
 		index = run
 	}
 	return child == len(ychildren)
+}
+
+func equalYElementAttrs(raw map[string]any, node *Node) bool {
+	a := node.Attrs
+	wantID, wantIDHeld := a.BlockID.Get()
+	rawID, idHeld := raw[BlockIDAttr].(string)
+	if wantIDHeld != idHeld || wantID != rawID {
+		return false
+	}
+	skipID := idHeld || raw[BlockIDAttr] == nil
+	if typ, typed := typedBlock(node.Type); typed {
+		for name, value := range raw {
+			if skipID && name == BlockIDAttr {
+				continue
+			}
+			if !equalYBlockValue(typ.Attributes.Get(name), value, a.Block[name]) {
+				return false
+			}
+		}
+		for name, value := range a.Block {
+			if value != nil && (raw[name] == nil || skipID && name == BlockIDAttr) {
+				return false
+			}
+		}
+		return sameAttrMap(a.carried, nil, nil, sameCarriedValue)
+	}
+	if c, ok := nodeAttrCodecs[node.Type]; ok {
+		return c.matches(raw, a.Core, a.carried, true, skipID)
+	}
+	return matchCarried(raw, a.carried, nil, skipID, 0)
+}
+
+func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
+	if decl.Kind == BlockAttributeStringList || decl.Kind == BlockAttributeBlockList {
+		if list, ok := raw.([]any); ok {
+			strings, held := want.([]string)
+			equal := held && len(strings) == len(list)
+			for i, value := range list {
+				item, ok := value.(string)
+				if !ok {
+					// A malformed list stays in its original form.
+					return sameBlockValue(raw, want)
+				}
+				equal = equal && strings[i] == item
+			}
+			return equal
+		}
+	}
+	return sameBlockValue(raw, want)
 }
 
 // equalYTextPText reports whether the delta text would hand back is nodes: it is
@@ -426,13 +475,13 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 	}
 	for name, value := range attributes {
 		markName := yattrToMarkName(name)
-		attrs, err := attrsFromY(markName, value, false)
-		if err != nil {
+		raw, ok := rawMarkAttrs(value)
+		if !ok {
 			return false
 		}
 		found := false
 		for _, mark := range marks {
-			if mark.Type == markName && markAttrsEqual(attrs, mark.Attrs) {
+			if mark.Type == markName && equalYMarkAttrs(raw, mark) {
 				found = true
 				break
 			}
@@ -442,6 +491,13 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 		}
 	}
 	return true
+}
+
+func equalYMarkAttrs(raw map[string]any, mark Mark) bool {
+	if c, ok := markAttrCodecs[mark.Type]; ok {
+		return c.matches(raw, mark.Attrs.Core, mark.Attrs.carried, false, false)
+	}
+	return sameAttrMap(carriedAttrs(raw), mark.Attrs.carried, nil, sameCarriedValue)
 }
 
 func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node) int {
@@ -775,11 +831,11 @@ func yjsAttributeValue(attr attrEntry) any {
 		}
 		return out
 	case float64:
-		if attr.decl != nil {
+		if attr.core {
 			return lib0Number(value)
 		}
 	case []float64:
-		if attr.decl != nil {
+		if attr.core {
 			out := make([]any, len(value))
 			for i, n := range value {
 				out[i] = lib0Number(n)

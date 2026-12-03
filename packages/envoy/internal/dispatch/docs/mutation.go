@@ -2528,7 +2528,7 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 }
 
 // holdsStoredAskAttribute reports whether an ask block of tree holds an attribute a version can
-// store (storedAskAttributes): the one tree storableVersionTree reads the fleet for, since it
+// store (pmdoc.ServerAttributesInMarkdown): the one tree storableVersionTree reads the fleet for, since it
 // stores every other as it is.
 //
 // kept for one release: roll-window-attributes

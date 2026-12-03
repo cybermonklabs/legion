@@ -2,6 +2,8 @@ package pmdoc
 
 import (
 	"encoding/json"
+	"maps"
+	"strings"
 	"testing"
 )
 
@@ -22,11 +24,12 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 		}
 	})
 	for _, row := range []struct {
-		name, source     string
-		copyWithoutState bool
+		name          string
+		differentRule bool
+		wantError     string
 	}{
-		{"different-content-rule", "callout", false},
-		{"missing-state", "ask", true},
+		{"different-content-rule", true, "must have content"},
+		{"missing-state", false, `must declare attribute "state"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// Keep the new field in raw JSON so the test does not need the generated Go field.
@@ -39,16 +42,14 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, typ := range types {
-				if string(typ["name"]) != `"`+row.source+`"` {
+				if string(typ["name"]) != `"ask"` {
 					continue
 				}
-				if row.copyWithoutState {
-					copy := make(map[string]json.RawMessage, len(typ))
-					for name, value := range typ {
-						copy[name] = value
-					}
-					typ = copy
-					typ["name"] = json.RawMessage(`"inquiry"`)
+				typ = maps.Clone(typ)
+				typ["name"] = json.RawMessage(`"inquiry"`)
+				if row.differentRule {
+					typ["content"] = json.RawMessage(`"block+"`)
+				} else {
 					var attrs map[string]json.RawMessage
 					if err := json.Unmarshal(typ["attributes"], &attrs); err != nil {
 						t.Fatal(err)
@@ -61,9 +62,9 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 					if typ["attributes"], err = json.Marshal(attrs); err != nil {
 						t.Fatal(err)
 					}
-					types = append(types, typ)
 				}
 				typ["waits_on_person"] = json.RawMessage(`true`)
+				types = append(types, typ)
 				var err error
 				if manifest["types"], err = json.Marshal(types); err != nil {
 					t.Fatal(err)
@@ -72,12 +73,12 @@ func TestAWaitingTypeMustBeShapedAsAnAsk(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := compileManifest(raw); err == nil {
-					t.Errorf("compileManifest accepted waiting type %s (%s); want refusal", typ["name"], row.name)
+				if _, err := compileManifest(raw); err == nil || !strings.Contains(err.Error(), `waiting type "inquiry" `+row.wantError) {
+					t.Errorf("compileManifest (%s) = %v; want waiting type refusal: %s", row.name, err, row.wantError)
 				}
 				return
 			}
-			t.Fatalf("the embedded manifest has no %s type", row.source)
+			t.Fatal("the embedded manifest has no ask type")
 		})
 	}
 }

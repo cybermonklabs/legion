@@ -779,12 +779,10 @@ func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool
 }
 
 func RewritesBlock(source []*Node, block *Node) bool {
-	id, held := block.Attrs.BlockID.Get()
 	rewrites := 0
 	for _, node := range source {
 		Walk(node, func(child *Node) bool {
-			childID, childHeld := child.Attrs.BlockID.Get()
-			if child.Type == block.Type && childID == id && childHeld == held {
+			if child.Type == block.Type && equalAttr(child.Attrs.BlockID, block.Attrs.BlockID) {
 				rewrites++
 			}
 			return rewrites < 2

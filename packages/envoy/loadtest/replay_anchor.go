@@ -475,7 +475,7 @@ func stripAnswers(text string, ids map[string]bool) string {
 	if len(ids) == 0 {
 		return text
 	}
-	return rewriteAskDirectives(text, func(id, _ string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(text, func(id string, attrs *pmdoc.BlockValues) bool {
 		if !ids[id] {
 			return false
 		}
@@ -493,9 +493,9 @@ func stripAnswers(text string, ids map[string]bool) string {
 // state each wrote into its ask blocks; the answers are compared apart, as the asks' nodes hold
 // them (servedAnswers).
 func servedText(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_, kind string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
 		changed := false
-		for _, name := range pmdoc.ServerAttributes(kind) {
+		for _, name := range pmdoc.ServerAttributes("ask") {
 			if _, present := (*attrs)[name]; present {
 				delete(*attrs, name)
 				changed = true
@@ -506,16 +506,13 @@ func servedText(markdown string) string {
 }
 
 // rewriteAskDirectives rewrites an ask opener's attributes only when rewrite changes them.
-func rewriteAskDirectives(text string, rewrite func(id, kind string, attrs *pmdoc.BlockValues) bool) string {
+func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		if !strings.Contains(line, ":::") {
 			continue
 		}
-		opener := strings.TrimLeft(line, " \t")
-		for marker := blockMarker.FindStringIndex(opener); marker != nil; marker = blockMarker.FindStringIndex(opener) {
-			opener = opener[marker[1]:]
-		}
+		opener := withoutBlockMarkers(strings.TrimLeft(line, " \t"))
 		start := len(line) - len(opener)
 		opener = strings.TrimRight(opener, " \t\r")
 		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
@@ -523,9 +520,9 @@ func rewriteAskDirectives(text string, rewrite func(id, kind string, attrs *pmdo
 			continue
 		}
 		id, _ := attrs[pmdoc.BlockIDAttr].(string)
-		if rewrite(id, kind, &attrs) {
+		if rewrite(id, &attrs) {
 			brace := strings.IndexByte(opener, '{')
-			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
+			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes("ask", attrs) + "}" + line[start+len(opener):]
 		}
 	}
 	return strings.Join(lines, "\n")

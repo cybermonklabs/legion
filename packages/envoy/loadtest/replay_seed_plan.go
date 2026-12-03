@@ -224,6 +224,13 @@ const fallbackSyntax = "`*_~[](){}<>#|\\!:=&\"$^@"
 // blockMarker is a list item's or a block quote's marker at a line's start.
 var blockMarker = regexp.MustCompile(`^(?:[-*+]|\d+[.)]|>)\s+`)
 
+func withoutBlockMarkers(text string) string {
+	for loc := blockMarker.FindStringIndex(text); loc != nil; loc = blockMarker.FindStringIndex(text) {
+		text = text[loc[1]:]
+	}
+	return text
+}
+
 // fallbackCandidates are the sentences of text an anchor can fall back to, in text order: plain
 // text of 20 to 200 bytes outside code fences, front matter and directive blocks, starting with a
 // letter, holding no markdown syntax character, tab or double blank, and occurring exactly once in
@@ -263,9 +270,7 @@ func fallbackCandidates(text string) []string {
 		if directive > 0 || strings.HasPrefix(line, "    ") {
 			continue
 		}
-		for loc := blockMarker.FindStringIndex(trimmed); loc != nil; loc = blockMarker.FindStringIndex(trimmed) {
-			trimmed = trimmed[loc[1]:]
-		}
+		trimmed = withoutBlockMarkers(trimmed)
 		// A table row's cells are each a segment of their own.
 		segments := []string{trimmed}
 		if strings.HasPrefix(trimmed, "|") {
@@ -461,7 +466,7 @@ func claimWanted(cur liveIssue, want *replayIssue) bool {
 // maskAnsweredAt blanks every typed ask block's answered_at attribute, which the seed cannot set
 // through the API (the answer's time is the seed's own).
 func maskAnsweredAt(markdown string) string {
-	return rewriteAskDirectives(markdown, func(_, _ string, attrs *pmdoc.BlockValues) bool {
+	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
 		view := pmdoc.AskOfValues(attrs)
 		if at, held := view.AnsweredAt(); !held || at == "" {
 			return false

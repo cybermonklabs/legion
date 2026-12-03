@@ -70,7 +70,7 @@ func frozenMarkAttrs(doc *Node, markType, id string) (MarkAttrs, bool) {
 
 // assertFindMarksMatchesOracle asks FindMarks for keys, two absent identities and the first key a
 // second time, checks each against frozenFindMark and frozenMarkAttrs asked for that key alone, as
-// it does FindMark and MarkAttrs, and returns how many distinct keys were found. Its failures name
+// it does FindMark and FindMarkAttrs, and returns how many distinct keys were found. Its failures name
 // the document, the key's index and type, ranges, quote lengths and the first byte the quotes
 // differ at, never the document's text: the anchor corpus it also checks is private.
 func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []MarkRef) int {
@@ -299,22 +299,22 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 		})
 	}
 
-	// MarkAttrs hands its caller attributes it may change, while FindMarks shares the tree's own:
-	// a change to MarkAttrs' result must reach neither the tree nor a later read.
-	t.Run("MarkAttrs returns a copy", func(t *testing.T) {
-		tree := doc(paragraph(run("a", comment("c1"))))
+	// FindMarkAttrs gives the caller its own attributes, while FindMarks shares the tree's own.
+	t.Run("FindMarkAttrs returns a copy", func(t *testing.T) {
+		mark := Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{
+			"id": "c1", "by": "user:alice", "future": "v",
+		}, false)}
+		tree := doc(paragraph(run("a", mark)))
 		attrs, ok := FindMarkAttrs(tree, "proofComment", "c1")
 		if !ok {
 			t.Fatal("FindMarkAttrs found no c1")
 		}
-		core := attrs.Core.(RecordMarkAttrs)
-		core.By = Some("user:mallory")
-		attrs.Core = core
-		if hit := FindMarks(tree, []MarkRef{key("proofComment", "c1")})[key("proofComment", "c1")]; hit.Attrs.By().Value() != "user:alice" {
+		attrs.carried["future"] = "mallory"
+		if hit := FindMarks(tree, []MarkRef{key("proofComment", "c1")})[key("proofComment", "c1")]; hit.Attrs.carried["future"] != "v" {
 			t.Fatalf("changing FindMarkAttrs' result changed FindMarks' read of the tree's mark to %v", hit.Attrs)
 		}
-		if again, _ := FindMarkAttrs(tree, "proofComment", "c1"); again.By().Value() != "user:alice" {
-			t.Fatalf("changing MarkAttrs' result changed a later MarkAttrs read to %v", again)
+		if again, _ := FindMarkAttrs(tree, "proofComment", "c1"); again.carried["future"] != "v" {
+			t.Fatalf("changing FindMarkAttrs' result changed a later FindMarkAttrs read to %v", again)
 		}
 	})
 

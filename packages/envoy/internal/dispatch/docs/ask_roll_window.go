@@ -236,7 +236,7 @@ func fleetAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(*pmdo
 // state always; who answered, when, the options chosen (never a nil list, which renders as null
 // from one tree and as [] from the room) and the words, for an answered ask; and for a copy, the
 // ask and copied, the address of the document it is on. Each other attribute of the seven a
-// version can store (storedAskAttributes) is taken off. The write reports whether it changed the
+// version can store (pmdoc.ServerAttributesInMarkdown) is taken off. The write reports whether it changed the
 // block, and is made again on the live document (repairLive). On a fleet of one build it is nil:
 // each write then keeps only what a version keeps (keptAskState), which fleetAskAttributes answers
 // in its place.
@@ -392,7 +392,7 @@ func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
 }
 
 // withoutStoredAskAttributes takes the seven attributes a version can store
-// (storedAskAttributes) off node, an ask block, and reports whether it held any: the write once
+// (pmdoc.ServerAttributesInMarkdown) off node, an ask block, and reports whether it held any: the write once
 // the fleet is one build to a block whose ask no write knows - one settlement cannot read and no
 // row indexes, or one a version writes that has no ask row and is no copy (storableVersionTree) -
 // whose state is no ask's, a forged state or answerer among them where a browser put them on it.

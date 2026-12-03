@@ -102,7 +102,7 @@ func TestEveryCoreNodeAndMarkAttributeTheEditorDeclaresIsTyped(t *testing.T) {
 			if !ok {
 				t.Fatal("node missing from editor capture")
 			}
-			check(t, decodeNodeAttrs(name, nil, false, false).Core, nodeAttrDecls(name), want, omittedNodes[name])
+			check(t, decodeNodeAttrs(name, nil, false, false).Core, nodeAttrCodecs[name].decls, want, omittedNodes[name])
 		})
 	}
 	for name := range embedded.marks {
@@ -111,7 +111,7 @@ func TestEveryCoreNodeAndMarkAttributeTheEditorDeclaresIsTyped(t *testing.T) {
 			if !ok {
 				t.Fatal("mark missing from editor capture")
 			}
-			check(t, decodeMarkAttrs(name, nil, false).Core, markAttrDecls(name), want, omittedMarks[name])
+			check(t, decodeMarkAttrs(name, nil, false).Core, markAttrCodecs[name].decls, want, omittedMarks[name])
 		})
 	}
 }
