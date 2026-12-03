@@ -1,0 +1,4 @@
+package metadatacolumns
+
+// versionDates reads the versions' metadata alone.
+const versionDates = `select v.number, v.created_at from artifact_versions v where v.artifact_id = $1`

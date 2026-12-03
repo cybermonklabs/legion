@@ -1,0 +1,29 @@
+package lateralalias
+
+// owedCopiesQuery selects the lateral's columns from columns, which the scan cannot read, so the
+// outer latest.markdown is what names the text.
+func owedCopiesQuery(columns string) string {
+	return `
+		select d.id::text
+		from artifacts d
+		join lateral (
+			select ` + columns + ` from artifact_versions v
+			where v.artifact_id = d.id order by v.number desc limit 1
+		) latest on true
+		where exists (
+			select 1 from unnest($1::text[]) as copied(pattern)
+			where latest.markdown like copied.pattern
+		)`
+}
+
+// newestVersionQuery's lateral names its columns, and none of them is text, so latest.created_at
+// reads none.
+func newestVersionQuery() string {
+	return `
+		select d.id::text, latest.created_at
+		from artifacts d
+		join lateral (
+			select v.number, v.created_at from artifact_versions v
+			where v.artifact_id = d.id order by v.number desc limit 1
+		) latest on true`
+}

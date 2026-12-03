@@ -1,0 +1,1807 @@
+// The inventory of every reader and writer of a version's text (INFRA-7476, plan S5): a scan of the
+// envoy module's Go source for SQL that names a text column of artifact_versions outside the
+// accessor package, internal/dispatch/versions, and a read of the database's catalog for each SQL
+// function and trigger that reads one.
+
+package store
+
+import (
+	"context"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// versionTextColumns are the columns of artifact_versions that hold or describe a version's text:
+// markdown and search, as at the base, and the columns migration M1 adds (plan S1.1). Only the
+// accessor package names them.
+var versionTextColumns = map[string]bool{
+	"markdown": true, "search": true, "text_form": true, "delta": true, "delta_base": true,
+	"text_sha256": true, "text_length": true, "schema_version": true,
+}
+
+// versionTextAccessorDir is the accessor package's directory, relative to the module root. The scan
+// does not read it, and a constant or a call of it is text the scan does not open.
+const versionTextAccessorDir = "internal/dispatch/versions"
+
+// The scan reads the Go source with go/parser alone, no type check, so it runs in seconds. Each
+// string expression in the code (a literal, a `+` chain, a fmt.Sprintf, a strings.Join of a literal
+// list, a name of a string constant or variable) is evaluated to its text, with each package-level
+// constant and variable it names resolved by import path and each local variable it names resolved
+// to every value the function assigns it. A part the scan cannot read, a call or a parameter,
+// stays a placeholder. The text is then read as SQL: its relations (after from, join, into, update,
+// table, copy and using), the alias each one binds, and the columns it names, each in the query
+// block it is written in.
+//
+// A text reports where it names artifact_versions as a relation and names one of
+// versionTextColumns of it: unqualified in the block that reads the table, through an alias the
+// text binds to it (`artifact_versions v`, `artifact_versions as v`, a lateral subquery or a CTE
+// over it that passes the column through), or as artifact_versions.<column>; or where it selects *
+// or <alias>.* from it. A CopyFrom into pgx.Identifier{"artifact_versions"} whose columns name one
+// reports too.
+//
+// Each finding is reported once, at the string expression that composes it: a statement built of
+// two constants, one naming the column and one the relation, reports at the statement, while a
+// statement that only quotes a constant (or a local variable) holding the whole violation leaves
+// it to that constant's own declaration.
+
+// versionTextSource is one parsed Go file with its import path and the import path each name it
+// imports stands for.
+type versionTextSource struct {
+	importPath string
+	display    string
+	file       *ast.File
+	imports    map[string]string
+}
+
+// versionTextFinding is one site that names a text column of artifact_versions outside the
+// accessor: the string expression's file and line, the function (or package-level value) that
+// holds it, and the columns it names (`*` for a star).
+type versionTextFinding struct {
+	path     string
+	line     int
+	function string
+	columns  []string
+}
+
+func (f versionTextFinding) String() string {
+	return fmt.Sprintf("%s:%d %s: %s", f.path, f.line, f.function, strings.Join(f.columns, ", "))
+}
+
+// Every non-test Go file of the module reads and writes a version's text only through the
+// accessor: each site the scan reports is a statement to move onto internal/dispatch/versions.
+func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
+	t.Parallel()
+	root, module := envoyModuleRoot(t)
+	positions := token.NewFileSet()
+	sources := moduleVersionTextSources(t, positions, root, module)
+	scan := newVersionTextScan(positions, sources, module+"/"+versionTextAccessorDir)
+	for _, finding := range scan.findings() {
+		t.Errorf("%s:%d: %s names %s of artifact_versions: read it through %s",
+			finding.path, finding.line, finding.function, strings.Join(finding.columns, ", "), versionTextAccessorDir)
+	}
+}
+
+// versionTextFixtureModule is the import path the fixtures of TestTheVersionTextScannerFindsEachShape
+// are read under: a fixture of package p is the package versiontext.example/p, so a fixture can
+// compose a constant of another one, and versiontext.example/versions stands for the accessor.
+const versionTextFixtureModule = "versiontext.example"
+
+// The scan reports each shape of a read or a write of version text that a fixture holds, and
+// reports none of the texts that name artifact_versions and no text column of it.
+func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
+	t.Parallel()
+	// want is, for each fixture, every finding the scan must report in it, and no other.
+	want := map[string][]string{
+		// Positive: each is reported.
+		"alias_column.go.txt":       {"alias_column.go.txt:8 loadVersion: markdown"},
+		"unqualified_column.go.txt": {"unqualified_column.go.txt:8 editNoticeVersionMarkdown: markdown"},
+		"select_star.go.txt":        {"select_star.go.txt:11 loadArtifactsByRefKey: *"},
+		"lateral_alias.go.txt":      {"lateral_alias.go.txt:6 owedCopiesQuery: markdown"},
+		"composed_constant.go.txt":  {"composed_constant.go.txt:14 artifactVersionsStatement: markdown"},
+		"var_query.go.txt":          {"var_query.go.txt:4 storedDecisionsQuery: markdown"},
+		"insert_markdown.go.txt":    {"insert_markdown.go.txt:5 versionInsert: markdown"},
+		"update_search.go.txt":      {"update_search.go.txt:8 setVersionVector: search"},
+		"table_qualified.go.txt":    {"table_qualified.go.txt:4 latestText: markdown"},
+		"copy_from.go.txt":          {"copy_from.go.txt:11 writeVersions: markdown"},
+		// Negative: none is reported.
+		"document_search_beside.go.txt": nil,
+		"comments_search.go.txt":        nil,
+		"delete_versions.go.txt":        nil,
+		"metadata_columns.go.txt":       nil,
+		"insert_pattern.go.txt":         nil,
+		"relation_size.go.txt":          nil,
+		"accessor_constant.go.txt":      nil,
+		// The packages the fixtures above compose: model's fragment names no relation, and the
+		// accessor is not scanned.
+		"model.go.txt":    nil,
+		"versions.go.txt": nil,
+	}
+	names, err := filepath.Glob(filepath.Join("testdata", "versiontext", "*.go.txt"))
+	if err != nil {
+		t.Fatalf("list the fixtures: %v", err)
+	}
+	positions := token.NewFileSet()
+	var sources []versionTextSource
+	for _, name := range names {
+		base := filepath.Base(name)
+		if _, listed := want[base]; !listed {
+			t.Errorf("fixture %s has no row in this test's table", base)
+		}
+		file, err := parser.ParseFile(positions, base, readVersionTextFile(t, name), parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		sources = append(sources, versionTextSource{
+			importPath: versionTextFixtureModule + "/" + file.Name.Name,
+			display:    base,
+			file:       file,
+		})
+	}
+	for base := range want {
+		if !slices.ContainsFunc(sources, func(source versionTextSource) bool { return source.display == base }) {
+			t.Errorf("the table names fixture %s, which testdata/versiontext does not hold", base)
+		}
+	}
+	got := map[string][]string{}
+	for _, finding := range newVersionTextScan(positions, sources, versionTextFixtureModule+"/versions").findings() {
+		got[finding.path] = append(got[finding.path], finding.String())
+	}
+	for base, findings := range want {
+		if !slices.Equal(got[base], findings) {
+			t.Errorf("%s: the scan reports %q, want %q", base, got[base], findings)
+		}
+	}
+}
+
+func readVersionTextFile(t *testing.T, name string) []byte {
+	t.Helper()
+	content, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return content
+}
+
+// envoyModuleRoot is the directory of the go.mod that holds this package, and its module path.
+func envoyModuleRoot(t *testing.T) (string, string) {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("working directory: %v", err)
+	}
+	for {
+		if module, ok := goModulePath(t, dir); ok {
+			return dir, module
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod above the test's directory")
+		}
+		dir = parent
+	}
+}
+
+// goModulePath is the module path of dir's go.mod, and false when dir holds none.
+func goModulePath(t *testing.T, dir string) (string, bool) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if os.IsNotExist(err) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("read %s/go.mod: %v", dir, err)
+	}
+	for line := range strings.Lines(string(content)) {
+		if module, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+			return strings.Trim(strings.TrimSpace(module), `"`), true
+		}
+	}
+	t.Fatalf("%s/go.mod names no module", dir)
+	return "", false
+}
+
+// moduleVersionTextSources parses every non-test Go file under root, skipping each testdata
+// directory, each directory the go tool ignores (a name that starts with . or _) and the accessor
+// package. A directory with a go.mod of its own (infra) is read under its own module path.
+func moduleVersionTextSources(t *testing.T, positions *token.FileSet, root, module string) []versionTextSource {
+	t.Helper()
+	modules := map[string]string{".": module}
+	var sources []versionTextSource
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if entry.IsDir() {
+			base := entry.Name()
+			if rel != "." && (base == "testdata" || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") || rel == versionTextAccessorDir) {
+				return filepath.SkipDir
+			}
+			if rel != "." {
+				if nested, ok := goModulePath(t, name); ok {
+					modules[rel] = nested
+				}
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(positions, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		sources = append(sources, versionTextSource{importPath: versionTextImportPath(modules, path.Dir(rel)), display: rel, file: file})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("parse the module's source: %v", err)
+	}
+	return sources
+}
+
+// versionTextImportPath is the import path of the package in dir, relative to the module root:
+// the path of the nearest module at or above it, and dir's path below that module's root.
+func versionTextImportPath(modules map[string]string, dir string) string {
+	for at := dir; ; at = path.Dir(at) {
+		if module, ok := modules[at]; ok {
+			if at == dir {
+				return module
+			}
+			below := dir
+			if at != "." {
+				below = strings.TrimPrefix(dir, at+"/")
+			}
+			return module + "/" + below
+		}
+	}
+}
+
+// versionTextScan is the scan of one set of sources.
+type versionTextScan struct {
+	positions *token.FileSet
+	accessor  string
+	sources   []versionTextSource
+	// values holds each package-level string constant and variable that is a literal or a `+` of
+	// literals and names, by import path and name: a name declared in two files of one package
+	// under different build tags has two.
+	values map[string]map[string][]versionTextDeclaration
+	// lists holds each package-level variable whose value is a composite literal, for the column
+	// list of a CopyFrom.
+	lists     map[string]map[string]*ast.CompositeLit
+	resolved  map[ast.Expr][]versionTextValue
+	resolving map[ast.Expr]bool
+}
+
+type versionTextDeclaration struct {
+	source *versionTextSource
+	value  ast.Expr
+}
+
+func newVersionTextScan(positions *token.FileSet, sources []versionTextSource, accessor string) *versionTextScan {
+	scan := &versionTextScan{
+		positions: positions,
+		accessor:  accessor,
+		sources:   sources,
+		values:    map[string]map[string][]versionTextDeclaration{},
+		lists:     map[string]map[string]*ast.CompositeLit{},
+		resolved:  map[ast.Expr][]versionTextValue{},
+		resolving: map[ast.Expr]bool{},
+	}
+	packages := map[string]string{}
+	for _, source := range sources {
+		packages[source.importPath] = source.file.Name.Name
+	}
+	for index := range scan.sources {
+		source := &scan.sources[index]
+		source.imports = map[string]string{}
+		for _, spec := range source.file.Imports {
+			imported, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				continue
+			}
+			name := packages[imported]
+			switch {
+			case spec.Name != nil:
+				name = spec.Name.Name
+			case name == "":
+				name = versionTextPackageName(imported)
+			}
+			source.imports[name] = imported
+		}
+		for _, declared := range source.file.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok || (general.Tok != token.CONST && general.Tok != token.VAR) {
+				continue
+			}
+			for _, spec := range general.Specs {
+				values := spec.(*ast.ValueSpec)
+				if len(values.Names) != len(values.Values) {
+					continue
+				}
+				for index, name := range values.Names {
+					value := values.Values[index]
+					if list, ok := value.(*ast.CompositeLit); ok {
+						if scan.lists[source.importPath] == nil {
+							scan.lists[source.importPath] = map[string]*ast.CompositeLit{}
+						}
+						scan.lists[source.importPath][name.Name] = list
+						continue
+					}
+					if !versionTextConstantShape(value) {
+						continue
+					}
+					if scan.values[source.importPath] == nil {
+						scan.values[source.importPath] = map[string][]versionTextDeclaration{}
+					}
+					scan.values[source.importPath][name.Name] = append(scan.values[source.importPath][name.Name], versionTextDeclaration{source: source, value: value})
+				}
+			}
+		}
+	}
+	return scan
+}
+
+// versionTextPackageName is the name an import of a package outside the scanned sources binds:
+// its last path element, or the one before a major version suffix (github.com/jackc/pgx/v5).
+func versionTextPackageName(imported string) string {
+	elements := strings.Split(imported, "/")
+	name := elements[len(elements)-1]
+	if len(elements) > 1 && len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
+		name = elements[len(elements)-2]
+	}
+	return name
+}
+
+// versionTextConstantShape is whether value is a literal or a `+` of literals and names, the
+// values the table of package-level strings holds.
+func versionTextConstantShape(value ast.Expr) bool {
+	switch node := value.(type) {
+	case *ast.BasicLit:
+		return node.Kind == token.STRING
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		_, ok := node.X.(*ast.Ident)
+		return ok
+	case *ast.ParenExpr:
+		return versionTextConstantShape(node.X)
+	case *ast.BinaryExpr:
+		return node.Op == token.ADD && versionTextConstantShape(node.X) && versionTextConstantShape(node.Y)
+	}
+	return false
+}
+
+// findings are the sites of every source outside the accessor, sorted by file and line.
+func (s *versionTextScan) findings() []versionTextFinding {
+	type key struct {
+		path     string
+		line     int
+		function string
+	}
+	columns := map[key]map[string]bool{}
+	for index := range s.sources {
+		source := &s.sources[index]
+		if source.importPath == s.accessor {
+			continue
+		}
+		record := func(at token.Pos, function string, named map[string]bool) {
+			site := key{path: source.display, line: s.positions.Position(at).Line, function: function}
+			if columns[site] == nil {
+				columns[site] = map[string]bool{}
+			}
+			for column := range named {
+				columns[site][column] = true
+			}
+		}
+		for _, declared := range source.file.Decls {
+			switch decl := declared.(type) {
+			case *ast.FuncDecl:
+				if decl.Body != nil {
+					s.walk(source, collectVersionTextLocals(decl), decl, versionTextFunctionName(decl), record)
+				}
+			case *ast.GenDecl:
+				if decl.Tok != token.CONST && decl.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range decl.Specs {
+					values := spec.(*ast.ValueSpec)
+					names := make([]string, len(values.Names))
+					for index, name := range values.Names {
+						names[index] = name.Name
+					}
+					for index, value := range values.Values {
+						name := strings.Join(names, ", ")
+						if len(values.Values) == len(values.Names) {
+							name = names[index]
+						}
+						s.walk(source, collectVersionTextLocals(value), value, name, record)
+					}
+				}
+			}
+		}
+	}
+	findings := make([]versionTextFinding, 0, len(columns))
+	for site, named := range columns {
+		finding := versionTextFinding{path: site.path, line: site.line, function: site.function}
+		for column := range named {
+			finding.columns = append(finding.columns, column)
+		}
+		sort.Strings(finding.columns)
+		findings = append(findings, finding)
+	}
+	sort.Slice(findings, func(left, right int) bool {
+		if findings[left].path != findings[right].path {
+			return findings[left].path < findings[right].path
+		}
+		if findings[left].line != findings[right].line {
+			return findings[left].line < findings[right].line
+		}
+		return findings[left].function < findings[right].function
+	})
+	return findings
+}
+
+// versionTextFunctionName is a function's name, with its receiver's type for a method.
+func versionTextFunctionName(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return decl.Name.Name
+	}
+	receiver := decl.Recv.List[0].Type
+	for {
+		switch node := receiver.(type) {
+		case *ast.StarExpr:
+			receiver = node.X
+			continue
+		case *ast.IndexExpr:
+			receiver = node.X
+			continue
+		case *ast.IndexListExpr:
+			receiver = node.X
+			continue
+		case *ast.Ident:
+			return node.Name + "." + decl.Name.Name
+		}
+		return decl.Name.Name
+	}
+}
+
+// walk evaluates each string expression under root, the largest one first: a `+` chain is one
+// statement, and its parts are not statements of their own, but a part it cannot read (a call's
+// arguments) is walked again for the strings inside it.
+func (s *versionTextScan) walk(source *versionTextSource, locals *versionTextLocals, root ast.Node, function string, record func(token.Pos, string, map[string]bool)) {
+	ast.Inspect(root, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			if named := s.copyFromColumns(source, locals, call); len(named) > 0 {
+				record(call.Pos(), function, named)
+			}
+		}
+		expression, ok := node.(ast.Expr)
+		if !ok {
+			return true
+		}
+		var unread []ast.Expr
+		evaluation := versionTextEvaluation{scan: s, source: source, locals: locals, site: expression.Pos(), unread: &unread}
+		values, ok := evaluation.value(expression)
+		if !ok {
+			return true
+		}
+		if named := versionTextViolations(values, expression.Pos()); len(named) > 0 {
+			record(expression.Pos(), function, named)
+		}
+		for _, part := range unread {
+			s.walk(source, locals, part, function, record)
+		}
+		return false
+	})
+}
+
+// versionTextPiece is a run of a text: its words, or a mark for a part the scan does not read,
+// with the string expression that wrote it.
+type versionTextPiece struct {
+	text   string
+	mark   byte
+	origin token.Pos
+}
+
+const (
+	// versionTextUnread marks a part that is not constant: a call, a parameter, a runtime value.
+	versionTextUnread byte = 1
+	// versionTextAccessor marks a constant or a call of the accessor package, whose SQL the scan
+	// does not open.
+	versionTextAccessor byte = 2
+	// maxVersionTextAlternatives bounds the texts one expression evaluates to, where it names
+	// local variables that are assigned more than one value.
+	maxVersionTextAlternatives = 16
+)
+
+// versionTextValue is one text an expression can evaluate to.
+type versionTextValue []versionTextPiece
+
+// versionTextEvaluation evaluates the expressions of one source. site is the string expression
+// being evaluated: each literal it holds is a piece of that site, and each constant or variable it
+// names brings the pieces of that name's own site.
+type versionTextEvaluation struct {
+	scan   *versionTextScan
+	source *versionTextSource
+	locals *versionTextLocals
+	site   token.Pos
+	unread *[]ast.Expr
+}
+
+func (e versionTextEvaluation) value(expression ast.Expr) ([]versionTextValue, bool) {
+	switch node := expression.(type) {
+	case *ast.BasicLit:
+		if node.Kind != token.STRING {
+			return nil, false
+		}
+		text, err := strconv.Unquote(node.Value)
+		if err != nil {
+			return nil, false
+		}
+		return []versionTextValue{{{text: text, origin: e.site}}}, true
+	case *ast.ParenExpr:
+		return e.value(node.X)
+	case *ast.Ident:
+		if e.locals != nil {
+			if values, local := e.locals.value(e, node.Name); local {
+				return values, values != nil
+			}
+		}
+		return e.scan.packageValue(e.source.importPath, node.Name)
+	case *ast.SelectorExpr:
+		imported, ok := e.imported(node.X)
+		if !ok {
+			return nil, false
+		}
+		if imported == e.scan.accessor {
+			return e.marked(versionTextAccessor), true
+		}
+		return e.scan.packageValue(imported, node.Sel.Name)
+	case *ast.BinaryExpr:
+		if node.Op != token.ADD {
+			return nil, false
+		}
+		left, leftOK := e.value(node.X)
+		right, rightOK := e.value(node.Y)
+		if !leftOK && !rightOK {
+			return nil, false
+		}
+		if !leftOK {
+			left = e.unreadPart(node.X)
+		}
+		if !rightOK {
+			right = e.unreadPart(node.Y)
+		}
+		return joinVersionTextValues(left, right), true
+	case *ast.CallExpr:
+		return e.call(node)
+	}
+	return nil, false
+}
+
+// imported is the import path a package name stands for in this source, where no local variable
+// of the function takes the name.
+func (e versionTextEvaluation) imported(expression ast.Expr) (string, bool) {
+	name, ok := expression.(*ast.Ident)
+	if !ok || (e.locals != nil && e.locals.declares(name.Name)) {
+		return "", false
+	}
+	imported, ok := e.source.imports[name.Name]
+	return imported, ok
+}
+
+func (e versionTextEvaluation) marked(mark byte) []versionTextValue {
+	return []versionTextValue{{{mark: mark, origin: e.site}}}
+}
+
+// unreadPart is the placeholder of a part the scan cannot read, which the walk reads again for
+// the strings inside it.
+func (e versionTextEvaluation) unreadPart(part ast.Expr) []versionTextValue {
+	if e.unread != nil {
+		*e.unread = append(*e.unread, part)
+	}
+	return e.marked(versionTextUnread)
+}
+
+// call evaluates fmt.Sprintf, strings.Join of a literal list, and a call of the accessor package,
+// whose SQL it does not open. Any other call is not text the scan reads.
+func (e versionTextEvaluation) call(call *ast.CallExpr) ([]versionTextValue, bool) {
+	function, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	imported, ok := e.imported(function.X)
+	if !ok {
+		return nil, false
+	}
+	switch {
+	case imported == e.scan.accessor:
+		for _, argument := range call.Args {
+			e.unreadPart(argument)
+		}
+		return e.marked(versionTextAccessor), true
+	case imported == "fmt" && function.Sel.Name == "Sprintf" && len(call.Args) > 0:
+		return e.sprintf(call)
+	case imported == "strings" && function.Sel.Name == "Join" && len(call.Args) == 2:
+		list, ok := call.Args[0].(*ast.CompositeLit)
+		if !ok {
+			return nil, false
+		}
+		separator := e.part(call.Args[1])
+		joined := []versionTextValue{{}}
+		for index, element := range list.Elts {
+			if index > 0 {
+				joined = joinVersionTextValues(joined, separator)
+			}
+			joined = joinVersionTextValues(joined, e.part(element))
+		}
+		return joined, true
+	}
+	return nil, false
+}
+
+// part is an expression's texts, or the placeholder of one the scan cannot read.
+func (e versionTextEvaluation) part(expression ast.Expr) []versionTextValue {
+	if values, ok := e.value(expression); ok {
+		return values
+	}
+	return e.unreadPart(expression)
+}
+
+// sprintf evaluates fmt.Sprintf: each verb of its format takes the text of its argument.
+func (e versionTextEvaluation) sprintf(call *ast.CallExpr) ([]versionTextValue, bool) {
+	formats, ok := e.value(call.Args[0])
+	if !ok {
+		return nil, false
+	}
+	arguments := make([][]versionTextValue, len(call.Args)-1)
+	for index, argument := range call.Args[1:] {
+		arguments[index] = e.part(argument)
+	}
+	var results []versionTextValue
+	for _, format := range formats {
+		result := []versionTextValue{{}}
+		next := 0
+		for _, piece := range format {
+			if piece.mark != 0 {
+				result = joinVersionTextValues(result, []versionTextValue{{piece}})
+				continue
+			}
+			text := piece.text
+			for {
+				at := strings.IndexByte(text, '%')
+				if at < 0 {
+					result = joinVersionTextValues(result, []versionTextValue{{{text: text, origin: piece.origin}}})
+					break
+				}
+				result = joinVersionTextValues(result, []versionTextValue{{{text: text[:at], origin: piece.origin}}})
+				verb := at + 1
+				for verb < len(text) && strings.IndexByte("+-# 0123456789.[]*", text[verb]) >= 0 {
+					verb++
+				}
+				if verb >= len(text) {
+					break
+				}
+				switch {
+				case text[verb] == '%':
+					result = joinVersionTextValues(result, []versionTextValue{{{text: "%", origin: piece.origin}}})
+				case next < len(arguments):
+					result = joinVersionTextValues(result, arguments[next])
+					next++
+				default:
+					result = joinVersionTextValues(result, e.marked(versionTextUnread))
+				}
+				text = text[verb+1:]
+			}
+		}
+		results = appendVersionTextValues(results, result)
+	}
+	return results, true
+}
+
+// joinVersionTextValues is every text of left followed by every text of right, at most
+// maxVersionTextAlternatives of them.
+func joinVersionTextValues(left, right []versionTextValue) []versionTextValue {
+	joined := make([]versionTextValue, 0, min(len(left)*len(right), maxVersionTextAlternatives))
+	for _, first := range left {
+		for _, second := range right {
+			if len(joined) == maxVersionTextAlternatives {
+				return joined
+			}
+			joined = append(joined, append(slices.Clip(first), second...))
+		}
+	}
+	return joined
+}
+
+func appendVersionTextValues(values, more []versionTextValue) []versionTextValue {
+	for _, value := range more {
+		if len(values) == maxVersionTextAlternatives {
+			break
+		}
+		values = append(values, value)
+	}
+	return values
+}
+
+// fromSite is values with each piece written by site: the pieces a name brings into an expression
+// are its declaration's, which reports what they hold on their own.
+func fromSite(values []versionTextValue, site token.Pos) []versionTextValue {
+	moved := make([]versionTextValue, len(values))
+	for index, value := range values {
+		moved[index] = make(versionTextValue, len(value))
+		for at, piece := range value {
+			piece.origin = site
+			moved[index][at] = piece
+		}
+	}
+	return moved
+}
+
+// packageValue is the texts of a package-level constant or variable.
+func (s *versionTextScan) packageValue(importPath, name string) ([]versionTextValue, bool) {
+	var values []versionTextValue
+	for _, declared := range s.values[importPath][name] {
+		values = appendVersionTextValues(values, s.declarationValue(declared))
+	}
+	return values, len(values) > 0
+}
+
+func (s *versionTextScan) declarationValue(declared versionTextDeclaration) []versionTextValue {
+	if values, ok := s.resolved[declared.value]; ok {
+		return values
+	}
+	site := declared.value.Pos()
+	if s.resolving[declared.value] {
+		return []versionTextValue{{{mark: versionTextUnread, origin: site}}}
+	}
+	s.resolving[declared.value] = true
+	evaluation := versionTextEvaluation{scan: s, source: declared.source, site: site}
+	values, ok := evaluation.value(declared.value)
+	delete(s.resolving, declared.value)
+	if !ok {
+		values = []versionTextValue{{{mark: versionTextUnread, origin: site}}}
+	}
+	values = fromSite(values, site)
+	s.resolved[declared.value] = values
+	return values
+}
+
+// versionTextLocals are the names a function declares, with every value it assigns each one; a
+// nil value is one the scan cannot read (a parameter, a call's result). The function's scopes are
+// one: a name declared twice in it has the values of both.
+type versionTextLocals struct {
+	assigned map[string][]ast.Expr
+	values   map[string][]versionTextValue
+	visiting map[string]bool
+}
+
+func collectVersionTextLocals(root ast.Node) *versionTextLocals {
+	locals := &versionTextLocals{assigned: map[string][]ast.Expr{}, values: map[string][]versionTextValue{}, visiting: map[string]bool{}}
+	assign := func(name *ast.Ident, value ast.Expr) {
+		if name.Name != "_" {
+			locals.assigned[name.Name] = append(locals.assigned[name.Name], value)
+		}
+	}
+	fields := func(list *ast.FieldList) {
+		if list == nil {
+			return
+		}
+		for _, field := range list.List {
+			for _, name := range field.Names {
+				assign(name, nil)
+			}
+		}
+	}
+	ast.Inspect(root, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncDecl:
+			fields(node.Recv)
+		case *ast.FuncType:
+			fields(node.Params)
+			fields(node.Results)
+		case *ast.AssignStmt:
+			for index, target := range node.Lhs {
+				name, ok := target.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				switch {
+				case node.Tok != token.DEFINE && node.Tok != token.ASSIGN:
+					// x += y keeps x's values; y is a string expression of its own.
+					if _, declared := locals.assigned[name.Name]; !declared {
+						assign(name, nil)
+					}
+				case len(node.Lhs) == len(node.Rhs):
+					assign(name, node.Rhs[index])
+				default:
+					assign(name, nil)
+				}
+			}
+		case *ast.ValueSpec:
+			for index, name := range node.Names {
+				switch {
+				case len(node.Values) == len(node.Names):
+					assign(name, node.Values[index])
+				case len(node.Values) == 0:
+					if _, declared := locals.assigned[name.Name]; !declared && name.Name != "_" {
+						locals.assigned[name.Name] = nil
+					}
+				default:
+					assign(name, nil)
+				}
+			}
+		case *ast.RangeStmt:
+			for _, target := range []ast.Expr{node.Key, node.Value} {
+				if name, ok := target.(*ast.Ident); ok {
+					assign(name, nil)
+				}
+			}
+		}
+		return true
+	})
+	return locals
+}
+
+func (l *versionTextLocals) declares(name string) bool {
+	_, declared := l.assigned[name]
+	return declared
+}
+
+// value is every text the function assigns name, each piece written by the assignment's own
+// right-hand side, and nil when none of them is text; false when the function declares no such name.
+func (l *versionTextLocals) value(e versionTextEvaluation, name string) ([]versionTextValue, bool) {
+	assigned, declared := l.assigned[name]
+	if !declared {
+		return nil, false
+	}
+	if values, ok := l.values[name]; ok {
+		return values, true
+	}
+	if l.visiting[name] {
+		return nil, true
+	}
+	l.visiting[name] = true
+	var values []versionTextValue
+	known := false
+	for _, expression := range assigned {
+		if expression == nil {
+			values = appendVersionTextValues(values, []versionTextValue{{{mark: versionTextUnread, origin: e.site}}})
+			continue
+		}
+		site := expression.Pos()
+		evaluation := versionTextEvaluation{scan: e.scan, source: e.source, locals: l, site: site}
+		assignedValues, ok := evaluation.value(expression)
+		if !ok {
+			values = appendVersionTextValues(values, []versionTextValue{{{mark: versionTextUnread, origin: site}}})
+			continue
+		}
+		known = true
+		values = appendVersionTextValues(values, fromSite(assignedValues, site))
+	}
+	delete(l.visiting, name)
+	if !known {
+		values = nil
+	}
+	l.values[name] = values
+	return values, true
+}
+
+// copyFromColumns is the version-text columns that a CopyFrom into
+// pgx.Identifier{"artifact_versions"} names in its column list. A column list the scan cannot
+// read (the accessor's CopyColumns) names none.
+func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *versionTextLocals, call *ast.CallExpr) map[string]bool {
+	function, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || function.Sel.Name != "CopyFrom" || len(call.Args) < 3 {
+		return nil
+	}
+	table, ok := call.Args[1].(*ast.CompositeLit)
+	if !ok || len(table.Elts) == 0 {
+		return nil
+	}
+	identifier, ok := table.Type.(*ast.SelectorExpr)
+	evaluation := versionTextEvaluation{scan: s, source: source, locals: locals, site: call.Pos()}
+	if !ok || identifier.Sel.Name != "Identifier" {
+		return nil
+	}
+	if imported, ok := evaluation.imported(identifier.X); !ok || !strings.HasPrefix(imported, "github.com/jackc/pgx") {
+		return nil
+	}
+	names, ok := evaluation.value(table.Elts[len(table.Elts)-1])
+	if !ok || !slices.ContainsFunc(names, func(name versionTextValue) bool { return versionTextPlain(name) == "artifact_versions" }) {
+		return nil
+	}
+	named := map[string]bool{}
+	for _, column := range s.listElements(source, locals, call.Args[2]) {
+		values, ok := evaluation.value(column)
+		if !ok {
+			continue
+		}
+		for _, value := range values {
+			if text := strings.ToLower(versionTextPlain(value)); versionTextColumns[text] {
+				named[text] = true
+			}
+		}
+	}
+	return named
+}
+
+// versionTextPlain is a text whose every piece the scan reads, and "" for one with a placeholder.
+func versionTextPlain(value versionTextValue) string {
+	var text strings.Builder
+	for _, piece := range value {
+		if piece.mark != 0 {
+			return ""
+		}
+		text.WriteString(piece.text)
+	}
+	return text.String()
+}
+
+// listElements is the elements of a composite literal, or of the composite literals a local or
+// package-level variable it names is assigned.
+func (s *versionTextScan) listElements(source *versionTextSource, locals *versionTextLocals, expression ast.Expr) []ast.Expr {
+	switch node := expression.(type) {
+	case *ast.CompositeLit:
+		return node.Elts
+	case *ast.Ident:
+		if locals != nil && locals.declares(node.Name) {
+			var elements []ast.Expr
+			for _, assigned := range locals.assigned[node.Name] {
+				if list, ok := assigned.(*ast.CompositeLit); ok {
+					elements = append(elements, list.Elts...)
+				}
+			}
+			return elements
+		}
+		if list, ok := s.lists[source.importPath][node.Name]; ok {
+			return list.Elts
+		}
+	case *ast.SelectorExpr:
+		evaluation := versionTextEvaluation{scan: s, source: source, locals: locals}
+		if imported, ok := evaluation.imported(node.X); ok {
+			if list, ok := s.lists[imported][node.Sel.Name]; ok {
+				return list.Elts
+			}
+		}
+	}
+	return nil
+}
+
+// versionTextViolations is the version-text columns each text of a string expression at site
+// names of artifact_versions, leaving out each one whose relation and column are both written by
+// one other site, which reports it itself.
+func versionTextViolations(values []versionTextValue, site token.Pos) map[string]bool {
+	var named map[string]bool
+	for _, value := range values {
+		var text strings.Builder
+		starts := make([]int, len(value))
+		for index, piece := range value {
+			starts[index] = text.Len()
+			switch piece.mark {
+			case versionTextUnread:
+				text.WriteString(" \x01 ")
+			case versionTextAccessor:
+				text.WriteString(" \x02 ")
+			default:
+				text.WriteString(piece.text)
+			}
+		}
+		sql := text.String()
+		if !strings.Contains(strings.ToLower(sql), "artifact_versions") {
+			continue
+		}
+		origin := func(span [2]int) token.Pos {
+			first := sort.Search(len(starts), func(index int) bool { return starts[index] > span[0] }) - 1
+			last := sort.Search(len(starts), func(index int) bool { return starts[index] >= span[1] }) - 1
+			for index := first + 1; index <= last; index++ {
+				if value[index].origin != value[first].origin {
+					return site
+				}
+			}
+			return value[first].origin
+		}
+		for _, violation := range readVersionTextSQL(sql).violations {
+			if from := origin(violation.column); from != site && from == origin(violation.relation) {
+				continue
+			}
+			if named == nil {
+				named = map[string]bool{}
+			}
+			named[violation.name] = true
+		}
+	}
+	return named
+}
+
+// The SQL reader. It reads a text as a sequence of tokens, with each parenthesis that opens a
+// query (select, with, values, insert, update, delete, table) a block, each block split into
+// scopes at `;`, union, intersect and except, and each scope with the relations its from-items
+// bind. It reads only what the violations need: it never decides that a text is SQL, and a text
+// that is not is a text with no relation.
+
+// The kinds of a versionTextToken.
+const (
+	versionTextWord byte = iota + 1
+	versionTextPunct
+	versionTextQuoted
+	versionTextNumber
+	versionTextParam
+	versionTextUnreadToken
+	versionTextAccessorToken
+)
+
+// versionTextToken is one token of a text: a word (lowercased; a quoted identifier as written), a
+// punctuation mark, a quoted string, a number, a parameter, or the mark of a part the scan does
+// not read, with its byte offsets in the text.
+type versionTextToken struct {
+	kind  byte
+	text  string
+	start int
+	end   int
+}
+
+// versionTextReserved are the words that end a from-item, so none is taken for an alias.
+var versionTextReserved = func() map[string]bool {
+	reserved := map[string]bool{}
+	for _, word := range strings.Fields(`add all alter and any array as asc between by case column conflict constraint
+		cross default delete desc distinct do drop else end except exists false fetch filter for from full group having
+		if ilike in inner insert intersect into is join lateral left like limit natural not nothing null nulls offset on
+		only or order outer over partition returning right select set similar some stdin stdout table tablesample then
+		to true union update using values when where window with within`) {
+		reserved[word] = true
+	}
+	return reserved
+}()
+
+// versionTextRelation is a relation a scope binds: its alias (the table's name where it has none),
+// and whether it is artifact_versions itself (relation is the token that names it) or a derived
+// table or CTE (derived is the parenthesis of its query).
+type versionTextRelation struct {
+	alias    string
+	versions bool
+	relation int
+	derived  int
+}
+
+// versionTextScope is one query of a block: the block's open parenthesis (-1 for the whole text),
+// the scope the block is written in, its first token, the tokens written in it at its own level,
+// and the relations its from-items bind.
+type versionTextScope struct {
+	block     int
+	parent    int
+	first     int
+	tokens    []int
+	relations []versionTextRelation
+}
+
+// derivedVersionText is what a derived table passes on from artifact_versions: relation is the
+// token of the artifact_versions it reads (-1 for none); all, that its select list passes every
+// column (`*`, `v.*`); open, that its select list holds a part the scan cannot read; text, each
+// output column by name and whether it is a version-text column passed through.
+type derivedVersionText struct {
+	relation int
+	all      bool
+	open     bool
+	text     map[string]bool
+}
+
+// versionTextViolation is one read of a version-text column (name, or `*`): the byte spans of the
+// token that names the column and of the artifact_versions it is read from.
+type versionTextViolation struct {
+	name     string
+	column   [2]int
+	relation [2]int
+}
+
+// versionTextSQL is one text read as SQL. By token: group is the innermost open parenthesis around
+// it (-1 for none), blockOf the innermost one that opens a query, scopeOf its scope, and bound
+// whether it names a relation, an alias or a CTE rather than a column. closing is each open
+// parenthesis's close, block whether it opens a query, ctes each block's CTEs by name, and
+// derived what each derived table passes on.
+type versionTextSQL struct {
+	tokens     []versionTextToken
+	group      []int
+	closing    map[int]int
+	block      map[int]bool
+	blockOf    []int
+	scopeOf    []int
+	scopes     []versionTextScope
+	bound      []bool
+	ctes       map[int]map[string]int
+	derived    map[int]*derivedVersionText
+	violations []versionTextViolation
+}
+
+func readVersionTextSQL(text string) *versionTextSQL {
+	a := &versionTextSQL{
+		tokens:  lexVersionTextSQL(text),
+		closing: map[int]int{},
+		block:   map[int]bool{},
+		ctes:    map[int]map[string]int{},
+		derived: map[int]*derivedVersionText{},
+	}
+	count := len(a.tokens)
+	a.group = make([]int, count)
+	a.blockOf = make([]int, count)
+	a.scopeOf = make([]int, count)
+	a.bound = make([]bool, count)
+	var open []int
+	for index := range a.tokens {
+		top := -1
+		if len(open) > 0 {
+			top = open[len(open)-1]
+		}
+		a.group[index] = top
+		switch {
+		case a.punct(index, "("):
+			open = append(open, index)
+			a.closing[index] = count
+			a.block[index] = slices.Contains([]string{"select", "with", "values", "insert", "update", "delete", "table"}, a.word(index+1))
+		case a.punct(index, ")") && len(open) > 0:
+			a.closing[top] = index
+			open = open[:len(open)-1]
+			a.group[index] = -1
+			if len(open) > 0 {
+				a.group[index] = open[len(open)-1]
+			}
+		}
+	}
+	segments := map[int]int{}
+	ids := map[[2]int]int{}
+	for index := range a.tokens {
+		block := a.group[index]
+		for block >= 0 && !a.block[block] {
+			block = a.group[block]
+		}
+		a.blockOf[index] = block
+		separator := a.group[index] == block && (a.punct(index, ";") || slices.Contains([]string{"union", "intersect", "except"}, a.word(index)))
+		if separator {
+			segments[block]++
+		}
+		key := [2]int{block, segments[block]}
+		id, ok := ids[key]
+		if !ok {
+			parent := -1
+			if block >= 0 {
+				parent = a.scopeOf[block]
+			}
+			id = len(a.scopes)
+			ids[key] = id
+			a.scopes = append(a.scopes, versionTextScope{block: block, parent: parent, first: -1})
+		}
+		a.scopeOf[index] = id
+		if a.group[index] == block {
+			a.scopes[id].tokens = append(a.scopes[id].tokens, index)
+			if a.scopes[id].first < 0 && !separator {
+				a.scopes[id].first = index
+			}
+		}
+	}
+	for id := range a.scopes {
+		a.readCTEs(id)
+	}
+	for id := range a.scopes {
+		a.readRelations(id)
+	}
+	a.readColumns()
+	return a
+}
+
+func lexVersionTextSQL(text string) []versionTextToken {
+	var tokens []versionTextToken
+	identifier := func(c byte) bool {
+		return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+	}
+	for at := 0; at < len(text); {
+		c := text[at]
+		start := at
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			at++
+		case c == '-' && at+1 < len(text) && text[at+1] == '-':
+			for at < len(text) && text[at] != '\n' {
+				at++
+			}
+		case c == '/' && at+1 < len(text) && text[at+1] == '*':
+			end := strings.Index(text[at+2:], "*/")
+			if end < 0 {
+				at = len(text)
+			} else {
+				at += end + 4
+			}
+		case c == '\'':
+			at++
+			for at < len(text) {
+				if text[at] == '\'' {
+					if at+1 < len(text) && text[at+1] == '\'' {
+						at += 2
+						continue
+					}
+					at++
+					break
+				}
+				at++
+			}
+			tokens = append(tokens, versionTextToken{kind: versionTextQuoted, start: start, end: at})
+		case c == '"':
+			end := strings.IndexByte(text[at+1:], '"')
+			if end < 0 {
+				at = len(text)
+			} else {
+				at += end + 2
+			}
+			tokens = append(tokens, versionTextToken{kind: versionTextWord, text: strings.Trim(text[start:at], `"`), start: start, end: at})
+		case identifier(c) && !(c >= '0' && c <= '9'):
+			for at < len(text) && identifier(text[at]) {
+				at++
+			}
+			tokens = append(tokens, versionTextToken{kind: versionTextWord, text: strings.ToLower(text[start:at]), start: start, end: at})
+		case c >= '0' && c <= '9':
+			for at < len(text) && (identifier(text[at]) || text[at] == '.') {
+				at++
+			}
+			tokens = append(tokens, versionTextToken{kind: versionTextNumber, text: text[start:at], start: start, end: at})
+		case c == '$' && at+1 < len(text) && text[at+1] >= '0' && text[at+1] <= '9':
+			at++
+			for at < len(text) && text[at] >= '0' && text[at] <= '9' {
+				at++
+			}
+			tokens = append(tokens, versionTextToken{kind: versionTextParam, text: text[start:at], start: start, end: at})
+		case c == ':' && at+1 < len(text) && text[at+1] == ':':
+			at += 2
+			tokens = append(tokens, versionTextToken{kind: versionTextPunct, text: "::", start: start, end: at})
+		case c == '\x01':
+			at++
+			tokens = append(tokens, versionTextToken{kind: versionTextUnreadToken, start: start, end: at})
+		case c == '\x02':
+			at++
+			tokens = append(tokens, versionTextToken{kind: versionTextAccessorToken, start: start, end: at})
+		default:
+			at++
+			tokens = append(tokens, versionTextToken{kind: versionTextPunct, text: text[start:at], start: start, end: at})
+		}
+	}
+	return tokens
+}
+
+func (a *versionTextSQL) word(index int) string {
+	if index < 0 || index >= len(a.tokens) || a.tokens[index].kind != versionTextWord {
+		return ""
+	}
+	return a.tokens[index].text
+}
+
+func (a *versionTextSQL) punct(index int, text string) bool {
+	return index >= 0 && index < len(a.tokens) && a.tokens[index].kind == versionTextPunct && a.tokens[index].text == text
+}
+
+// alias is whether the token at index can be an alias: a word that is not reserved.
+func (a *versionTextSQL) alias(index int) bool {
+	word := a.word(index)
+	return word != "" && !versionTextReserved[word]
+}
+
+// level is whether the token at index is written in its block itself, not inside a function's
+// or an expression's parentheses.
+func (a *versionTextSQL) level(index int) bool {
+	return a.group[index] == a.blockOf[index]
+}
+
+func (a *versionTextSQL) span(index int) [2]int {
+	return [2]int{a.tokens[index].start, a.tokens[index].end}
+}
+
+// readCTEs reads the WITH list a scope starts with: each name binds the query in its parentheses
+// for the block's scopes and those nested in them.
+func (a *versionTextSQL) readCTEs(id int) {
+	at := a.scopes[id].first
+	if at < 0 || a.word(at) != "with" {
+		return
+	}
+	at++
+	if a.word(at) == "recursive" {
+		at++
+	}
+	for a.alias(at) {
+		name := a.word(at)
+		a.bound[at] = true
+		at++
+		if a.punct(at, "(") && !a.block[at] {
+			at = a.closing[at] + 1
+		}
+		if a.word(at) != "as" {
+			return
+		}
+		at++
+		if a.word(at) == "not" {
+			at++
+		}
+		if a.word(at) == "materialized" {
+			at++
+		}
+		if !a.punct(at, "(") {
+			return
+		}
+		block := a.scopes[id].block
+		if a.ctes[block] == nil {
+			a.ctes[block] = map[string]int{}
+		}
+		a.ctes[block][name] = at
+		at = a.closing[at] + 1
+		if !a.punct(at, ",") {
+			return
+		}
+		at++
+	}
+}
+
+func (a *versionTextSQL) cte(name string, id int) (int, bool) {
+	for scope := id; scope >= 0; scope = a.scopes[scope].parent {
+		if paren, ok := a.ctes[a.scopes[scope].block][name]; ok {
+			return paren, true
+		}
+	}
+	return 0, false
+}
+
+// readRelations reads the from-items of a scope: after from (not `is distinct from`), join and
+// using, with each one after a comma; after insert into, update (not `for update` or `do update`),
+// table and copy.
+func (a *versionTextSQL) readRelations(id int) {
+	for _, at := range a.scopes[id].tokens {
+		switch a.word(at) {
+		case "from", "join", "using":
+			if a.word(at-1) == "distinct" {
+				continue
+			}
+			for next := a.relation(at+1, id, "from", false); a.punct(next, ",") && a.level(next) && a.scopeOf[next] == id; {
+				next = a.relation(next+1, id, "from", false)
+			}
+		case "into":
+			if prior := a.word(at - 1); prior == "insert" || prior == "merge" {
+				a.relation(at+1, id, "into", false)
+			}
+		case "update":
+			if !slices.Contains([]string{"for", "key", "do", "no", "share"}, a.word(at-1)) {
+				a.relation(at+1, id, "update", false)
+			}
+		case "table":
+			a.relation(at+1, id, "table", at == a.scopes[id].first)
+		case "copy":
+			a.relation(at+1, id, "copy", false)
+		}
+	}
+}
+
+// relation reads the from-item at index and binds it in scope id; it returns the index after it.
+// A function in FROM (unnest(...) as copied(pattern)), and a part the scan cannot read, binds an
+// alias that names no relation the scan follows.
+func (a *versionTextSQL) relation(at, id int, keyword string, statement bool) int {
+	for a.word(at) == "only" || a.word(at) == "lateral" {
+		at++
+	}
+	if at >= len(a.tokens) {
+		return at
+	}
+	relation := versionTextRelation{relation: -1, derived: -1}
+	followed := true
+	switch {
+	case a.punct(at, "("):
+		if !a.block[at] {
+			return a.closing[at] + 1
+		}
+		relation.derived = at
+		at = a.closing[at] + 1
+	case a.alias(at):
+		name, named := a.word(at), at
+		a.bound[at] = true
+		at++
+		for a.punct(at, ".") && a.word(at+1) != "" {
+			name, named = a.word(at+1), at+1
+			a.bound[at+1] = true
+			at += 2
+		}
+		if a.punct(at, "(") && keyword == "from" {
+			followed = false
+			at = a.closing[at] + 1
+			break
+		}
+		relation.alias = name
+		if name == "artifact_versions" {
+			relation.versions, relation.relation = true, named
+		} else if paren, ok := a.cte(name, id); ok {
+			relation.derived = paren
+		}
+	case a.tokens[at].kind == versionTextUnreadToken || a.tokens[at].kind == versionTextAccessorToken:
+		at++
+		followed = false
+	default:
+		return at
+	}
+	if a.word(at) == "as" {
+		at++
+	}
+	if a.alias(at) {
+		relation.alias = a.word(at)
+		a.bound[at] = true
+		at++
+		if a.punct(at, "(") && !a.block[at] {
+			for inside := at + 1; inside < a.closing[at] && inside < len(a.tokens); inside++ {
+				a.bound[inside] = true
+			}
+			at = a.closing[at] + 1
+		}
+	}
+	if !followed {
+		return at
+	}
+	a.scopes[id].relations = append(a.scopes[id].relations, relation)
+	if relation.versions {
+		if keyword == "into" {
+			a.scopes[id].relations = append(a.scopes[id].relations, versionTextRelation{alias: "excluded", versions: true, relation: relation.relation, derived: -1})
+		}
+		// TABLE artifact_versions, and COPY of the table with no column list, are every column.
+		if (keyword == "table" && statement) || (keyword == "copy" && !a.punct(at, "(")) {
+			a.violations = append(a.violations, versionTextViolation{name: "*", column: a.span(relation.relation), relation: a.span(relation.relation)})
+		}
+	}
+	return at
+}
+
+// reads is the token of the artifact_versions whose column a read of column (or of `*`) through
+// relation reads, or -1 where the read reads no version text.
+func (a *versionTextSQL) reads(relation versionTextRelation, column string) int {
+	if relation.versions {
+		return relation.relation
+	}
+	if relation.derived < 0 {
+		return -1
+	}
+	derived := a.derivedOf(relation.derived)
+	if derived.relation < 0 {
+		return -1
+	}
+	passes, named := derived.text[column]
+	switch {
+	case column == "*":
+		passes = derived.all || derived.open
+		for _, text := range derived.text {
+			passes = passes || text
+		}
+	case !named:
+		passes = derived.all || derived.open
+	}
+	if passes {
+		return derived.relation
+	}
+	return -1
+}
+
+// derivedOf reads what the query in the parenthesis at paren passes on from artifact_versions.
+func (a *versionTextSQL) derivedOf(paren int) *derivedVersionText {
+	if derived, ok := a.derived[paren]; ok {
+		return derived
+	}
+	derived := &derivedVersionText{relation: -1, text: map[string]bool{}}
+	a.derived[paren] = derived
+	first := -1
+	for id := range a.scopes {
+		if a.scopes[id].block != paren {
+			continue
+		}
+		if first < 0 {
+			first = id
+		}
+		for _, relation := range a.scopes[id].relations {
+			if derived.relation < 0 {
+				if relation.versions {
+					derived.relation = relation.relation
+				} else if relation.derived >= 0 {
+					derived.relation = a.derivedOf(relation.derived).relation
+				}
+			}
+		}
+	}
+	if derived.relation >= 0 {
+		a.readSelectList(first, derived)
+	}
+	return derived
+}
+
+// readSelectList reads the output columns of scope id's select list into derived.
+func (a *versionTextSQL) readSelectList(id int, derived *derivedVersionText) {
+	tokens := a.scopes[id].tokens
+	start := slices.IndexFunc(tokens, func(at int) bool { return a.word(at) == "select" })
+	if start < 0 {
+		return
+	}
+	var items [][2]int
+	begin := tokens[start] + 1
+	if a.word(begin) == "distinct" {
+		begin++
+		if a.word(begin) == "on" && a.punct(begin+1, "(") {
+			begin = a.closing[begin+1] + 1
+		}
+	} else if a.word(begin) == "all" {
+		begin++
+	}
+	end := tokens[len(tokens)-1] + 1
+	for _, at := range tokens[start+1:] {
+		if at < begin {
+			continue
+		}
+		if slices.Contains([]string{"from", "into", "where", "group", "having", "order", "limit", "offset", "window", "for"}, a.word(at)) {
+			end = at
+			break
+		}
+		if a.punct(at, ",") {
+			items = append(items, [2]int{begin, at})
+			begin = at + 1
+		}
+	}
+	items = append(items, [2]int{begin, end})
+	for _, item := range items {
+		a.readOutput(id, item[0], item[1], derived)
+	}
+}
+
+func (a *versionTextSQL) readOutput(id, begin, end int, derived *derivedVersionText) {
+	switch count := end - begin; {
+	case count <= 0:
+		return
+	case count == 1 && a.punct(begin, "*"):
+		derived.all = true
+		return
+	case count == 3 && a.word(begin) != "" && a.punct(begin+1, ".") && a.punct(begin+2, "*"):
+		if relation := a.resolve(a.word(begin), id); relation != nil && a.reads(*relation, "*") >= 0 {
+			derived.all = true
+		}
+		return
+	}
+	name, expression := "", end
+	if end-begin >= 2 && a.alias(end-1) {
+		switch prior := end - 2; {
+		case a.word(prior) == "as":
+			name, expression = a.word(end-1), prior
+		case a.alias(prior) || a.punct(prior, ")") || a.tokens[prior].kind == versionTextQuoted:
+			name, expression = a.word(end-1), end-1
+		}
+	}
+	column, passes := "", false
+	switch {
+	case expression-begin == 3 && a.word(begin) != "" && a.punct(begin+1, ".") && a.word(begin+2) != "":
+		column = a.word(begin + 2)
+		if relation := a.resolve(a.word(begin), id); relation != nil && versionTextColumns[column] {
+			passes = a.reads(*relation, column) >= 0
+		}
+	case expression-begin == 1 && a.word(begin) != "":
+		column = a.word(begin)
+		for _, relation := range a.scopes[id].relations {
+			passes = passes || (versionTextColumns[column] && a.reads(relation, column) >= 0)
+		}
+	}
+	if name == "" {
+		name = column
+	}
+	if name == "" {
+		for at := begin; at < expression; at++ {
+			derived.open = derived.open || a.tokens[at].kind == versionTextUnreadToken
+		}
+		return
+	}
+	derived.text[name] = derived.text[name] || passes
+}
+
+// resolve is the relation alias names in scope id or a scope around it.
+func (a *versionTextSQL) resolve(alias string, id int) *versionTextRelation {
+	for scope := id; scope >= 0; scope = a.scopes[scope].parent {
+		relations := a.scopes[scope].relations
+		for index := len(relations) - 1; index >= 0; index-- {
+			if relations[index].alias == alias {
+				return &relations[index]
+			}
+		}
+	}
+	return nil
+}
+
+// readColumns finds each version-text column the text names of artifact_versions, and each star
+// that selects one.
+func (a *versionTextSQL) readColumns() {
+	add := func(name string, at, relation int) {
+		a.violations = append(a.violations, versionTextViolation{name: name, column: a.span(at), relation: a.span(relation)})
+	}
+	for at, token := range a.tokens {
+		column := token.kind == versionTextWord && versionTextColumns[token.text]
+		star := a.punct(at, "*")
+		if !column && !star {
+			continue
+		}
+		name := token.text
+		if a.punct(at-1, ".") && a.word(at-2) != "" {
+			qualifier := a.word(at - 2)
+			if qualifier == "artifact_versions" {
+				for _, scope := range a.scopes {
+					if index := slices.IndexFunc(scope.relations, func(relation versionTextRelation) bool { return relation.versions }); index >= 0 {
+						add(name, at, scope.relations[index].relation)
+						break
+					}
+				}
+				continue
+			}
+			if relation := a.resolve(qualifier, a.scopeOf[at]); relation != nil {
+				if read := a.reads(*relation, name); read >= 0 {
+					add(name, at, read)
+				}
+			}
+			continue
+		}
+		if column && (a.bound[at] || a.punct(at+1, ".") || a.punct(at+1, "(") || a.word(at-1) == "as" || a.punct(at-1, "::")) {
+			continue
+		}
+		if star && !(a.level(at) && (a.punct(at-1, ",") || slices.Contains([]string{"select", "distinct", "all", "returning"}, a.word(at-1)))) {
+			continue
+		}
+		for _, relation := range a.scopes[a.scopeOf[at]].relations {
+			if read := a.reads(relation, name); read >= 0 {
+				add(name, at, read)
+				break
+			}
+		}
+	}
+}
+
+// The SQL objects that read version text. TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned
+// reads every function of schema public, and every trigger on artifact_versions. A function
+// reads version text where its body names a version-text column as a word and also names
+// artifact_versions, or is a trigger function attached to it. Each such function is an accessor
+// function or a pinned reader; each accessor function and each pinned reader, read or not by that
+// rule, has the body of its pin; and each trigger is pinned. So a new read added to any of them,
+// or a new object that reads, fails the test.
+
+// versionTextAccessorFunctions are the accessor's SQL functions (plan S1.3), each by the md5 of its
+// prosrc at the head.
+var versionTextAccessorFunctions = map[string]string{}
+
+// versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
+// by the md5 of its prosrc, with the reason it stays (plan S5, "SQL objects").
+var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
+	"issue_embedding_spec": {
+		md5:    "5621ca9febdbb132063030088a349ff0",
+		reason: "it reads the newest version, which every form keeps whole; changing it would empty embedding_issue_sources",
+	},
+	"search_coverage_issue_refresh": {
+		md5:    "e7c1aeadd1cd63c2f1be9d6385d372ad",
+		reason: "it reads text only through issue_embedding_spec",
+	},
+	"artifact_versions_document_search": {
+		md5:    "5da9d6cb2ff1e9afe31a3d6438ed32d6",
+		reason: "it reads new.search of a whole row, under its trigger's when (new.markdown is not null)",
+	},
+}
+
+// versionTextPinnedTriggers are the triggers on artifact_versions, each by its exact
+// pg_get_triggerdef: a row trigger on an insert of a whole row or on an update of markdown, or a
+// statement trigger that counts the table's rows.
+var versionTextPinnedTriggers = map[string]string{
+	"artifact_versions_block_index_owed":         `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
+	"artifact_versions_document_search":          `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
+	"artifact_versions_issue_embeddings_enqueue": `CREATE TRIGGER artifact_versions_issue_embeddings_enqueue AFTER INSERT ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION embeddings_enqueue_issue_spec()`,
+	"artifact_versions_issues_search":            `CREATE TRIGGER artifact_versions_issues_search AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_issues_search()`,
+	"artifact_versions_refs_forms_owed":          `CREATE TRIGGER artifact_versions_refs_forms_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION refs_forms_owe_version()`,
+	"artifact_versions_refs_grammar_owed":        `CREATE TRIGGER artifact_versions_refs_grammar_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION refs_grammar_owe_version()`,
+	"artifact_versions_search":                   `CREATE TRIGGER artifact_versions_search BEFORE INSERT OR UPDATE OF markdown ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION artifact_versions_search()`,
+	"search_coverage_artifact_versions_delete":   `CREATE TRIGGER search_coverage_artifact_versions_delete AFTER DELETE ON public.artifact_versions REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_count_rows('document_version')`,
+	"search_coverage_artifact_versions_insert":   `CREATE TRIGGER search_coverage_artifact_versions_insert AFTER INSERT ON public.artifact_versions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_count_rows('document_version')`,
+	"search_coverage_artifact_versions_rows":     `CREATE TRIGGER search_coverage_artifact_versions_rows AFTER INSERT OR DELETE OR UPDATE OF markdown ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION search_coverage_artifact_versions_refresh()`,
+	"search_coverage_artifact_versions_truncate": `CREATE TRIGGER search_coverage_artifact_versions_truncate AFTER TRUNCATE ON public.artifact_versions FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_truncated('document_version')`,
+}
+
+var (
+	versionTextColumnWord   = regexp.MustCompile(`\b(markdown|search|text_form|delta|delta_base|text_sha256|text_length|schema_version)\b`)
+	versionTextRelationWord = regexp.MustCompile(`\bartifact_versions\b`)
+)
+
+func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	rows, err := store.Pool.Query(ctx, `
+		select p.proname, p.oid::regprocedure::text, p.prosrc, md5(p.prosrc),
+		       exists (select 1 from pg_trigger t
+		                where t.tgrelid = 'public.artifact_versions'::regclass and t.tgfoid = p.oid and not t.tgisinternal)
+		  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+		 where n.nspname = 'public'
+		 order by p.proname, 2`)
+	if err != nil {
+		t.Fatalf("read the functions of schema public: %v", err)
+	}
+	found := map[string]bool{}
+	for rows.Next() {
+		var name, signature, body, sum string
+		var attached bool
+		if err := rows.Scan(&name, &signature, &body, &sum, &attached); err != nil {
+			t.Fatalf("scan a function: %v", err)
+		}
+		found[name] = true
+		if want, ok := versionTextAccessorFunctions[name]; ok {
+			if sum != want {
+				t.Errorf("accessor function %s has a body other than its pin: md5 %s, pinned %s; its body:\n%s", signature, sum, want, body)
+			}
+			continue
+		}
+		if pin, ok := versionTextPinnedReaders[name]; ok {
+			if sum != pin.md5 {
+				t.Errorf("pinned reader %s (%s) has a body other than its pin: md5 %s, pinned %s; its body:\n%s", signature, pin.reason, sum, pin.md5, body)
+			}
+			continue
+		}
+		if versionTextColumnWord.MatchString(body) && (attached || versionTextRelationWord.MatchString(body)) {
+			t.Errorf("SQL function %s reads version text and is neither an accessor function nor a pinned reader (md5 %s); its body:\n%s", signature, sum, body)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the functions of schema public: %v", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(versionTextAccessorFunctions)) {
+		if !found[name] {
+			t.Errorf("accessor function %s is missing", name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(versionTextPinnedReaders)) {
+		if !found[name] {
+			t.Errorf("pinned reader %s (%s) is missing: remove its pin", name, versionTextPinnedReaders[name].reason)
+		}
+	}
+
+	rows, err = store.Pool.Query(ctx, `
+		select t.tgname, pg_get_triggerdef(t.oid)
+		  from pg_trigger t
+		 where t.tgrelid = 'public.artifact_versions'::regclass and not t.tgisinternal
+		 order by t.tgname`)
+	if err != nil {
+		t.Fatalf("read the triggers on artifact_versions: %v", err)
+	}
+	triggers := map[string]bool{}
+	for rows.Next() {
+		var name, definition string
+		if err := rows.Scan(&name, &definition); err != nil {
+			t.Fatalf("scan a trigger: %v", err)
+		}
+		triggers[name] = true
+		want, ok := versionTextPinnedTriggers[name]
+		switch {
+		case !ok:
+			t.Errorf("trigger %s on artifact_versions is not pinned: %s", name, definition)
+		case definition != want:
+			t.Errorf("trigger %s on artifact_versions is not its pin:\n got %s\nwant %s", name, definition, want)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the triggers on artifact_versions: %v", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(versionTextPinnedTriggers)) {
+		if !triggers[name] {
+			t.Errorf("pinned trigger %s is not on artifact_versions", name)
+		}
+	}
+}
