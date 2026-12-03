@@ -95,9 +95,10 @@ func TestTheOutboxTakesTheQueueTimelineReadWith20261203151000(t *testing.T) {
 // ways back, newest first, as docs/kubernetes.md's "Rolling back the release that admits by
 // signals" orders them: 20261203151000_outbox_kind_queue_timeline_read first, then the six table
 // migrations (signal_settings, signal_deadlines, model_requests, approval_asks, queue_events and
-// memory_kills), and where the rollback goes on past main's 20261203030347_outbox_kinds, that
-// migration's way back runs after them (its header: the way back of a later migration that
-// inserted a kind runs before it). After each chain 1 to k and the roll forward (Migrate), the
+// memory_kills), and where the rollback goes on past them, the ways back of main's releases below
+// them, newest first: 20261203085337_phase_step_key's, then 20261203030347_outbox_kinds' (its
+// header: the way back of a later migration that inserted a kind runs before it). After each chain
+// 1 to k and the roll forward (Migrate), the
 // outbox must take a row of every lane kind (record.OutboxLanes, record.LaneKinds) and every
 // verifying kind (verifyingOutboxKinds), with a row of every one of them queued before the chain.
 //
@@ -121,7 +122,8 @@ func TestTheOutboxTakesEveryKindAfterEachRollbackChainOfTheReleaseThatAdmitsBySi
 		{approvalAsksVersion, approvalAsksRelease},
 		{queueEventsVersion, queueEventsRelease},
 		{memoryKillsVersion, memoryKillsRelease},
-		// Going on past main's 20261203030347_outbox_kinds after this release's seven ways back.
+		// Going on past this release's seven ways back: main's releases below them, newest first.
+		{phaseStepKeyVersion, phaseStepKeyRelease},
 		{migrations.OutboxKinds, outboxKindsRelease},
 	}
 	var kinds []record.OutboxKind
