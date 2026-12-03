@@ -6,12 +6,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// validateOutboxPayload takes a supervise start that names a claim of its own issue (the claim it
-// acts on and runs, SuperviseRequest.Claim), and refuses a start that names a claim of another
-// issue and any row of another op that names a claim: a start acts on its claim, and a row of
-// another op that named one would act on a claim its producer does not hold, or a start of issue A
-// on a claim of issue B would find B's claim or create one whose token names B.
-func TestASuperviseClaimIsAStartOfItsOwnIssue(t *testing.T) {
+// validateOutboxPayload takes a supervise row that names a claim of its own issue (the claim it
+// acts on, SuperviseRequest.Claim), a start's and a close's alike, and refuses one that names a
+// claim of another issue: a row of issue A that acted on a claim of issue B would find B's claim, or
+// create one whose token names B.
+func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	own, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
 	if err != nil {
@@ -21,22 +20,22 @@ func TestASuperviseClaimIsAStartOfItsOwnIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := func(issue string, token claim.Token) SuperviseRequest {
-		return SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Claim: token, Generation: 1}
+	row := func(op SuperviseOp, token claim.Token) SuperviseRequest {
+		return SuperviseRequest{Op: op, Tree: "LEGION-208", Role: claim.RoleImplementer, Claim: token, Generation: 1}
 	}
 	for _, tc := range []struct {
-		name  string
-		issue string
-		row   SuperviseRequest
-		ok    bool
+		name string
+		row  SuperviseRequest
+		ok   bool
 	}{
-		{name: "a start naming a claim of its own issue", issue: "LEGION-208", row: start("LEGION-208", own), ok: true},
-		{name: "a start naming a claim of another issue", issue: "LEGION-208", row: start("LEGION-208", other)},
-		{name: "a non-start naming a claim", issue: "LEGION-208", row: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Claim: own, Generation: 1}},
+		{name: "a start naming a claim of its own issue", row: row("start", own), ok: true},
+		{name: "a start naming a claim of another issue", row: row("start", other)},
+		{name: "an issue close naming a claim of its own issue", row: row("issue_close", own), ok: true},
+		{name: "a suspend naming a claim of another issue", row: row("suspend", other)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			err := validateOutboxPayload(tc.issue, tc.row)
+			err := validateOutboxPayload("LEGION-208", tc.row)
 			if tc.ok && err != nil {
 				t.Errorf("validateOutboxPayload of %s = %v, want it taken", tc.name, err)
 			}

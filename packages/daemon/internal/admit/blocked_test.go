@@ -496,7 +496,7 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 // like any other root, and the blocker it still waits on keeps it on the waiting line with no
 // slot. Its round trip out of the workflow must not turn it into a tree taken back.
 func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
-	const root, blocker = "LEGION-ROOT", "LEGION-BLOCKER"
+	const root, blocker = "LEGION-758", "LEGION-BLOCKER"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedWaiting(t, pool, root, "A")
@@ -644,12 +644,12 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{child})
 			inTx(t, pool, func(tx pgx.Tx) {
-				_, blocked, _, err := admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+				read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
 				if err != nil {
 					t.Fatalf("read what is blocked: %v", err)
 				}
-				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(blocked, want) {
-					t.Fatalf("blocked = %#v, want %#v", blocked, want)
+				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
+					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
 				}
 			})
 
@@ -775,12 +775,12 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()
 		inTx(t, pool, func(tx pgx.Tx) {
-			_, got, _, err := admission.tickRows(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
+			read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) { return admission.finalJudgement(context.Background(), tx) })
 			if err != nil {
 				t.Fatalf("read what is blocked %s: %v", when, err)
 			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("blocked %s = %#v, want %#v", when, got, want)
+			if !reflect.DeepEqual(read.blocked, want) {
+				t.Fatalf("blocked %s = %#v, want %#v", when, read.blocked, want)
 			}
 		})
 	}
@@ -822,7 +822,7 @@ func (s *countingStore) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []
 // Promotion judges every candidate from one read of the project's mirror, however many candidates
 // the waiting line holds: the rows are read before the loop, not inside it. The tick the test
 // drives judges the line once and no more — promotion's own pass, whose judgement the tick's wake
-// reads at the pass's end (Admission.tickRows, finalJudgement) since the pass wrote nothing a
+// reads at the pass's end (Admission.tickRead, finalJudgement) since the pass wrote nothing a
 // judgement reads after it — whether or not a controller is registered to be told, so it reads
 // the mirror once and never once for each candidate, which three blocked roots would show.
 func TestPromotionReadsTheMirrorOnceWhateverTheNumberOfBlockedRoots(t *testing.T) {

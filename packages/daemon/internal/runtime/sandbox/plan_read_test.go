@@ -13,9 +13,10 @@ var errPlanUnread = errors.New("the database is not answering")
 
 // A launch whose issue's plan cannot be read builds its pod as the stored claims' failed read
 // builds its gh bundles: the slots of the runtime's roles, and the slot of its own claim where
-// that is a name no role has. It fails nothing, so no outage of the store is charged to the
-// claim's launch budget. The pod then lacks a slot the plan names, which its update round adds
-// once the plan reads again. The fault: the launch failed for the plan's read alone.
+// that is a name no role has and its launch's role names an App. It fails nothing, so no outage of
+// the store is charged to the claim's launch budget. The pod then lacks any other slot the plan
+// names, and nothing adds one until the pod is built again. The fault: the launch failed for the
+// plan's read alone.
 func TestALaunchWhosePlanCannotBeReadBuildsTheSlotsOfItsRolesAndItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

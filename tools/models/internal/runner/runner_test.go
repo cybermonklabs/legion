@@ -189,7 +189,7 @@ func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 		if ctx.Err() != nil {
 			t.Errorf("started a command after the interrupt: %v", c.Args)
 		}
-		cancel() // The first command, the import-path listing, is interrupted.
+		cancel()
 		return checker.Output{Code: -1, Problem: "interrupted"}
 	}
 	s.model(ctx, selected(m, "go-tests"), nil)
@@ -224,7 +224,7 @@ func TestInterruptKeepsRowsOfFinishedGoTests(t *testing.T) {
 				defer close(finished)
 				return checker.Output{Text: goEvents(name, "pass")}
 			}
-			<-finished // The second test, later in manifest order, finishes first.
+			<-finished
 			synctest.Wait()
 			cancel()
 			return checker.Output{Code: -1, Problem: "interrupted"}
@@ -259,7 +259,7 @@ func TestInterruptAfterAGoTestExitsKeepsItsRow(t *testing.T) {
 				if c.Args[1] == "list" {
 					return checker.Output{Text: goPackage + "\n"}
 				}
-				cancel() // The process has exited; the interrupt lands now.
+				cancel()
 				return tc.out
 			}
 			s.model(ctx, selected(m, "go-tests"), nil)

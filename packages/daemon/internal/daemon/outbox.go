@@ -1976,8 +1976,7 @@ func (r *outbox) handOverHolds(ctx context.Context, row record.OutboxRow, payloa
 			return false, fmt.Errorf("drop the cancelled hand-over of %s: %w", row.Issue, err)
 		}
 	}
-	if issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree && handover.Tree == payload.HandOverTree &&
-		handover.Generation == payload.HandOverLinger && root.LingersAt(handover.Generation) {
+	if record.HandOverHolds(issue, root, handover, payload) {
 		return true, nil
 	}
 	r.log.Info("outbox hand-over no longer holds; finished without writing", "row", row.ID, "issue", row.Issue,
@@ -3434,21 +3433,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	// The row's claim is the one it acts on: the claim a start's row names
-	// (record.SuperviseRequest.Claim, which validateOutboxPayload allows only a start, of the row's
-	// own issue), so a start of a role at a step whose agent has a name no role has, such as a second
-	// implementer `…-implementer-2`, runs in that agent's own slot and its own claim; else the claim
-	// of the role (claim.NewToken). The check against the daemon's project lives here because the
-	// record cannot know the daemon's project.
-	token := payload.Claim
-	if token == "" {
-		roleToken, err := claim.NewToken(r.project, row.Issue, payload.Role)
-		if err != nil {
-			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	// The row's claim is the one it acts on (record.SuperviseRequest.ClaimOf): the claim the row
+	// names, a claim of the row's own issue (validateOutboxPayload), else the claim of its role
+	// (claim.NewToken). So a start of a role at a step whose agent has a name no role has, such as a
+	// second implementer `…-implementer-2`, runs in that agent's own slot and its own claim, and a
+	// row of a walk over every claim of an issue acts on the stored claim it names. The check against
+	// the daemon's project lives here because the record cannot know the daemon's project.
+	token, err := payload.ClaimOf(r.project, row.Issue)
+	if err != nil {
+		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	if payload.Claim != "" {
+		if project, ok := token.Project(); !ok || project != r.project {
+			return fmt.Errorf("outbox row %d names the claim %s, which is not of the daemon's project %s", row.ID, token, r.project)
 		}
-		token = roleToken
-	} else if project, ok := token.Project(); !ok || project != r.project {
-		return fmt.Errorf("outbox row %d names the claim %s, which is not of the daemon's project %s", row.ID, token, r.project)
 	}
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
@@ -4854,8 +4852,9 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
 // open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
-// is the idle release's own (outbox.backstop), the workers of the open steps are the workflow's
-// rule (workflow.OpenWorkers, pausedCancel), read in the cancel's transaction, and whether such a
+// is the idle release's own (outbox.backstop), the workers of the open steps are claims, each the
+// claim the record gives the step of a role the workflow's rule names (workflow.OpenWorkers,
+// record.WorkerClaim, pausedCancel), read in the cancel's transaction, and whether such a
 // worker gets a backstop is the rule a release's
 // backstop reads (outbox.getsBackstop, getsBackstop, its one statement): a worker that owes its
 // phase nothing gets none, but for the two kinds of claim that rule keeps. A wake that a role took
@@ -4912,20 +4911,37 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the workers of the workflow's open steps
-// (workflow.OpenWorkers), the
-// rule of who gets a backstop, and the workflow's words for the task of a wake the cancel keeps.
-// Both build it here alone, so neither can leave a rule out.
+// by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
+// open steps (the role of each, workflow.OpenWorkers, and the claim the record gives its step,
+// record.WorkerClaim over the issue's phases rows), the rule of who gets a backstop, and the
+// workflow's words for the task of a wake the cancel keeps. Both build it here alone, so neither
+// can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 	return store.ReleaseCancelPause{
 		At:       r.now(),
 		Backstop: r.backstop,
-		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Role, error) {
+		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Token, error) {
 			issue, err := r.records.Issue(ctx, tx, key)
 			if err != nil || issue == nil {
 				return nil, err
 			}
-			return workflow.OpenWorkers(*issue), nil
+			roles := workflow.OpenWorkers(*issue)
+			if len(roles) == 0 {
+				return nil, nil
+			}
+			rows, err := r.records.Phases(ctx, tx, key)
+			if err != nil {
+				return nil, err
+			}
+			workers := make([]claim.Token, 0, len(roles))
+			for _, role := range roles {
+				worker, err := record.WorkerClaim(r.project, key, role, rows)
+				if err != nil {
+					return nil, err
+				}
+				workers = append(workers, worker)
+			}
+			return workers, nil
 		},
 		GetsBackstop:      r.getsBackstop,
 		WakeTask:          workflow.PausedWakeTask,

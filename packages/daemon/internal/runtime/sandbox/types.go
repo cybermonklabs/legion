@@ -201,9 +201,8 @@ type Store interface {
 	Claims(ctx context.Context) ([]supervise.Claim, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows has none. The slots of an
-	// issue pod are the runtime's roles and each of these names no role has (issueSlots); a slot
-	// no claim has run in yet holds the App of its agent's first role.
+	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
+	// project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
