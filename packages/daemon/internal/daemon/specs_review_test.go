@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -23,6 +25,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
+
+func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
+	const git = "/usr/bin/git"
+	version, err := exec.CommandContext(t.Context(), git, "--version").Output()
+	if err != nil {
+		t.Skipf("the system Git executable is unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	wrapper := filepath.Join(dir, "git")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nprintf 'workspace wrapper\\n'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+filepath.Dir(git))
+	p := plan{
+		tools: map[string]string{"git": wrapper},
+		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error {
+			return nil
+		},
+	}
+	s := launchSpecs(config.Config{}, &p, quietLogger(), true, nil)
+	s.stateDir = t.TempDir()
+	env, err := s.reviewerEnvironment(t.Context(), supervise.Claim{}, runtime.SpawnSpec{
+		ReviewHead: "0123456789abcdef0123456789abcdef01234567",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := exec.CommandContext(t.Context(), env[workspace.ReviewGitExecEnv], "--version").Output()
+	if err != nil || string(got) != string(version) {
+		t.Fatalf("reviewer Git %q answered %q, %v, want %q", env[workspace.ReviewGitExecEnv], got, err, version)
+	}
+}
 
 func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	t.Parallel()
@@ -52,7 +86,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
 		},
-		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, base, at string) error {
+		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, _, base, at string) error {
 			ensured = append(ensured, "review objects "+issue+" "+repo.String()+" "+base+".."+at)
 			return refuse
 		},

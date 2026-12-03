@@ -74,7 +74,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 			head, err := recorded.read(ctx, issue)
 			return head, "", err
 		},
-		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, at string) error {
+		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, _, at string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			clones = append(clones, at)

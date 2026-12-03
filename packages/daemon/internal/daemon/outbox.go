@@ -5003,11 +5003,11 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 
 // ensureReviewObjects fills key's workspace's shared object store with the two commits a tmux
 // reviewer's launch reads, base and head, where it lacks them (workspace.PrepareReviewObjects),
-// with the git boot resolved on the host, under the issue's turn and the repository's store lock,
+// with the same compiled Git the reviewer reads with, under the issue's turn and the store lock,
 // as a provision of the issue's workspace takes them. The reviewer reads that store without
 // changing the checkout. Under a runtime whose pods provision their own workspaces it does
 // nothing: the reviewer's role-init prepares the objects there.
-func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, base, head string) error {
+func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
 	}
@@ -5035,7 +5035,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	store.Lock()
 	defer store.Unlock()
 	origin := workspace.OriginWithToken(workspace.GitHubURL(served), readToken, r.stateDir)
-	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(workspace.CommandTimeout, r.tools), located.Dir, base, head, origin)
+	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(workspace.CommandTimeout, map[string]string{"git": git}), located.Dir, base, head, origin)
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or

@@ -1431,7 +1431,7 @@ type plan struct {
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// prepareReview fills an issue workspace's shared object store with a tmux reviewer launch's
 	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
-	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) error
+	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to the head in the store.
 	reviewHead    func(ctx context.Context, issue string) (string, error)
 	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
@@ -2641,6 +2641,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 // (launchVariants).
 func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bool,
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)) specs {
+	var reviewGit string
+	if hostWorkspaces && p.prepareReview != nil {
+		reviewGit = resolveReviewGit(p.tools["git"], os.Getenv("PATH"))
+	}
 	return specs{
 		stateDir: cfg.StateDir, project: p.project, instructions: p.instructions, copies: p.instructionsCopies, secrets: p.secrets, prompts: p.prompts,
 		roleOf:   cfg.RoleOf,
@@ -2650,7 +2654,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		runtimeName: cfg.Runtime.Name, plugins: p.plugins,
 		commitIssueTrailerRepos: cfg.Projects[cfg.Project].CommitIssueTrailerRepos, same: p.repositories.same,
 		backend: cfg.BackendFor, hostWorkspaces: hostWorkspaces, ensureWorkspace: p.ensureWorkspace,
-		prepareReview: p.prepareReview, reviewGit: p.tools["git"], reviewCommits: p.reviewCommits,
+		prepareReview: p.prepareReview, reviewGit: reviewGit, reviewCommits: p.reviewCommits,
 		variants: variants,
 	}
 }

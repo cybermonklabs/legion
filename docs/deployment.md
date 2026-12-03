@@ -1335,12 +1335,16 @@ deployment whose reviewer backend is Oh My Pi accepts only a worker probe report
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
 The fetch does not change shared refs, the index or the working tree.
+On tmux, preparation and verified reads use the same compiled Git executable.
+If the daemon's workspace Git is a wrapper, the review uses the first compiled Git on the daemon's absolute `PATH` entries.
+If none is available, the reviewer launch stops and names `LEGION_GIT_PATH`.
 
 The reviewer uses `legion review-read file <path>` and `legion review-read diff` for evidence.
 The commands verify the Git objects they read.
 They do not load workspace Git configuration or run its programs.
 The working copy provides context only.
 A failed verified read reports its reason and does not fall back to the working copy.
+The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
 Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.

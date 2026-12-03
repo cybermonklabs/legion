@@ -160,10 +160,9 @@ type specs struct {
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
 	// reviewer's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
-	// through the workflow); nil for a daemon with no workflow. reviewGit is the git it runs, the
-	// one boot resolved on the host (plan.tools), which the reviewer's reads run too
-	// (LEGION_REVIEW_GIT).
-	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, base, head string) error
+	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
+	// used for both preparation and the reviewer's reads.
+	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewGit     string
 	// reviewCommits binds the recorded head and the forge's base tip to one launch.
 	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
@@ -369,10 +368,13 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {
 	var executable string
 	if s.prepareReview != nil && spec.ReviewHead != "" {
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, spec.ReviewBase, spec.ReviewHead); err != nil {
+		executable = s.reviewGit
+		if executable == "" {
+			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
+		}
+		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
-		executable = s.reviewGit
 	}
 	git, err := workspace.InstallReviewGit(workspace.ReviewGitDir(s.stateDir))
 	if err != nil {

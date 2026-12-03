@@ -151,7 +151,7 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	if head == "" {
 		return nil
 	}
-	git := compiledOnPath("git")
+	git := lookpath.CompiledOn(os.Getenv("PATH"), "git")
 	if git == "" {
 		return errors.New("review requires a compiled Git executable")
 	}
@@ -178,18 +178,6 @@ func coverReviews(root string) error {
 		return fmt.Errorf("cover %s: %w", root, err)
 	}
 	return nil
-}
-
-// compiledOnPath is the first executable named name on PATH that is a compiled program
-// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers.
-func compiledOnPath(name string) string {
-	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
-	for _, tool := range found {
-		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
-			return tool.Path
-		}
-	}
-	return ""
 }
 
 // prepareRoleNamespace is everything the role's mount namespace holds that the container's does
