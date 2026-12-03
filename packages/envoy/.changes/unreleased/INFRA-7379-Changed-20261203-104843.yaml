@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Each rule of the Dispatch server's code that a test held by parsing the module's Go source is now
+  a `go/analysis` analyzer under `internal/lint/<name>`, and the test is gone. `cmd/code-rules` runs
+  every analyzer of `lint.Analyzers`; CI's `text-checks` job runs it as `go vet -vettool` over the
+  module for linux once for each build tag set, and fails on a finding, which names the file, the
+  line and the analyzer. The rules over the whole server program (the copy-lock order, keyed writes,
+  fixture imports, decision blocks, the `/api/v2` raw query, spec writers and projection writes) are
+  judged in the pass of each `main` package and each test package, from a summary of each package
+  that its facts carry. An allowlist a deleted test kept is now exported data of its analyzer's
+  package. The `t.Parallel` rule of `testparallel` is the analyzer `paralleltests` for the packages
+  of module `packages/envoy` that its census `paralleltests.Packages` names, and their
+  `parallel_rule_test.go` files are gone; the daemon's packages keep `testparallel.Require`. The new
+  analyzer `testsleep` reports a `time.Sleep`, a `testwait.Pause` or a statement that only receives
+  from `time.After` or `time.Tick` in a server test file or a server test helper, past the count that
+  `internal/lint/testsleep/sleeps.txt` gives its file; a pull request that removes sleeps lowers or
+  deletes its own lines.
+time: 2026-12-03T10:48:43Z
+custom:
+    Issue: INFRA-7379
