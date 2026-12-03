@@ -10,11 +10,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,16 +25,19 @@ import (
 var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ERROR `)
 
 // A SIGTERM is an ordered shutdown, not a failure: the listener stops HTTP, drains NATS and exits,
-// and nothing on that path is an error or a reconnect. The listener is stopped with role-lane
-// traffic in flight, as a production listener is: a holder on its own connection takes each
-// forward and a role message arrives every 10 ms, so at the signal one forward is in its handler
-// and more are queued behind it. Each must reach the stream: the forward opens a reply
-// subscription for the stream's acknowledgement, which a connection that is already draining
-// refuses. The drain also closes the session registry's KV watcher, which logs at ERROR if the
-// registry still expects it, and looks like a lost connection to the bus client, whose recovery
-// would re-dial NATS. Whether a goroutine logs before the exit is a race, so the test stops the
-// real binary ten times, each run a subtest of its own beside the others, with its own machine id,
-// role and holder.
+// and nothing on that path is an error or a reconnect. NATS routes one role forward to a holding
+// subject instead of the holder's subject. Receiving it there proves the listener took the role
+// message; nothing has stored the forward or acknowledged it yet. The test sends SIGTERM and
+// waits for the listener's signal line before releasing the forward to the holder's subject.
+// Shutdown must let the listener take the stream's acknowledgement and report that forward before
+// it exits. The test stops the real binary ten times in parallel, each with its own NATS server
+// so another listener cannot take the role message from the shared queue group.
+//
+// The signal line must appear within roleForwardTimeout (2 s) of the forward's publish:
+// the test holds back the stream's acknowledgement until it sees that line. The window
+// starts before the publish, and the acknowledgement must arrive before it ends. If the
+// window ends while the forward is held, it ended after the publish, so the test counts
+// the resulting forward failure as an error.
 //
 // One failure is not counted: a role forward whose window (roleForwardTimeout) ended before it was
 // published, which its line marks "window_ended_before_publish":true (finishRoleForward). The
@@ -56,71 +57,51 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // test for that case.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
-	testnats.Connect(t, uri).Close()
 
 	binary := cmdtest.Build(t, "envoy-listener")
-	publisher := testnats.Connect(t, uri)
-	t.Cleanup(publisher.Close)
 
 	for run := 1; run <= 10; run++ {
 		t.Run("run "+strconv.Itoa(run), func(t *testing.T) {
 			t.Parallel()
-			listener := startListenerProcess(t, binary, uri, "sigterm-test-"+strconv.Itoa(run))
-			listener.waitHealthy(t)
-
 			role := "sigterm-test-" + strconv.Itoa(run)
 			sessionID := "ses_sigterm_holder_" + strconv.Itoa(run)
+			subject := contracts.LegacyAgentSubject(sessionID)
+			const heldSubject, releaseSubject = "sigterm.hold", "sigterm.release"
+			// NATS maps a publish only once, so releasing it lands on the holder's subject.
+			config := fmt.Sprintf("mappings: { %q: %q, %q: %q }", subject, heldSubject, releaseSubject, subject)
+			_, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+
+			listener := startListenerProcess(t, binary, uri, role)
+			listener.waitHealthy(t)
 			postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 			postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
-			holder := testnats.Connect(t, uri)
-			var forwarded atomic.Uint64
-			if _, err := holder.Subscribe(contracts.LegacyAgentSubject(sessionID), func(*natsgo.Msg) { forwarded.Add(1) }); err != nil {
-				t.Fatalf("run %d: holder subscribe: %v", run, err)
+			holder := receiveRoleForwards(t, conn, sessionID)
+			held, err := conn.SubscribeSync(heldSubject)
+			if err != nil {
+				t.Fatalf("subscribe to the holding subject: %v", err)
 			}
-			if err := holder.Flush(); err != nil {
-				t.Fatalf("run %d: holder flush: %v", run, err)
+			// The subscription and publish use the same connection, so NATS installs the
+			// subscription before accepting the role message.
+			sent := publishRoleMessage(t, conn, role, "sigterm role traffic")
+			forward, err := held.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("wait for the held role forward: %v\n%s", err, listener.Output.String())
 			}
-			stopTraffic := make(chan struct{})
-			trafficDone := make(chan struct{})
-			go func() {
-				defer close(trafficDone)
-				for index := 0; ; index++ {
-					// The cadence of a client's steady role traffic, which this stand-in sender
-					// copies: it keeps a forward in flight and more queued behind it at every
-					// moment of the shutdown, and bounds nothing.
-					select {
-					case <-stopTraffic:
-						return
-					case <-time.After(10 * time.Millisecond):
-					}
-					item := contracts.Envelope{
-						EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + strconv.Itoa(index),
-						Source:         "agent",
-						SourceEventID:  "source-sigterm",
-						Topic:          contracts.RoleTopicPrefix + role,
-						DedupeKey:      "sigterm." + strconv.Itoa(run) + "." + strconv.Itoa(index),
-						IssuedAt:       contracts.NowMillis(),
-						PayloadSummary: "sigterm role traffic",
-						TraceID:        "trace-sigterm",
-					}
-					data, _ := json.Marshal(item)
-					_ = publisher.Publish(item.Topic, data)
-				}
-			}()
-			// The signal arrives while traffic is flowing through the listener, which the holder's
-			// own count of the forwards it took says, rather than after a span of the machine's
-			// clock.
-			testwait.Until(t, "the role holder to take forwards through the listener before the signal", func() (uint64, bool) {
-				taken := forwarded.Load()
-				return taken, taken >= 3
-			})
+			if forward.Reply == "" {
+				t.Fatal("the held forward has no reply subject for the stream's acknowledgement")
+			}
 
 			listener.Terminate(t)
+			listener.WaitForOutput(t, shutdownSignalLine)
+			// Keep the listener's reply subject and headers: JetStream stores this copy and
+			// answers the listener's original request when the forward reaches the holder.
+			forward.Subject = releaseSubject
+			if err := conn.PublishMsg(forward); err != nil {
+				t.Fatalf("release the held role forward: %v", err)
+			}
 			listener.WaitExit(t, "SIGTERM")
-			close(stopTraffic)
-			<-trafficDone
-			holder.Close()
 			output := listener.Output.String()
 			if !strings.Contains(output, "envoy-listener shutdown complete") {
 				t.Fatalf("run %d: the listener did not finish its ordered shutdown:\n%s", run, output)
@@ -152,8 +133,13 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			if strings.Contains(afterSignal, "envoy nats recovery attempt") {
 				t.Fatalf("run %d: the listener reconnected to NATS during its shutdown:\n%s", run, afterSignal)
 			}
-			if !strings.Contains(afterSignal, "listener role forwarded") {
+			if logRecords(afterSignal, "listener role forwarded", func(record map[string]any) bool {
+				return record["event_id"] == sent.EventID && record["session_id"] == sessionID
+			}) == 0 {
 				t.Fatalf("run %d: no role message in flight at the signal reached the holder:\n%s", run, afterSignal)
+			}
+			if received := testwait.Receive(t, "the holder to take the released forward", holder); received.item.EventID != sent.EventID {
+				t.Fatalf("holder received event %q, want %q", received.item.EventID, sent.EventID)
 			}
 		})
 	}
