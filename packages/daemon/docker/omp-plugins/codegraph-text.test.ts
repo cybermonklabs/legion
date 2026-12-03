@@ -760,7 +760,7 @@ const adviceCases: AdviceCase[] = [
   [
     "E13 nearest ancestor",
     'ℹ The nearest initialized project is /p — pass that path to rebuild it, or run "codegraph init" in /p/sub to index it on its own.',
-    `ℹ The nearest initialized project is /p. ${NO_INDEX}`,
+    `ℹ The nearest initialized project is /p. No index exists in /p/sub. ${NO_INDEX}`,
     undefined,
     "index",
     1,
@@ -892,7 +892,7 @@ const adviceCases: AdviceCase[] = [
   [
     "E16 database in use",
     '✗ Failed to index: Could not rebuild the index — the database file is in use (EBUSY). Stop any running CodeGraph MCP server/daemon for this project and retry, or remove the /p/.codegraph directory and run "codegraph init".',
-    `✗ Failed to index: The database file is in use (EBUSY). ${INCOMPLETE_INDEX}`,
+    `✗ Failed to index: The database file in /p/.codegraph is in use (EBUSY). ${INCOMPLETE_INDEX}`,
     "stderr",
     "index",
     1,
