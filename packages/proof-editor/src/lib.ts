@@ -48,13 +48,21 @@ import { ParserState } from '@milkdown/transformer';
 import { commonmark, linkSchema } from '@milkdown/preset-commonmark';
 import { gfm } from '@milkdown/preset-gfm';
 import { history } from '@milkdown/plugin-history';
-import { collab, collabServiceCtx, type CollabService } from '@milkdown/plugin-collab';
+import { collab, collabServiceCtx, type CollabService, type YSyncOpts } from '@milkdown/plugin-collab';
 import { listener } from '@milkdown/plugin-listener';
 import { cursor } from '@milkdown/plugin-cursor';
 import { clipboard } from '@milkdown/plugin-clipboard';
 import { nord } from '@milkdown/theme-nord';
 import { yCursorPluginKey, ySyncPluginKey } from 'y-prosemirror';
 import { collabCursorPlugin } from './collab-cursor-plugin';
+import {
+  afterTheComposition,
+  buildTheDocumentInBatches,
+  endOfTask,
+  type ProsemirrorMapping,
+  readThePage,
+} from './progressive-build';
+import { keepTheEditableInItsBox } from './view-container';
 import type { Awareness } from 'y-protocols/awareness';
 import type * as Y from 'yjs';
 import type { EditorView } from '@milkdown/kit/prose/view';
@@ -105,6 +113,7 @@ import { registerPopoverHookInstance } from './dispatch-popover-hook';
 import { dispatchMarkEventsPlugin } from './dispatch-mark-events';
 import { remarkSoftBreakAsSpace } from './dispatch-soft-breaks';
 import { configureDispatchLinks } from './dispatch-links';
+import { caretAfterTypingPlugin } from './caret-after-typing';
 import { trailingNewlineInputPlugin } from './trailing-newline-input';
 import { recordMarkHistoryPlugin } from './record-mark-history';
 import {
@@ -216,6 +225,43 @@ export interface CreateProofEditorOptions {
   /** The host's Mermaid renderer, which draws each mermaid code block's diagram. Without one a
    *  document's mermaid blocks show their source. */
   drawMermaid?: MermaidDrawer;
+  /**
+   * The host's own node views and plugins, installed on the view before the document is built.
+   *
+   * A host that installs them afterwards pays for the whole document twice: `view.setProps`
+   * with a new `nodeViews` map re-runs ProseMirror's view update over every node of the
+   * document, which destroys each node view the build made and creates the host's in its
+   * place. For Dispatch's typed blocks over a 406,319-character document, on a phone at 4x CPU
+   * throttling, that one task was 1,218 ms - longer than any batch of the build it followed.
+   * Installed here, the build creates each node view once, inside the batch that builds its
+   * block, where the batches' own budget bounds it.
+   *
+   * The document is empty when this is called, so a node view installed here draws nothing yet
+   * and a plugin added here sees the build as it happens.
+   */
+  beforeBuild?: (view: EditorView) => void;
+  /**
+   * Optional hook that hands a host each batch of the build as it lands, for a host that draws
+   * the document itself and wants its own draw to give way block by block.
+   *
+   * It is called in the batch's own task, with the `data-block-id` of every block that batch is
+   * about to build, and what it answers - where it answers anything - is called in that same
+   * task once those blocks are in the editor. Nothing is painted between the two, so a host
+   * that takes its copies of those blocks off the page in the second half shows no frame
+   * holding one of them twice and none holding it nowhere.
+   *
+   * The editor's root is shown in the task its first batch lands in, and its blocks take edits
+   * that reach the Yjs document from that moment (`./progressive-build.ts`), so what this hands
+   * the host is a document the reader is already reading and writing.
+   */
+  onBatch?: (building: readonly string[]) => (() => void) | undefined;
+  /**
+   * What the build awaits between two of its batches, called with how many batches it has
+   * placed so far (`./progressive-build.ts`). Without it the build hands the thread back with a
+   * timer between batches (`endOfTask`). A test passes its own to hold the build at a batch of
+   * its choosing, and no batch is placed until what it answers settles.
+   */
+  betweenBatches?: (batchesDone: number) => Promise<void>;
   /** Whether the editor writes Proof's marks of its own. Defaults to true. Turned off, it
    *  offers no mark action - neither the selection bar's Comment, Suggest and Ask, nor the mark
    *  popover's actions, nor the " ->" comment shortcut, nor the popover hook - and records no
@@ -319,6 +365,17 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   insertReference(insertion: ReferenceInsertion): boolean;
   /** The stable id of the block containing the selection head, if any. */
   blockIdAtSelection(): string | null;
+  /**
+   * Shows the editor's root, for a root still hidden.
+   *
+   * A document of blocks shows itself: the root is shown in the task the build's first batch
+   * lands in, so the reader has the editor's own first block while the rest is built
+   * (`./progressive-build.ts`). What is left for this is a document of no blocks at all, whose
+   * build has nothing to show - a past version, which is drawn with `setMarkdown` after the
+   * build (`features/doc/VersionView.tsx` in Dispatch) - and the host's own last word at the
+   * end of a build, which costs nothing for a root already shown.
+   */
+  reveal(): void;
   /** Tears the editor and any collab binding down, the ProseMirror view first. Idempotent, and
    *  every write on this handle does nothing afterwards. The promise settles when the editor's
    *  own teardown, which runs after the view's, has finished; a host may ignore it, and a call
@@ -338,6 +395,13 @@ function installCollabCursorsWhenReady(
   const maxAttempts = 120;
   const attemptInstall = (attempt: number) => {
     if (!isAlive() || hasCursorPlugin()) return;
+    // No write while the reader composes (`afterTheComposition`): the install tries again once
+    // the composition has ended, with the same attempt, so a long composition does not use up
+    // the frames the binding's mapping is given to arrive in.
+    if (view.composing) {
+      void afterTheComposition(view).then(() => attemptInstall(attempt));
+      return;
+    }
 
     let mappingReady = false;
     try {
@@ -364,6 +428,8 @@ function installCollabCursorsWhenReady(
       const cursorPlugin = collabCursorPlugin(awareness);
       const nextPlugins = view.state.plugins.concat(cursorPlugin);
       ctx.set(prosePluginsCtx, nextPlugins);
+      // Made over what the reader did that ProseMirror has not read yet (`readThePage`).
+      readThePage(view);
       view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
     } catch (error) {
       console.warn('[@sjawhar/proof-editor] failed to install yCursor plugin', error);
@@ -431,11 +497,116 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   });
 }
 
-export async function createProofEditor(
+/**
+ * An editor that has been constructed and has no document in it yet: everything the editor is
+ * made of that owes nothing to the document - Milkdown and its presets, the schema's typed
+ * blocks, every plugin's view, the host's own node views - is built and standing, and the
+ * document's blocks are not.
+ *
+ * The two phases are available to a host whose document is still arriving over a socket:
+ * construction cost 415 ms of the main thread for an 81,294-character document and 493 ms for a
+ * 406,319-character one, on a phone at 4x CPU throttling, so such a host can construct while the
+ * room's answer is still arriving and bind once it has been applied.
+ * `createProofEditor` runs the two back to back, which is how this package's own tests build.
+ * Dispatch's `createEditor` (`features/doc/editor.ts`) runs them back to back itself, and hands
+ * its caller the construction in between, so a host that tears the editor down or changes its
+ * access while the batches run reaches the editor being built.
+ *
+ * The root is hidden for the whole of the construction, so a host that draws the document itself
+ * while the editor builds puts no empty editor on the screen in front of its reader; the first
+ * batch of `bind` shows it (`./progressive-build.ts`).
+ */
+export interface ProofEditorConstruction {
+  /** Binds the constructed editor to `opts.ydoc`'s fragment, builds the document into it a
+   *  batch of blocks at a time, and answers the handle. Call it once, when the document has
+   *  arrived. */
+  bind(): Promise<ProofEditorHandle>;
+  /** Changes what the reader may do with the document before the binding, for an admission
+   *  that lands while the socket is still syncing. The handle's `setAccess` is this same
+   *  call. */
+  setAccess(access: ProofEditorAccess): void;
+  /** Tears down a construction that will never be bound, or one whose binding is still
+   *  building, whose build then stops; and shows the root again, unless a later construction
+   *  has taken it. The handle's `destroy` is this same call, and answers what that one answers:
+   *  the editor's own teardown, which runs after the view's. A caller that must know the view
+   *  is gone before it draws again awaits it; one that is only letting go need not. */
+  destroy(): Promise<void>;
+  /** The editor's view, standing before the binding: a host that holds the editor's own edits
+   *  puts its plugin on it here, so that plugin stands from the first batch the binding builds,
+   *  and the binding keeps it through its adoption (`bind`). The handle's `view` is this same
+   *  view. */
+  readonly view: EditorView;
+}
+
+/**
+ * The editor without its document: the first of the two phases, for the reason
+ * `ProofEditorConstruction` gives. What it answers binds the Yjs fragment and builds the
+ * document into it.
+ */
+export async function constructProofEditor(
   root: HTMLElement,
   opts: CreateProofEditorOptions,
-): Promise<ProofEditorHandle> {
+): Promise<ProofEditorConstruction> {
   root.classList.add('proof-editor');
+  // Hidden from here rather than from the first batch, because a host that draws the document
+  // itself may run the construction while the reader is reading that draw: an editor standing
+  // empty in front of it for the length of a sync is a second document, blank, above the one
+  // they are reading.
+  //
+  // The hiding is an inline `display` this module sets and removes again, never a value read
+  // off the root and written back: a host builds its next editor in the same element, and an
+  // effect that re-runs while a construction is still standing hands that element to a second
+  // construction hidden. One that remembered what it found would remember `none` and give the
+  // reader a hidden editor, however the two finish. Removing the property gives the root back to
+  // the stylesheet instead, so every path out - revealed, built, destroyed, or thrown - leaves it
+  // visible.
+  hide(root);
+  const claim = {};
+  rootsEditors.set(root, claim);
+  try {
+    return await theConstruction(root, opts, claim);
+  } catch (error) {
+    // A root no editor ever stood in is the host's again, unless a later construction has taken
+    // it.
+    if (holdsRoot(root, claim)) {
+      rootsEditors.delete(root);
+      show(root);
+    }
+    throw error;
+  }
+}
+
+/**
+ * The construction each root is the editor of, from the moment `constructProofEditor` hides it
+ * until that editor is destroyed. A host builds its next editor in the same element, and the one
+ * before it can be torn down after the next has taken the root: a host can destroy a
+ * construction only once it holds it, a promise after the construction began. Only the root's
+ * own editor shows the root or takes its `data-write-path` away.
+ */
+const rootsEditors = new WeakMap<HTMLElement, object>();
+
+/** Whether the construction `claim` stands for is still `root`'s editor. */
+function holdsRoot(root: HTMLElement, claim: object): boolean {
+  return rootsEditors.get(root) === claim;
+}
+
+/** Takes the editor's root off the screen, for as long as it holds no document to read. */
+function hide(root: HTMLElement): void {
+  root.style.setProperty('display', 'none');
+}
+
+/** Gives the root back to the stylesheet, which is where its `display` comes from. */
+function show(root: HTMLElement): void {
+  root.style.removeProperty('display');
+}
+
+/** The whole of a construction, under the root `constructProofEditor` has hidden and holds for
+ *  it as `claim`. */
+async function theConstruction(
+  root: HTMLElement,
+  opts: CreateProofEditorOptions,
+  claim: object,
+): Promise<ProofEditorConstruction> {
   setCurrentActor(`human:${opts.user.name}`);
   let alive = true;
   const heatMapMode: HeatMapMode = opts.heatMapMode ?? 'background';
@@ -524,6 +695,8 @@ export async function createProofEditor(
     .use(tableKeyboardPlugin)
     // Firefox puts text typed over a code block's last line before its newline
     .use(trailingNewlineInputPlugin)
+    // A character the reader typed leaves their caret after it, whatever the browser left
+    .use(caretAfterTypingPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)
     .use(editorHighlightsPlugin)
@@ -552,6 +725,7 @@ export async function createProofEditor(
   });
 
   const view = editor.ctx.get(editorViewCtx);
+  keepTheEditableInItsBox(editor.ctx, view); // a plugin change leaves the editable in its box (./view-container.ts)
 
   view.setProps(brokenAskInputGuards); // no input throws in an off-rule ask (./ask-content.ts)
   let currentAccess: ProofEditorAccess = opts.access ?? 'edit';
@@ -562,31 +736,24 @@ export async function createProofEditor(
   };
   applyAccess(currentAccess);
 
+  // The host's own node views and plugins, over the empty document, so every node view of the
+  // build is created once, in the batch that builds its block (`beforeBuild`).
+  opts.beforeBuild?.(view);
+
   // --- Collab binding -------------------------------------------------
   // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
   // The awareness/yCursor plugin is intentionally installed *after* first
   // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
   // on undefined) if it evaluates awareness state before the ySync plugin's
   // mapping is populated.
-  editor.action((ctx) => {
-    const collabService = ctx.get(collabServiceCtx);
-    // Before the shared document renders: an ask or a decision two collaborators left off its
-    // content rule must not be deleted from it (see ./ask-content.ts).
-    relaxAskContentCheck(ctx.get(schemaCtx));
-    collabService.bindDoc(opts.ydoc);
-    collabService.mergeOptions({
-      yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
-    });
-    collabService.connect();
-
-    if (opts.awareness) {
-      // Mirrors CollabClient#setLocalUser: yCursorPlugin's cursor builder reads
-      // `awareness.getStates().get(clientId).user`.
-      opts.awareness.setLocalStateField('user', opts.user);
-      installCollabCursorsWhenReady(view, ctx, collabService, opts.awareness, () => alive);
-    }
+  const collabService = editor.ctx.get(collabServiceCtx);
+  // Before the shared document renders: an ask or a decision two collaborators left off its
+  // content rule must not be deleted from it (see ./ask-content.ts).
+  relaxAskContentCheck(editor.ctx.get(schemaCtx));
+  collabService.bindDoc(opts.ydoc);
+  collabService.mergeOptions({
+    yCursorOpts: { cursorBuilder: collabCursorBuilder, selectionBuilder: collabSelectionBuilder },
   });
-
   const unregisterPopoverHook = marginMode || !proofMarks
     ? () => {}
     : registerPopoverHookInstance(view, opts.onMarkAction);
@@ -606,7 +773,7 @@ export async function createProofEditor(
   // other signal. A call before the first destroy, and every call after it, answers this.
   let torndown: Promise<void> = Promise.resolve();
 
-  return {
+  const handle: ProofEditorHandle = {
     view,
     insertTypedBlock(typeName, attrs) {
       return view.isDestroyed ? false : typedBlockCommands.insertTypedBlock(typeName, attrs);
@@ -744,10 +911,23 @@ export async function createProofEditor(
       }
       return null;
     },
+    reveal(): void {
+      // A root a later construction has taken is hidden until that one has a document to show.
+      if (holdsRoot(root, claim)) show(root);
+    },
     destroy(): Promise<void> {
       // Idempotent: a second call would ask a ctx that no longer holds `collabServiceCtx` for it.
       if (!alive) return torndown;
       alive = false;
+      // A root this editor never revealed is still hidden, and the host builds its next editor
+      // in the same element, which no longer takes this editor's edits. A root a later
+      // construction has taken is left to it: that one hid the root itself, and its own build
+      // shows it and marks its write path.
+      if (holdsRoot(root, claim)) {
+        rootsEditors.delete(root);
+        show(root);
+        delete root.dataset.writePath;
+      }
       unregisterPopoverHook();
       editor.action((ctx) => {
         const collabService = ctx.get(collabServiceCtx);
@@ -766,6 +946,108 @@ export async function createProofEditor(
       return torndown;
     },
   };
+
+  const bind = async (): Promise<ProofEditorHandle> => {
+    // The document is built a batch of blocks at a time, each batch a task of its own, and the
+    // binding adopts the document and the mapping those batches made instead of drawing the
+    // whole document itself in one task (./progressive-build.ts). The root has been hidden since
+    // the construction, and is shown in the task the first batch lands in: from there the reader
+    // has the editor's own first block and every block after it as it is built, and an optional
+    // `onBatch` hook lets a host that draws the document itself take its own draw of each batch's
+    // blocks off the page in that same task, so no frame holds a block twice.
+    // `data-write-path="live"` says the blocks on the screen take edits that reach the Yjs
+    // document - through the window onto the blocks already built until the last batch, through
+    // the binding after it - so a test or a measurement can tell from the root when the editor's
+    // first block is usable.
+    try {
+      await buildTheDocumentInBatches({
+        adopt: (mapping) => {
+          // Milkdown's collab service draws the view's plugins from `prosePluginsCtx` as it
+          // connects, and a plugin a host put on the view itself - a row of an issue's outline
+          // holds every edit to its own block by one (`view` above) - is not in it: it went with
+          // the adoption, and the editor took edits that plugin refuses from then on.
+          const held = editor.ctx.get(prosePluginsCtx);
+          const hosts = view.state.plugins.filter((plugin) => !held.includes(plugin));
+          if (hosts.length > 0) editor.ctx.set(prosePluginsCtx, [...held, ...hosts]);
+          // `mapping` is `ySyncPlugin`'s own option - the one `initProseMirrorDoc` exists to fill -
+          // and Milkdown's `YSyncOpts`, written before y-prosemirror had it, does not name it;
+          // CollabService passes the whole object through to the plugin (`#createPlugins`).
+          const ySyncOpts: YSyncOpts & { mapping: ProsemirrorMapping } = { mapping };
+          collabService.mergeOptions({ ySyncOpts });
+          collabService.connect();
+        },
+        betweenBatches: opts.betweenBatches,
+        fragment: opts.ydoc.getXmlFragment('prosemirror'),
+        live: () => {
+          // Only the root's own editor shows it or marks its write path (`rootsEditors`).
+          if (holdsRoot(root, claim)) {
+            show(root);
+            root.dataset.writePath = 'live';
+          }
+        },
+        onBatch: opts.onBatch,
+        schema: editor.ctx.get(schemaCtx),
+        view,
+      });
+    } catch (error) {
+      // A build that throws answers no handle, so nothing else would tear the editor down: its
+      // view, its popover-hook registration (`registerPopoverHookInstance`, which construction
+      // makes before the build), and its `data-write-path` attribute. `destroy()` is idempotent,
+      // and while the root is still this editor's it deletes `data-write-path` and shows the
+      // root again.
+      void handle.destroy();
+      throw error;
+    }
+    // A construction its host destroyed while it built - a teardown, or one let go before its
+    // last batch - stops here, and so does one destroyed in the task below. Its build placed no
+    // batch after the destroy and adopted nothing, and the awareness and the cursors below are
+    // of a connection its host has closed.
+    if (!alive) return handle;
+    // The third task: the peer cursors. Installing them reconfigures the editor's whole plugin
+    // set a second time, over a document that by now holds every block
+    // (`installCollabCursorsWhenReady`), and measured at a desktop width on a 986-block
+    // document that is 266 ms of main thread. In one task with the host's continuation (which
+    // runs when `createProofEditor` resolves) the two hold the page for 465 ms of the build's
+    // last second, the longest task of the build, so the task boundary below keeps each its own.
+    await endOfTask();
+    if (!alive) return handle;
+
+    if (opts.awareness) {
+      // Mirrors CollabClient#setLocalUser: yCursorPlugin's cursor builder reads
+      // `awareness.getStates().get(clientId).user`.
+      opts.awareness.setLocalStateField('user', opts.user);
+      installCollabCursorsWhenReady(view, editor.ctx, collabService, opts.awareness, () => alive);
+      // The fourth task: the host's continuation, which runs when `createProofEditor` resolves,
+      // so it never joins the reconfigure above.
+      await endOfTask();
+    }
+
+    return handle;
+  };
+
+  return {
+    bind,
+    destroy: () => handle.destroy(),
+    setAccess: (access) => handle.setAccess(access),
+    view,
+  };
+}
+
+/**
+ * The two phases in one call, for a caller whose document is already in hand.
+ *
+ * This package's own tests are those callers. The two phases are available apart for a host
+ * whose document is still arriving over a socket: it can construct as the socket opens and bind
+ * when the room's answer has been applied, so the construction runs beside the sync rather than
+ * after it. Like `bind`, this shows no root that no batch showed: for a document of no blocks the
+ * host calls `reveal()`.
+ */
+export async function createProofEditor(
+  root: HTMLElement,
+  opts: CreateProofEditorOptions,
+): Promise<ProofEditorHandle> {
+  const construction = await constructProofEditor(root, opts);
+  return construction.bind();
 }
 
 export default createProofEditor;
