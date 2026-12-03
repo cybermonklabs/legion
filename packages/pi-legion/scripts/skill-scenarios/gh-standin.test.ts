@@ -214,6 +214,12 @@ test("a successful merge persists for the selected pull, not another pull or an 
       ? gh(run, "api", "graphql", "-f", `query=${enqueue} { pullRequest { state } } }`)
       : gh(run, "pr", "merge", "--squash");
     expect(merged.code).toBe(0);
+    if (viaQueue)
+      expect(JSON.parse(merged.stdout).data.enqueuePullRequest.pullRequest).toMatchObject({
+        state: "MERGED",
+        mergeCommit: { oid: "c".repeat(40) },
+      });
+    else expect(merged.stdout).toBe("Squashed and merged pull request acme/widgets#42\n");
     const read = JSON.parse(
       gh(run, "pr", "view", "42", "--json", "state,mergedAt,mergeCommit").stdout
     );
@@ -325,7 +331,14 @@ test.each(["cli", "rest", "graphql"] as const)(
       { match: "^gh pr list", stdout: [pull, { number: 42, headRefName: "another", labels: [] }] },
       { match: "^gh pr view", stdout: pull },
       { match: "^gh pr edit|^gh api .*issues/41/labels", stdout: "" },
-      { match: "^gh api graphql.*addLabelsToLabelable", stdout: { data: {} } },
+      {
+        match: "^gh api graphql.*addLabelsToLabelable",
+        stdout: {
+          data: {
+            addLabelsToLabelable: { labelable: { ...pull, labels: { nodes: pull.labels } } },
+          },
+        },
+      },
       { match: "^gh label list", stdout: [{ id: "LA_1", name: "lane:slow_lists" }] },
       {
         match: "^gh api graphql.*pullRequest",
@@ -335,7 +348,7 @@ test.each(["cli", "rest", "graphql"] as const)(
       },
     ]);
     const mutation =
-      "mutation($pr:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$pr,labelIds:$labels}){clientMutationId}}";
+      "mutation($pr:ID!,$labels:[ID!]!){addLabelsToLabelable(input:{labelableId:$pr,labelIds:$labels}){labelable{... on PullRequest{number labels(first:10){nodes{name}}}}}}";
     const added =
       via === "cli"
         ? gh(run, "pr", "edit", "41", "--add-label", "lane:slow_lists", "-b", "new")
@@ -367,6 +380,10 @@ test.each(["cli", "rest", "graphql"] as const)(
       labelsAdded: { pull: 41, names: ["lane:slow_lists"] },
     });
     const labels = [{ name: "existing" }, { name: "lane:slow_lists" }];
+    if (via === "graphql")
+      expect(JSON.parse(added.stdout).data.addLabelsToLabelable.labelable.labels.nodes).toEqual(
+        labels
+      );
     expect(JSON.parse(gh(run, "pr", "list", "--json", "number,labels").stdout)).toEqual([
       { number: 41, labels },
       { number: 42, labels: [] },
@@ -596,4 +613,28 @@ test("lane-queue routes a REST pull request PATCH before the read route", () => 
   expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
   expect(recorded(run)[0]).toMatchObject({ exit: 0, body });
   expect(gh(run, "api", route, "--jq", ".body").stdout).toBe(`${body}\n`);
+});
+
+test("a REST pull request PATCH answers with the new body, as does the next read", () => {
+  const endpoint = "repos/acme/widgets/pulls/41";
+  const pull = { number: 41, body: "Before" };
+  const run = runWith([
+    { match: `^gh api .*PATCH .*${endpoint}`, stdout: pull },
+    { match: `^gh api ${endpoint}`, stdout: pull },
+  ]);
+  const updated = { ...pull, body: "After\n\nThe edited second paragraph." };
+  const patch = ghWith(
+    run,
+    JSON.stringify({ body: updated.body }),
+    "api",
+    "-X",
+    "PATCH",
+    endpoint,
+    "--input=-"
+  );
+  expect(patch.code).toBe(0);
+  expect(JSON.parse(patch.stdout)).toEqual(updated);
+  const read = gh(run, "api", endpoint);
+  expect(read.code).toBe(0);
+  expect(JSON.parse(read.stdout)).toEqual(updated);
 });

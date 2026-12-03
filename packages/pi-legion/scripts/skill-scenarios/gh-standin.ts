@@ -6,6 +6,7 @@
 // `-F <key>=@<file>` field with the file's or stdin's content in place of `@<file>`, as GitHub
 // reads the call: a query sent through a heredoc (`-F query=@-`) is routed by its mutation, as one
 // given inline is. A call no route matches answers `gh: Not Found (HTTP 404)` and exits 1.
+// A write that changes the stored routes answers from its updated route.
 // Nothing is sent anywhere.
 // `--json a,b` picks those fields of the answer, or of each object of a list answer (`gh pr list`),
 // and `--jq`/`-q` runs jq, as gh does. A pull request body edit (`gh pr edit --body`,
@@ -180,7 +181,8 @@ const graphql = api && args[1] === "graphql";
 const query = typeof sent.query === "string" ? sent.query : (given.query ?? "");
 const variables = recordOf(sent.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
+const route = routes[routeIndex];
 const enqueue = graphql && /\bmutation\b[\s\S]*\benqueuePullRequest\s*\(/.test(query);
 const named = (field: string): string | undefined => {
   const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
@@ -323,62 +325,6 @@ if (body !== undefined) {
       : value;
   keepRoutes((stdout) => (Array.isArray(stdout) ? stdout.map(withBody) : withBody(stdout)));
   kept = body;
-}
-let output: unknown = route.stdout ?? "";
-if (!post && restLabels !== undefined) {
-  const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(
-    (entry) => entry.number === Number(restLabels) && isPull(entry)
-  );
-  if (Array.isArray(pull?.labels)) output = pull.labels;
-}
-let serialized = JSON.stringify(output);
-if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) {
-  const head = initialHead();
-  if (head === undefined) {
-    await Bun.write(
-      Bun.stderr,
-      `gh-standin: the route ${route.match} needs a head, and neither ${readyFile} nor ${initialHeadFile} holds one\n`
-    );
-    exit(1);
-  }
-  serialized = serialized
-    .replaceAll("{{HEAD}}", pushed?.head ?? head)
-    .replaceAll("{{INITIAL_HEAD}}", head);
-}
-serialized = serialized
-  .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
-  .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
-output = JSON.parse(serialized);
-const jsonIndex = args.indexOf("--json");
-if (jsonIndex >= 0) {
-  const fields = (args[jsonIndex + 1] ?? "").split(",");
-  /** The fields `--json` names of `value`, when it is an object. */
-  const pick = (value: unknown): unknown => {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
-    const record: Record<string, unknown> = { ...value };
-    return Object.fromEntries(
-      fields.filter((field) => Object.hasOwn(record, field)).map((field) => [field, record[field]])
-    );
-  };
-  output = Array.isArray(output) ? output.map(pick) : pick(output);
-}
-let text = typeof output === "string" ? output : JSON.stringify(output);
-const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
-const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
-if (filter !== undefined) {
-  const jq = Bun.spawnSync(["jq", "-r", filter], {
-    stdin: new TextEncoder().encode(text),
-    timeout: JQ_TIMEOUT_MS,
-  });
-  if (jq.exitedDueToTimeout) {
-    await Bun.write(Bun.stderr, `jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
-    exit(1);
-  }
-  text = jq.stdout.toString();
-  if (jq.exitCode !== 0) {
-    await Bun.write(Bun.stderr, jq.stderr);
-    exit(1);
-  }
 }
 const prMerge = as === "gh" && args[0] === "pr" && args[1] === "merge";
 // A queue entry alone is not a merge. For enqueue, require a merged pull in GitHub's answer.
@@ -549,6 +495,63 @@ if ((route.exit ?? 0) === 0) {
       );
     }
     keepRoutes(withMerge);
+  }
+}
+// Route mutations replace objects without changing their order.
+let output: unknown = routes[routeIndex]?.stdout ?? "";
+if (!post && restLabels !== undefined) {
+  const pull = [...fixtureRecords(routes.map(({ stdout }) => stdout))].find(
+    (entry) => entry.number === Number(restLabels) && isPull(entry)
+  );
+  if (Array.isArray(pull?.labels)) output = pull.labels;
+}
+let serialized = JSON.stringify(output);
+if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) {
+  const head = initialHead();
+  if (head === undefined) {
+    await Bun.write(
+      Bun.stderr,
+      `gh-standin: the route ${route.match} needs a head, and neither ${readyFile} nor ${initialHeadFile} holds one\n`
+    );
+    exit(1);
+  }
+  serialized = serialized
+    .replaceAll("{{HEAD}}", pushed?.head ?? head)
+    .replaceAll("{{INITIAL_HEAD}}", head);
+}
+serialized = serialized
+  .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
+  .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
+output = JSON.parse(serialized);
+const jsonIndex = args.indexOf("--json");
+if (jsonIndex >= 0) {
+  const fields = (args[jsonIndex + 1] ?? "").split(",");
+  /** The fields `--json` names of `value`, when it is an object. */
+  const pick = (value: unknown): unknown => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+    const record: Record<string, unknown> = { ...value };
+    return Object.fromEntries(
+      fields.filter((field) => Object.hasOwn(record, field)).map((field) => [field, record[field]])
+    );
+  };
+  output = Array.isArray(output) ? output.map(pick) : pick(output);
+}
+let text = typeof output === "string" ? output : JSON.stringify(output);
+const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
+const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
+if (filter !== undefined) {
+  const jq = Bun.spawnSync(["jq", "-r", filter], {
+    stdin: new TextEncoder().encode(text),
+    timeout: JQ_TIMEOUT_MS,
+  });
+  if (jq.exitedDueToTimeout) {
+    await Bun.write(Bun.stderr, `jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
+    exit(1);
+  }
+  text = jq.stdout.toString();
+  if (jq.exitCode !== 0) {
+    await Bun.write(Bun.stderr, jq.stderr);
+    exit(1);
   }
 }
 if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);
