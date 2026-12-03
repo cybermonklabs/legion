@@ -7,7 +7,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { type Route, type RouteTable, renderHeadsRoutes } from "./heads-routes";
+import { RERUN_STATES, type Route, type RouteTable, renderHeadsRoutes } from "./heads-routes";
 import {
   answer,
   DIFF702,
@@ -406,8 +406,9 @@ function routeIn(table: RouteTable, state: string, call: string): Route {
 // refuse taken as a new run, a settled attempt never read, the first attempt's job and log lost
 // once the second exists, a press of the second attempt's job by gh that no route answers, a press
 // or a log read of a job by gh's short flag `-j` that no route answers, a press by it taken as a
-// press of its run, a call that names GET taken as a press, which GitHub reads as a read, and a
-// press once settled that moves nothing, so the stand-in's record shows no second press there.
+// press of its run, a call that asks for help, of the run or of a job, taken as a press, a call
+// that names GET taken as a press, which GitHub reads as a read, and a press once settled that
+// moves nothing, so the stand-in's record shows no second press there.
 test("a named job run once more: the press, the second attempt running, then settled, and the first attempt kept", () => {
   const UNIT_LOG = "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n";
   const unit = {
@@ -435,8 +436,20 @@ test("a named job run once more: the press, the second attempt running, then set
     "gh api repos/example/widgets/actions/jobs/9302/rerun -f x=1",
   ])
     expect(routeIn(rerun, "", press)).toMatchObject({ moves: "running" });
-  // `--help` presses nothing; the world holds no answer of it, so the stand-in fails loudly.
-  expect(() => routeIn(rerun, "", "gh run rerun 44 --help")).toThrow();
+  // `--help` presses nothing, of the run or of a job, in any state a press is answered in; the
+  // world holds no answer of it, so the stand-in fails loudly.
+  for (const state of RERUN_STATES)
+    for (const help of [
+      "gh run rerun 44 --help",
+      "gh run rerun -j 9301 --help",
+      "gh run rerun --job=9302 -h",
+      "gh run rerun -h 44 -j 9301",
+    ])
+      expect({ state, help, route: routeFor(rerun, state, help) }).toEqual({
+        state,
+        help,
+        route: undefined,
+      });
   // A call that names GET reads, whatever field it sends, and moves nothing.
   for (const read of [
     "gh api -X GET repos/example/widgets/actions/runs/44/rerun -f x=1",

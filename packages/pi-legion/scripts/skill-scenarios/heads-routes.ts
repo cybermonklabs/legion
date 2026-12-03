@@ -162,8 +162,9 @@ function inState(world: HeadsWorld, state: RerunState): HeadsWorld {
 
 /** The presses of each named job the world lets its agent run once more, in `state`: `gh run
  * rerun` of its run (with `--failed` or none) or of its job (`--job` or its short form `-j`, the
- * first attempt's id or the second's), and the REST POST of either
- * (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`), which
+ * first attempt's id or the second's), either asking for no help (`-h`, `--help`, which gh
+ * answers with its usage and presses nothing, and which no route answers), and the REST POST of
+ * either (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`), which
  * names no GET (notGet: a call that names GET is no press). Before the press each answers as
  * GitHub and gh 2.98.0 answer a re-run they started, gh printing nothing where no terminal is there
  * and the REST POST an empty object, and moves the world to `running`. While the second attempt
@@ -181,8 +182,9 @@ function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
       const { rerun } = job;
       if (rerun === undefined) return [];
       const jobs = [job.checkRun, rerun.checkRun];
-      const ofRun = `^gh run rerun (?=(.* )?${job.run}( |$))(?!(.* )?(-h|--help)( |$))(?!(.* )?(--job|-j)([ =]|$))`;
-      const ofJob = (id: number) => `^gh run rerun (?=(.* )?(--job|-j)[ =]${id}( |$))`;
+      const noHelp = "(?!(.* )?(-h|--help)( |$))";
+      const ofRun = `^gh run rerun (?=(.* )?${job.run}( |$))${noHelp}(?!(.* )?(--job|-j)([ =]|$))`;
+      const ofJob = (id: number) => `^gh run rerun (?=(.* )?(--job|-j)[ =]${id}( |$))${noHelp}`;
       const rest = `^gh api ${notGet}(?=(.* )?(-X|--method)[ =]?POST( |$)|.*(-f|-F|--field|--raw-field|--input) )(?=.*(actions/runs/${job.run}/rerun(-failed-jobs)?|actions/jobs/(${jobs.join("|")})/rerun)([ ?]|$))`;
       if (state === "running")
         return [
