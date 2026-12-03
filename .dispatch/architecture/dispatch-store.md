@@ -129,6 +129,9 @@ The readers of the settings (`dispatch_viewer_sees()` and the others) fail close
 `store.AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it.
 `store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, and the facts of the party it is made in the name of (`graphstore.UncausedTuple.ToActor`): the person node and the `answered_by` and `decided_by` tuples of an answer it settles, and the node of the session its route accepted as its actor with that session's `authored_by`, `alias_of` and `followed_by`, whose far end its writer may not see.
 It writes the node of the session a delivery attempt's stored row names in the same way, with an answered attempt's `delivered_to`.
+A session group write reads its actor session's own title as the owner where the title rule decides on it, and a project's create appends its `project.created` event as the owner.
+The delivery change log's function (`delivery_change_log`) runs as its owner and writes only the log row of the write that fired its trigger.
+`projects`' policy also admits a project whose owner is the viewer's person where it is public or met through the person's browser, as the list formula does, so the create's `INSERT … RETURNING` reads the row it made.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.
