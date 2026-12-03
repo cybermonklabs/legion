@@ -19,9 +19,23 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// noList is the line tree writes after the directory when it reads no --retired list: the
-// instrument says what it did not read.
-const noList = ": no --retired list, so no id is checked against the ids the approved spec removed\n"
+// notChecked is the lines tree writes on stderr for dir after its warnings, one for each input
+// that it was not given, in this order: --retired, --people, --projects and --server-url, less
+// each flag that given names. The instrument says what it did not read.
+func notChecked(dir string, given ...string) string {
+	var lines strings.Builder
+	for _, input := range []struct{ flag, line string }{
+		{"retired", "no --retired list, so no id is checked against the ids the approved spec removed"},
+		{"people", "no --people list, so no text is checked for a person's name"},
+		{"projects", "no --projects list, so no text is checked for a project key"},
+		{"server-url", "no --server-url, so a link to a Dispatch server by its full address is not checked"},
+	} {
+		if !slices.Contains(given, input.flag) {
+			lines.WriteString("spec-check: " + dir + ": " + input.line + "\n")
+		}
+	}
+	return lines.String()
+}
 
 // plantedFaults is each fixture tree of specgraph's TestEachPlantedFaultIsNamed with the one
 // problem the command must name, and the counts of the nodes it holds. The counts come from the
@@ -91,7 +105,7 @@ func TestTheBuiltBinary(t *testing.T) {
 				expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 					code:   1,
 					stdout: "spec-check: " + dir + ": " + row.counts + "; the tree is refused\n",
-					stderr: "spec-check: " + dir + noList + "spec-check: " + filepath.Join(dir, row.file) + ":" + strconv.Itoa(row.line) + ": " + row.node + ": " + row.detail + "\n",
+					stderr: notChecked(dir) + "spec-check: " + filepath.Join(dir, row.file) + ":" + strconv.Itoa(row.line) + ": " + row.node + ": " + row.detail + "\n",
 				})
 			})
 		}
@@ -103,14 +117,14 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 	t.Run("tree over the valid tree exits 0", func(t *testing.T) {
 		t.Parallel()
-		expect(t, runBinary(t, binary, "", "tree", "--dir", valid), result{stdout: validLine(valid), stderr: "spec-check: " + valid + noList})
+		expect(t, runBinary(t, binary, "", "tree", "--dir", valid), result{stdout: validLine(valid), stderr: notChecked(valid)})
 	})
 	t.Run("tree over a program check with its test part exits 0", func(t *testing.T) {
 		t.Parallel()
 		dir := fixture(t, "trees", "program-check-test-part")
 		expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 			stdout: "spec-check: " + dir + ": 1 statement, 1 check, 0 components, 0 interfaces, 0 terms; the tree is valid\n",
-			stderr: "spec-check: " + dir + noList,
+			stderr: notChecked(dir),
 		})
 	})
 	// The reader normalizes nothing: a CRLF copy of the valid tree reads as the same nodes, so the
@@ -131,7 +145,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 			code:   1,
 			stdout: "spec-check: " + dir + ": 3 statements, 4 checks, 2 components, 1 interface, 1 term; the tree is refused\n",
-			stderr: "spec-check: " + dir + noList +
+			stderr: notChecked(dir) +
 				"spec-check: " + filepath.Join(dir, "claims.yaml") + ":1: legion-keeps-each-claim-in-dispatch: " + crlf +
 				"spec-check: " + filepath.Join(dir, "interfaces.yaml") + ":1: dispatch: " + crlf,
 		})
@@ -148,7 +162,7 @@ func TestTheBuiltBinary(t *testing.T) {
 			if want := (result{
 				code:   1,
 				stdout: "spec-check: " + dir + ": 3 statements, 4 checks, 2 components, 1 interface, 1 term; the tree is refused\n",
-				stderr: "spec-check: " + dir + noList + "spec-check: " + filepath.Join(dir, "bytes.yaml") + ":6: -: " + row.detail + "\n",
+				stderr: notChecked(dir) + "spec-check: " + filepath.Join(dir, "bytes.yaml") + ":6: -: " + row.detail + "\n",
 			}); got != want {
 				t.Errorf("%s: exit %d, stdout %q, stderr %q\nwant exit %d, stdout %q, stderr %q", row.name, got.code, got.stdout, got.stderr, want.code, want.stdout, want.stderr)
 			}
@@ -162,7 +176,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		expect(t, runBinary(t, binary, "", "tree", "--dir", dir, "--retired", retired), result{
 			code:   1,
 			stdout: "spec-check: " + dir + ": 1 statement, 1 check, 0 components, 0 interfaces, 0 terms; the tree is refused\n",
-			stderr: "spec-check: " + filepath.Join(dir, "spec.yaml") + ":1: gone-statement: retired-id: the approved spec removed this id\n",
+			stderr: notChecked(dir, "retired") + "spec-check: " + filepath.Join(dir, "spec.yaml") + ":1: gone-statement: retired-id: the approved spec removed this id\n",
 		})
 	})
 	t.Run("tree without --retired says so and checks no id", func(t *testing.T) {
@@ -170,7 +184,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		dir := fixture(t, "trees", "retired-id")
 		expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 			stdout: "spec-check: " + dir + ": 1 statement, 1 check, 0 components, 0 interfaces, 0 terms; the tree is valid\n",
-			stderr: "spec-check: " + dir + noList,
+			stderr: notChecked(dir),
 		})
 	})
 	t.Run("tree with a --retired file it cannot read exits 2", func(t *testing.T) {
@@ -193,7 +207,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		dir := t.TempDir()
 		expect(t, runBinary(t, binary, "", "tree", "--allow-empty", "--dir", dir), result{
 			stdout: "spec-check: " + dir + ": 0 statements, 0 checks, 0 components, 0 interfaces, 0 terms; the tree is empty\n",
-			stderr: "spec-check: " + dir + noList,
+			stderr: notChecked(dir),
 		})
 	})
 	t.Run("tree over a missing directory exits 2 without --allow-empty, and names --allow-empty", func(t *testing.T) {
@@ -209,7 +223,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "missing")
 		expect(t, runBinary(t, binary, "", "tree", "--allow-empty", "--dir", dir), result{
 			stdout: "spec-check: " + dir + ": 0 statements, 0 checks, 0 components, 0 interfaces, 0 terms; the tree is empty\n",
-			stderr: "spec-check: " + dir + noList,
+			stderr: notChecked(dir),
 		})
 	})
 	// A *.md file of the block form, beside the YAML files, is no spec file: the command warns of
@@ -235,13 +249,13 @@ func TestTheBuiltBinary(t *testing.T) {
 			stderr: "spec-check: warning: " + filepath.Join(dir, "nested.yaml") + ": not a spec file (directory); the importer passes over it\n" +
 				"spec-check: warning: " + filepath.Join(dir, "notes.txt") + notSpec +
 				"spec-check: warning: " + filepath.Join(dir, "old.md") + notSpec +
-				"spec-check: " + dir + noList,
+				notChecked(dir),
 		})
 	})
 	t.Run("tree names a relative directory by its absolute path", func(t *testing.T) {
 		t.Parallel()
 		parent := filepath.Dir(valid)
-		expect(t, runBinary(t, binary, parent, "tree", "--dir", "valid"), result{stdout: validLine(valid), stderr: "spec-check: " + valid + noList})
+		expect(t, runBinary(t, binary, parent, "tree", "--dir", "valid"), result{stdout: validLine(valid), stderr: notChecked(valid)})
 	})
 	t.Run("tree refuses a problem of the reader and a problem of a rule together, in file and line order", func(t *testing.T) {
 		t.Parallel()
@@ -251,7 +265,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 			code:   1,
 			stdout: "spec-check: " + dir + ": 1 statement, 0 checks, 0 components, 0 interfaces, 1 term; the tree is refused\n",
-			stderr: "spec-check: " + dir + noList +
+			stderr: notChecked(dir) +
 				"spec-check: " + filepath.Join(dir, "a.yaml") + ":1: a-claim-survives-a-restart: leaf-without-check: no statement is under it and no check serves it\n" +
 				"spec-check: " + filepath.Join(dir, "a.yaml") + ":7: work-unit: schema: node: additional properties 'surprise' not allowed\n",
 		})
@@ -259,6 +273,10 @@ func TestTheBuiltBinary(t *testing.T) {
 	t.Run("form", func(t *testing.T) {
 		t.Parallel()
 		testForm(t, binary)
+	})
+	t.Run("tree applies the form and the terms to each text", func(t *testing.T) {
+		t.Parallel()
+		testTextForm(t, binary)
 	})
 
 	t.Run("changes lists no statement for a move to another file", func(t *testing.T) {
@@ -386,6 +404,9 @@ func TestTheBuiltBinary(t *testing.T) {
 			{[]string{"tree"}, "tree: --dir is required"},
 			{[]string{"tree", "--dir", valid, "extra"}, `tree: takes no argument but its flags, got "extra"`},
 			{[]string{"tree", "--bogus"}, "tree: flag provided but not defined: -bogus"},
+			{[]string{"tree", "--dir", valid, "--server-url", "dispatch.example.com"}, `tree: --server-url "dispatch.example.com" is not an address with a scheme and a host`},
+			{[]string{"tree", "--dir", valid, "--server-url", "https://"}, `tree: --server-url "https://" is not an address with a scheme and a host`},
+			{[]string{"tree", "--dir", valid, "--server-url", "https://dispatch.example.com:port"}, `tree: --server-url "https://dispatch.example.com:port" is not an address with a scheme and a host`},
 			{[]string{"changes", "--dir", valid}, "changes: --base is required"},
 			{[]string{"checks", "--dir", valid}, "checks: --job is required"},
 			{[]string{"compare", "--dir", valid}, "compare: --approved is required"},

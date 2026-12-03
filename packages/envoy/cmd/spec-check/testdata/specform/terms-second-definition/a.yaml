@@ -1,0 +1,6 @@
+---
+type: term
+id: work-unit
+name: work unit
+definition:
+  - A work unit is work that makes one or more statements true.

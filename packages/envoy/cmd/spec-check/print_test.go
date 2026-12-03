@@ -165,7 +165,7 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 	}
 	expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 		stdout: "spec-check: " + dir + ": 3 statements, 2 checks, 3 components, 1 interface, 1 term; the tree is valid\n",
-		stderr: "spec-check: " + dir + noList,
+		stderr: notChecked(dir),
 	})
 	expect(t, runBinary(t, binary, "", "compare", "--dir", dir, "--approved", approved), result{stdout: passLine(dir, "3 of 3")})
 
@@ -193,7 +193,7 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 	expect(t, runBinary(t, binary, "", "tree", "--dir", only), result{
 		code:   1,
 		stdout: "spec-check: " + only + ": 3 statements, 2 checks, 0 components, 0 interfaces, 0 terms; the tree is refused\n",
-		stderr: "spec-check: " + only + noList + "spec-check: " + filepath.Join(only, "acme-keeps-each-order.yaml") + ":30: " + missing + "\n",
+		stderr: notChecked(only) + "spec-check: " + filepath.Join(only, "acme-keeps-each-order.yaml") + ":30: " + missing + "\n",
 	})
 
 	// The second control: one word more in the text of a statement.
@@ -206,7 +206,7 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 	})
 	expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 		stdout: "spec-check: " + dir + ": 3 statements, 2 checks, 3 components, 1 interface, 1 term; the tree is valid\n",
-		stderr: "spec-check: " + dir + noList,
+		stderr: notChecked(dir),
 	})
 }
 
@@ -242,7 +242,7 @@ func TestPrintRefusesACheckWithoutItsStatement(t *testing.T) {
 	}
 	expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 		stdout: "spec-check: " + dir + ": 2 statements, 1 check, 0 components, 0 interfaces, 0 terms; the tree is valid\n",
-		stderr: "spec-check: " + dir + noList,
+		stderr: notChecked(dir),
 	})
 }
 

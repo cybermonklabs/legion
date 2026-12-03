@@ -75,7 +75,7 @@ func TestEachSubcommandReportsAStandardOutputThatTakesNoText(t *testing.T) {
 	}{
 		{[]string{"tree", "--dir", valid},
 			"spec-check: " + valid + ": 3 statements, 4 checks, 2 components, 1 interface, 1 term; the tree is valid\n",
-			"spec-check: " + valid + noList},
+			notChecked(valid)},
 		{[]string{"changes", "--base", valid, "--dir", valid}, "spec-check: no statement changed\n", ""},
 		{[]string{"checks", "--dir", valid, "--job", "other"}, "[]\n", ""},
 		{[]string{"compare", "--dir", filepath.Join(approvedText, "spec"), "--approved", filepath.Join(approvedText, "approved.json")},

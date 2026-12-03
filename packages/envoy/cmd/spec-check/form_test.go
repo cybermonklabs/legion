@@ -49,7 +49,7 @@ func testForm(t *testing.T, binary string) {
 			expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{
 				code:   1,
 				stdout: "spec-check: " + dir + ": 3 statements, 4 checks, 2 components, 1 interface, " + row.counts + "; the tree is refused\n",
-				stderr: "spec-check: " + dir + noList + "spec-check: " + filepath.Join(dir, row.line) + "\n",
+				stderr: notChecked(dir) + "spec-check: " + filepath.Join(dir, row.line) + "\n",
 			})
 		})
 	}
@@ -71,7 +71,7 @@ func testForm(t *testing.T, binary string) {
 			t.Fatalf("print wrote %q, %v; want the text of quoted.yaml", got, err)
 		}
 		counts := ": 0 statements, 0 checks, 0 components, 0 interfaces, 1 term; the tree "
-		expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{stdout: "spec-check: " + dir + counts + "is valid\n", stderr: "spec-check: " + dir + noList})
+		expect(t, runBinary(t, binary, "", "tree", "--dir", dir), result{stdout: "spec-check: " + dir + counts + "is valid\n", stderr: notChecked(dir)})
 		for _, change := range []struct {
 			name, text      string
 			line            int
@@ -88,7 +88,7 @@ func testForm(t *testing.T, binary string) {
 			expect(t, runBinary(t, binary, "", "tree", "--dir", changed), result{
 				code:   1,
 				stdout: "spec-check: " + changed + counts + "is refused\n",
-				stderr: "spec-check: " + changed + noList + "spec-check: " + filepath.Join(changed, "terms.yaml") + ":" + fmt.Sprint(change.line) + ": quoted: " +
+				stderr: notChecked(changed) + "spec-check: " + filepath.Join(changed, "terms.yaml") + ":" + fmt.Sprint(change.line) + ": quoted: " +
 					notPrinted(change.line, change.got, want, change.difference) + "\n",
 			})
 		}
@@ -100,18 +100,20 @@ func testForm(t *testing.T, binary string) {
 // file and tree takes the directory, and the terms that do not fit go on to terms-2.yaml. Each call
 // reads an approved spec that holds only the term it prints: print places only the nodes it names,
 // so it writes the same files as from an approved spec of all 40 terms, and no process reads the
-// 39 other terms.
+// 39 other terms. A definition is one sentence of at most 25 words (R49, R50), so each one is four
+// short words and then 19 words of 1,580 bytes, one word a line.
 func testFormFill(t *testing.T, binary string) {
 	approved := map[string]string{}
 	var ids []string
-	line := strings.TrimSpace(strings.Repeat("a term is a word of a node ", 4))[:99]
+	word := strings.Repeat("y", 1580)
 	for i := range 40 {
 		id := fmt.Sprintf("large-term-%c%c", 'a'+i/26, 'a'+i%26)
 		var b strings.Builder
-		b.WriteString("---\ntype: term\nid: " + id + "\nname: large term " + id[len("large-term-"):] + "\ndefinition:\n")
-		for range 300 {
-			b.WriteString("  - " + line + "\n")
+		b.WriteString("---\ntype: term\nid: " + id + "\nname: large term " + id[len("large-term-"):] + "\ndefinition:\n  - A large term holds\n")
+		for range 18 {
+			b.WriteString("  - " + word + "\n")
 		}
+		b.WriteString("  - " + word + ".\n")
 		approved[id] = writeApproved(t, map[string]string{id: b.String()})
 		ids = append(ids, id)
 	}

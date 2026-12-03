@@ -1,0 +1,6 @@
+---
+type: term
+id: unit-of-work
+name: work unit
+definition:
+  - A work unit is the work of one agent on one issue.

@@ -1,0 +1,5 @@
+kind: Added
+body: 'spec-check tree also judges each text of the spec files by the form of The Spec and its rules of terms, the checks Dispatch runs on an approval request: the text of each statement, the claim, the procedure and the failing example of each check, the name and the purpose of each component, and each term as a definition, the files being the whole list of terms. Each finding is one line that names the file, the line, the node and the rule, and refuses the tree. Three new flags say what the check knows of the system: --people names a file of the emails of the people who signed in, --projects a file of the project keys, and --server-url the address of the Dispatch server; each one that is absent prints one line that says what is not checked, and the composite action passes none of them.'
+time: 2026-11-30T04:33:26.952904295Z
+custom:
+    Issue: pr6378

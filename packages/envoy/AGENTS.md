@@ -22,6 +22,7 @@ Start with `docs/architecture.md`; `.dispatch/architecture/` at the repository r
 
 - `cmd/natstail` prints the envelopes on a NATS subject;
   `cmd/mcp` is the MCP bridge; `cmd/spec-check` and `cmd/architecture-check` judge a checkout's `.dispatch/` as Dispatch's importer does;
+  `spec-check tree` also gives each text to `internal/dispatch/specform`'s `Check`, the form that Dispatch judges an approval request by;
   `cmd/cipher-refgen` writes the broker's reference pages from doc comments.
 
 - `deploy/`, `loadtest/` and `scripts/` each have a README; `docker/Dockerfile` builds the Envoy image and `docker/merge-window.Dockerfile` the merge window's conflict worker; `infra/` is a Go module of its own, with its own guide.
