@@ -67,9 +67,10 @@ func (b *takeoverRecoveryRequestBudget) used() int {
 // takeoverRecoverySweepState remembers records that still need a former-holder scan. It is owned
 // by one kept-role sweep loop.
 type takeoverRecoverySweepState struct {
-	next    int
-	records map[string]int
-	pending map[string]struct{}
+	next     int
+	records  map[string]int
+	pending  map[string]struct{}
+	requests int
 }
 
 // nextBatches chooses up to two batches of former-holder subjects. A partial scan's unobserved
@@ -393,6 +394,7 @@ func takeoverNeedsScheduledRecovery(cfg listenerDeliveryHandlerConfig, stored bu
 // only records whose subjects have a confirmed header. A completed empty scan finishes records at
 // their confirmed absence; a partial or refused scan defers only unobserved subjects.
 func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerConfig, state *takeoverRecoverySweepState, records []bus.StoredTakeoverRecord) ([]bus.StoredTakeoverRecord, *takeoverRecoverySweepWork) {
+	state.requests = 0
 	names := takeoverRecoveryScanNames(cfg.machineID, cfg.edge != nil)
 	if len(names) == 0 {
 		return claimDrainTakeoverRecords(cfg, records), nil
@@ -467,6 +469,7 @@ scanBatches:
 		}
 	}
 	present := slices.Collect(maps.Keys(work.present))
+	state.requests = budget.used()
 	slices.Sort(present)
 	for _, subject := range present {
 		ordinary = append(ordinary, state.nextRecord(subject, bySubject[subject]))

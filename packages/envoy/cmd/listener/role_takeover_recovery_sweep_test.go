@@ -730,10 +730,10 @@ func TestTakeoverRecoverySharesFormerHolderRecordsAcrossSweeps(t *testing.T) {
 }
 
 type recoveryCohortPass struct {
-	total, finished, subjects, consumers int
-	errors                               []uint64
-	leader, version                      string
-	leaderCPU                            float64
+	total, budget, finished, subjects, consumers int
+	errors                                       []uint64
+	leader, version                              string
+	leaderCPU                                    float64
 }
 
 func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
@@ -765,6 +765,9 @@ func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
 					t.Fatalf("zero-record control sweep %d finished %d recovery records, want zero", sweep+1, want.finished)
 				}
 				finished += got.finished
+				if got.budget > takeoverRecoveryRequestLimit {
+					t.Fatalf("sweep %d used %d recovery budget requests, want at most %d", sweep+1, got.budget, takeoverRecoveryRequestLimit)
+				}
 				if got.total < want.total {
 					t.Fatalf("sweep %d sent %d requests for the cohort and %d for the zero-record control", sweep+1, got.total, want.total)
 				}
@@ -775,8 +778,8 @@ func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
 				if !slices.Equal(got.errors, want.errors) || !slices.Equal(got.errors, make([]uint64, len(got.errors))) {
 					t.Fatalf("sweep %d /jsz api.errors deltas are cohort=%v zero-record=%v, want matching zero deltas", sweep+1, got.errors, want.errors)
 				}
-				t.Logf("R17 cohort age=%s sweep=%d finished=%d cumulative_finished=%d subjects=%d consumers=%d wire_total=%d post_hour_recovery=%d jsz_error_deltas=%v leader=%s nats=%s leader_cpu_percent=%.6f",
-					row.age, sweep+1, got.finished, finished, got.subjects, got.consumers, got.total, postHour, got.errors, got.leader, got.version, got.leaderCPU)
+				t.Logf("R17 cohort age=%s sweep=%d finished=%d cumulative_finished=%d budget_requests=%d subjects=%d consumers=%d wire_total=%d post_hour_recovery=%d jsz_error_deltas=%v leader=%s nats=%s leader_cpu_percent=%.6f",
+					row.age, sweep+1, got.finished, finished, got.budget, got.subjects, got.consumers, got.total, postHour, got.errors, got.leader, got.version, got.leaderCPU)
 			}
 			if finished != cohortRecords {
 				t.Fatalf("three sweeps finished %d recovery records cumulatively, want all %d after rotating to later subjects", finished, cohortRecords)
@@ -853,6 +856,7 @@ func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []r
 		leader, version, cpu := recoveryLeaderCPU(t, cluster, cfg.client)
 		result = append(result, recoveryCohortPass{
 			total:     reads.all,
+			budget:    sweep.recovery.requests,
 			finished:  finished - beforeFinished,
 			subjects:  len(stream.State.Subjects),
 			consumers: stream.State.Consumers,
