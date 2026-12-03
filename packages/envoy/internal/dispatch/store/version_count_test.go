@@ -183,7 +183,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin COPY tx: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		now := time.Now().UTC()
 		rows := make([][]any, 0, 5)
 		for number := 1; number <= 5; number++ {
@@ -307,7 +307,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin sparse import: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `alter table artifacts disable trigger user`); err != nil {
 			t.Fatalf("disable artifacts triggers: %v", err)
 		}
@@ -357,7 +357,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin trigger-off version load: %v", err)
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if _, err := tx.Exec(ctx, `alter table artifact_versions disable trigger user`); err != nil {
 			t.Fatalf("disable artifact_versions triggers: %v", err)
 		}

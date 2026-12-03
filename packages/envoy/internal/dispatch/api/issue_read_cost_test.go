@@ -106,7 +106,7 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	if err != nil {
 		t.Fatalf("begin seed %s: %v", shape.name, err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	exec := func(what, sql string, args ...any) {
 		t.Helper()
