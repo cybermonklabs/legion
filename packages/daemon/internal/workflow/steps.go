@@ -313,10 +313,12 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // moment is unknown there. A merge whose merger's entry this visit to merging did not raise is one
 // GitHub had already made when the issue reached merging, which started no merger: an entry never
 // raised, or one raised before the retro's completion that brought the issue there, the one move
-// into merging (the table's retro row), which is an earlier visit's.
+// into merging (the table's retro row), which is an earlier visit's. The worker is the role of the
+// step at s's task's place (Walk.endingRole), so at step, where every role of the deployment runs,
+// it is never another task's role.
 func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at phase.Phase) (claim.Token, time.Time, error) {
 	issue := s.issue
-	worker := issue.WorkerAt(at)
+	worker := s.walk.endingRole(at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, s, at)
 		return agent, time.Time{}, err
@@ -341,7 +343,8 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, at p
 
 // startAgent is the agent a start of the step s's copy stands in at names: for accepting, the
 // owner of the acceptance, the issue's own architect (record.OwnerClaim), nobody for a merge
-// GitHub has already made, where no merger starts, and the claim of the phase's worker otherwise.
+// GitHub has already made, where no merger starts, and the claim of the role of the step at s's
+// task's place otherwise (Walk.endingRole), never another task's at the same phase.
 //
 // The owner is the issue's own architect whether its claim holds its role or not: the acceptance
 // is that architect's step, the owner-step that tells it goes to that architect alone and waits
@@ -363,7 +366,7 @@ func (e *Engine) startAgent(ctx context.Context, tx pgx.Tx, s TaskScope, at phas
 			return "", err
 		}
 	}
-	return stepClaim(issue, issue.Key, issue.WorkerAt(at))
+	return stepClaim(issue, issue.Key, s.walk.endingRole(at))
 }
 
 // startNamedStep writes the start of step, the step s's copy stands in on s's walk (standingStep),

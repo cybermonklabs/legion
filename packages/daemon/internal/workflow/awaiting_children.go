@@ -661,8 +661,9 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.moveTask(ctx, tx, &back, to, record.TaskRunning); err != nil {
 		return err
 	}
-	// The role the return starts is read on the issue moveTask moved (record.Issue.WorkerAt).
-	role := back.issue.WorkerAt(back.issue.Phase)
+	// The role the return starts is the role of the step at the place moveTask moved the task to
+	// (Walk.endingRole), so at step it is this task's step and never another task's at that phase.
+	role := back.walk.endingRole(back.issue.Phase)
 	starts := role != "" && role != claim.RoleArchitect
 	// The owner's acceptance starts no worker, and its owner is told it with the whole task the
 	// agent of the step would get, as a worker's start is given its own (start,

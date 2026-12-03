@@ -277,6 +277,56 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 	assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 }
 
+// A todo on a root held for its stopped task starts the task again at its first step whatever role
+// that step names, a role the deployment defines among them: of the plan `critic implementer`, the
+// critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
+// it, and the person's todo restarts a at step 1, starting the critic again with the restart's
+// reason. The role is read on the task's walk at its first step (startAtFirstStep, Walk.endingRole),
+// the step's own role.
+//
+// The fault it catches is a restart that starts no worker where the first step's phase names no
+// role (its control: startAtFirstStep reading the role of the phase alone, phase.RoleFor(first),
+// which is none at step, so the critic is never started again).
+func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+		t.Fatalf("store the type of the critic: %v", err)
+	}
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 {
+		t.Fatalf("the critic's starts at the gate's opening = %+v, want one", starts)
+	}
+	apply := applyFacts(t, pool, engine)
+	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+	if held := issueOf(t, pool, engine, root.Key); held.Hold == nil || *held.Hold != (record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}) {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from step for the stopped task", root.Key, held.Phase, held.Hold)
+	}
+
+	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
+		t.Fatalf("the todo was refused: %+v", result.Refusal)
+	}
+
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
+		t.Fatalf("%s after the todo holds %+v, want no hold", root.Key, issue.Hold)
+	}
+	starts := roleStartsOf(t, pool, root.Key, critic)
+	if len(starts) != 2 {
+		t.Fatalf("the critic's starts after the todo = %+v, want two: the gate's and the restart's", starts)
+	}
+	if last := starts[len(starts)-1]; last.Phase != phase.Step || !strings.Contains(last.Task, restartedBy) {
+		t.Fatalf("the critic's restart = %+v, want a start of step whose task holds %q", last, restartedBy)
+	}
+}
+
 // A restart takes the issue out of held into the phase of step 1, as a move takes an issue into a
 // phase (transition), so after its start it acts on the pull request's merge forward as a move
 // does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,

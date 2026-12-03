@@ -26,14 +26,13 @@ import (
 // task's copy is held from the phase that place derives for the stopped task
 // (record.HoldTaskStopped), as a failed claim's hold is written (claimFailed); the issue is written
 // where its tasks then put it (putScope): held for the stop only while no other task runs, so the
-// stop of one task of several holds the tasks that need it, which wait for it (startReady), and
-// each other task goes on. The hold keeps the task's place (moveTask) and the slot of the phase it
-// is from (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch status, since held
-// has none (PhaseStatus). The process of the step's role is stopped with its session kept (the op
-// step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
-// architect is the owner itself and runs no process of Legion's for the step, and a phase no role
-// works. The task's state is the caller's to have read: a task done or left is no task to stop
-// (StopTask refuses it).
+// stop of one task of several leaves each other task standing where it stands. The hold keeps the
+// task's place (moveTask) and the slot of the phase it is from (record.KeepsSlot reads
+// record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
+// process of the step's role is stopped with its session kept (the op step_stop, whose source is
+// the daemon's, said as its reason), except for accepting, whose architect is the owner itself and
+// runs no process of Legion's for the step, and a phase no role works. The task's state is the
+// caller's to have read: a task done or left is no task to stop (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -256,10 +255,11 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	// The role of the step the stop ended, read on the copy as it stood before the stop: its running
-	// step where the copy stood, and where no step of it runs there, the role of that phase
-	// (record.Issue.WorkerAt): the architect at admitted, before the task's first step.
-	notice := record.Notice{Kind: "task-stopped", Role: target.issue.WorkerAt(from), Phase: from, StoppedBy: fact.By,
+	// The role of the step the stop ended, read on the stopped task's walk as it stood before the
+	// stop (Walk.endingRole): at step the role of the step at the task's place, never another task's
+	// step there, and the role of the phase everywhere else: the architect at admitted, before the
+	// task's first step.
+	notice := record.Notice{Kind: "task-stopped", Role: target.walk.endingRole(from), Phase: from, StoppedBy: fact.By,
 		Reason: why + ", the architect " + string(fact.By)}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
 }
@@ -364,7 +364,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
-	role := phase.RoleFor(first)
+	role := s.walk.endingRole(first)
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err
 	}

@@ -159,9 +159,9 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 // and a later version removed a (record.Store.DeleteTasks): b alone, on legion/<KEY>.b, whose steps
 // are the implementer and the reviewer, waiting at no act. Each task's steps carry the names of
 // their agents as a version that holds that task alone names them (record.NameAgents): the roles
-// of its steps, which is what b's are once a is gone, so each step's start names its agent's claim
-// (record.StepToken). This release takes no plan of two tasks (plan.Supported), so the rows are
-// written through the record.
+// of its steps, which is what b's are once a is gone, so the claim each step's start names, its
+// role's own (stepClaim), is its agent's. This release takes no plan of two tasks (plan.Supported),
+// so the rows are written through the record.
 func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -246,8 +246,8 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		// steps are the words of the one task a of the plan the issue's owner gave (seedStepsPlan),
 		// whose start the opened gate's transition makes (move); none for an issue whose owner gave
 		// none, which starts as admission starts it (firstStep, Engine.StartFirstPhase): its first
-		// step writes the one task default on the project's default steps (defaultRows), and its
-		// start gives that task its branch (startReady, startTaskCopy) before it composes the task.
+		// step writes the one task default on the project's default steps (defaultRows) and gives
+		// that task its branch (takeFirstPlan, startTaskCopy) before its start composes the task.
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
