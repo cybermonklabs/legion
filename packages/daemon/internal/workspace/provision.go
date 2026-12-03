@@ -116,38 +116,13 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 
-	checkout, marked := !exists, false
-	if exists {
-		request.Steps.Begin("checkout-check")
-		// A workspace whose checkout never finished — registered with no files, then the checkout
-		// failed or the daemon stopped — is checked out now, or its pane would start in an empty
-		// working copy.
-		whole, err := CheckedOut(ctx, run, workspace)
-		if err != nil {
-			return Workspace{}, err
-		}
-		checkout = !whole
-		if whole {
-			// A crash between the checkout's end and the marker's removal can leave the marker
-			// behind on a finished workspace; remove it so it never marks a later sparse clear. A
-			// tmux launch sends such a workspace here before its pane starts (the daemon's
-			// outbox.unprovisioned), as an issue pod's start does every workspace.
-			err = removeCheckoutMarker(workspace.Dir)
-		} else {
-			marked, err = HasCheckoutMarker(workspace.Dir)
-		}
-		if err != nil {
-			return Workspace{}, err
-		}
+	checkout, marked, err := prepareCheckoutMarker(ctx, run, workspace, exists, request.Steps)
+	if err != nil {
+		return Workspace{}, err
 	}
 	if marked {
-		request.Steps.Begin("workspace-reset")
-		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
-			return Workspace{}, err
-		}
 		exists = false
 	}
-
 	request.Steps.Begin("workspace-registration")
 	if exists {
 		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
@@ -227,19 +202,8 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	}
 	if checkout {
 		request.Steps.Begin("checkout")
-		release, err := request.checkoutPlace(ctx)
-		if err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
-		}
-		_, err = runCheckedInWithin(ctx, run, workspace, request.checkoutBound(), []string{"jj", "sparse", "reset"})
-		release()
-		if err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
-		}
-		// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
-		// which removeCheckoutMarker takes as done.
-		if err := removeCheckoutMarker(workspace.Dir); err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
+			return Workspace{}, err
 		}
 	}
 	return workspace, nil
@@ -659,28 +623,11 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
-	unfinished, marked := !exists, false
-	if exists {
-		whole, err := CheckedOut(ctx, run, task)
-		if err != nil {
-			return Workspace{}, err
-		}
-		unfinished = !whole
-		if whole {
-			// A crash between the checkout's end and the marker's removal can leave the marker
-			// behind on a finished workspace; remove it so it never marks a later sparse clear.
-			err = removeCheckoutMarker(task.Dir)
-		} else {
-			marked, err = HasCheckoutMarker(task.Dir)
-		}
-		if err != nil {
-			return Workspace{}, err
-		}
+	unfinished, marked, err := prepareCheckoutMarker(ctx, run, task, exists, nil)
+	if err != nil {
+		return Workspace{}, err
 	}
 	if marked {
-		if err := resetUnfinishedWorkspace(ctx, run, task); err != nil {
-			return Workspace{}, err
-		}
 		exists = false
 	}
 	if exists {
@@ -711,13 +658,8 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		}
 	}
 	if unfinished {
-		if _, err := runCheckedInWithin(checkout, run, task, CheckoutTimeout, []string{"jj", "sparse", "reset"}); err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", task.Dir, err)
-		}
-		// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
-		// which removeCheckoutMarker takes as done.
-		if err := removeCheckoutMarker(task.Dir); err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", task.Dir, err)
+		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
+			return Workspace{}, err
 		}
 	}
 	return task, nil

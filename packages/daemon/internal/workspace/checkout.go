@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -138,4 +139,71 @@ func resetUnfinishedWorkspace(ctx context.Context, run Runner, workspace Workspa
 		}
 	}
 	return removeGitWorktree(cloneDir, workspace.Dir)
+}
+
+// prepareCheckoutMarker inspects an existing workspace's checkout state under the store lock for
+// Provision and ProvisionTask alike: a whole workspace (CheckedOut) has any leftover marker
+// removed; an unfinished workspace carrying checkoutMarkerFile is reset via
+// resetUnfinishedWorkspace so the caller re-creates it from nothing and later deletes its aside
+// directory. It returns whether the workspace still needs a checkout, whether it was reset
+// (so it no longer exists at its path and its aside directory awaits deletion), and any error.
+// steps, when non-nil, records the "checkout-check" and "workspace-reset" steps.
+func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace, exists bool, steps *Steps) (needCheckout, reset bool, err error) {
+	if !exists {
+		return true, false, nil
+	}
+	steps.Begin("checkout-check")
+	whole, err := CheckedOut(ctx, run, workspace)
+	if err != nil {
+		return false, false, err
+	}
+	if whole {
+		// A crash between the checkout's end and the marker's removal can leave the marker
+		// behind on a finished workspace; remove it so it never marks a later sparse clear. A
+		// tmux launch sends such a workspace here before its pane starts (the daemon's
+		// outbox.unprovisioned), as an issue pod's start does every workspace.
+		if err := removeCheckoutMarker(workspace.Dir); err != nil {
+			return false, false, err
+		}
+		return false, false, nil
+	}
+	marked, err := HasCheckoutMarker(workspace.Dir)
+	if err != nil {
+		return false, false, err
+	}
+	if marked {
+		steps.Begin("workspace-reset")
+		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
+			return false, false, err
+		}
+	}
+	return true, marked, nil
+}
+
+// finishCheckout runs `jj sparse reset` into workspace within bound and removes its checkout
+// marker once the reset succeeds: the one checkout step Provision and ProvisionTask share once the
+// store lock is let go. acquire, when non-nil, acquires and returns the release function for a
+// checkout place around `jj sparse reset` alone.
+func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound time.Duration, acquire func(context.Context) (func(), error)) error {
+	var release func()
+	if acquire != nil {
+		var err error
+		release, err = acquire(ctx)
+		if err != nil {
+			return fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
+		}
+	}
+	_, err := runCheckedInWithin(ctx, run, workspace, bound, []string{"jj", "sparse", "reset"})
+	if release != nil {
+		release()
+	}
+	if err != nil {
+		return fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+	}
+	// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
+	// which removeCheckoutMarker takes as done.
+	if err := removeCheckoutMarker(workspace.Dir); err != nil {
+		return fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+	}
+	return nil
 }
