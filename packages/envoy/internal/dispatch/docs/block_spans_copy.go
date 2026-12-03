@@ -98,7 +98,12 @@ const (
 )
 
 // The statements of the copy's batches. Each writes from the old row itself, read in the same
-// statement, so no text passes through the server process twice and the old row wins.
+// statement, so no text passes through the server process twice and the old row wins. A statement
+// over a batch's keys reaches each key's old row, its spans row and the rows held in it through a
+// subquery behind an offset 0, which the planner cannot turn into a join, so it probes each by its
+// index and its work is its keys, whatever plan the table's statistics give: joined plainly, the
+// planner read every spans row of the document, or every one held in a row of it, for each batch
+// (TestEveryCopyStepIsBoundedOnALargeDocument), work that grows with the document.
 const (
 	// copyVersionRowsStatement reads every key of document $1's versions $2 from
 	// document_block_texts, with how document_block_spans stores the same key.
@@ -113,11 +118,16 @@ const (
 	// leaving a key some row of the spans is held in as it is.
 	copyOwnStatement = `
 		insert into document_block_spans (artifact_id, block_id, version, text)
-		select t.artifact_id, t.block_id, t.version, t.text
+		select $1::uuid, k.id, k.version, t.text
 		from unnest($2::text[], $3::integer[]) as k (id, version)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = k.id and t.version = k.version
+		cross join lateral (
+			select t.text from document_block_texts t
+			where t.artifact_id = $1 and t.block_id = k.id and t.version = k.version
+			offset 0
+		) t
 		where not exists (
 			select from document_block_spans d where d.artifact_id = $1 and d.version = k.version and d.held_in = k.id
+			offset 0
 		)
 		on conflict (artifact_id, block_id, version) do update set
 			text = excluded.text, held_in = null, start = null, length = null
@@ -128,31 +138,46 @@ const (
 		insert into document_block_spans (artifact_id, block_id, version, held_in, start, length)
 		select $1::uuid, r.id, r.version, r.held_in, r.start, r.length
 		from unnest($2::text[], $3::integer[], $4::text[], $5::integer[], $6::integer[]) as r (id, version, held_in, start, length)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = r.id and t.version = r.version
-		join document_block_spans h on h.artifact_id = $1 and h.block_id = r.held_in and h.version = r.version
-		where t.text is not null and h.held_in is null and h.text is not null
-		  and substr(h.text, r.start + 1, r.length) = t.text
+		cross join lateral (
+			select t.text from document_block_texts t
+			where t.artifact_id = $1 and t.block_id = r.id and t.version = r.version and t.text is not null
+			offset 0
+		) t
+		cross join lateral (
+			select h.text from document_block_spans h
+			where h.artifact_id = $1 and h.block_id = r.held_in and h.version = r.version and h.held_in is null and h.text is not null
+			offset 0
+		) h
+		where substr(h.text, r.start + 1, r.length) = t.text
 		  and not exists (
 			select from document_block_spans d where d.artifact_id = $1 and d.version = r.version and d.held_in = r.id
+			offset 0
 		  )
 		on conflict (artifact_id, block_id, version) do update set
 			text = null, held_in = excluded.held_in, start = excluded.start, length = excluded.length
 		returning block_id, version`
 	// copyDetachStatement gives at most $4 rows of version $2 of document $1 held in $3 a text of
-	// their own: each its old row's, where one exists, else the text it holds.
+	// their own: each its old row's, where one exists, else the text it holds. The rows are chosen
+	// once, in the subquery the array holds, and each is then reached by the primary key, its old
+	// row and its holder read for it by theirs, so the statement's work is its rows whatever plan
+	// the table's statistics give. Joined to the rows it chose, the update was planned, where the
+	// statistics counted the holder's dependents as one, from every row of the version, each
+	// compared with every chosen row (TestEveryCopyStepIsBoundedOnALargeDocument). The foreign key
+	// of held_in keeps the holder there while a row is held in it.
 	copyDetachStatement = `
-		with dependents as (
+		update document_block_spans s set
+			text = (
+				select case when t.block_id is not null then t.text else substr(h.text, s.start + 1, s.length) end
+				from document_block_spans h
+				left join document_block_texts t on t.artifact_id = $1 and t.block_id = s.block_id and t.version = $2
+				where h.artifact_id = $1 and h.block_id = $3 and h.version = $2
+			),
+			held_in = null, start = null, length = null
+		where s.artifact_id = $1 and s.version = $2 and s.block_id = any(array(
 			select d.block_id from document_block_spans d
 			where d.artifact_id = $1 and d.version = $2 and d.held_in = $3
 			order by d.block_id limit $4
-		)
-		update document_block_spans s set
-			text = case when t.block_id is not null then t.text else substr(h.text, s.start + 1, s.length) end,
-			held_in = null, start = null, length = null
-		from dependents
-		join document_block_spans h on h.artifact_id = $1 and h.block_id = $3 and h.version = $2
-		left join document_block_texts t on t.artifact_id = $1 and t.block_id = dependents.block_id and t.version = $2
-		where s.artifact_id = $1 and s.version = $2 and s.block_id = dependents.block_id
+		))
 		returning s.block_id`
 	// copyHeldCountStatement counts the rows of version $2 of document $1 held in $3, through
 	// document_block_spans_held_in.
@@ -162,8 +187,16 @@ const (
 	// otherwise, through the contract view's text expression.
 	copyReadBackStatement = `
 		select k.id, k.version from unnest($2::text[], $3::integer[]) as k (id, version)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = k.id and t.version = k.version
-		left join document_block_spans s on s.artifact_id = $1 and s.block_id = k.id and s.version = k.version
+		cross join lateral (
+			select t.text from document_block_texts t
+			where t.artifact_id = $1 and t.block_id = k.id and t.version = k.version
+			offset 0
+		) t
+		left join lateral (
+			select s.artifact_id, s.block_id, s.version, s.text, s.held_in, s.start, s.length from document_block_spans s
+			where s.artifact_id = $1 and s.block_id = k.id and s.version = k.version
+			offset 0
+		) s on true
 		where ` + spansDiffer
 	// copyRangeStatement reads at most $4 keys of document $1's old rows past ($2, $3), each with
 	// its own text's bytes and its holder's in the spans, and whether the spans read it otherwise,
@@ -338,6 +371,23 @@ func (c *blockTextsCopy) forget(document string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.sizes, document)
+}
+
+// forgetKeys drops what a missed deadline halved of document's check ranges, once the
+// verification sweep has passed the document. What one halved of its batches stays until its copy
+// is done (forget): the sweep passes an owed document without checking it, and the copy's next
+// tick must still retry that document at the halved cap.
+func (c *blockTextsCopy) forgetKeys(document string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch sizes, found := c.sizes[document]; {
+	case !found:
+	case sizes.rows == 0:
+		delete(c.sizes, document)
+	default:
+		sizes.keys = 0
+		c.sizes[document] = sizes
+	}
 }
 
 func (c *blockTextsCopy) holdTexts(ids []string, texts []*string) []refs.BlockSpan {
@@ -1939,7 +1989,7 @@ func (tick *copyTick) verify(ctx context.Context) error {
 			tick.stats.Checked++
 		}
 		if result.end || result.skipped {
-			tick.c.forget(document)
+			tick.c.forgetKeys(document)
 		}
 		if tick.stopped {
 			return nil
