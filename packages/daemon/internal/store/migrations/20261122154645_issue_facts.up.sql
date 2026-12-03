@@ -61,7 +61,7 @@
 -- attempt's request key is made of the row's id and that number (decision 6 of
 -- dispatch://INFRA-4730). retention_end is the kind that does for one issue, at its
 -- retained_until, what the linger's expiry did for a tree (record.RetentionEnd).
--- The later 20261203033814_retention_end migration admits it.
+-- The later 20261203194500_retention_end migration admits it.
 --
 -- The count of returns. issues.returns is how many times the issue has come back into Legion's
 -- work after a stop (record.Issue.Returns): every return raises it by one, before it queues

@@ -443,7 +443,7 @@ func (e *Engine) raiseReturnEntry(ctx context.Context, tx pgx.Tx, issue record.I
 	if role == "" {
 		return nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, role)
+	row, err := phaseRowNow(ctx, e.store, tx, issue, role)
 	if err != nil {
 		return err
 	}

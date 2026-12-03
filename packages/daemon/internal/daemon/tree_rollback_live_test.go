@@ -391,14 +391,32 @@ func (r *treeDaemon) rollbackStep() []string {
 	if len(r.world.Migrations) == 0 {
 		t.Fatal("the release before recorded no migration of its own, so the proof cannot tell which steps the rollback crosses")
 	}
+	var printed []byte
 	for _, back := range []struct {
 		page, heading string
 		version       int
 	}{
-		{"20261203033814_retention_end.md", "## Removing the retention end kind", 20261203033814},
+		{"20261203194500_retention_end.md", "## Removing the retention end kind", 20261203194500},
+		{"", "", 20261203085337},
 		{"20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table", migrations.OutboxKinds},
+		{"", "", 20261201160224},
 	} {
+		if back.version == 20261203085337 {
+			printed = run("the step's SQL block", file)
+		}
 		if slices.Contains(r.world.Migrations, back.version) {
+			continue
+		}
+		if back.page == "" {
+			block, err := migrations.WayBack(back.version)
+			if err != nil {
+				t.Fatalf("read the way back of %d: %v", back.version, err)
+			}
+			path := filepath.Join(dir, fmt.Sprintf("%d.sql", back.version))
+			if err := os.WriteFile(path, []byte(block), 0o600); err != nil {
+				t.Fatalf("write the way back of %d: %v", back.version, err)
+			}
+			run(fmt.Sprint(back.version), path)
 			continue
 		}
 		page, err := os.ReadFile(filepath.Join(root, "docs", "rollbacks", back.page))
@@ -415,7 +433,6 @@ func (r *treeDaemon) rollbackStep() []string {
 		}
 		run(back.page, path)
 	}
-	printed := run("the step's SQL block", file)
 	var held []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(printed)), "\n") {
 		if fields := strings.Split(line, "|"); len(fields) == 5 {

@@ -9,15 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const (
 	conflictNoticeVersion                = 20261129140936
 	claimReviewLaunchVersion             = 20261130050204
 	controllerPublicationRevisionVersion = 20261201022640
-	retentionEndVersion                  = 20261203033814
-	statusCountOwnersVersion             = 20261203062000
+	retentionEndVersion                  = 20261203194500
+	statusCountOwnersVersion             = 20261203194600
 )
 
 // Rolling back the kind removes its queued rows before deleting the referenced kind, and re-arms
@@ -30,13 +29,13 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 		pastOutboxKinds    bool
 		versionBelowOwners int
 	}{
-		{"to main's outbox kinds table", false, migrations.OutboxKinds},
+		{"to main's phase step key", false, phaseStepKeyVersion},
 		{"past main's outbox kinds table", true, mergedIntoIssueBaseVersion},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := emptyStore(t)
-			migrateThrough(t, st, migrations.OutboxKinds)
+			migrateThrough(t, st, phaseStepKeyVersion)
 			// In byte order, as slices.Sort orders want: the database's own collation can order
 			// gate_seed after gated_steps_publish.
 			const kinds = `select kind from outbox_kinds order by kind collate "C"`
@@ -72,6 +71,9 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 				t.Fatalf("admitted kinds after rollback = %v, want %v", got, mainKinds)
 			}
 			if tc.pastOutboxKinds {
+				if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
+					t.Fatalf("way back of the phase step key: %v", err)
+				}
 				runTheOutboxKindsWayBack(t, conn)
 				if tableExists(t, st, "outbox_kinds") {
 					t.Fatal("the outbox_kinds table survived its way back")

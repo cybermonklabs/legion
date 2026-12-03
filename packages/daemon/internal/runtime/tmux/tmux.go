@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -111,6 +112,9 @@ type Options struct {
 	// runtime adopted after a restart, whose launch's repository it never saw, and never reads that
 	// from the pane's gh directory, which the pane's own user can write. Required with GitHubBundles.
 	ClaimRepository func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
+	// ClaimRole reads the stored role for a pane adopted after a daemon restart.
+	// Required with GitHubBundles.
+	ClaimRole func(ctx context.Context, token claim.Token) (claim.Role, error)
 	// Launchers are how a pane runs each harness the daemon resolved at boot (Launcher), by backend:
 	// a spec whose backend (runtime.Of) has none is refused. At least one, and only backends the
 	// tmux runtime launches (runtime.Backends).
@@ -203,6 +207,7 @@ type Runtime struct {
 	controllerCredential runtime.ControllerCredential
 	gh                   string
 	claimRepository      func(ctx context.Context, token claim.Token) (ghrepo.Repository, error)
+	claimRole            func(ctx context.Context, token claim.Token) (claim.Role, error)
 	launchers            map[runtime.Backend]Launcher
 	markers              []string
 	agents               string
@@ -241,11 +246,14 @@ type Runtime struct {
 	run func(ctx context.Context, argv []string) (result, error)
 	// readProc reads a /proc file; a field for the same reason.
 	readProc func(path string) ([]byte, error)
+	// writeBundle writes a refreshed bundle. Tests can hold the write under launchMu.
+	writeBundle func(root string, bundle ghconfig.Bundle) ([]string, error)
 
 	// launchMu serializes everything that decides which window a pane lands in and every change
 	// to the private server's set of panes the runtime must not race: session creation, a launch's
 	// refusal of a claim whose process still runs and the files it then writes for the claim, window
 	// choice, the pane's opening and recording, orphan reaping, and the scrub.
+	// The credential refresher checks that it still watches the pane and writes under this lock.
 	launchMu sync.Mutex
 
 	trackedMu sync.Mutex
@@ -270,11 +278,13 @@ type Runtime struct {
 // daemon's record of its claim (Options.ClaimRepository); an adopted controller's default is the
 // first owner, sorted, as its launch took it, since the launch this runtime never saw recorded
 // nothing here.
+// role is the role the live process was launched as, empty if it was adopted.
 type trackedProcess struct {
 	locator   runtime.Locator
 	issue     string
 	ghRepo    ghrepo.Repository
 	ghDefault string
+	role      claim.Role
 }
 
 // New builds a runtime from opts, resolving the tmux and legion binaries now so a daemon that
@@ -308,6 +318,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's repository (ClaimRepository)")
 	case opts.GitHubBundles != nil && opts.ControllerCredential == nil:
 		return nil, errors.New("tmux runtime: a GitHub bundle source needs the controller's own credential, which answers by default owner (ControllerCredential)")
+	case opts.GitHubBundles != nil && opts.ClaimRole == nil:
+		return nil, errors.New("tmux runtime: a GitHub bundle source needs the daemon's record of each claim's role (ClaimRole)")
 	case opts.TakeOver != "" && opts.TakeOver != TakeOverKubernetes:
 		return nil, fmt.Errorf("tmux runtime: take_over %q is not a runtime it takes claims over from (%s)", opts.TakeOver, TakeOverKubernetes)
 	}
@@ -370,6 +382,7 @@ func New(opts Options) (*Runtime, error) {
 		controllerCredential:    opts.ControllerCredential,
 		gh:                      opts.GH,
 		claimRepository:         opts.ClaimRepository,
+		claimRole:               opts.ClaimRole,
 		launchers:               opts.Launchers,
 		markers:                 markers,
 		agents:                  agents,
@@ -393,6 +406,7 @@ func New(opts Options) (*Runtime, error) {
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
 		readProc:                os.ReadFile,
+		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},
 	}
@@ -641,15 +655,15 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 
 // track watches the process a launch opened: the issue it works, the repository its launch
 // built the gh bundle for, whose directory (ghconfig.RouteDir) is the bundle's default, and the
-// default owner that bundle was written with. A record this runtime already made of the same
-// incarnation stands, since it is the launch's own.
-func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string) {
+// default owner that bundle was written with, and the role the process was launched as.
+// A launch record this runtime already made of the same incarnation stands.
+func (r *Runtime) track(loc runtime.Locator, issue string, ghRepo ghrepo.Repository, ghDefault string, role claim.Role) {
 	r.trackedMu.Lock()
 	defer r.trackedMu.Unlock()
 	if existing, ok := r.tracked[loc.Incarnation]; ok && existing.issue != "" {
-		issue, ghRepo, ghDefault = existing.issue, existing.ghRepo, existing.ghDefault
+		issue, ghRepo, ghDefault, role = existing.issue, existing.ghRepo, existing.ghDefault, existing.role
 	}
-	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault}
+	r.tracked[loc.Incarnation] = &trackedProcess{locator: loc, issue: issue, ghRepo: ghRepo, ghDefault: ghDefault, role: role}
 }
 
 func (r *Runtime) untrack(loc runtime.Locator) {
@@ -677,11 +691,12 @@ func (r *Runtime) adoptExactly(located []runtime.Locator) {
 		}
 	}
 	for _, loc := range located {
-		entry := &trackedProcess{locator: loc}
+		entry := trackedProcess{}
 		if existing, ok := r.tracked[loc.Incarnation]; ok {
-			entry.issue, entry.ghRepo, entry.ghDefault = existing.issue, existing.ghRepo, existing.ghDefault
+			entry = *existing
 		}
-		r.tracked[loc.Incarnation] = entry
+		entry.locator = loc
+		r.tracked[loc.Incarnation] = &entry
 	}
 }
 

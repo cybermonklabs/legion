@@ -75,6 +75,9 @@ func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t 
 			if _, err := store.Migrate(ctx); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}
+			if got, err := store.SchemaVersion(ctx); err != nil || got != statusCountOwnersVersion {
+				t.Fatalf("schema version after upgrade = %d (%v), want %d", got, err, statusCountOwnersVersion)
+			}
 			// gated_steps_publish is one row per project, so the seeded rows go before the final
 			// inserts, which would else be refused for that index rather than for the kind.
 			if _, err := store.pool.Exec(ctx, "delete from outbox"); err != nil {

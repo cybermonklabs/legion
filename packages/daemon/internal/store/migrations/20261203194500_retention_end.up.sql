@@ -1,8 +1,8 @@
--- 20261203033814_retention_end.up.sql — admit the outbox kind for the end of an issue's retention.
+-- 20261203194500_retention_end.up.sql — admit the outbox kind for the end of an issue's retention.
 --
 -- This runs after 20261203030347_outbox_kinds, which creates the table. It changes no other kind.
--- This version and 20261203062000_status_count_owners, the newest of this release, are above
--- every migration of the release before. The first boot announces the newest, so Dispatch reads
+-- This version and 20261203194600_status_count_owners, the newest of this release, are above
+-- main's 20261203085337_phase_step_key. The first boot announces the newest, so Dispatch reads
 -- the daemon whole and sees the tree the Dispatch chain gives instead of the one the daemon
 -- stored (record.ObservedTrees, INFRA-3320 R22).
 --
@@ -11,11 +11,12 @@
 -- delete clears the rows the earlier daemon cannot run and that the foreign key still holds to
 -- the kind. It then removes the kind and this version's record, so a roll forward inserts the
 -- kind again. Then run the per-project way back of 20261122154645_issue_facts for every project
--- of the database, as the rollback guide gives it.
+-- of the database, as the rollback guide gives it. A rollback past main's phase step key runs
+-- that migration's way back only after this release's steps.
 --
 -- begin;
 -- delete from outbox where kind = 'retention_end';
 -- delete from outbox_kinds where kind = 'retention_end';
--- delete from schema_version where version = 20261203033814;
+-- delete from schema_version where version = 20261203194500;
 -- commit;
 insert into outbox_kinds (kind) values ('retention_end') on conflict do nothing;

@@ -16,14 +16,14 @@ body: |-
   `attempt_number`, `attempt_body` and `returns` (the count its issue stood at when the row was
   queued, which the insert trigger `outbox_returns` writes), and the design-news reads keyed by
   an issue's gate root on the Dispatch chain.
-  `20261203033814_retention_end` inserts `retention_end` into `outbox_kinds`.
+  `20261203194500_retention_end` inserts `retention_end` into `outbox_kinds`.
   Its way back
   deletes its queued rows, the kind and the version row so a roll forward inserts it again.
   `20261122154644_issue_holds_gate` adds `issues.holds_gate`.
   The old tree columns stay written,
   so the release before can run again: `docs/kubernetes.md`, "Rolling back the release that stores
   no tree", gives the step a rollback runs first.
-  `20261203062000_status_count_owners` records which queued status write owns a counted status or a provisional gate mark.
+  `20261203194600_status_count_owners` records which queued status write owns a counted status or a provisional gate mark.
   Its partial index covers only issues with a provisional gate mark.
   When a queued status call counts an ancestor out of work without unlinking its
   children, a person's return of a child is recorded without starting it or
