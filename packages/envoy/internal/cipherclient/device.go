@@ -176,9 +176,7 @@ func (d *DeviceFlow) Wait(ctx context.Context, authorization *oauth2.DeviceAuthR
 // x/oauth2's own DeviceAccessToken takes any lifetime, and a positive interval a time.Duration
 // holds, as sent.
 // It reads any other interval as 5 s in v0.38.0, the version this module's go.mod names and every
-// workspace that builds it selects; v0.37.0, which that go.mod named before, read 0 as 5 s and
-// panicked its ticker on a negative interval, or on one whose seconds wrap negative as a
-// time.Duration.
+// workspace that builds it selects.
 const (
 	defaultDeviceInterval = 5
 	LeastDeviceInterval   = 1
