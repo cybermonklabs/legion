@@ -1045,6 +1045,7 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   }
   result(ioLine(name, rate, "start", readIoPressure(), readDiskStats(pgdata)));
   const started = Date.now();
+  if (name === "C") console.log(`MARK phase C began_unix_us=${started * 1000}`);
   const base0 = started + PHASE_LEAD_IN_MS;
   for (const write of writes) if (write.atMs !== undefined) write.atMs += base0;
   let since = started;
@@ -1058,6 +1059,7 @@ async function runPhase(name: string, writes: Write[], note: string): Promise<vo
   await pollTask;
   result(ioLine(name, rate, "end", readIoPressure(), readDiskStats(pgdata)));
   const ended = new Date();
+  if (name === "C") console.log(`MARK phase C ended_unix_us=${ended.getTime() * 1000}`);
   const watches = tabs.map((tab) => tab.watch);
   for (const tab of tabs) tab.watch = null;
   const usable = writes.filter((write) => ok(write) && write.day !== null);

@@ -625,8 +625,10 @@ if [ "$command" = tab ]; then
   recompute_cpu=$(cpu_stat)
   # shellcheck disable=SC2086 # EVALBENCH_RECOMPUTE_ARGS is flags, split on purpose.
   drive=0
+  drive_log=$work/server-recompute.drive
   bun "$EVALBENCH_TAB/recompute.ts" --url "$url" --database "$database_url" --project INFRA --rate "$mode" \
-    --token-file "$token_file" --pgdata "${EVALBENCH_PGDATA:-$work}" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} || drive=$?
+    --token-file "$token_file" --pgdata "${EVALBENCH_PGDATA:-$work}" "${step_flags[@]}" ${EVALBENCH_RECOMPUTE_ARGS:-} >"$drive_log" 2>&1 || drive=$?
+  cat "$drive_log"
   tab_drive_status recompute.ts "" "$drive"
   driver_cpu recompute "$recompute_cpu"
   stop_server
@@ -642,6 +644,8 @@ if [ "$command" = tab ]; then
       -e 'rewrote what a delivery settings change moved' >"$serverlog" || true
   timeline_summary=$work/server-recompute.timeline
   bun "$EVALBENCH_TAB/lib.ts" timeline --serverlog "$serverlog" >"$timeline_summary"
+  daysread_summary=$work/server-recompute.daysread
+  bun "$EVALBENCH_TAB/lib.ts" daysread --serverlog "$serverlog" --drive-log "$drive_log" >"$daysread_summary"
   pglog_slice=$work/server-recompute.pglog.raw
   : >"$pglog_slice"
   if [ -n "${EVALBENCH_PG_LOG:-}" ] && [ -r "$EVALBENCH_PG_LOG" ]; then
@@ -653,6 +657,7 @@ if [ "$command" = tab ]; then
   sed 's/^/SERVERLOG /' "$serverlog"
   echo "RESULT tab recompute serverlog lines=$(($(wc -l <"$serverlog")))"
   cat "$timeline_summary"
+  cat "$daysread_summary"
   cat "$pglog_out"
   echo "MARK $(date -u +%FT%TZ) run.sh tab $mode exits $status"
   exit "$status"

@@ -253,6 +253,7 @@ func (s *Store) runRefresher(ctx context.Context, deps RefresherDeps, sched refr
 	}
 	ctx = store.WithTransactionTracking(ctx)
 	seeds := &seeding{}
+	var kept keptDayReads
 	// The loop's goroutine alone reads and writes these. began is when the last pass that began a
 	// batch of the walks started; batch is that batch while it has days a pass left for the next
 	// (gapBatch), nil once a pass built them; held is the retry of a pass whose safe horizon held
@@ -268,10 +269,11 @@ func (s *Store) runRefresher(ctx context.Context, deps RefresherDeps, sched refr
 		held  = duty.Backoff{First: horizonRetry, Max: sched.gap}
 	)
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:  RefresherLease,
-		Leases: deps.Leases,
-		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Deliveries),
-		Retry:  sched.gap,
+		Lease:       RefresherLease,
+		Leases:      deps.Leases,
+		Wake:        duty.MergeWakes(ctx, deps.Events, deps.Deliveries),
+		Retry:       sched.gap,
+		LeaseMissed: func() { kept = keptDayReads{} },
 		Pass: func(ctx context.Context) time.Time {
 			started, asOf := wall(), sched.now()
 			begun := !started.Before(began.Add(sched.gap))
@@ -279,7 +281,7 @@ func (s *Store) runRefresher(ctx context.Context, deps RefresherDeps, sched refr
 				began, batch = started, &gapBatch{}
 			}
 			walking := batch != nil
-			report, next, err := s.refresh(ctx, deps, sched, seeds, batch)
+			report, next, err := s.refreshKeeping(ctx, deps, sched, seeds, batch, &kept)
 			if ctx.Err() != nil {
 				return time.Time{}
 			}
@@ -577,7 +579,17 @@ func (r refreshed) sorted() []string {
 // announces the moment the horizon moves past that event, and the event, a P0 issue's opening say,
 // would otherwise wait for an unrelated wake or the next UTC midnight.
 func (s *Store) refresh(ctx context.Context, deps RefresherDeps, sched refresherSchedule, seeds *seeding, batch *gapBatch) (refreshed, time.Time, error) {
+	return s.refreshKeeping(ctx, deps, sched, seeds, batch, nil)
+}
+
+func (s *Store) refreshKeeping(ctx context.Context, deps RefresherDeps, sched refresherSchedule, seeds *seeding, batch *gapBatch, kept *keptDayReads) (_ refreshed, _ time.Time, passErr error) {
+	defer func() {
+		if kept != nil && (passErr != nil || ctx.Err() != nil) {
+			*kept = keptDayReads{}
+		}
+	}()
 	r := s.newRefresh(deps.Build, sched.now().UTC(), sched.batch)
+	r.keptReads = kept
 	r.clock, r.refoldBudget, r.slowPage = sched.now, sched.refoldBudget, sched.slowPage
 	parts := &r.report.parts
 	parts.start()

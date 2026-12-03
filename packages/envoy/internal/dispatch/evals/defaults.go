@@ -101,6 +101,7 @@ func (r *refresh) syncDefaults(ctx context.Context, w *pageWork) error {
 	if err != nil {
 		return err
 	}
+	w.publishedDefaults = published
 	moved := movedDefaults(live, published)
 	if len(moved) == 0 {
 		return nil

@@ -3233,14 +3233,18 @@ export async function serverLines(path: string, from: number): Promise<Logged[]>
   for (const line of text.split("\n")) {
     const msg = wanted.find(([, quoted]) => line.includes(quoted))?.[0];
     if (msg === undefined) continue;
-    const attrs = new Map<string, string>();
-    for (const [, key, value] of line.matchAll(ATTRIBUTE)) {
-      if (key === undefined || value === undefined) continue;
-      attrs.set(key, value.startsWith('"') ? unquote(value) : value);
-    }
-    out.push(new Logged(msg, attrs));
+    out.push(loggedOf(line, msg));
   }
   return out;
+}
+
+function loggedOf(line: string, msg: string): Logged {
+  const attrs = new Map<string, string>();
+  for (const [, key, value] of line.matchAll(ATTRIBUTE)) {
+    if (key === undefined || value === undefined) continue;
+    attrs.set(key, value.startsWith('"') ? unquote(value) : value);
+  }
+  return new Logged(msg, attrs);
 }
 
 /** A value slog quoted (strconv.Quote), unquoted. */
@@ -4066,10 +4070,62 @@ export function timelineCli(argv: readonly string[]): number {
   return 0;
 }
 
-/** Entry point when lib.ts runs as a script: `timeline`, `pglog`, or the interleaved summary. */
+/** Summarizes the logged refresher pages during phase C, before its undo. */
+export function daysReadLine(server: readonly string[], drive: readonly string[]): string | null {
+  const boundary = (key: "began" | "ended"): number | null => {
+    const marker = new RegExp(`^MARK phase C ${key}_unix_us=(\\d+)$`);
+    for (const line of drive) {
+      const match = marker.exec(line);
+      if (match?.[1] !== undefined) return Number(match[1]);
+    }
+    return null;
+  };
+  const began = boundary("began");
+  const ended = boundary("ended");
+  if (began === null || ended === null || ended < began) return null;
+  const reads = { kept: [] as number[], full: [] as number[] };
+  const fallbacks = new Map<string, number>();
+  let bytes = 0;
+  for (const line of server) {
+    if (!line.includes(`msg=${JSON.stringify(LOGGED.page)}`)) continue;
+    const page = loggedOf(line, LOGGED.page);
+    const at = page.number("read_unix_us") || page.number("pass_began_unix_us");
+    const naming = page.number("naming_ms");
+    const kind = page.text("day_reads");
+    if (at === null || at < began || at >= ended || naming === null) continue;
+    if (kind !== "kept" && kind !== "full") continue;
+    reads[kind].push(naming);
+    bytes = Math.max(bytes, page.number("kept_bytes") ?? 0);
+    if (kind === "full") {
+      const fallback = page.text("fallback") || "none";
+      fallbacks.set(fallback, (fallbacks.get(fallback) ?? 0) + 1);
+    }
+  }
+  const timing = (kind: "kept" | "full"): string => {
+    const values = reads[kind];
+    return (
+      `${kind}=${values.length} ${kind}_naming_ms_median=${ms(quantileOf(values, 0.5))} ` +
+      `${kind}_naming_ms_p90=${ms(quantileOf(values, 0.9))} ` +
+      `${kind}_naming_ms_max=${ms(values.length === 0 ? null : Math.max(...values))}`
+    );
+  };
+  const cases = [...fallbacks.keys()].sort().map((key) => `${key}:${fallbacks.get(key)}`);
+  return `RESULT tab recompute daysread phase=C ${timing("kept")} ${timing("full")} fallbacks=[${cases.join(",")}] max_kept_bytes=${bytes}`;
+}
+
+function daysReadCli(argv: readonly string[]): number {
+  const given = flags(argv);
+  const read = (name: string) => readFileSync(need(given, name), "utf8").split("\n");
+  const summary = daysReadLine(read("serverlog"), read("drive-log"));
+  if (summary !== null) console.log(summary);
+  return 0;
+}
+
+/** Entry point for the recompute summaries, `pglog`, or the interleaved summary. */
 export function libCli(argv: readonly string[]): number {
   const [sub, ...rest] = argv;
   if (sub === "timeline") return timelineCli(rest);
+  if (sub === "daysread") return daysReadCli(rest);
   if (sub === "pglog") return pglogCli(rest);
   return interleaveCli(argv);
 }
