@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 type replayCountSample struct {
@@ -31,16 +32,44 @@ func replayPendingQuery(ctx context.Context, conn *pgx.Conn) (replayPendingReade
 	if err != nil {
 		return nil, err
 	}
-	rows := baseEmbeddingRows
 	if head {
-		rows = headEmbeddingRows
+		return readHeadReplayPending, nil
 	}
-	query := `select count(*)` + rows
+	const query = `select count(*)` + baseEmbeddingRows
 	return func(ctx context.Context, tx pgx.Tx) (int, error) {
 		var count int
 		err := tx.QueryRow(ctx, query).Scan(&count)
 		return count, err
 	}, nil
+}
+
+func readHeadReplayPending(ctx context.Context, tx pgx.Tx) (int, error) {
+	var count int
+	var keys []string
+	err := tx.QueryRow(ctx, `with marked as (
+		select distinct key from public.search_upkeep_marks
+		where source = any($1) and source = 'issue_text'
+		  and pg_visible_in_snapshot(xid, pg_current_snapshot())
+	)
+	select count(*), array(select key from marked)
+	from public.embedding_queue q
+	where not q.dead and not exists (
+		select from marked m where q.kind = 'issue' and q.id = m.key
+	)`, upkeep.OwnSources).Scan(&count, &keys)
+	if err != nil {
+		return 0, err
+	}
+	states, err := upkeep.ReadIssueTextStates(ctx, tx, keys, upkeep.IssueTextReadOptions{})
+	if err != nil {
+		return 0, err
+	}
+	for _, state := range states {
+		_, end := upkeep.PlanIssueQueue(state.Start, state.Marks, state.CurrentHash)
+		if end.Hash != nil && !end.Dead {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func readReplayPending(ctx context.Context, conn *pgx.Conn, read replayPendingReader) (replayCountSample, error) {

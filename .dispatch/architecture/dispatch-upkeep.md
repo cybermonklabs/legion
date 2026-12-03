@@ -20,6 +20,7 @@ The version trigger takes the owning issues' slots without locking the artifact 
 If a primary artifact moved while the trigger waited, it also takes the destination's slot before recording the version change.
 The worker records each changed hash in `search_upkeep_enqueues` under the original write's transaction id, queues the new text or reuses an already stored matching vector, and notifies `dispatch_embeddings` if it queued any text.
 A later mark for the same issue can replace the queued text before the batch commits; each owed change still has its own enqueue record.
+The decision for an issue is the pure `PlanIssueQueue`, over the marks, start state and current text that `ReadIssueTextStates` reads; the load test's pending count at the head calls both without texts or locks, so it counts what the worker would leave queued.
 The worker recomputes affected issue classes, adds the signed changes to the base counts, and deletes the applied marks in the same transaction.
 It also deletes any `issue_item` marks its own queue writes left for those issues, since their classes already include the writes.
 It checks the activation and its hold before commit, so losing either cannot publish a batch from a former holder.

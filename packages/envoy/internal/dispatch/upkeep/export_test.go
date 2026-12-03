@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,4 +27,9 @@ func (w *TestWorker) BeforeActivationFill(fn func(context.Context) error) {
 }
 func (w *TestWorker) BeforeReconcileWrite(fn func(context.Context) error) {
 	w.beforeReconcileWrite = fn
+}
+
+func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := w.applyIssue(ctx, tx, key)
+	return err
 }
