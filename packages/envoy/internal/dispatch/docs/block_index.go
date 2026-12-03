@@ -305,7 +305,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 		liveAhead = liveAheadDocuments{}
 	}
 	after := cursors.Documents
-	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after}}
+	// Each later arm's cursor starts where it was, so an arm that ends the tick with an error before
+	// the windows, the retirement or the copy run leaves each of them to go on from there rather
+	// than from its first owner or owed document. Each arm replaces its own cursor when it runs.
+	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after, Windows: cursors.Windows, Retire: cursors.Retire, BlockTexts: cursors.BlockTexts}}
 	// The read of the events runs first, so a document it marks is listed by this tick's batch
 	// below and drained by it when the batch has room. A read that fails is logged and holds back
 	// nothing else of the tick: the cursor stays where it was, and the next tick reads the same

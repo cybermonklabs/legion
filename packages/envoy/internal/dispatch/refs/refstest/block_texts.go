@@ -60,34 +60,49 @@ func AsMainLeavesThem(t testing.TB, db Database) {
 	}
 }
 
-// ApplyContract runs the two contract migrations of the block texts on db, each in a transaction of
-// its own as a migration runs: C1, block_texts_contract_1_drained.sql, and then C2,
-// block_texts_contract_2_drop.sql, from store's testdata, which dispatch://INFRA-7288's pull
-// request carries. Either one failing fails t, naming the file. The files are found beside this
-// source file, so a test of any package reads the same two.
-func ApplyContract(t testing.TB, db Database) {
+// ContractFile is the text of the contract migration file name of store's testdata, which
+// dispatch://INFRA-7288's pull request carries: C1, block_texts_contract_1_drained.sql, its census
+// query block_texts_contract_1_drained.census.sql, or C2, block_texts_contract_2_drop.sql. The
+// files are found beside this source file, so a test of any package reads the same ones. A file
+// that does not read fails t, naming it.
+func ContractFile(t testing.TB, name string) string {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("find the source of refstest to read the contract migrations beside it")
 	}
-	testdata := filepath.Join(filepath.Dir(source), "..", "..", "store", "testdata")
+	contract, err := os.ReadFile(filepath.Join(filepath.Dir(source), "..", "..", "store", "testdata", name))
+	if err != nil {
+		t.Fatalf("read the contract migration %s: %v", name, err)
+	}
+	return string(contract)
+}
+
+// ApplyContractFile runs the contract migration name (ContractFile) on db in a transaction of its
+// own, as a migration runs, and answers its error.
+func ApplyContractFile(t testing.TB, db Database, name string) error {
+	t.Helper()
+	contract := ContractFile(t, name)
 	ctx := context.Background()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, contract); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ApplyContract runs the two contract migrations of the block texts on db, each in a transaction of
+// its own as a migration runs (ApplyContractFile): C1, block_texts_contract_1_drained.sql, and then
+// C2, block_texts_contract_2_drop.sql. Either one failing fails t, naming the file.
+func ApplyContract(t testing.TB, db Database) {
+	t.Helper()
 	for _, name := range []string{"block_texts_contract_1_drained.sql", "block_texts_contract_2_drop.sql"} {
-		contract, err := os.ReadFile(filepath.Join(testdata, name))
-		if err != nil {
-			t.Fatalf("read the contract migration %s: %v", name, err)
-		}
-		tx, err := db.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the contract migration %s: %v", name, err)
-		}
-		if _, err := tx.Exec(ctx, string(contract)); err != nil {
-			_ = tx.Rollback(ctx)
+		if err := ApplyContractFile(t, db, name); err != nil {
 			t.Fatalf("apply the contract migration %s: %v", name, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the contract migration %s: %v", name, err)
 		}
 	}
 }

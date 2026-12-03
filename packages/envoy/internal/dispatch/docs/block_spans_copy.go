@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -94,14 +93,19 @@ const copyPlanBoundsStatement = `select set_config('statement_timeout', '30s', t
 
 // spansReadText is the text a row s of document_block_spans reads as: the contract view's text
 // expression (store/testdata/block_texts_contract_2_drop.sql), its own text or the characters of
-// its holder's text that its span names. spansDiffer holds for an old row t whose key the spans
-// lack, or hold present where t is a deletion or the other way round, or read as another text.
+// its holder's text that its span names; spansReadJoinedText is the same where the statement has
+// joined s's holder as hs, which it then reads once. spansDiffer holds for an old row t whose key
+// the spans lack, or hold present where t is a deletion or the other way round, or read as another
+// text; spansDifferJoined is the same through spansReadJoinedText.
 const (
 	spansReadText = `coalesce(s.text, (select substr(h.text, s.start + 1, s.length) from document_block_spans h
 		where h.artifact_id = s.artifact_id and h.block_id = s.held_in and h.version = s.version))`
-	spansDiffer = `(s.block_id is null
+	spansReadJoinedText = `coalesce(s.text, substr(hs.text, s.start + 1, s.length))`
+	spansDifferPrefix   = `(s.block_id is null
 		or (t.text is not null) <> (s.text is not null or s.held_in is not null)
-		or t.text is distinct from ` + spansReadText + `)`
+		or t.text is distinct from `
+	spansDiffer       = spansDifferPrefix + spansReadText + `)`
+	spansDifferJoined = spansDifferPrefix + spansReadJoinedText + `)`
 )
 
 // The statements of the copy's batches. Each writes from the old row itself, read in the same
@@ -137,8 +141,7 @@ const (
 			offset 0
 		)
 		on conflict (artifact_id, block_id, version) do update set
-			text = excluded.text, held_in = null, start = null, length = null
-		returning block_id, version`
+			text = excluded.text, held_in = null, start = null, length = null`
 	// copySpanStatement stores each key ($2, $3) of document $1 as its span ($4, $5, $6), only where
 	// the holder's text in the spans, its own, still holds the key's old text at that place.
 	copySpanStatement = `
@@ -190,6 +193,17 @@ const (
 	// document_block_spans_held_in.
 	copyHeldCountStatement = `
 		select count(*) from document_block_spans where artifact_id = $1 and version = $2 and held_in = $3`
+	// copyClearReholdStatement sets rehold null on document $1's owed entry where it names version
+	// $2, whose stored form is set.
+	copyClearReholdStatement = `
+		update document_block_spans_owed set rehold = null, rehold_since = null
+		where artifact_id = $1 and rehold = $2`
+	// copyVerifyCursorStatement moves the verification sweep's cursor to key ($2, $3) of document
+	// $1.
+	copyVerifyCursorStatement = `
+		update document_block_spans_copy set verify_artifact = $1, verify_block = $2, verify_version = $3 where verifying`
+	// copyMismatchesStatement adds $1 keys to the copy row's mismatches.
+	copyMismatchesStatement = `update document_block_spans_copy set mismatches = mismatches + $1`
 	// copyReadBackStatement answers each key ($2, $3) of document $1 whose old row the spans read
 	// otherwise, through the contract view's text expression.
 	copyReadBackStatement = `
@@ -212,7 +226,7 @@ const (
 	copyRangeStatement = `
 		select t.block_id, t.version, coalesce(octet_length(t.text), 0)::bigint, coalesce(octet_length(hs.text), 0)::bigint,
 		       case when coalesce(octet_length(t.text), 0) <= $5 and coalesce(octet_length(hs.text), 0) <= $5
-		            then ` + spansDiffer + ` end
+		            then ` + spansDifferJoined + ` end
 		from document_block_texts t
 		left join document_block_spans s on s.artifact_id = t.artifact_id and s.block_id = t.block_id and s.version = t.version
 		left join document_block_spans hs on hs.artifact_id = s.artifact_id and hs.block_id = s.held_in and hs.version = s.version
@@ -235,6 +249,15 @@ const (
 	copyStepVerify     = "verify"
 	copyStepOwedDelete = "owed delete"
 )
+
+// checkStep is the step of a check range or of a large key's comparison: the verification
+// sweep's (sweep), or a document's own check before the delete of its entry.
+func checkStep(sweep bool) string {
+	if sweep {
+		return copyStepVerify
+	}
+	return copyStepCheck
+}
 
 // The stages of a step at which it calls its hook: locked once its transaction holds the owner
 // lock (or, for the owed entry's, has begun), written once it has written and before its
@@ -613,8 +636,8 @@ func (v *copyVersion) storedHolderBytes(id string) int64 {
 }
 
 // copyOps is what an initial copy, or the rest of one, writes: each key the spans lack, as the
-// stored form stores it, in HoldTexts' own order (longest first, then by block id), so each
-// holder comes before every key held in it; a deletion and an empty text last.
+// stored form stores it, in HoldTexts' own order (refs.HoldOrder: longest first, then by block
+// id), so each holder comes before every key held in it; a deletion and an empty text last.
 func (v *copyVersion) copyOps() []copyOp {
 	var order []int
 	for index, key := range v.keys {
@@ -623,10 +646,7 @@ func (v *copyVersion) copyOps() []copyOp {
 		}
 	}
 	slices.SortStableFunc(order, func(a, b int) int {
-		if byLength := cmp.Compare(textBytes(v.keys[b].text), textBytes(v.keys[a].text)); byLength != 0 {
-			return byLength
-		}
-		return strings.Compare(v.keys[a].id, v.keys[b].id)
+		return refs.HoldOrder(v.keys[a].id, stringOf(v.keys[a].text), v.keys[b].id, stringOf(v.keys[b].text))
 	})
 	ops := make([]copyOp, 0, len(order))
 	for _, index := range order {
@@ -645,17 +665,18 @@ func (v *copyVersion) copyOps() []copyOp {
 // whose text differs from its old row's, whose dependents first take a text of their own and which
 // is then replaced, and each other key the spans lack or read otherwise, stored as its own text.
 func (v *copyVersion) repairOps() (holders []string, others []copyOp) {
-	detached := map[int]bool{}
-	for _, key := range v.keys {
+	skip := make([]bool, len(v.keys))
+	for index, key := range v.keys {
 		if deps := v.deps[key.id]; key.differs() && key.heldIn == "" && len(deps) > 0 {
 			holders = append(holders, key.id)
+			skip[index] = true
 			for _, dep := range deps {
-				detached[dep] = true
+				skip[dep] = true
 			}
 		}
 	}
 	for index, key := range v.keys {
-		if detached[index] || slices.Contains(holders, key.id) || key.stored && !key.differs() {
+		if skip[index] || key.stored && !key.differs() {
 			continue
 		}
 		op := copyOp{copyKeyRef: copyKeyRef{key.id, v.number}, bytes: textBytes(key.text)}
@@ -773,6 +794,19 @@ type copyLargeKey struct {
 // over reports that the tick has no rows left or was stopped.
 func (tick *copyTick) over() bool { return tick.stopped || tick.budget <= 0 }
 
+// fits reports whether the tick has the rows left for a batch of rows. A tick that has not, and
+// is not over, ends here, so the next tick takes the batch whole from where this one stopped.
+func (tick *copyTick) fits(rows int) bool {
+	if tick.over() {
+		return false
+	}
+	if rows > tick.budget {
+		tick.budget = 0
+		return false
+	}
+	return true
+}
+
 func (tick *copyTick) now() time.Time {
 	if tick.c.now != nil {
 		return tick.c.now()
@@ -872,7 +906,7 @@ func (tick *copyTick) sweep(ctx context.Context) error {
 				from next where next.artifact_id is not null and next.n < $2
 			)
 			select artifact_id::text from next where artifact_id is not null
-		`, uuidAfter(derefOr(cursor)), copyListBatch)
+		`, uuidAfter(stringOf(cursor)), copyListBatch)
 		if err != nil {
 			return fmt.Errorf("list the documents the block texts copy sweeps next: %w", err)
 		}
@@ -908,13 +942,6 @@ func (tick *copyTick) sweep(ctx context.Context) error {
 	return nil
 }
 
-func derefOr(text *string) string {
-	if text == nil {
-		return ""
-	}
-	return *text
-}
-
 // oweDocument gives document its owed entry, where it has none, in a transaction of its own that
 // begins with the server bounds and holds the one insert, so a legacy write of the document, whose
 // trigger upserts the same entry, waits for it at most until the server ends it.
@@ -948,7 +975,7 @@ type copyEntry struct {
 // entry, guarded by the generation it read first. A document it cannot finish this tick stays
 // owed, and the next tick copies it again from what the spans then hold.
 func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
-	entry, err := tick.readEntry(ctx, document)
+	entry, err := readEntry(ctx, tick.s.store.Pool, document)
 	if err != nil {
 		return tick.fail(ctx, document, "read the entry", err)
 	}
@@ -985,9 +1012,14 @@ func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
 		return done, err
 	}
 	if survey.rows <= capRows && survey.bytes <= byteCap && !survey.large {
-		numbers := survey.numbers(entry.rehold)
+		numbers, rows := survey.numbers(entry.rehold), survey.rows
+		if entry.rehold != nil {
+			// The reheld version is no part of this batch: repairVersion copied it above, and its
+			// rows already counted against the tick.
+			rows -= survey.rowsOf[*entry.rehold]
+		}
 		if len(numbers) > 0 {
-			if done, err := copyVersions(numbers, survey.rows, false); err != nil || !done {
+			if done, err := copyVersions(numbers, rows, false); err != nil || !done {
 				return tick.fail(ctx, document, copyStepCopy, err)
 			}
 		}
@@ -1083,15 +1115,15 @@ func (tick *copyTick) mismatched(ctx context.Context, document, step string, key
 		tick.s.log().Error("dispatch: block texts copy read back another text, and rolled its batch back",
 			"artifact", document, "block", key.id, "version", key.version, "step", step)
 	}
-	if _, err := tick.s.store.Pool.Exec(ctx, `update document_block_spans_copy set mismatches = mismatches + $1`, len(keys)); err != nil {
+	if _, err := tick.s.store.Pool.Exec(ctx, copyMismatchesStatement, len(keys)); err != nil {
 		tick.s.log().Warn("dispatch: block texts copy could not count its mismatches", "artifact", document, "error", err)
 	}
 }
 
-// readEntry reads document's owed entry.
-func (tick *copyTick) readEntry(ctx context.Context, document string) (copyEntry, error) {
+// readEntry reads document's owed entry on q: the pool, or a transaction of the copy.
+func readEntry(ctx context.Context, q refs.Queryer, document string) (copyEntry, error) {
 	entry := copyEntry{found: true}
-	err := tick.s.store.Pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select generation, rehold from document_block_spans_owed where artifact_id = $1
 	`, document).Scan(&entry.generation, &entry.rehold)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1102,9 +1134,10 @@ func (tick *copyTick) readEntry(ctx context.Context, document string) (copyEntry
 
 // copySurvey is a document's versions in document_block_texts, read with no lock: each one's
 // rows, its bytes of text and whether any text of it, old or in the spans, passes the byte cap,
-// and the same for the whole document.
+// and the same for the whole document; rowsOf is each version's rows, by its number.
 type copySurvey struct {
 	versions []surveyVersion
+	rowsOf   map[int]int
 	rows     int
 	bytes    int64
 	large    bool
@@ -1125,17 +1158,6 @@ func (s copySurvey) numbers(rehold *int) []int {
 		}
 	}
 	return numbers
-}
-
-// rowsOf is the rows of the survey's versions numbers.
-func (s copySurvey) rowsOf(numbers []int) int {
-	rows := 0
-	for _, version := range s.versions {
-		if slices.Contains(numbers, version.number) {
-			rows += version.rows
-		}
-	}
-	return rows
 }
 
 // survey reads document's versions as copySurvey says, in one statement of a read-only transaction.
@@ -1166,7 +1188,9 @@ func (tick *copyTick) survey(ctx context.Context, document string) (copySurvey, 
 		})
 		return err
 	})
+	survey.rowsOf = make(map[int]int, len(survey.versions))
 	for _, version := range survey.versions {
+		survey.rowsOf[version.number] = version.rows
 		survey.rows += version.rows
 		survey.bytes += version.bytes
 		survey.large = survey.large || version.large
@@ -1207,12 +1231,7 @@ func (tick *copyTick) readVersions(ctx context.Context, document string, numbers
 		if hook := tick.c.duringCopyPlan; hook != nil {
 			hook(ctx, copyEvent{Step: step, Stage: copyStageRowsRead, Artifact: document, Version: numbers[0]})
 		}
-		entry.found = true
-		err = tx.QueryRow(ctx, `select generation, rehold from document_block_spans_owed where artifact_id = $1`, document).
-			Scan(&entry.generation, &entry.rehold)
-		if errors.Is(err, pgx.ErrNoRows) {
-			entry, err = copyEntry{}, nil
-		}
+		entry, err = readEntry(ctx, tx, document)
 		return err
 	})
 	return versions, entry, err
@@ -1255,8 +1274,7 @@ func (tick *copyTick) readKeys(ctx context.Context, tx pgx.Tx, document string, 
 // finds more than the cap under the lock writes nothing, so the next tick surveys the document
 // again.
 func (tick *copyTick) lockedCopy(ctx context.Context, document string, numbers []int, rows int) (written, repairs []int, done bool, err error) {
-	if rows > tick.budget {
-		tick.budget = 0
+	if !tick.fits(rows) {
 		return nil, nil, false, nil
 	}
 	version := 0
@@ -1471,7 +1489,7 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 		}
 	}
 	for _, chunk := range chunkOps(others, tick.c.capOf(document), byteCap) {
-		if tick.over() || len(chunk) > tick.budget {
+		if !tick.fits(len(chunk)) {
 			return false, nil
 		}
 		spec := copyTx{step: copyStepRepair, document: document, version: v.number}
@@ -1510,7 +1528,7 @@ func (tick *copyTick) runPlanned(ctx context.Context, document string, number in
 	complete := true
 	byteCap := tick.c.limits.cap()
 	for index, chunk := range chunks {
-		if tick.over() || len(chunk) > tick.budget {
+		if !tick.fits(len(chunk)) {
 			return false, nil
 		}
 		last := index == len(chunks)-1
@@ -1554,10 +1572,7 @@ func (tick *copyTick) runPlanned(ctx context.Context, document string, number in
 				return err
 			}
 			if form && last && complete {
-				_, err := tx.Exec(ctx, `
-					update document_block_spans_owed set rehold = null, rehold_since = null
-					where artifact_id = $1 and rehold = $2
-				`, document, number)
+				_, err := tx.Exec(ctx, copyClearReholdStatement, document, number)
 				return err
 			}
 			return nil
@@ -1577,10 +1592,7 @@ func (tick *copyTick) clearRehold(ctx context.Context, document string, number i
 			if err := requireGeneration(ctx, tx, document, generation); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `
-				update document_block_spans_owed set rehold = null, rehold_since = null
-				where artifact_id = $1 and rehold = $2
-			`, document, number)
+			_, err := tx.Exec(ctx, copyClearReholdStatement, document, number)
 			return err
 		})
 	return err == nil, err
@@ -1589,12 +1601,14 @@ func (tick *copyTick) clearRehold(ctx context.Context, document string, number i
 // requireGeneration answers errCopyStale where document's owed entry is gone or no longer holds
 // generation: a write of either build changed the document since the plan.
 func requireGeneration(ctx context.Context, tx pgx.Tx, document string, generation int64) error {
-	var current int64
-	err := tx.QueryRow(ctx, `select generation from document_block_spans_owed where artifact_id = $1`, document).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && current != generation {
+	entry, err := readEntry(ctx, tx, document)
+	if err != nil {
+		return err
+	}
+	if !entry.found || entry.generation != generation {
 		return errCopyStale
 	}
-	return err
+	return nil
 }
 
 // nameRehold names version number of document in its owed entry's rehold, with rehold_since now,
@@ -1714,8 +1728,9 @@ func (event *copyEvent) wrote(own, held int) {
 func (tick *copyTick) freshDecision(ctx context.Context, document string, written []int, survey copySurvey) (bool, error) {
 	capRows := tick.c.capOf(document)
 	for start := 0; start < len(written); {
-		end := start + 1
-		for end < len(written) && survey.rowsOf(written[start:end+1]) <= capRows {
+		end, rows := start+1, survey.rowsOf[written[start]]
+		for end < len(written) && rows+survey.rowsOf[written[end]] <= capRows {
+			rows += survey.rowsOf[written[end]]
 			end++
 		}
 		group := written[start:end]
@@ -1792,10 +1807,7 @@ func (tick *copyTick) checkDocument(ctx context.Context, document string) (bool,
 // the same transaction, which also moves the sweep's cursor past the keys it compared; a document
 // already owed is skipped whole, since its copy checks it before its entry goes.
 func (tick *copyTick) checkRange(ctx context.Context, document string, from copyKeyRef, limit int, sweep bool) (checkResult, error) {
-	step := copyStepCheck
-	if sweep {
-		step = copyStepVerify
-	}
+	step := checkStep(sweep)
 	var result checkResult
 	byteCap := tick.c.limits.cap()
 	err := tick.inTx(ctx, copyTx{step: step, document: document},
@@ -1877,9 +1889,7 @@ func (tick *copyTick) checkRange(ctx context.Context, document string, from copy
 					return err
 				}
 			}
-			_, err = tx.Exec(ctx, `
-				update document_block_spans_copy set verify_artifact = $1, verify_block = $2, verify_version = $3 where verifying
-			`, document, result.last.id, result.last.version)
+			_, err = tx.Exec(ctx, copyVerifyCursorStatement, document, result.last.id, result.last.version)
 			return err
 		})
 	if err != nil {
@@ -1901,7 +1911,7 @@ func (tick *copyTick) markOwed(ctx context.Context, tx pgx.Tx, document string, 
 		tick.s.log().Error("dispatch: block texts verification found a key the spans lack or read otherwise",
 			"artifact", document, "block", key.id, "version", key.version)
 	}
-	if _, err := tx.Exec(ctx, `update document_block_spans_copy set mismatches = mismatches + $1`, len(keys)); err != nil {
+	if _, err := tx.Exec(ctx, copyMismatchesStatement, len(keys)); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
@@ -1915,10 +1925,7 @@ func (tick *copyTick) markOwed(ctx context.Context, tx pgx.Tx, document string, 
 // otherwise. For the sweep, such a key marks the document owed, and the sweep's cursor moves past
 // it, in the same transaction.
 func (tick *copyTick) compareAlone(ctx context.Context, document string, key copyKeyRef, bytes int64, sweep bool) (bool, error) {
-	step := copyStepCheck
-	if sweep {
-		step = copyStepVerify
-	}
+	step := checkStep(sweep)
 	mismatched := false
 	err := tick.inTx(ctx, copyTx{step: step, document: document, version: key.version, block: key.id, bytes: bytes, oversized: true},
 		func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
@@ -1942,9 +1949,7 @@ func (tick *copyTick) compareAlone(ctx context.Context, document string, key cop
 					return err
 				}
 			}
-			_, err = tx.Exec(ctx, `
-				update document_block_spans_copy set verify_artifact = $1, verify_block = $2, verify_version = $3 where verifying
-			`, document, key.id, key.version)
+			_, err = tx.Exec(ctx, copyVerifyCursorStatement, document, key.id, key.version)
 			return err
 		})
 	if err == nil && sweep && mismatched {
@@ -1957,7 +1962,7 @@ func (tick *copyTick) compareAlone(ctx context.Context, document string, key cop
 // document_block_texts in key ranges from the row's cursor, each range at most keysOf keys of one
 // document (checkRange), until the tick's rows run out, and once it reaches the end it sets
 // verified_at and clears verifying. A range that passes its deadline halves its document's keys
-// for the next tick.
+// for the next tick, until the sweep passes that document.
 func (tick *copyTick) verify(ctx context.Context) error {
 	pool := tick.s.store.Pool
 	for !tick.over() {
@@ -1973,7 +1978,7 @@ func (tick *copyTick) verify(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read the block texts verification's cursor: %w", err)
 		}
-		after := copyKeyRef{id: derefOr(cursorBlock), version: -1}
+		after := copyKeyRef{id: stringOf(cursorBlock), version: -1}
 		if cursorVersion != nil {
 			after.version = *cursorVersion
 		}
@@ -1982,29 +1987,36 @@ func (tick *copyTick) verify(ctx context.Context) error {
 			select artifact_id::text from document_block_texts
 			where (artifact_id, block_id, version) > ($1::uuid, $2::text, $3::integer)
 			order by artifact_id, block_id, version limit 1
-		`, uuidAfter(derefOr(cursorArtifact)), after.id, after.version).Scan(&document)
+		`, uuidAfter(stringOf(cursorArtifact)), after.id, after.version).Scan(&document)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("find the next key the block texts verification checks: %w", err)
+		}
+		from := startKey
+		switch {
+		case cursorArtifact == nil:
+		case *cursorArtifact == document:
+			from = after
+		default:
+			// The sweep has passed the cursor's document, so what a missed deadline halved of its
+			// ranges goes, as it goes once a range reaches a document's end: a document whose last
+			// key is a large key ends at no range.
+			tick.c.forgetKeys(*cursorArtifact)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			if _, err := pool.Exec(ctx, `update document_block_spans_copy set verifying = false, verified_at = now() where verifying`); err != nil {
 				return fmt.Errorf("end the block texts verification: %w", err)
 			}
 			return nil
 		}
-		if err != nil {
-			return fmt.Errorf("find the next key the block texts verification checks: %w", err)
-		}
-		from := startKey
-		if cursorArtifact != nil && *cursorArtifact == document {
-			from = after
-		}
 		result, err := tick.checkRange(ctx, document, from, tick.c.keysOf(document), true)
 		if err != nil {
-			if errors.Is(err, errCopyDeadline) {
-				tick.missed = true
-			}
 			return tick.fail(ctx, document, copyStepVerify, err)
 		}
 		tick.stats.Checked += result.compared
 		tick.budget -= max(1, result.compared)
+		if tick.stopped {
+			return nil
+		}
 		if result.large != nil {
 			if _, err := tick.compareAlone(ctx, document, *result.large, result.largeBytes, true); err != nil {
 				return tick.fail(ctx, document, copyStepVerify, err)
@@ -2013,9 +2025,6 @@ func (tick *copyTick) verify(ctx context.Context) error {
 		}
 		if result.end || result.skipped {
 			tick.c.forgetKeys(document)
-		}
-		if tick.stopped {
-			return nil
 		}
 	}
 	return nil

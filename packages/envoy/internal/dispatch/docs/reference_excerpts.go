@@ -44,8 +44,8 @@ import (
 //
 // The budget this holds the in-request index to is a tenth of that 1 s, 100 ms, which is well
 // inside the ±150 ms by which this pod moves the same byte-identical write, so the block index of
-// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 60 µs a
-// block is 1,672 blocks, and the bound is 1,600 of them. A document of 1,600 blocks is indexed by
+// a document that stays inline is never what carries its write past the bound. 100 ms ÷ 59.8 µs
+// a block is 1,672 blocks, and the bound is 1,600 of them. A document of 1,600 blocks is indexed by
 // its own write and pays that there; one of 1,601 pays nothing in the request, and its blocks
 // reach the index out of it, through the block-index reconciliation,
 // which indexes every document owed one and runs every BlockIndexReconcileInterval, 30 s

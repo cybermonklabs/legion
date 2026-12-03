@@ -24,14 +24,15 @@ type BlockSpan struct {
 // how document_block_spans stores it. It is the one rule the writer (BlockIndexing.Queue) and the
 // copy of the old rows both store by, so the two cannot differ.
 //
-// The rows with a text are taken longest first in bytes, and by block id where two are as long. A
-// row is held in the first holder in that order whose text contains it (strings.Index, its first
-// match), and a row no holder contains is a holder itself, so no holder is ever held. An empty text
-// is stored as its own text and holds nothing. Start and Length count runes, as Postgres's substr
-// counts the characters of a UTF-8 database, where Go's indexes count bytes. A row with no text
-// (texts[i] nil), which records its block deleted, answers the zero BlockSpan and takes no part. A
-// text that occurs in a holder by coincidence, a paragraph repeated in the version say, is held
-// too: any occurrence gives the same text. ids are the version's block ids, each once.
+// The rows with a text are taken longest first in bytes, and by block id where two are as long
+// (HoldOrder). A row is held in the first holder in that order whose text contains it
+// (strings.Index, its first match), and a row no holder contains is a holder itself, so no holder
+// is ever held. An empty text is stored as its own text and holds nothing. Start and Length count
+// runes, as Postgres's substr counts the characters of a UTF-8 database, where Go's indexes count
+// bytes. A row with no text (texts[i] nil), which records its block deleted, answers the zero
+// BlockSpan and takes no part. A text that occurs in a holder by coincidence, a paragraph repeated
+// in the version say, is held too: any occurrence gives the same text. ids are the version's block
+// ids, each once.
 //
 // A holder longer than holderPrefixBytes is searched past that prefix through a suffix array of
 // its text, and its rune offsets are counted from marks along it (holder), so a list of 2,000
@@ -47,12 +48,7 @@ func HoldTexts(ids []string, texts []*string) []BlockSpan {
 			order = append(order, row)
 		}
 	}
-	slices.SortFunc(order, func(a, b int) int {
-		if byLength := cmp.Compare(len(*texts[b]), len(*texts[a])); byLength != 0 {
-			return byLength
-		}
-		return strings.Compare(ids[a], ids[b])
-	})
+	slices.SortFunc(order, func(a, b int) int { return HoldOrder(ids[a], *texts[a], ids[b], *texts[b]) })
 	spans := make([]BlockSpan, len(texts))
 	holders := make([]holder, 0, len(order))
 	// holderAt is, beside each rank of order, the index in holders of the row at that rank, or -1
@@ -83,6 +79,17 @@ func HoldTexts(ids []string, texts []*string) []BlockSpan {
 		spans[row] = BlockSpan{HeldIn: ids[holders[in].row], Start: holders[in].runesBefore(at), Length: utf8.RuneCountInString(text)}
 	}
 	return spans
+}
+
+// HoldOrder is the order HoldTexts takes the rows of a version in, comparing row a, block aID
+// with text aText, with row b: the longer text in bytes first, and by block id where two are as
+// long. The copy of the old rows writes a version's keys in the same order, so each holder is
+// written before every row held in it.
+func HoldOrder(aID, aText, bID, bText string) int {
+	if byLength := cmp.Compare(len(bText), len(aText)); byLength != 0 {
+		return byLength
+	}
+	return strings.Compare(aID, bID)
 }
 
 // holderPrefixBytes is how much of a holder's text HoldTexts searches with strings.Index for

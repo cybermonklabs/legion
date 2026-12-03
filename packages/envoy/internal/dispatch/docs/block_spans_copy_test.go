@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -305,7 +303,7 @@ func TestAKeyTheSpansLackFailsThePreDropCheck(t *testing.T) {
 			t.Errorf("the verification sweep left %s owed nothing", key.document.Slug)
 		}
 	}
-	requireRefusedBy(t, applyContractFile(t, database, contractDrained), "document_block_spans_owed_drained")
+	requireRefusedBy(t, refstest.ApplyContractFile(t, database.Pool, contractDrained), "document_block_spans_owed_drained")
 
 	service.blockTextsCopy.stopCopy = func(event copyEvent) bool {
 		return event.Step == copyStepOwedDelete && event.Artifact == first.ID && event.Rows == 1
@@ -320,7 +318,7 @@ func TestAKeyTheSpansLackFailsThePreDropCheck(t *testing.T) {
 		t.Fatalf("after the copy of %s, %s is owed %v and %s %v, want only the second", first.Slug, first.Slug,
 			owedOf(t, database, first.ID), second.Slug, owedOf(t, database, second.ID))
 	}
-	requireRefusedBy(t, applyContractFile(t, database, contractDrained), "document_block_spans_owed_drained")
+	requireRefusedBy(t, refstest.ApplyContractFile(t, database.Pool, contractDrained), "document_block_spans_owed_drained")
 	loop.untilCopied(t, database, second.ID)
 	requireConsistent(t, database)
 	refstest.ApplyContract(t, database.Pool)
@@ -399,6 +397,82 @@ func TestTheCopyDoesNothingOnceTheContractDropsTheTable(t *testing.T) {
 	}
 }
 
+// A tick of the reconciliation that an arm before the windows, the retirement and the copy ends
+// with an error hands back each of their cursors as it was given, so the next tick goes on past
+// the owner or the owed document each had reached rather than from the first one again. The
+// items' arm fails here, its queue's table taken out of the way.
+func TestATickThatAnEarlierArmEndsKeepsTheLaterArmsCursors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	service, _ := copyService(t, database)
+	if _, err := database.Pool.Exec(ctx, `alter table block_grammar_owed rename to block_grammar_owed_away`); err != nil {
+		t.Fatalf("take block_grammar_owed out of the way: %v", err)
+	}
+	const cursor = "00000000-0000-0000-0000-0000000000c0"
+	given := BlockIndexCursors{
+		BlockTexts: cursor,
+		Windows:    map[string]string{"document": cursor},
+		Retire:     map[string]string{"document": cursor},
+	}
+	tick, err := service.ReconcileBlockIndex(ctx, given, liveAheadDocuments{})
+	if err == nil {
+		t.Fatal("the tick with block_grammar_owed gone answered no error, so this test proves nothing")
+	}
+	if tick.Cursor.BlockTexts != cursor {
+		t.Errorf("the tick the items' arm ended (%v) handed back the copy's cursor %q, want the %q it was given",
+			err, tick.Cursor.BlockTexts, cursor)
+	}
+	if !maps.Equal(tick.Cursor.Windows, given.Windows) || !maps.Equal(tick.Cursor.Retire, given.Retire) {
+		t.Errorf("the tick the items' arm ended (%v) handed back the windows' cursors %v and the retirement's %v, want the %v and %v it was given",
+			err, tick.Cursor.Windows, tick.Cursor.Retire, given.Windows, given.Retire)
+	}
+}
+
+// A tick whose rows run out at a batch of a planned version ends there, as one whose rows run out
+// at a locked batch does: it copies no document after that one, and it leaves the owed documents'
+// cursor where it started, so the next tick starts at that document rather than past it, which
+// would leave it owed until the list of owed documents next comes round. Each tick copies 100 rows
+// here, the owed documents fill a list (copyListBatch), and the first of them holds a version of
+// 30 rows, which the tick copies, and one of 150, planned in sub-batches of 100.
+func TestATickThatRunsOutOfRowsInAPlannedBatchEndsThere(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	documents := make([]string, copyListBatch+1)
+	for index := range documents {
+		documents[index] = newCopyDocument(t, database, fmt.Sprintf("owed-%02d", index)).ID
+	}
+	slices.Sort(documents)
+	first := documents[0]
+	rows := func(count int, format string) (ids, texts []string) {
+		for number := range count {
+			ids, texts = append(ids, fmt.Sprintf("b%03d", number)), append(texts, fmt.Sprintf(format, number))
+		}
+		return ids, texts
+	}
+	ids, texts := rows(30, "the first version's row %03d")
+	legacyWrite(t, database, first, 1, ids, texts)
+	ids, texts = rows(150, "the second version's row %03d")
+	legacyWrite(t, database, first, 2, ids, texts)
+	for _, document := range documents[1:] {
+		legacyWrite(t, database, document, 1, []string{"b000"}, []string{"a row of its own"})
+	}
+	service, _ := copyService(t, database)
+	service.blockTextsCopy.limits.batchRows = 100
+	service.blockTextsCopy.limits.rowsPerTick = 100
+	copied, next, err := service.copyBlockTexts(context.Background(), "")
+	if err != nil {
+		t.Fatalf("the copy's tick: %v", err)
+	}
+	if copied.Rows != 30 || next != "" {
+		t.Errorf("the tick copied %d rows and left the owed documents' cursor at %q, want the first version's 30 rows and the cursor where it started, so the next tick starts at %s",
+			copied.Rows, next, first)
+	}
+	if spans := copyCount(t, database, `select count(*) from document_block_spans where artifact_id <> $1`, first); spans != 0 {
+		t.Errorf("the tick copied %d rows of the documents after %s, whose next batch did not fit the tick's rows, want none", spans, first)
+	}
+}
+
 // A dump of the subject taken while its copy is half done restores into a new database, on which
 // C1 fails on document_block_spans_copy_done and C2 does not run. The copy then runs to its end on
 // the restore, C1 and C2 commit, and every text reads as the source's old table holds it, a block
@@ -436,7 +510,7 @@ func TestARestoreFromBeforeTheCopyEndsKeepsEveryText(t *testing.T) {
 	}
 
 	restored := storetest.Restore(t, source)
-	requireRefusedBy(t, applyContractFile(t, restored, contractDrained), "document_block_spans_copy_done")
+	requireRefusedBy(t, refstest.ApplyContractFile(t, restored.Pool, contractDrained), "document_block_spans_copy_done")
 	var present bool
 	if err := restored.Pool.QueryRow(ctx, `select to_regclass('public.document_block_texts') is not null`).Scan(&present); err != nil || !present {
 		t.Fatalf("document_block_texts is gone from the restore after C1 failed (%v)", err)
@@ -1178,7 +1252,7 @@ func TestTheContractCensusCountsWhatTheCopyOwes(t *testing.T) {
 		if owed := contractCensus(t, database); owed != 1 {
 			t.Errorf("the contract census counts %d, want the owed document", owed)
 		}
-		requireRefusedBy(t, applyContractFile(t, database, contractDrained), "document_block_spans_owed_drained")
+		requireRefusedBy(t, refstest.ApplyContractFile(t, database.Pool, contractDrained), "document_block_spans_owed_drained")
 		loop.untilCopied(t, database, document.ID)
 		requireConsistent(t, database)
 		refstest.ApplyContract(t, database.Pool)
@@ -2019,12 +2093,13 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 			requirePlans(t, copyStepForm)
 		}},
 		{"a stored-form batch", func(t *testing.T) {
-			held := 0
-			for _, tx := range requireStep(t, copyStepForm, copyBatchRows) {
-				held += tx.rows
-			}
-			if held < 5000 {
-				t.Errorf("the stored-form batches wrote %d rows, want the list's 5,000 items held again", held)
+			// The rows each committed batch reports undercount where a batch commits on the server
+			// while its Go deadline ends the client's commit call, which the copy then counts as
+			// rolled back; so the version's end state is read from the table, and each locked
+			// transaction is held to the cap by requireStep.
+			requireStep(t, copyStepForm, copyBatchRows)
+			if held := copyCount(t, database, `select count(*) from document_block_spans where artifact_id = $1 and version = 2 and held_in = 'list'`, document.ID); held != 5000 {
+				t.Errorf("version 2 holds %d of the list's 5,000 items in the list after its stored-form batches, want all of them", held)
 			}
 			requireSpan(t, database, document.ID, "i0001", 2, spanAs{heldIn: "list", start: len([]rune("# A heading an earlier build added\n")), length: len("entry 0001 of a later version")})
 		}},
@@ -3430,36 +3505,10 @@ const (
 	contractDrainedCensus = "block_texts_contract_1_drained.census.sql"
 )
 
-// contractFile is the contract migration file name of store's testdata.
-func contractFile(t *testing.T, name string) string {
-	t.Helper()
-	contract, err := os.ReadFile(filepath.Join("..", "store", "testdata", name))
-	if err != nil {
-		t.Fatalf("read the contract migration %s: %v", name, err)
-	}
-	return string(contract)
-}
-
 // contractCensus is C1's census count on database: what the copy still owes the contract.
 func contractCensus(t *testing.T, database *store.Store) int64 {
 	t.Helper()
-	return copyCount(t, database, contractFile(t, contractDrainedCensus))
-}
-
-// applyContractFile runs the contract migration name on database in a transaction of its own, as
-// a migration runs, and answers its error.
-func applyContractFile(t *testing.T, database *store.Store, name string) error {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, contractFile(t, name)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return copyCount(t, database, refstest.ContractFile(t, contractDrainedCensus))
 }
 
 // requireRefusedBy fails t unless err is Postgres refusing a write on constraint.

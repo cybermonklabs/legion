@@ -632,8 +632,9 @@ func readNames(ctx context.Context, tx pgx.Tx, kind, names string) ([]string, er
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with, the lock of the block history that follows it (openCensusSnapshot) and the
-// savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
+// off` it opens with, the lock of the block history that follows it with the sizing
+// (openCensusSnapshot) and the savepoint the growth pass reads the store's type nodes in
+// (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -681,7 +682,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, hooks cen
 		return nil, err
 	}
 	defer conn.Close(ctx)
-	tx, history, err := openCensusSnapshot(ctx, conn, hooks)
+	tx, history, err := openCensusSnapshot(ctx, conn, sizing, hooks)
 	if err != nil {
 		return nil, err
 	}
@@ -763,9 +764,12 @@ func blockHistoryRows(relation string) string {
 	return `(select artifact_id, block_id, version, text is not null as present, text from ` + blockTextsTable + `)`
 }
 
-// openCensusSnapshot opens the census's transaction on conn, read only at repeatable read, with
-// the relation that holds the block history locked before the snapshot is taken, and answers the
-// transaction and that relation (lookUpBlockHistory, read before the transaction opens).
+// openCensusSnapshot opens the census's transaction on conn, read only at repeatable read, and
+// answers it. For a census with its sizing (sizing), the census's one read of the block history,
+// the relation that holds that history is locked before the snapshot is taken, and answered too
+// (lookUpBlockHistory, read before the transaction opens). A census without its sizing reads no
+// block history, so it looks up none and locks none: such a lock would only make the contract
+// migration, and every block-text read queued behind it, wait for nothing.
 //
 // The lock, in access share mode, is the transaction's first statement after `set local jit =
 // off`. A repeatable-read transaction takes its snapshot at its first select, and the migration
@@ -779,15 +783,19 @@ func blockHistoryRows(relation string) string {
 // Where the lock finds no relation of that name, the migration having committed between the
 // look-up and the lock, the census begins again from the look-up, once, and a second such failure
 // is its error. A database that holds neither relation has nothing to lock.
-func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, hooks censusHooks) (pgx.Tx, string, error) {
+func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks censusHooks) (pgx.Tx, string, error) {
 	for attempt := 0; ; attempt++ {
-		history, held, err := lookUpBlockHistory(ctx, conn)
-		if err != nil {
-			return nil, "", err
-		}
-		if hooks.afterHistoryLookup != nil {
-			if err := hooks.afterHistoryLookup(ctx); err != nil {
+		var history string
+		var held bool
+		if sizing {
+			var err error
+			if history, held, err = lookUpBlockHistory(ctx, conn); err != nil {
 				return nil, "", err
+			}
+			if hooks.afterHistoryLookup != nil {
+				if err := hooks.afterHistoryLookup(ctx); err != nil {
+					return nil, "", err
+				}
 			}
 		}
 		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})

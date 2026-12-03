@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -443,34 +441,6 @@ func copyTheHistory(t *testing.T, from, to *store.Store) {
 	}
 }
 
-// contractMigration is the contract migration file name of store's testdata.
-func contractMigration(t *testing.T, name string) string {
-	t.Helper()
-	contract, err := os.ReadFile(filepath.Join("..", "store", "testdata", name))
-	if err != nil {
-		t.Fatalf("read the contract migration %s: %v", name, err)
-	}
-	return string(contract)
-}
-
-// applyContractMigration runs the contract migration name on database in a transaction of its
-// own, as a migration runs.
-func applyContractMigration(t *testing.T, database *store.Store, name string) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", name, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, contractMigration(t, name)); err != nil {
-		t.Fatalf("apply %s: %v", name, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", name, err)
-	}
-}
-
 // The contract migrations' files, which dispatch://INFRA-7288's pull request carries.
 const (
 	contractDrained = "block_texts_contract_1_drained.sql"
@@ -549,7 +519,9 @@ func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
 			lockOff: *censusLockOff,
 			afterCensusSnapshot: func(ctx context.Context) error {
 				copyToTheEnd(t, subject)
-				applyContractMigration(t, subject, contractDrained)
+				if err := refstest.ApplyContractFile(t, subject.Pool, contractDrained); err != nil {
+					t.Fatalf("apply %s: %v", contractDrained, err)
+				}
 				var pid uint32
 				dropped, pid = startTheDrop(t, subject)
 				during = awaitTheDrop(t, subject, pid, dropped)
@@ -578,13 +550,15 @@ func TestACensusSnapshotAcrossTheDropReadsTheSameBlockTexts(t *testing.T) {
 		ctx := context.Background()
 		subject := subjectWithALateText(t)
 		copyToTheEnd(t, subject)
-		applyContractMigration(t, subject, contractDrained)
+		if err := refstest.ApplyContractFile(t, subject.Pool, contractDrained); err != nil {
+			t.Fatalf("apply %s: %v", contractDrained, err)
+		}
 		drop, err := subject.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin C2: %v", err)
 		}
 		defer func() { _ = drop.Rollback(ctx) }()
-		if _, err := drop.Exec(ctx, contractMigration(t, contractDrop)); err != nil {
+		if _, err := drop.Exec(ctx, refstest.ContractFile(t, contractDrop)); err != nil {
 			t.Fatalf("run C2's statements: %v", err)
 		}
 		census := make(chan takenCensus, 1)
@@ -614,7 +588,7 @@ func startTheDrop(t *testing.T, subject *store.Store) (<-chan error, uint32) {
 		t.Fatalf("open C2's connection: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	contract := contractMigration(t, contractDrop)
+	contract := refstest.ContractFile(t, contractDrop)
 	ended := make(chan error, 1)
 	go func() {
 		tx, err := conn.Begin(ctx)
