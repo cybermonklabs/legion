@@ -1,6 +1,8 @@
 package workflow
 
 import (
+	"context"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -145,5 +147,71 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
 			}
 		})
+	}
+}
+
+// startClaims is the claim each start of role in key's outbox stands for (startClaim: a start of
+// a role's own claim names none), oldest first.
+func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []claim.Token {
+	t.Helper()
+	var claims []claim.Token
+	for _, start := range roleStartsOf(t, pool, key, role) {
+		claims = append(claims, startClaim(t, key, start))
+	}
+	return claims
+}
+
+// planReads is a store that counts its reads of a plan (record.Store.Plan).
+type planReads struct {
+	record.Store
+	reads int
+}
+
+func (s *planReads) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
+	s.reads++
+	return s.Store.Plan(ctx, tx, issue, generation)
+}
+
+// A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
+// after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
+// (putScope, over the plan read after the task's move). Its scope, its start and the next task's
+// scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
+// a plan of one, waiting at admitted, starts at its first step under its agent's claim: the
+// implementer's, the name record.NameAgents gives the agent of a plan's one implementer step.
+//
+// The fault it catches is a start that reads the plan again for each part of it (its control: the
+// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
+// caller read, which counts three).
+func TestAReadyStartReadsThePlanTwice(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	counting := &planReads{Store: engine.store}
+	engine.store = counting
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskWaiting})
+
+	reads := -1
+	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		stored, err := engine.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		counting.reads = 0
+		if err := engine.startReady(ctx, tx, issue, stored, "", "the owner gave version 1 of the plan"); err != nil {
+			return err
+		}
+		reads = counting.reads
+		return nil
+	})
+
+	if reads != 2 {
+		t.Fatalf("the ready start of task a read the plan %d times, want 2", reads)
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
+	if claims := startClaims(t, pool, root.Key, claim.RoleImplementer); !slices.Equal(claims, []claim.Token{agentClaim(t, root.Key, "implementer")}) {
+		t.Fatalf("the implementer's starts of %s name %v, want a's agent implementer alone", root.Key, claims)
 	}
 }

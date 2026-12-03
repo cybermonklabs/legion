@@ -17,6 +17,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// failedClaimOf is the failure of the claim of agent on key, whose role is role, as the daemon
+// applies it: with the claim, named as the daemon names it (intake.NamedClaim: none for the role's
+// own token), its cause, its counters and their limits.
+func failedClaimOf(t *testing.T, key string, role claim.Role, agent claim.Agent) intake.ClaimFailed {
+	t.Helper()
+	failed := failedClaim(key, role)
+	named, err := record.SuperviseClaimNamed("legion", key, role, agentClaim(t, key, agent))
+	if err != nil {
+		t.Fatalf("the claim of %s on %s as the daemon names it: %v", agent, key, err)
+	}
+	failed.Claim = named
+	return failed
+}
+
 // assertHeld fails unless task of tasks is held at place for reason.
 func assertHeld(t *testing.T, tasks map[string]record.PlanTask, task string, place record.TaskPlace, reason record.HoldReason) {
 	t.Helper()
@@ -89,6 +103,64 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 				t.Fatalf("the tester's starts of %s in testing = %+v, want the retry's one", root.Key, starts)
 			}
 		})
+	}
+}
+
+// A failed claim of the one task of a plan of one holds that task, as it holds one task of
+// several, and its issue with it, since no other task runs: task a, `implementer reviewer`, at its
+// review. The claim of its reviewer fails: a is held at its review for the failed claim, and the
+// issue stands held from reviewing. The owner's held notice names no task, since the plan holds no
+// choice of them (heldSummary): its summary is empty, as a run with no plan rows says. The
+// operator's retry of the reviewer's claim releases a at its review and starts its reviewer's agent
+// again, told the issue's pull request #42; after a second failure an escalation holds it for that
+// reason, and its held notice names no task either; and a retry that names no claim releases the
+// one held task.
+//
+// The fault it catches is a held notice of a plan of one task that names the task (its control:
+// textNamesTask true for every plan with rows, so each summary reads `task a, step 2`).
+func TestAFailedClaimOfThePlansOneTaskHoldsItsTaskAndNamesNone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+	apply := applyFacts(t, pool, engine)
+
+	mustTake(t, "the failure of a's reviewer", apply("reviewer-failed", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")))
+
+	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Reviewing}) {
+		t.Fatalf("%s after a's reviewer failed stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
+	}
+	held := noticesOfKind(t, pool, root.Key, "held")
+	if len(held) != 1 || held[0].Role != claim.RoleReviewer || held[0].Phase != phase.Reviewing || held[0].Summary != "" || held[0].Reason != "" {
+		t.Fatalf("the held notices of %s = %+v, want one of the reviewer's hold from reviewing with no summary and no reason", root.Key, held)
+	}
+
+	mustTake(t, "the operator's retry of a's reviewer", apply("retry-reviewer",
+		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "reviewer"), Reason: "try a again"}))
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s after the retry of a stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer", "42") {
+		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry's of a's agent reviewer, naming the pull request #42", root.Key, retries)
+	}
+
+	mustTake(t, "the second failure of a's reviewer", apply("reviewer-failed-again", failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer")))
+	mustTake(t, "the escalation of a", apply("escalate-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
+	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), record.HoldEscalated)
+	held = noticesOfKind(t, pool, root.Key, "held")
+	if last := held[len(held)-1]; len(held) != 3 || last.Phase != phase.Reviewing || last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" ||
+		last.Summary != "" || held[1].Summary != "" {
+		t.Fatalf("the held notices of %s = %+v, want three, the last the escalation from reviewing for %q, and no summary in any", root.Key, held, "a keeps failing")
+	}
+
+	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s after the retry of the one held task stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 }
 

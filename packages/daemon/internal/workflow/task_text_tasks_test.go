@@ -202,6 +202,39 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsNextStep(t *testing.T) {
 	holdsText(t, "reviewer of a", lastStart(t, pool, root.Key, claim.RoleReviewer), aNow, aWas)
 }
 
+// The new text of one of two running tasks reaches the retry of that task's failed claim: while a
+// and b run (twoRunning), a version changes only a's text; the claim of a's implementer then fails,
+// which holds a at its step and leaves b running, and the operator's retry of that claim releases a
+// and starts its implementer again, told the new text and not the old.
+//
+// The fault it catches is a later start that reads the text of the version its task started with
+// (its control: the version keeping the stored text of a running task whose text alone it changes,
+// under which the retry is told "Do a.").
+func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsFailedClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	twoRunning(t, pool, engine, root)
+	retextA(t, pool, engine, root, 2)
+	apply := applyFacts(t, pool, engine)
+	mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "implementer")))
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertHeld(t, tasks, "a", stepPlace(1), "")
+	assertRuns(t, tasks, "b", stepPlace(1))
+
+	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
+		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Claim: agentClaim(t, root.Key, "implementer"), Reason: "try a again"}))
+
+	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
+	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
+	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
+	if at < 0 {
+		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
+	}
+	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
+}
+
 // The new text of one of two running tasks reaches a resume of that task's claim: while a and b run
 // (twoRunning), a version changes only a's text, and the resume task of a's implementer, the one
 // place every resume the engine sends is composed (ResumeTask), holds the new text and not the old,
