@@ -881,7 +881,7 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
 });
 
 // The shift key with the movement keys extends the run as the hand moves, the way every list
-// does (dispatch://INFRA-2431/spec, "The keyboard"): a run carried back onto its anchor is the
+// does: a run carried back onto its anchor is the
 // anchor alone, as the reader marked it, and a key whose hand cannot move, at the list's top,
 // changes no mark.
 test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own mark", async ({
@@ -1837,8 +1837,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
   }
 });
 
-// SLOW(>=2s): forty seeded rows drawn twice, over a reload, with a 29-row range and a Select all
-// each cleared and the focus read after.
+// SLOW(>=2s): forty seeded rows, three Clear presses, and a dismissal from a second tab.
 test("the bar's return keeps the row marked last, or takes the first row in sight with no mark", async ({
   browser,
 }) => {
@@ -1870,26 +1869,45 @@ test("the bar's return keeps the row marked last, or takes the first row in sigh
     ).toBe(true);
     expect(await markInSight(page, drawn[1] ?? ""), "row 2 is in sight").toBe(true);
 
-    // A page with no row marked yet: the first mark is a shift-click with no anchor, which
-    // marks no row as the one marked last. Select all, then Clear selection, hands the focus to
-    // the first row in sight, with no scroll.
-    await page.reload();
-    await expect(rows(page)).toHaveCount(40);
-    await list.evaluate((node) => {
-      node.scrollTop = 600;
-    });
-    await frameAndTask(page);
-    await mark(page, drawn[25] ?? "").click({ modifiers: ["Shift"] });
+    // Clear left no anchor. A shift-click marks row 5 on its own, so Clear returns to it.
+    const anchorless = drawn[4] ?? "";
+    const clear = bar(page).getByRole("button", { name: "Clear selection" });
+    await mark(page, anchorless).click({ modifiers: ["Shift"] });
+    await expectCount(page, 1);
+    await clear.click();
+    await expect(bar(page)).toHaveCount(0);
+    await expect(mark(page, anchorless)).toBeFocused();
+
+    // Select all does not record a mark of its own. Move focus off the last marked row so a
+    // dismissal in another tab can remove it while the other rows stay marked.
+    await mark(page, anchorless).click({ modifiers: ["Shift"] });
     await expectCount(page, 1);
     await bar(page).getByRole("button", { name: "Select all" }).click();
     await expect(bar(page)).toContainText("Every row selected");
+    await frameAndTask(page);
+    await clear.focus();
+    const other = await inboxPage(alice);
+    await selectRow(other, anchorless);
+    await other.locator(`[data-inbox-dismiss="${anchorless}"]`).first().click();
+    await expect(row(other, anchorless)).toHaveCount(0);
+    await other.close();
+    await expect(row(page, anchorless)).toHaveCount(0);
+
+    // Scroll past the removed mark's place. Clear now returns to the first visible checkbox
+    // without moving the list.
+    const placing = await sightOf(page, drawn[19] ?? "", "row");
+    await list.evaluate((node, by) => {
+      node.scrollTop += by;
+    }, placing.top - placing.seenTop);
+    await frameAndTask(page);
     const before = await scrollPositions(page);
     const firstInSight = (await firstMarkInSight(page)) ?? "";
     expect(
       drawn.indexOf(firstInSight),
       "the first row in sight is below the list's top"
     ).toBeGreaterThan(0);
-    await bar(page).getByRole("button", { name: "Clear selection" }).click();
+    await expect(mark(page, firstInSight)).toBeChecked();
+    await clear.click();
     await expect(bar(page)).toHaveCount(0);
     await frameAndTask(page);
     expect(

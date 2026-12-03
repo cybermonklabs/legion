@@ -60,8 +60,8 @@ function snoozeStoppedText(stopped: number, of: number): string | undefined {
 }
 
 /** Where the next range runs from: the anchor, the row the reader last marked or unmarked
- *  without the shift key, by its checkbox or by `x`; the marks as they stood just after that
- *  mark; and the run the last range took from it. */
+ *  on its own; the marks as they stood just after that mark; and the run the last range took
+ *  from it. */
 interface RangeStart {
   readonly anchor: string | null;
   readonly atAnchor: ReadonlySet<string>;
@@ -70,6 +70,23 @@ interface RangeStart {
 
 /** No anchor, as Select all and Clear selection leave the list. */
 const NO_ANCHOR: RangeStart = { anchor: null, atAnchor: new Set(), last: [] };
+
+/** Forget marks that a contraction must not restore, and an anchor it must not reuse. */
+function pruneRange(start: RangeStart, keep: (id: string) => boolean): RangeStart {
+  const { anchor, atAnchor, last } = start;
+  if (anchor === null || !keep(anchor)) return NO_ANCHOR;
+  let keptAtAnchor: Set<string> | undefined;
+  for (const id of atAnchor) {
+    if (!keep(id)) {
+      keptAtAnchor ??= new Set(atAnchor);
+      keptAtAnchor.delete(id);
+    }
+  }
+  const keptLast = last.some((id) => !keep(id)) ? last.filter(keep) : last;
+  return keptAtAnchor === undefined && keptLast === last
+    ? start
+    : { anchor, atAnchor: keptAtAnchor ?? atAnchor, last: keptLast };
+}
 
 /** `marked` with the run `run` taken from an anchor whose marks were `atAnchor`: each row of the
  *  run marked, or unmarked where `marking` is false, and each row of the last run (`last`) that
@@ -131,9 +148,8 @@ export interface InboxSelection {
   /** Ends the name of each row Dispatch took whose row `drawn` no longer holds: the page has let
    *  it go, so nothing of the press is left to wait for (`dismissedHere`). */
   readonly forgetDismissed: (drawn: (id: string) => boolean) => void;
-  /** The row the reader marked last, by `rowId`, or null before their first mark: the row whose
-   *  checkbox takes the focus when the bar goes with it (`SelectionBar`'s `returnFocus`). A range
-   *  never moves it. */
+  /** The row the reader marked last on its own, by `rowId`, or null before their first mark.
+   *  Its checkbox takes focus when the bar goes with it (`SelectionBar`'s `returnFocus`). */
   readonly lastMarked: () => string | null;
   /** Every row the reader has marked, by `rowId`, a folded one's included. */
   readonly marked: ReadonlySet<string>;
@@ -255,26 +271,9 @@ export function useInboxSelection({
   // Match useMarkedKeys' candidate boundary, not the drawn order: a hidden row keeps its
   // selection history, but a row that leaves the list cannot restore an old mark on contraction.
   useLayoutEffect(() => {
-    const { anchor, atAnchor, last } = range.current;
-    if (anchor === null) return;
+    if (range.current.anchor === null) return;
     const listed = new Set(candidateIds.split(" "));
-    if (!listed.has(anchor)) {
-      range.current = NO_ANCHOR;
-      return;
-    }
-    let keptAtAnchor: Set<string> | undefined;
-    for (const id of atAnchor) {
-      if (!listed.has(id)) {
-        keptAtAnchor ??= new Set(atAnchor);
-        keptAtAnchor.delete(id);
-      }
-    }
-    const keptLast = last.some((id) => !listed.has(id))
-      ? last.filter((id) => listed.has(id))
-      : last;
-    if (keptAtAnchor !== undefined || keptLast !== last) {
-      range.current = { anchor, atAnchor: keptAtAnchor ?? atAnchor, last: keptLast };
-    }
+    range.current = pruneRange(range.current, (id) => listed.has(id));
   }, [candidateIds]);
   const clearSelection = useCallback(() => {
     range.current = NO_ANCHOR;
@@ -291,24 +290,21 @@ export function useInboxSelection({
   orderNow.current = order;
   const lastMarkedId = useRef<string | null>(null);
   // A mark or an unmark of one row, which becomes the anchor, with the marks as they stand
-  // after it. Any change to the marks ends Select all.
-  const markAlone = useCallback(
+  // after it. An anchorless Shift press uses the same toggle.
+  const onMark = useCallback(
     (id: string) => {
       const atAnchor = new Set(markedNow.current);
-      if (atAnchor.has(id)) atAnchor.delete(id);
-      else atAnchor.add(id);
+      if (atAnchor.has(id)) {
+        atAnchor.delete(id);
+      } else {
+        atAnchor.add(id);
+        lastMarkedId.current = id;
+      }
       range.current = { anchor: id, atAnchor, last: [] };
       setAllRows(false);
       toggleMark(id);
     },
     [toggleMark]
-  );
-  const onMark = useCallback(
-    (id: string) => {
-      if (!markedNow.current.has(id)) lastMarkedId.current = id;
-      markAlone(id);
-    },
-    [markAlone]
   );
   // The state the range takes is read from the marks at the anchor, not from the marks now, so a
   // second shift-click from one anchor reads as a first one does. It writes the marks directly
@@ -319,7 +315,7 @@ export function useInboxSelection({
       const drawn = orderNow.current();
       if (!drawn.includes(id)) return;
       if (start.anchor === null || !drawn.includes(start.anchor)) {
-        if (startsAnchor) markAlone(id);
+        if (startsAnchor) onMark(id);
         return;
       }
       const run = rangeOf(drawn, start.anchor, id);
@@ -329,7 +325,7 @@ export function useInboxSelection({
       setAllRows(false);
       setMarked((current) => withRange(current, run, marking, start));
     },
-    [markAlone, setMarked]
+    [onMark, setMarked]
   );
   /** The marks the bar counts: the rows this view is drawing. */
   const selected = [...marked].filter((id) => drawnIds.has(id));
@@ -369,6 +365,9 @@ export function useInboxSelection({
         setSnoozing(new Set());
         setSnoozeRefusal(snoozeRefusalText(failed, ids.length));
         const taken = new Set(ids.filter((id) => !refused.has(id)));
+        if (taken.size > 0) {
+          range.current = pruneRange(range.current, (id) => !taken.has(id));
+        }
         setMarked((current) => {
           const next = new Set([...current].filter((id) => !taken.has(id)));
           for (const id of refused) next.add(id);

@@ -20,7 +20,7 @@ An id that names no broadcast answers `404 BROADCAST_NOT_FOUND`.
 `GET /api/v2/broadcasts` lists the broadcasts newest first in `{items, total, limit, offset}`.
 A send may carry an `Idempotency-Key` header, and the dashboard sends one per composed send.
 The keyed-write layer (`api/request_keys.go`, table `request_keys`) records the key per person with a digest of the request.
-A repeat of the same send returns the broadcast it already made rather than reaching every agent twice (`replayBroadcast`, LEGION-446, INFRA-258).
+A repeat of the same send returns the broadcast it already made rather than reaching every agent twice (`replayBroadcast`).
 The broadcast's old key table (`broadcast_idempotency_keys`, migration `0055`) is dropped by `0141_drop_broadcast_idempotency_keys`.
 
 The dashboard's broadcast writes state their method to the write store.

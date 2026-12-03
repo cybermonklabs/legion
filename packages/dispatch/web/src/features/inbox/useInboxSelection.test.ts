@@ -1,7 +1,7 @@
 /**
  * The range a shift-click takes in the Inbox's selection (`useInboxSelection`'s `markRange`): its
- * anchor, the state it takes, what a second range from the same anchor gives back, and the row
- * marked last, which no range moves.
+ * anchor, the state it takes, what a second range from the same anchor gives back, and which
+ * marks set the focus return target.
  */
 
 import { expect, test } from "bun:test";
@@ -9,11 +9,17 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerAskSnoozes } from "../../__tests__/send-answers";
+import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { replyRow } from "../threads/replies-fixture";
+import { issueAsk } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import { useInboxSelection } from "./useInboxSelection";
+
+const UNTIL = "2026-11-20T09:00:00Z";
 
 /** What the list holds: `listed`, every row it lists, and `drawn`, the ids of the rows it
  *  draws, in its order. A test changes either and renders again. */
@@ -48,7 +54,7 @@ function renderSelection(list: List) {
         createElement(QueryClientProvider, { client }, children),
     }
   );
-  /** The thread ids marked, in the order the list holds them. */
+  /** The ids of the marked threads and asks, in the list's order. */
   const marked = () =>
     list.listed
       .filter((row) => hook.result.current.marked.has(rowId(row)))
@@ -153,6 +159,73 @@ test("a removed anchor is no longer the anchor when it returns", () => {
   expect(marked()).toEqual(["c3", "c5"]);
 });
 
+test("contracting a range does not restore a successfully snoozed ask that stays in the candidates", async () => {
+  const list = listOf("c1", "c2", "c3", "c4");
+  const snoozed = issueAsk({ id: "ask-1" });
+  const refused = issueAsk({ id: "ask-2" });
+  list.listed.splice(3, 0, { ask: snoozed, kind: "ask" }, { ask: refused, kind: "ask" });
+  list.drawn = list.listed.map(rowId);
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async (id) => {
+    if (id === refused.id) {
+      throw new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is too far" });
+    }
+    return { snoozed_until: UNTIL };
+  });
+  const { hook, marked } = renderSelection(list);
+  try {
+    act(() => hook.result.current.onMark(snoozed.id));
+    act(() => hook.result.current.onMark(refused.id));
+    act(() => hook.result.current.onMark(row("c2")));
+    act(() => hook.result.current.markRange(row("c4"), true));
+    expect(marked()).toEqual(["c2", "c3", snoozed.id, refused.id, "c4"]);
+
+    await act(() => hook.result.current.snoozePick(UNTIL));
+    expect(snoozeAsk).toHaveBeenCalledWith(snoozed.id, { snoozed_until: UNTIL }, keyedAttempt);
+    expect(snoozeAsk).toHaveBeenCalledWith(refused.id, { snoozed_until: UNTIL }, keyedAttempt);
+    expect(marked()).toEqual(["c2", "c3", refused.id, "c4"]);
+
+    // The row moves to Later without leaving the candidates.
+    list.listed[3] = { ask: { ...snoozed, snoozed_until: UNTIL }, kind: "ask" };
+    list.drawn = [...list.drawn.filter((id) => id !== snoozed.id), snoozed.id];
+    hook.rerender();
+    act(() => hook.result.current.markRange(row("c3"), true));
+    expect(marked()).toEqual(["c2", "c3", refused.id]);
+
+    // An explicit range to the snoozed row marks it again, rather than unmarking the run.
+    act(() => hook.result.current.markRange(snoozed.id, true));
+    expect(marked()).toEqual(["c2", "c3", snoozed.id, refused.id, "c4"]);
+  } finally {
+    hook.unmount();
+  }
+});
+
+test("a successfully snoozed anchor still drawn in Later cannot extend the next range", async () => {
+  const list = listOf("c1", "c2", "c3", "c4");
+  const anchor = issueAsk({ id: "ask-1" });
+  list.listed.splice(2, 0, { ask: anchor, kind: "ask" });
+  list.drawn = list.listed.map(rowId);
+  answerAskSnoozes().mockResolvedValue({ snoozed_until: UNTIL });
+  const { hook, marked } = renderSelection(list);
+  try {
+    act(() => hook.result.current.onMark(anchor.id));
+    act(() => hook.result.current.markRange(row("c3"), true));
+    expect(marked()).toEqual([anchor.id, "c3"]);
+
+    await act(() => hook.result.current.snoozePick(UNTIL));
+    list.listed[2] = { ask: { ...anchor, snoozed_until: UNTIL }, kind: "ask" };
+    list.drawn = [...list.drawn.filter((id) => id !== anchor.id), anchor.id];
+    hook.rerender();
+    expect(marked()).toEqual(["c3"]);
+
+    act(() => hook.result.current.markRange(row("c1"), false));
+    expect(marked()).toEqual(["c3"]);
+    act(() => hook.result.current.markRange(row("c1"), true));
+    expect(marked()).toEqual(["c1", "c3"]);
+  } finally {
+    hook.unmount();
+  }
+});
+
 test("Select all and Clear selection leave no anchor, so the next range is its own row, which becomes the anchor", () => {
   const list = listOf("c1", "c2", "c3", "c4", "c5", "c6");
   const { hook, marked } = renderSelection(list);
@@ -205,7 +278,7 @@ test("an anchor the list no longer draws makes a range of the clicked row alone,
   expect(marked()).toEqual(["c2", "c4", "c5"]);
 });
 
-test("a range marks rows without moving lastMarked", () => {
+test("an anchorless mark moves lastMarked but a range or an unmark does not", () => {
   const list = listOf("c1", "c2", "c3", "c4", "c5");
   const { hook, marked } = renderSelection(list);
   act(() => hook.result.current.onMark(row("c2")));
@@ -213,9 +286,15 @@ test("a range marks rows without moving lastMarked", () => {
   act(() => hook.result.current.markRange(row("c5"), true));
   expect(marked()).toEqual(["c2", "c3", "c4", "c5"]);
   expect(hook.result.current.lastMarked()).toBe(row("c2"));
-  // A range with no anchor marks its own row alone, and that moves nothing either.
+  // With no drawn anchor, the shift-click marks its own row alone.
   act(() => hook.result.current.clearSelection());
   act(() => hook.result.current.markRange(row("c4"), true));
   expect(marked()).toEqual(["c4"]);
-  expect(hook.result.current.lastMarked()).toBe(row("c2"));
+  expect(hook.result.current.lastMarked()).toBe(row("c4"));
+  act(() => hook.result.current.markRange(row("c5"), true));
+  expect(marked()).toEqual(["c4", "c5"]);
+  expect(hook.result.current.lastMarked()).toBe(row("c4"));
+  act(() => hook.result.current.onMark(row("c5")));
+  expect(marked()).toEqual(["c4"]);
+  expect(hook.result.current.lastMarked()).toBe(row("c4"));
 });
