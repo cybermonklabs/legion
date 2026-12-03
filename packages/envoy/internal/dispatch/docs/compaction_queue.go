@@ -43,7 +43,6 @@ type compactionTiming struct {
 // defaultCompactionTiming is production's: a noted room is first checked once its rows can have
 // left compactTail, and a compaction that did not finish is retried a second later, doubling to a
 // minute, so a room that keeps failing costs one check and fold on the compaction pool a minute.
-// The change that moved the retry's doubling onto retry.Backoff keeps both of its values.
 var defaultCompactionTiming = compactionTiming{firstCheck: compactTail, backoff: time.Second, backoffCap: time.Minute}
 
 // retryBackoff is the queue's schedule of retries of a room's compaction under t, read by the

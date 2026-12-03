@@ -42,8 +42,7 @@ const mentionReleaseTimeout = 5 * time.Second
 // it reads a copy it holds for a mention again (mentionPendingDelay in internal/dispatch/outbox):
 // a lane parked through an outage reads once each two seconds. Nothing bounds the parks
 // themselves: a bound would let the send pass the earlier event, and the wait ends when the outbox
-// sends that event, as the outbox's own later sends of the owner wait for it. The change that
-// moved the doubling onto retry.Backoff keeps both values.
+// sends that event, as the outbox's own later sends of the owner wait for it.
 const (
 	mentionOrderRetryFirst = 50 * time.Millisecond
 	mentionOrderRetryMax   = 2 * time.Second

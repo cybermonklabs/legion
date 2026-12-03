@@ -247,8 +247,7 @@ const listenerTakeoverWindow = 12 * time.Second
 
 // takeoverFirstBackoff is the wait before a sender's first retry; each later wait doubles it,
 // up to takeoverMaxBackoff (takeoverBackoff), so a short blip costs a quarter second and a full
-// take-over a try every two seconds. The change that moved the doubling onto retry.Backoff keeps
-// both values.
+// take-over a try every two seconds.
 const (
 	takeoverFirstBackoff = 250 * time.Millisecond
 	takeoverMaxBackoff   = 2 * time.Second

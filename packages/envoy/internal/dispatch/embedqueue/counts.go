@@ -45,14 +45,12 @@ const (
 	coverageFoldTimeout  = coverageFoldInterval
 	// coverageFirstBackoff is the first bound of the backoff after a failed fill or recount, its
 	// base: the first retry comes within 10 s, one fold period, so a failure that clears at once
-	// leaves the counts unfilled, or not recounted, at most that much longer. The change that moved
-	// the doubling onto retry.Backoff keeps its value.
+	// leaves the counts unfilled, or not recounted, at most that much longer.
 	coverageFirstBackoff = 10 * time.Second
 	// coverageBackoffCeiling is the backoff's cap, the most a bound grows to: a fill or recount that
 	// keeps failing is tried again within 10 minutes, 5 minutes apart on average (full jitter draws
 	// each wait from 0 up to its bound), so the counts are filled or recounted within 10 minutes of
-	// a lasting failure's end, about the regular gap between two recounts (recountSchedule). The
-	// change that moved the doubling onto retry.Backoff keeps its value.
+	// a lasting failure's end, about the regular gap between two recounts (recountSchedule).
 	coverageBackoffCeiling = 10 * time.Minute
 )
 

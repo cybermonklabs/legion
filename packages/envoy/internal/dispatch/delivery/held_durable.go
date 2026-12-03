@@ -509,10 +509,9 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 //
 // A failed try waits takeOverFirstRetry before the next one, doubling after each try up to
 // takeOverLastRetry (takeOverBackoff): with calls that fail at once, that is eight tries within
-// takeOverFinishWithin. The change that moved this doubling onto retry.Backoff keeps both values.
-// A try the connection's grant refuses (bus.ErrPublishDenied) is not tried again: the server
-// refuses it again however often it is sent, so the step gives up at once and the consumer lease
-// is released, rather than held for the rest of takeOverFinishWithin.
+// takeOverFinishWithin. A try the connection's grant refuses (bus.ErrPublishDenied) is not tried
+// again: the server refuses it again however often it is sent, so the step gives up at once and
+// the consumer lease is released, rather than held for the rest of takeOverFinishWithin.
 const (
 	takeOverFinishWithin = 10 * time.Second
 	takeOverCallTimeout  = 3 * time.Second

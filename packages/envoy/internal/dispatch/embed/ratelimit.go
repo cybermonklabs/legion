@@ -20,7 +20,7 @@ const (
 	// consecutive throttled batches in a row, is retry.MaxDelay (not a duplicate constant of its
 	// own): the same ceiling embedqueue's own batchBackoff already uses, so the two mechanisms agree
 	// on how bad "sustained throttling" gets before both are maxed out. It is also the base of
-	// rateLimitBackoff, and the change that moved that doubling onto retry.Backoff keeps its value.
+	// rateLimitBackoff.
 	rateLimitFloor = 750 * time.Millisecond
 	// rateLimitRecoveryStep is how much one untroubled call (neither a throttle nor an outage) adds
 	// to the pace, in calls per second - additive increase on the rate, the slow half of AIMD. The
@@ -43,7 +43,7 @@ const (
 // interval reaches retry.MaxDelay, and holds it there: nine throttles from rateLimitFloor reach it
 // (0.75 s x 2^9 > 300 s). Its base, rateLimitFloor, is what Next answers for an interval of zero
 // or less, which the limiter never holds; the cap bounds how long one background call waits on the
-// pace. The change that moved this doubling onto retry.Backoff keeps both values.
+// pace.
 var rateLimitBackoff = retry.Backoff{Base: rateLimitFloor, Cap: retry.MaxDelay}
 
 // RateLimitedEmbedder paces calls to an inner Embedder so Dispatch's background embedding work -

@@ -194,8 +194,7 @@ const (
 // failure holds its project's runner about a second. applyLastRetry, the cap, bounds what a
 // database that keeps refusing costs, one try and one InProgress every 30 s for each project held,
 // and keeps the InProgress that each wait sends well inside stateAckWait, so NATS does not
-// redeliver a message still in hand. The change that moved this doubling onto retry.Backoff keeps
-// both values.
+// redeliver a message still in hand.
 const (
 	applyFirstRetry = time.Second
 	applyLastRetry  = 30 * time.Second

@@ -113,8 +113,7 @@ const (
 	// firstBackoff is one Interval, so a failed redelivery is asked for again at the next sweep.
 	// maxBackoff bounds what a delivery that never succeeds costs, about one request an hour, so
 	// fewer than a hundred across the 72 hours GitHub keeps it, and it sets Lookback, the window
-	// every continuous sweep lists. Each is a whole number of Interval (decide). The change that
-	// moved this doubling onto retry.Backoff keeps both values.
+	// every continuous sweep lists. Each is a whole number of Interval (decide).
 	firstBackoff    = 2 * time.Minute
 	maxBackoff      = time.Hour
 	defaultRequests = 300

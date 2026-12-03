@@ -318,8 +318,7 @@ const migrationLockKey int64 = 8150001
 // two tries for the key, the pause doubling from the first to the longest (migrationLockBackoff).
 // The first is short enough that a boot queued behind a migration of a few hundred milliseconds
 // starts within a tick of it, and the backoff keeps a boot queued behind a concurrent index build,
-// which runs for minutes, from asking the database twenty times a second for all of them. The
-// change that moved this doubling onto retry.Backoff keeps both values.
+// which runs for minutes, from asking the database twenty times a second for all of them.
 const (
 	migrationLockFirstPause = 50 * time.Millisecond
 	migrationLockMaxPause   = time.Second

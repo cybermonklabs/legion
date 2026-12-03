@@ -139,8 +139,7 @@ const (
 	// held by a transaction that ends at once observes again, so such a hold costs it about 10 ms.
 	// horizonBackoffMax, the cap, bounds both what a held reader costs the database, one short
 	// observation every 250 ms for as long as the transaction stays open, and how late, past that
-	// transaction's end, the reader observes the horizon move. The change that moved the doubling
-	// onto retry.Backoff keeps both values.
+	// transaction's end, the reader observes the horizon move.
 	horizonBackoffMin = 10 * time.Millisecond
 	horizonBackoffMax = 250 * time.Millisecond
 	// horizonAwaitFailFor is how long Await keeps re-observing while every observation fails

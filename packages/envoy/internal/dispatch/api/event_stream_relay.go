@@ -51,8 +51,7 @@ const (
 	// notifying just after the read that found it held, so such a write holds its events back
 	// about 10 ms; eventRelayGapMax bounds what a gap held open costs, one observation of the
 	// horizon every 250 ms for as long as its write stays open, and how late past such a write's
-	// end the generation publishes what it held back. The change that moved the doubling onto
-	// retry.Backoff keeps both values.
+	// end the generation publishes what it held back.
 	eventRelayGapMin = 10 * time.Millisecond
 	eventRelayGapMax = 250 * time.Millisecond
 )

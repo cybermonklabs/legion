@@ -55,8 +55,7 @@ const (
 	// a waiting head reads at 1, 3, 7 and 15 minutes after the first and every 8 minutes from then,
 	// and the head is read at most 8 minutes after the outage ends, or at once in the listener's
 	// next episode. The loop never gives an episode up for such a failure: the listener's own
-	// episode, ten minutes, bounds how long a request is there to read. The change that moved
-	// this doubling onto retry.Backoff keeps both values.
+	// episode, ten minutes, bounds how long a request is there to read.
 	verifyRetryMax = 8 * time.Minute
 
 	// verifyForget is how long the verify loop remembers a head it failed on after its last

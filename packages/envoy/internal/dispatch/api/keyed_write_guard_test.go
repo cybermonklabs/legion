@@ -278,8 +278,7 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 // mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
 // own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
 // its work after the handler's commit step has ended, so the guard follows the Go of every other
-// Work, as it followed the go statement that started the lane worker before the sender counted with
-// duty.Work.
+// Work.
 func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)

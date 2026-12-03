@@ -252,8 +252,7 @@ func writeKindBackfill(out io.Writer, done KindBackfill) {
 // backfillHorizonWaitMin, the base, is how soon the run reads again when the writer it waits for
 // ends at once, so such a writer costs the run about 10 ms. backfillHorizonWaitMax, the cap,
 // bounds what a long writer costs the database, one short reading every 250 ms while it stays
-// open, and how late past its end the run begins. The change that moved this doubling onto
-// retry.Backoff keeps both values.
+// open, and how late past its end the run begins.
 const (
 	backfillHorizonWaitMin = 10 * time.Millisecond
 	backfillHorizonWaitMax = 250 * time.Millisecond

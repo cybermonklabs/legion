@@ -289,7 +289,7 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			waits:   []time.Duration{1 * ms, 2 * ms, 4 * ms, 8 * ms, 16 * ms, 32 * ms, 50 * ms, 50 * ms},
 		},
 		{
-			caller:  "B15 docs runTaskProgressReconciliation",
+			caller:  "B15 docs RunTaskProgressReconciliation",
 			backoff: Backoff{Base: 1 * sec, Cap: 1 * minute},
 			reading: byPrevious,
 			waits:   []time.Duration{1 * sec, 2 * sec, 4 * sec, 8 * sec, 16 * sec, 32 * sec},

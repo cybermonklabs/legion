@@ -22,7 +22,7 @@ const githubPageAttempts = 3
 // githubPageRetryWait is how long the first retry of a page waits before asking again, and twice
 // it is how long the second waits (githubPageBackoff): 1 s, then 2 s, the two waits
 // githubPageAttempts leaves room for. A page GitHub keeps timing out on costs its caller those
-// 3 s beside the tries themselves; this change keeps the value.
+// 3 s beside the tries themselves.
 //
 // One attempt's own deadline is githubapp.RequestTimeout, which githubapp.Client.request applies
 // to every call it makes. This file adds none of its own, so a page has one deadline however it

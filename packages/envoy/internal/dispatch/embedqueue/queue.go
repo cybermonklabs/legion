@@ -364,8 +364,7 @@ func scan(ctx context.Context, deps Deps) {
 // throttle episode backs the batch cadence off as fast and as far as a failing row's retries; to
 // each it adds a draw of up to half of it again (both ends included), so many callers backing off
 // from the same throttle event do not all retry in lockstep, at the cost of at most half a wait
-// more. draw is that draw's source, rand.Int64N in production (scan); a test hands in a stub. The
-// change that moved this pause onto retry.Backoff keeps its base, its cap and its half.
+// more. draw is that draw's source, rand.Int64N in production (scan); a test hands in a stub.
 func batchBackoff(draw func(n int64) int64) retry.Backoff {
 	return retry.Backoff{Base: retry.BaseDelay, Cap: retry.MaxDelay, Jitter: retry.AddUpToCeilingOver(2, draw)}
 }

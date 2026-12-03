@@ -96,8 +96,7 @@ const PassRetry = 10 * time.Second
 // horizonRetry is how far on a pass whose safe horizon held an event back asks for the next, the
 // first time in a row: each such pass after it doubles the wait, up to PassRetry (heldBackoff). A
 // hold that ends at once delays the event about a quarter second, and the doubling bounds what a
-// long hold costs to one pass per PassRetry once the waits have grown to it. The change that moved
-// this doubling onto retry.Backoff keeps the value.
+// long hold costs to one pass per PassRetry once the waits have grown to it.
 const horizonRetry = 250 * time.Millisecond
 
 // heldBackoff is the schedule of the waits a pass that held an input back asks for, one such pass

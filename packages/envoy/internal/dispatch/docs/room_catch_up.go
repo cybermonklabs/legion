@@ -266,8 +266,7 @@ func storedHistoryReplaced(through, low, high int64) bool {
 // it here is spent, and a document nobody writes again notifies nobody again. At the ceiling a
 // room that keeps getting no answer costs one wake a minute rather than one every interval for
 // the life of the process. It adds no jitter, for it is one process re-reading one of its own
-// rooms, which nothing else is in step with. The change that moved this doubling onto
-// retry.Backoff keeps both values.
+// rooms, which nothing else is in step with.
 const (
 	catchUpRetryInterval   = 2 * time.Second
 	catchUpRetryBackoffMax = time.Minute

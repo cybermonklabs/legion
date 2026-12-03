@@ -83,19 +83,16 @@ const taskProgressBatch = 50
 // before, never more than taskProgressBootRetryCeiling (taskProgressBootBackoff). Six retries from
 // one second wait 63 s in all, so a writer that holds an issue for up to about a minute after the
 // boot still sees it counted in this process's life; the ceiling bounds a retry's wait should the
-// count or the first wait grow, and is never reached by the six. The change that moved this
-// doubling onto retry.Backoff keeps all three values.
+// count or the first wait grow, and is never reached by the six.
 const (
 	taskProgressBootRetries      = 6
 	taskProgressBootRetryFirst   = time.Second
 	taskProgressBootRetryCeiling = time.Minute
 )
 
-// taskProgressBootBackoff is the boot retries' schedule from a first wait of first, read by the
-// wait the last retry used (Next): first doubling up to taskProgressBootRetryCeiling.
-func taskProgressBootBackoff(first time.Duration) retry.Backoff {
-	return retry.Backoff{Base: first, Cap: taskProgressBootRetryCeiling}
-}
+// taskProgressBootBackoff is the boot retries' schedule, read by the wait the last retry used
+// (Next): taskProgressBootRetryFirst doubling up to taskProgressBootRetryCeiling.
+var taskProgressBootBackoff = retry.Backoff{Base: taskProgressBootRetryFirst, Cap: taskProgressBootRetryCeiling}
 
 // RunTaskProgressReconciliation counts, once at start, the primary document of every issue whose
 // stored task count is not its latest version's (TaskProgressDrift), in batches, so an issue
@@ -113,17 +110,12 @@ func taskProgressBootBackoff(first time.Duration) retry.Backoff {
 // retries are spent, or ctx ends. Its waits, and those of each pass, run on the service's clock
 // (Deps.Clock).
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context) {
-	s.runTaskProgressReconciliation(ctx, taskProgressBootRetryFirst)
-}
-
-func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry time.Duration) {
 	if !s.ReconcileTaskProgress(ctx) {
 		return
 	}
-	backoff := taskProgressBootBackoff(firstRetry)
 	var wait time.Duration
 	for range taskProgressBootRetries {
-		wait = backoff.Next(wait)
+		wait = taskProgressBootBackoff.Next(wait)
 		if s.clock.Sleep(ctx, wait) != nil {
 			return
 		}
@@ -139,7 +131,7 @@ func (s *Service) runTaskProgressReconciliation(ctx context.Context, firstRetry 
 // taskProgressPassRetryFirst before the first, doubling up to taskProgressPassRetryCeiling. A
 // retry follows a batch that failed or that left rows another writer held, and the five wait
 // 3.4 s in all before the pass leaves what is left to the boot retries
-// (runTaskProgressReconciliation).
+// (RunTaskProgressReconciliation).
 const (
 	taskProgressPassRetries      = 5
 	taskProgressPassRetryFirst   = 200 * time.Millisecond

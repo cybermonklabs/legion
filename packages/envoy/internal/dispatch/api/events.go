@@ -419,8 +419,7 @@ func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 // insert that ends at once marks again, so such a hold costs it about 10 ms;
 // eventFeedHeadLongestWait bounds what a held whoami costs the database, one mark and the reads
 // that judge it every 250 ms until the insert ends or eventFeedHeadWait has passed, and how late
-// past the insert's end it answers. The change that moved the doubling onto retry.Backoff named
-// both values and keeps them.
+// past the insert's end it answers.
 const (
 	eventFeedHeadWait        = 2 * time.Second
 	eventFeedHeadFirstWait   = 10 * time.Millisecond

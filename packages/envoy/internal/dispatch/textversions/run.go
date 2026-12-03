@@ -32,8 +32,8 @@ const (
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
 	// to a minute (failRetryBackoff), so a failure that stays, an event whose payload the rules
-	// cannot read, logs its error each minute, and one that passes costs the fill a second. The
-	// change that moved this doubling onto retry.Backoff keeps it and its base, rereadFirst.
+	// cannot read, logs its error each minute, and one that passes costs the fill a second. Its
+	// base is rereadFirst.
 	failRetryMax = time.Minute
 	// caughtUpEvery bounds the line a pass logs of where the fill stands to one a minute.
 	caughtUpEvery = time.Minute

@@ -84,7 +84,6 @@ func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) err
 // (roomInUseBackoff). A caller inside a room is a write's publish, a read that loads the room, a
 // settlement's repair or a browser's join, each of which leaves within milliseconds, so the first
 // try again costs a millisecond and a room held longer is tried at most twenty times a second.
-// The change that moved this doubling onto retry.Backoff keeps both values.
 const (
 	roomInUseFirstWait   = time.Millisecond
 	roomInUseLongestWait = 50 * time.Millisecond

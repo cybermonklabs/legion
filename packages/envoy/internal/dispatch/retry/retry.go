@@ -16,12 +16,11 @@ import (
 const (
 	// BaseDelay is the first retry's wait: a row or event that failed once is tried again a
 	// second later, so a failure that clears at once costs one second of delay, and each later
-	// wait doubles it. Its value is the one Delay had before it read Backoff.
+	// wait doubles it.
 	BaseDelay = time.Second
 	// MaxDelay is Delay's ceiling: no caller waits longer than this between attempts, so a row or
 	// event whose failure has cleared is tried again within five minutes, and one that keeps
-	// failing costs one try every five minutes. Its value is the one Delay had before it read
-	// Backoff.
+	// failing costs one try every five minutes.
 	MaxDelay = 5 * time.Minute
 	// DeadLetterAttempts is how many consecutive failures a row or event accumulates before a
 	// caller that tracks permanence (embedqueue does, for a row's own content; the events outbox
