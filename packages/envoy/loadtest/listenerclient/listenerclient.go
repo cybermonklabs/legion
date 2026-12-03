@@ -1,9 +1,9 @@
 // Package listenerclient is the load-test harness's client of the Envoy listener: the
 // registrations and heartbeats of its sessions, a unit session's exit publish, a session's
-// unsubscribe, and the stack check's read of the session list. Every call the harness makes to the
-// listener goes through it, each body a listenerwire type, so listenerwire's clients test reads
-// this package whole; it cannot read the harness's main package, which also calls Dispatch, NATS
-// and Cloud SQL with bodies of their own, and holds that package to naming no listener route.
+// unsubscribe, and reads of the listener's sessions and interests. Every call the harness makes
+// to the listener goes through it, each body a listenerwire type, so listenerwire's clients test
+// reads this package whole; it cannot read the harness's main package, which also calls Dispatch,
+// NATS and Cloud SQL with bodies of their own, and holds that package to naming no listener route.
 package listenerclient
 
 import (
@@ -81,19 +81,68 @@ const SessionsRoute = "/v1/sessions"
 // Sessions reads GET /v1/sessions and answers its status and up to 1 MiB of its body, decoding
 // nothing: the stack check asks only whether the listener answers its token and refuses another.
 func (c *Client) Sessions(ctx context.Context) (int, []byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+SessionsRoute, nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	request.Header.Set("Accept", "application/json")
-	c.authorize(request)
-	response, err := c.HTTP.Do(request)
+	response, err := c.get(ctx, SessionsRoute)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	return response.StatusCode, body, err
+}
+
+// SessionList reads all listed sessions, including unresponsive sessions.
+func (c *Client) SessionList(ctx context.Context) ([]listenerwire.SessionInfo, error) {
+	var rows []listenerwire.SessionInfo
+	if err := c.readList(ctx, SessionsRoute+"?include=unresponsive", &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// InterestList reads all persisted interests, including stopped rows.
+func (c *Client) InterestList(ctx context.Context) ([]listenerwire.InterestRow, error) {
+	var rows []listenerwire.InterestRow
+	if err := c.readList(ctx, "/v1/interests/", &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (c *Client) readList(ctx context.Context, path string, rows any) error {
+	const bound = 16 << 20
+	response, err := c.get(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		// A refusal body is unnecessary here and can echo credentials from a request.
+		return fmt.Errorf("GET %s: HTTP %d", path, response.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, bound))
+	if err != nil {
+		return fmt.Errorf("read GET %s response: %w", path, err)
+	}
+	if len(body) == bound {
+		return fmt.Errorf("GET %s response reached the 16 MiB limit", path)
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+		return fmt.Errorf("decode GET %s response: expected a JSON array", path)
+	}
+	if err := json.Unmarshal(body, rows); err != nil {
+		return fmt.Errorf("decode GET %s response: %w", path, err)
+	}
+	return nil
+}
+
+func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Accept", "application/json")
+	c.authorize(request)
+	return c.HTTP.Do(request)
 }
 
 // post sends body as JSON to path and answers what the listener said; an answer outside 2xx is a

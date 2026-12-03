@@ -731,6 +731,27 @@ both the `done` answer and the `identity` of every frame.
 | `unwritten_redelivery` | The earlier copy was not answered `done`, so the plugin had not written it. A copy that arrives while the first is still held is attached to it by its `<stream id>:<stream sequence>` claim, and a copy that arrives after the first was given up on is that frame's first write. The transcript holds it once either way. |
 | `shown_twice` | The earlier copy was written, but the frame carries no dedupe identity, so nothing in the ledger could recognise it and the session would be shown it again. This is a defect: `restart-report` names the run and the frames and exits non-zero, and `restart-step.sh` fails with it. |
 
+## The listener census
+
+```bash
+loadgen listener-census --listener "$ENVOY_URL" --token-file "$ENVOY_TOKEN_FILE" \
+  --reads 12 --every 5m --out listener-census.json
+```
+
+The command reads both listener lists immediately and starts each later read five minutes
+after the previous one by default. It sends the token only as a bearer header. The JSON records
+the first read's UTC date, how many reads completed, and each count's minimum and maximum:
+live and unresponsive sessions; interest rows for listed sessions, ended sessions and stopped
+sessions; and topics across all interest rows, including stopped rows. It records no session IDs,
+machine IDs or topic names.
+
+`ends_per_minute` counts newly unlisted rows that are not marked stopped, divided by the minutes
+between the first and last reads. A row already unlisted in the preceding read does not count again.
+A single read reports a rate of zero.
+
+Build the standalone `loadgen` with `go build -o "$TMPDIR/loadgen" ./loadtest/` from
+`packages/envoy`.
+
 ## Run the series
 
 ```bash
