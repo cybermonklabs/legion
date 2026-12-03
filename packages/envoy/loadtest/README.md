@@ -4550,6 +4550,56 @@ leaves half:
   has (130 and 143). The load is waited on in the background, so the trap runs the moment the
   signal arrives rather than when that `ssh` returns, which for a step's load is an hour away.
 
+## The ten-times run (dispatch://INFRA-7159)
+
+This harness also copies production's data at a multiple and replays a named day's request mix
+against the copy at a multiple of its rate, then judges the run against the response-time, error
+and access limits of [INFRA-6722](dispatch://INFRA-6722). The copy and the run never touch
+production: they run on a Cloud SQL scratch copy that [INFRA-7289](dispatch://INFRA-7289) makes and
+deletes. Each command below gives its own flags under `loadgen <command> -h` and in `cluster.sh`'s
+header comment; this section says what each is for and the order a run uses them.
+[INFRA-7294](dispatch://INFRA-7294) cuts this README and moves these commands into `--help`.
+
+**The copy.** `cluster.sh up --database cloudsql` installs the copy against the scratch copy's DSN,
+read from INFRA-7289's Secret, and keeps Dispatch at zero replicas until the target guard has
+passed. `cluster.sh copy` then runs `loadgen copy` in the runner pod to census the clone, replace
+every private project's text, multiply each kind by the corpus multiple, write the probe projects
+and rank the largest issues, all recorded in `copy.json`. `loadgen copy`'s modes are the target
+guard alone (`-check-target`), the completeness check of a copy id (`-check-complete`), the
+multiply with the private-text scrub (its default), the probe projects (`-probe-projects`) and the
+ranking (`-rank`). `cluster.sh start --reuse-copy copy.json` brings a finished copy's Dispatch up
+again without copying, after `loadgen copy -check-complete` confirms the copy id is a complete copy.
+
+**The mix.** `loadgen mix-fetch` reads a named UTC day from the request-log view and writes the mix
+document (`mix-<day>.json` and `MIX-<day>.md`): the day's shape from 96 one-minute windows and an
+exact per-route count for the routes too rare to sample. `loadgen mix-redact` reduces a captured
+page of request lines, or a captured HTTP answer, to one redacted fixture, the way `mix-fetch`
+redacts, for the parser's test data. `loadgen route-census` reads, for each mounted workload route,
+whether the request-log view held a line of it over the days, and writes `ROUTE-CENSUS-<date>.md`
+with the mix's requests a day, so a route with no call is named.
+
+**The run.** `cluster.sh replay-mix` replays the saved mix against the copy inside the run's Job: it
+runs `loadgen run -source mix` at the rate and session multiples, with `-probe one|both` for Part
+E's access probe, while `loadgen scrape-processes` scrapes each Dispatch process's `/metrics` and
+`loadgen pg-statements` reads the statements and the lock waits over the window. Its arms drive a
+fault (`--fault-delay`, `--fault-plant`), a kill (`--kill-at`), a rollout (`--rollout-at`), a fleet
+of builds (`--fleet`) and a post-run migration rollback (`--rollback-after-ddl`); `cluster.sh`'s
+header gives each. After the window `cluster.sh replay-mix` runs `loadgen fleet-peers` for
+`fleet.json`, `loadgen judge-input` to assemble the judge's input, and `loadgen job-files` to write
+that input and the final metrics lines to the Job's log as framed lines. `cluster.sh tenfold` runs
+the whole copy-and-replay as one Job, and `cluster.sh run-job` prints that Job's manifest, which
+carries the `loadtest` image (`cluster.sh`, `kubectl`, `jq` and a static `loadgen`).
+
+**The verdict.** A run is two steps: the Job, which ends leaving the judge's input and the final
+metrics lines in its log, and then the judge in the issue pod. INFRA's controller submits the Job,
+from a manifest the role that needs the run posts on the issue, until
+[INFRA-939](dispatch://INFRA-939) moves INFRA's pods to the worker login. In the issue pod,
+`loadgen job-files-fetch` reassembles each file from the Job's log (refusing a missing chunk, a
+wrong byte count or a wrong sha256), `loadgen judge -job` reads the scratch copy's CPU and the run's
+four series and writes `report.json` and `REPORT.md`, `loadgen effects` judges the run's six write
+effects, and `loadgen prod-latency` reads a route family's p95 from production beside the same
+hour's request lines.
+
 ## What this harness does not do
 
 - A run of `loadgen run -allow-foreign` against another stack, with every endpoint and token flag

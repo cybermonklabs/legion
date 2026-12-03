@@ -18,6 +18,17 @@ const usage = `usage: loadgen <command> [flags]
 
 commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
+  copy             copy a point-in-time clone's data in place at -multiple, replacing -private-projects'
+                   text, and (with -probe-projects, -rank) add the probe projects and rank the largest
+                   issues; writes copy.json (-target cloudsql|incluster, -dsn-file, -instance, -out)
+  mix-fetch        read the day from -from to -to from the request-log view as this process's Google
+                   identity and write the mix document mix-<day>.json and MIX-<day>.md
+                   (-view, -project, -sessions-query, -prometheus-api)
+  mix-redact       reduce a captured page of request lines to one -entry, or with -answer a captured
+                   HTTP answer, and redact it to a fixture (-in, -out)
+  route-census     for each mounted workload route, read whether the request-log view held a line of it
+                   over -days and write ROUTE-CENSUS-<date>.md with the mix's requests a day
+                   (-view, -mix, -out)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   refs-shape       check the references answers of the LGA issues against production's shape
@@ -60,15 +71,16 @@ commands:
                    (loadtest-file <run> <name> begin/<i>/<n>/end); runs in the Job
   job-files-fetch  read a Job pod's framed file lines back from Cloud Logging and reassemble each file,
                    refusing a file with a missing chunk, a wrong byte count or a wrong sha256; runs in the issue pod
-  judge            read a run's four series from each Dispatch process, the clone's CPU and the
+  judge            read a run's four series from each Dispatch process, the scratch copy's CPU and the
                    probe report, and write report.json and REPORT.md; exit 0 pass, 1 fail, 2 unmeasured
-                   (-job reads the Job's files from its log and the clone's CPU, the run's second step)
+                   (-job reads the Job's files from its log and the scratch copy's CPU, the run's second step)
   effects          judge a run's six effects from the step's effects.json (no lost or doubled write,
                    dense issue numbers, no cross-project cycle, every owed frame in owner order)
   prod-latency     a route family's p95 from production's latency histogram (Managed Prometheus) and
                    from the same hour's request lines (the request-log view), side by side, for c-metrics
-  pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
-                   over it, and write the step's pg-statements.json when the step ends (SIGTERM)
+  pg-statements    read every row of pg_stat_statements at the step's start, sample the lock waits of
+                   pg_locks over it, and on SIGTERM read every row again and write the ranked increases
+                   and those waits as the step's pg-statements.json
   pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
   curves           CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories
   step-check       one step directory judged against acceptance A3 of dispatch://INFRA-988: every
