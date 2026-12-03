@@ -204,10 +204,7 @@
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
-        // ../update_test.go runs decode.ts and edit-blocks.ts. ../render_readback_test.go and
-        // differential.sh run differential.ts, which imports entity-names.ts for --entity-names.
-        "decode.ts",
-        "edit-blocks.ts",
+        // differential.sh runs differential.ts.
         "differential.ts",
         // Run these by hand to write input corpora for differential.ts.
         "delimiter-corpus.ts",
