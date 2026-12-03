@@ -301,9 +301,9 @@ type testServerOptions struct {
 	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
-	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
-	// answered gives that lookup a bound no run reaches, so a loaded machine cannot turn the
-	// answer into an unanswered lookup.
+	// mentionLookupTimeout. A case that counts the lookups that read the bound passes a function
+	// that notes each target and returns production's bound
+	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
 	mentionLookupBound func(target string) time.Duration
 	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
 	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
@@ -622,14 +622,21 @@ func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 // serves as its live list, so one literal gives both answers and the two agree the way a real
 // listener's do. Dispatch resolves a session through this route rather than through the list,
 // so a stub that served only the list would answer every lookup "no live session"; an id no row
-// names is the listener's own 404, the one absence a caller may act on.
-//
-// A row that names no state or no last_seen is filled in here as a live session seen just now,
-// which is what a real listener answers for a session that is registered and heartbeating: the
-// stubs that predate session state say nothing about either, and a row read as unresponsive
-// (or as last seen at the epoch) would have Dispatch hold claims it should hand on. A row that
-// names them keeps what it names, which is how a test stands up a stalled session.
+// names is the listener's own 404, the one absence a caller may act on. It is
+// writeSessionRecordAt at the wall clock.
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
+	t.Helper()
+	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
+}
+
+// writeSessionRecordAt is writeSessionRecord with a row that names no state or no last_seen
+// filled in as a live session seen at now, which is what a real listener answers for a session
+// that is registered and heartbeating: the stubs that predate session state say nothing about
+// either, and a row read as unresponsive (or as last seen at the epoch) would have Dispatch hold
+// claims it should hand on. A row that names them keeps what it names, which is how a test
+// stands up a stalled session. A stub listener of a server on a fake clock passes that clock's
+// moment as now.
+func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
 	t.Helper()
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
@@ -645,7 +652,7 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 			row["state"] = envoy.StateLive
 		}
 		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = time.Now().UnixMilli()
+			row["last_seen"] = now.UnixMilli()
 		}
 		_ = json.NewEncoder(w).Encode(row)
 		return

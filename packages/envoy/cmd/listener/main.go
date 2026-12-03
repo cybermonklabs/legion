@@ -951,15 +951,18 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 // newHTTPServer is the listener's HTTP server over handler. Every route reads its header within
 // ReadHeaderTimeout, 10 s, and its body within readTimeout from the request's start (main passes
 // 10 s; slowbody_test.go passes a short one, a value no verdict reads), and writes its answer
-// within WriteTimeout, 10 s from the end of the header. The GitHub webhook route alone moves its
-// own connection's deadlines (webhook.GitHubHandler), since a large delivery's body can take
-// longer than that to arrive; every other route keeps these.
+// within WriteTimeout, 10 s from the end of the header in production and in a short-budget test
+// build, scaled up by sendRequestBound in a test build whose route budget is above production
+// (heldWindowsListenerBinary) so the HTTP server does not cut off a route's answer before that
+// build's longer route budget and bounds end. The GitHub webhook route alone moves its own
+// connection's deadlines (webhook.GitHubHandler), since a large delivery's body can take longer
+// than that to arrive; every other route keeps these.
 func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server {
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       readTimeout,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      max(10*time.Second, sendRequestBound(10*time.Second)),
 		IdleTimeout:       60 * time.Second,
 	}
 }
@@ -1028,7 +1031,11 @@ var (
 
 // listenerDialOptions returns bus.WithPromptReconnect where promptReconnectBuild is
 // 1. A build that set it to anything else is a broken build, and stops.
-// It also returns bus.WithSilentCutPingInterval where the build sets that interval.
+// It also returns bus.WithSilentCutPingInterval where the build sets that interval, and
+// bus.WithRequestWait where the build's route budget is above production
+// (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
+// main client, the role lane and the session-consumer connection through its start
+// (natsStart.extra), and an edge listener's relay-socket client.
 func listenerDialOptions() []bus.ConnectOption {
 	var options []bus.ConnectOption
 	switch promptReconnectBuild {
@@ -1041,7 +1048,7 @@ func listenerDialOptions() []bus.ConnectOption {
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
-	return options
+	return append(options, listenerRequestWaitOptions()...)
 }
 
 // reportsPublishBusCalls is whether this binary logs each topic publish's bus call as it starts

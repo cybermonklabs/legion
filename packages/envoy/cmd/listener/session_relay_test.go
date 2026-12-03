@@ -1744,7 +1744,7 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		t.Fatalf("watch %s's consumer acknowledgments: %v", sessionID, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("start watching %s's consumer acknowledgments: %v", sessionID, err)
 	}
 
