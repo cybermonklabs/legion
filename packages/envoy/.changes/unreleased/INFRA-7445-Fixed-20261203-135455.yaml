@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A process whose NATS connection goes silent now gives the outbox's publisher hold up as soon as
+  its scan knows NATS is lost. Before, a batch that had begun its check of the connection at that
+  moment held the release until the check's whole 2-second wait ended, because that check could
+  not be stopped. So the other process took the hold later than it should. The check now stops
+  when the scan ends the batch, and the batch gives back the sends NATS did not acknowledge, as a
+  failed check has it do.
+time: 2026-12-03T13:54:55Z
+custom:
+    Issue: INFRA-7445
