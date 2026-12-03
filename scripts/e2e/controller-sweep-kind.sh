@@ -38,7 +38,7 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against.
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:ed4b3bf0e785412669e5864bfa88e74504f5d9c5ac84d5cc66e6ab0401f9d854
 
 cluster=legion-controller-sweep-$$
 work=$(mktemp -d "/tmp/legion-e2e-controller-sweep.$$.XXXXXXXX")

@@ -255,7 +255,7 @@ nats_container="legion-e2eccs-nats-$$"
 # tests against, as Stage 4a's and Stage 4b's), and the providers Secret key its URL reaches every
 # pod under (runtime.kubernetes.session_dsn_secret).
 session_db_container="legion-e2eccs-db-$$"
-session_db_image=ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242
+session_db_image=ghcr.io/cybermonklabs/legion/ci@sha256:ed4b3bf0e785412669e5864bfa88e74504f5d9c5ac84d5cc66e6ab0401f9d854
 session_dsn_key=SESSION_DSN
 daemon_log=$evidence/logs/daemon.log
 # The daemon's container under bridge (daemon_run_args): its name, whose prefix and trailing pid
@@ -1371,7 +1371,7 @@ while IFS= read -r line; do note "$line"; done <<<"$built"
 # Postgres is the daemon's and Dispatch's alone, so it stays on loopback: no pod reads it.
 docker run -d --name "$pg_container" --mount type=tmpfs,destination=/var/lib/postgresql \
   -e POSTGRES_USER=legion -e POSTGRES_PASSWORD="$(cat "$work/postgres-password")" -e POSTGRES_DB=dispatch \
-  -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242 >/dev/null
+  -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:ed4b3bf0e785412669e5864bfa88e74504f5d9c5ac84d5cc66e6ab0401f9d854 >/dev/null
 port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
 [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
 until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
