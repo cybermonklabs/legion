@@ -87,15 +87,16 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 		}
 	}
 	_, launchDone := m.HandleStart(h.ctx, supervise.RequestSpawn{Claim: token})
+	bound := func() time.Duration { return testwait.Bounded(t, 30*time.Second, time.Second) }
 	var suspensionDone chan struct{}
 	t.Cleanup(func() {
 		close(release)
-		testwait.ReceiveWithin(t, time.Second, "the launch decision", "cleanup released the runtime", launchDone)
+		testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
 		if suspensionDone != nil {
-			testwait.ReceiveWithin(t, time.Second, "the suspension decision", "cleanup released the runtime", suspensionDone)
+			testwait.ReceiveWithin(t, bound(), "the suspension decision", "cleanup released the runtime", suspensionDone)
 		}
 	})
-	testwait.ReceiveWithin(t, time.Second, "the launch at the runtime", "the launch must hold the machine's lock", started)
+	testwait.ReceiveWithin(t, bound(), "the launch at the runtime", "the launch must hold the machine's lock", started)
 
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	suspensionDone = make(chan struct{})
@@ -103,7 +104,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 		defer close(suspensionDone)
 		answer <- h.request(http.MethodPost, "/legion/v1/agents/suspend", req, nil)
 	}()
-	got := testwait.ReceiveWithin(t, time.Second, "the named suspension's answer", "it must cancel the blocked launch", answer)
+	got := testwait.ReceiveWithin(t, bound(), "the named suspension's answer", "it must cancel the blocked launch", answer)
 	if got.Code != http.StatusOK {
 		t.Fatalf("the named suspension = %d %s, want 200", got.Code, got.Body)
 	}

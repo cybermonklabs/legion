@@ -133,7 +133,7 @@ type childrenHold struct {
 //     the role message reaches (childrenHold.EndedClaim), one agent on both steps as the steps of
 //     one key make it, the role message tells it the dropped merge forward, and its phase-ended
 //     message carries none, so it tells that agent to commit and push what it has, as the role
-//     message does of a merge it has begun: the merging is its own (dispatch://INFRA-4112). A
+//     message does of a merge it has begun: the merging is its own. A
 //     merge forward that landed, one on a pull request that closed, and one withdrawn are dropped
 //     with no word of it: a role told to merge nothing for the head, or a pull request that takes
 //     no push, leaves no merge to finish.
@@ -243,8 +243,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, s TaskScope, hold
 	// the move ends (hold.EndedClaim), one agent on both steps as the steps of one key make it, so
 	// that agent is told the dropped merge forward by the role message alone, and its phase-ended
 	// message tells it to commit and push what it has, as to a worker no merge forward was asked of:
-	// the other form would tell it to write nothing because the role asked, itself, may be merging
-	// (dispatch://INFRA-4112).
+	// the other form would tell it to write nothing because the role asked, itself, may be merging.
 	oneAgent := false
 	if dropped != nil && hold.Ended != dropped.Role {
 		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: issue.Key, role: dropped.Role, row: issue.Key}}, nil, nil)
@@ -626,14 +625,10 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 			// The stopped worker is read once, before anything of the move is written, and both rows
 			// of the move name it where it is not the role's own token (claimNamed, EndedClaim): this
 			// retirement and the phase-ended message, since a row naming none reaches that token. An
-			// issue whose key names no claim (recordsSteps) has no worker token, and both rows name
-			// none, as workerNamed reads it.
-			var worker claim.Token
-			if recordsSteps(issue) {
-				var err error
-				if worker, err = e.workerClaim(ctx, tx, issue, role); err != nil {
-					return false, err
-				}
+			// issue whose key names no claim has no worker token (stepWorker), and both rows name none.
+			worker, err := e.stepWorker(ctx, tx, issue, role, nil)
+			if err != nil {
+				return false, err
 			}
 			named, err := claimNamed(issue, role, worker)
 			if err != nil {

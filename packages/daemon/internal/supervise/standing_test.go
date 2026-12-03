@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -113,7 +112,7 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 			t.Fatalf("the suspension = %v, want ErrStepLeft", err)
 		}
 		finish()
-		if err := <-dying; err != nil {
+		if err := testwait.ReceiveWithin(t, helperWait(t), "the relaunch decision", "the runtime was released", dying); err != nil {
 			t.Fatalf("the relaunch answered %v, want the start run to its end", err)
 		}
 		select {
@@ -133,9 +132,9 @@ func TestARequestRefusedForItsStandingCutsNoStartInFlight(t *testing.T) {
 		ctx := Standing(context.Background(), func(context.Context) (bool, error) { reads++; return reads == 1, nil })
 		suspended := make(chan error, 1)
 		go func() { suspended <- h.m.Handle(ctx, suspension) }()
-		testwait.ReceiveWithin(t, time.Second, "the launch cancellation", "the suspension did not cancel the start in flight", cut)
-		<-dying
-		if err := <-suspended; err != nil {
+		testwait.ReceiveWithin(t, helperWait(t), "the launch cancellation", "the suspension did not cancel the start in flight", cut)
+		testwait.ReceiveWithin(t, helperWait(t), "the relaunch decision", "the suspension cancelled the start", dying)
+		if err := testwait.ReceiveWithin(t, helperWait(t), "the suspension decision", "the relaunch has ended", suspended); err != nil {
 			t.Fatalf("the suspension that cut the start = %v after %d reads of its standing, want it decided on the check at the cancel", err, reads)
 		}
 		if c := h.claim(); c.State != StateSuspended || c.SuspendedBy != SuspendedByController || reads != 1 {

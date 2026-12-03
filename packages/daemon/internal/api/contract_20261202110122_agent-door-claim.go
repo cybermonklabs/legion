@@ -12,9 +12,10 @@ package api
 // Omitting `claim` still reaches the step's worker. Older daemons refuse the member as unknown.
 //
 // For the step's worker, a compaction, fresh session or operator's spawn checks that the
-// claim still works the step under the claim's lock (supervise.Standing). A suspension that
-// cancels a start in flight checks at the cancel, before taking the lock. If the step already
-// moved, the daemon returns 409 without compacting the claim or replacing its session.
+// claim still works the step under the claim's lock (supervise.Standing). A fresh session's
+// suspension that cancels a start in flight checks at the cancel, before taking the lock.
+// If the step already moved, the daemon returns 409 without compacting the claim or replacing
+// its session.
 // A refused spawn (`POST /legion/v1/operator/claims`) launches nothing and sends no task.
 // It retires a claim it just stored only if it is still queued without a launch.
 // If a fresh session ran before the move but the phase restart is refused because the step

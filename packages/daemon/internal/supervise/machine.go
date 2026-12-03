@@ -2656,9 +2656,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
 	}
-	if close, ok := ev.(RequestTreeClose); ok && close.OnlyUnlaunched && (m.claim.State != StateQueued || m.claim.Locator != nil) {
-		return ErrNotUnlaunched
-	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
@@ -6628,6 +6625,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestStop:
 		return ev.Claim
 	case RequestTreeClose:
+		return ev.Claim
+	case RequestSpawnRetire:
 		return ev.Claim
 	case RequestIssueClose:
 		return ev.Claim

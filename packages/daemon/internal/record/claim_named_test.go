@@ -9,9 +9,8 @@ import (
 // A row of an issue whose key claim.IsIssueKey refuses names no claim (SuperviseClaimNamed): the
 // issue has no claim token at all, since claim.NewToken refuses its key, so no claim of it is
 // another claim of its role. A writer that named the worker of such an issue would fail the whole
-// fact it writes in, as a start of the admit tests' lingering root did. A reader still finds no
-// token to reach for it (ClaimOrOwn), as before rows named claims. The twin is an issue key: its
-// row names none for the role's own token and names every other claim.
+// fact it writes in. A reader still finds no token to reach for it (ClaimOrOwn). The twin is an
+// issue key: its row names none for the role's own token and names every other claim.
 func TestARowOfAnIssueWhoseKeyNamesNoClaimNamesNone(t *testing.T) {
 	t.Parallel()
 	const project = "legion"

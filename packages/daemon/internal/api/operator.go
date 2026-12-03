@@ -143,10 +143,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, supervise.ErrStepLeft) {
 			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
 			if created {
-				switch err := m.Handle(ctx, supervise.RequestTreeClose{Claim: token, OnlyUnlaunched: true}); {
+				var refused *supervise.RefusedError
+				switch err := m.Handle(ctx, supervise.RequestSpawnRetire{Claim: token}); {
 				case err == nil:
 					message += " It retired the claim it stored."
-				case !errors.Is(err, supervise.ErrNotUnlaunched):
+				case !errors.As(err, &refused):
 					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
 				}
 			}

@@ -210,11 +210,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	// The close spares the claims that still work the issue after it: the claim of the worker on
 	// the checking role's step of a merged child whose close opens a production check or records a
-	// wait for one (Engine.workerClaim, the claim the check's close reaches), the agent of the retro
-	// the close starts or keeps, and the agent of a retro after an earlier close that is still open.
+	// wait for one (stepWorker, which names no worker for a key with no claim), the agent of the
+	// retro the close starts or keeps, and the agent of a retro after an earlier close that is still open.
 	var spared []claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		checking, err := e.stepWorker(ctx, tx, issue, e.checkRole(), nil)
 		if err != nil {
 			return err
 		}

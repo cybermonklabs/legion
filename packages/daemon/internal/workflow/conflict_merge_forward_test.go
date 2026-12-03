@@ -222,7 +222,7 @@ func TestAMergeForwardMessageNamesTheClaimOfItsRolesStep(t *testing.T) {
 }
 
 // After the reviewer's approval a forward merge asks no new review, and one agent that works two
-// steps is told a merge that landed once, on its one claim (dispatch://INFRA-4112 R5). In the plan
+// steps is told a merge that landed once, on its one claim. In the plan
 // `implementer reviewer:a tester:a` key a's agent, `…-reviewer`, ran the reviewer's step and runs
 // the tester's, and a merge forward a daemon before this one asked in testing (legacyRoundAsk)
 // lands while the issue is in testing, after the reviewer's step: the one claim of key a gets one
@@ -278,7 +278,7 @@ func TestTheAgentOfAKeyGetsOneLandedMessageForAMergeThatLandsWhileItTests(t *tes
 }
 
 // One agent asked to merge the base forward is never held for that merge, and each launch of it is
-// asked again while the merge is owed (dispatch://INFRA-4112 R5). In the plan `implementer:a
+// asked again while the merge is owed. In the plan `implementer:a
 // tester:a` key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the
 // ask of the implementer made in testing, by a daemon before this one (legacyRoundAsk: no conflict
 // asks a merge in the tester's round now, classify.ConflictDefersForRound), reaches its claim, and
