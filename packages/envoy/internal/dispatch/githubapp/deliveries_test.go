@@ -286,15 +286,8 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 	}
 }
 
-// TestRateLimitBoundsTheWaitGitHubNames: RateLimit's wait, which rateLimitWait reads (read here at
-// a moment the row fixes, RateLimitAt), keeps the one rule every reader of a server's wait in this
-// module keeps (internal/serverwait). A Retry-After of 9999999999 seconds and an X-RateLimit-Reset
-// of math.MaxInt64 with no requests left are past what a Duration holds, and a Retry-After of two
-// hours is past GitHub's own longest wait; each reads as one hour. Converted as they came, the
-// first two read as zero or a negative wait, which every caller takes for no wait at all, and an
-// unbounded third would hold every App-JWT call for two hours. A negative Retry-After and a reset
-// already past read as no wait, and an ordinary value of each header reads as itself. The test
-// counts the rows it drove and fails under the number the table must hold.
+// GitHub's stated waits keep their full duration. Counts beyond time.Duration saturate,
+// and a negative Retry-After or an already-passed reset needs no further wait.
 func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
 	const rowsToDrive = 7
 	// The reset is whole seconds, and rateLimitWait reads it against the moment it is read at, which
@@ -310,9 +303,9 @@ func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
 		header http.Header
 		want   time.Duration
 	}{
-		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, time.Hour},
-		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour},
-		{"a Retry-After of two hours", http.Header{"Retry-After": {"7200"}}, time.Hour},
+		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, time.Duration(math.MaxInt64)},
+		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Duration(math.MaxInt64)},
+		{"a Retry-After of two hours", http.Header{"Retry-After": {"7200"}}, 2 * time.Hour},
 		{"a negative Retry-After", http.Header{"Retry-After": {"-30"}}, 0},
 		{"an X-RateLimit-Reset an hour past with no requests left", exhausted(strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)), 0},
 		{"a Retry-After of 30 seconds", http.Header{"Retry-After": {"30"}}, 30 * time.Second},

@@ -60,6 +60,18 @@ func TestStrikesDoubleTheWaitWhileTheyKeepComing(t *testing.T) {
 	}
 }
 
+func TestTheLedgerDoesNotWrapTheLargestWait(t *testing.T) {
+	store := New(storetest.Open(t).Pool)
+	const largest = time.Duration(1<<63 - 1)
+	limit, err := store.Strike(t.Context(), scope, largest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := limit.Wait; got < largest-time.Microsecond {
+		t.Errorf("the recorded wait is %s, want %s within the database's precision", got, largest)
+	}
+}
+
 // A strike after an hour of quiet starts the run again: one strike, one minute. Without the
 // reset the count only ever rose -- Clear is reached only by a sweep that found GitHub willing
 // again within the pass that was already backing off -- so a scope struck seven times over a

@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -138,7 +139,8 @@ func (c *Client) limitWait(ctx context.Context, scope string) (time.Duration, ti
 
 // ResponseTooLargeError reports a response that did not fit inside a caller's configured limit.
 type ResponseTooLargeError struct {
-	Limit int64
+	Limit    int64
+	Endpoint string
 }
 
 func (err *ResponseTooLargeError) Error() string {
@@ -421,17 +423,14 @@ func WithRequestDeadline(deadline clock.Deadline) Option {
 // Client calls the GitHub App API as the configured App. A nil *Client is the
 // valid "no app credentials yet" state: every method returns ErrNoAppKey.
 type Client struct {
-	app  auth.AppConfig
-	key  *rsa.PrivateKey
-	base string
-	http *http.Client
-	now  func() time.Time
-	// oneTrip sends a request as one round trip of http's transport, which follows no redirect and
-	// reads no Location of one: the way both requests of ArtifactZip are sent, GitHub's and
-	// storage's (fromStorage), so that net/http parses the redirect of neither (roundTrip). Built
-	// once by New.
-	oneTrip *roundTrip
-	// limits is the shared rate limits request obeys and records; nil is no shared limit.
+	app                       auth.AppConfig
+	key                       *rsa.PrivateKey
+	base                      string
+	http                      *http.Client
+	now                       func() time.Time
+	apiOrigin                 *url.URL
+	appREST, installationREST *github.Client
+	// limits is the shared rate-limit ledger; nil is no shared limit.
 	limits Limits
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
@@ -575,19 +574,9 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
-	// The counter wraps the transport of a copy of the HTTP client the options left, so it counts
-	// whichever of WithRateCounter and WithHTTPClient came first, and a client a caller passed is
-	// never written.
-	if c.rate != nil {
-		counted := *c.http
-		counted.Transport = c.rate.Transport(counted.Transport)
-		c.http = &counted
+	if err := c.buildREST(); err != nil {
+		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
 	}
-	transport := c.http.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	c.oneTrip = &roundTrip{transport: transport}
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
@@ -667,15 +656,12 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 		return Installation{}, err
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/installation"
-	body, status, header, err := c.do(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 	if err != nil {
 		return Installation{}, err
 	}
 	if status == http.StatusNotFound {
 		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoInstallation, owner, repo)
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return Installation{}, limited
 	}
 	if status != http.StatusOK {
 		return Installation{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
@@ -789,12 +775,12 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 	var installations []Installation
 	for page := 1; ; page++ {
 		target := fmt.Sprintf("%s/app/installations?per_page=%d&page=%d", c.base, installationsPerPage, page)
-		body, status, header, err := c.request(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 		if err != nil {
 			return nil, fmt.Errorf("list installations (page %d): %w", page, err)
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
-			return nil, fmt.Errorf("list installations (page %d): %w", page, err)
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("list installations (page %d): %w", page, &StatusError{Status: status, Body: string(body)})
 		}
 		var payload []installationPayload
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -835,12 +821,12 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 		return 0, "", err
 	}
 	target := c.base + "/app"
-	body, status, header, err := c.do(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 	if err != nil {
 		return 0, "", err
 	}
-	if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
-		return 0, "", fmt.Errorf("GET %s: %w", target, err)
+	if status != http.StatusOK {
+		return 0, "", fmt.Errorf("GET %s: %w", target, &StatusError{Status: status, Body: string(body)})
 	}
 	var payload struct {
 		ID   int64  `json:"id"`
@@ -980,7 +966,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	return c.request(ctx, c.TokenScope(token), http.MethodGet, c.base+path, "Bearer "+token, mediaTypeJSON, etag, nil, limit)
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
 }
 
 // GraphQL posts query/variables to the API origin's /graphql endpoint with an installation token,
@@ -992,16 +978,16 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // search uses this instead of REST search.
 //
 // It is held by two of the shared rate limits rather than one. The token's own installation
-// scope holds it as it holds every REST call made with that token (send), and GraphQLScope holds
+// scope holds it as it holds every REST call made with that token, and GraphQLScope holds
 // it as GitHub's separate GraphQL budget: a query sent while either is in force is not sent at
 // all and answers a held *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL
-// limit -- which request's own REST detection cannot see, since GitHub answers one with HTTP 200
+// limit -- which the REST classifier cannot see, since GitHub answers one with HTTP 200
 // as readily as with 403 -- is recorded and returned as that error rather than as an answer. The
 // caller therefore never has to tell a rate-limited 200 from a good one.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is
-// (recordGraphQLLimit), so the query calls send itself rather than request, whose REST detection
-// would record both of them under the installation's scope.
+// (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
+// request; GraphQL decides which scope to hold after reading the answer.
 //
 // A held limit and a limit read in an answer are noted on the attempt ctx carries (githubreads),
 // here and not by send, which notes no limit GitHub answers: GitHub answers a spent GraphQL
@@ -1014,8 +1000,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // the cause to whoever reaches it, with no credential, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
-// A client without Limits reads the answer as request reads a REST call's, and notes the limit
-// RateLimit reads, which is only ever a 403 or a 429: GitHub's refusal, which carries no data.
+// A client without Limits still notes REST-shaped refusals, not GraphQL answer data.
 func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
@@ -1037,7 +1022,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	}
 	installation := c.TokenScope(token)
 	target := c.base + "/graphql"
-	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.send(ctx, installation, target, token, payload)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1103,12 +1088,12 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return c.grants.get(ctx, id, installationLookupCalls, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
-		body, status, header, err := c.do(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt)
+		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 		if err != nil {
 			return nil, err
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
-			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), err)
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
 		}
 		var payload installationPayload
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -1159,31 +1144,44 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if len(asked) == 0 {
 		return cachedToken{}, fmt.Errorf("installation %d grants none of the reads Dispatch asks for (%s), so no token is minted: GitHub answers a mint that names no permission with every permission the installation holds", installationID, strings.Join(slices.Sorted(maps.Keys(readPermissions)), ", "))
 	}
-	encoded, err := json.Marshal(struct {
+	target := c.base + "/app/installations/" + strconv.FormatInt(installationID, 10) + "/access_tokens"
+	requestBody, err := json.Marshal(struct {
 		Permissions map[string]string `json:"permissions"`
 	}{asked})
 	if err != nil {
 		return cachedToken{}, fmt.Errorf("encode installation token permissions: %w", err)
 	}
-	target := c.base + "/app/installations/" + strconv.FormatInt(installationID, 10) + "/access_tokens"
-	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
+	sdk, call, err := c.newRESTRequest(ctx, http.MethodPost, target, jwt,
+		restOptions{scope: AppScope, wantStatus: http.StatusCreated}, requestBody)
 	if err != nil {
 		return cachedToken{}, err
 	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return cachedToken{}, limited
+	defer call.close()
+	var payload *struct {
+		Token       string          `json:"token"`
+		ExpiresAt   time.Time       `json:"expires_at"`
+		Permissions json.RawMessage `json:"permissions"`
+	}
+	response, err := sdk.Do(call.request, &payload)
+	var reply *http.Response
+	if response != nil {
+		reply = response.Response
+		var tooLarge *ResponseTooLargeError
+		var readErr *restReadError
+		if err != nil && reply.StatusCode == http.StatusCreated && !errors.As(err, &tooLarge) && !errors.As(err, &readErr) {
+			return cachedToken{}, fmt.Errorf("decode installation token: %w", ShownErr(err))
+		}
+	}
+	body, status, _, err := call.result(reply, nil, err)
+	if err != nil {
+		return cachedToken{}, err
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
 		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
 	}
-	var payload struct {
-		Token       string          `json:"token"`
-		ExpiresAt   time.Time       `json:"expires_at"`
-		Permissions json.RawMessage `json:"permissions"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return cachedToken{}, fmt.Errorf("decode installation token: %w", ShownErr(err))
+	if payload == nil {
+		return cachedToken{}, errors.New("decode installation token: empty answer")
 	}
 	var granted map[string]string
 	var permissions auth.AppPerms
@@ -1264,7 +1262,7 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, err
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
-	body, status, _, err := c.do(ctx, InstallationScope(installation.ID), http.MethodGet, target, "Bearer "+token)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: InstallationScope(installation.ID)})
 	if err != nil {
 		return Source{}, err
 	}
@@ -1321,63 +1319,6 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 	return c.rate.SecondaryUntil(strconv.FormatInt(installationID, 10))
 }
 
-func (c *Client) do(ctx context.Context, scope, method, target, authorization string) ([]byte, int, http.Header, error) {
-	return c.doLimited(ctx, scope, method, target, authorization, responseLimit)
-}
-
-func (c *Client) doLimited(ctx context.Context, scope, method, target, authorization string, limit int64) ([]byte, int, http.Header, error) {
-	return c.request(ctx, scope, method, target, authorization, mediaTypeJSON, "", nil, limit)
-}
-
-// request performs one API call under scope asking for the accept media type and returns its
-// complete body when it fits within limit, status and headers. body is nil except for a token
-// mint's permissions body; GraphQL sends its query through send directly. A non-empty
-// ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
-// answer has not changed and charges no rate limit; an empty one sends no such header.
-//
-// It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
-// http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which
-// keeps the limit its answer names the same way, and ArtifactZip's, which goes through requestVia
-// with oneTrip. GraphQL calls send itself and reads, notes and records the limit in its answer
-// itself, which is another detection and another scope (recordGraphQLLimit).
-func (c *Client) request(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	return c.requestVia(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
-}
-
-// requestVia is request through via, what send sends the call through: send, then
-// keepAnsweredLimit on an answer it read. request's via is the client's http and ArtifactZip's
-// oneTrip.
-func (c *Client) requestVia(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	responseBody, status, header, err := c.send(ctx, via, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
-	if err != nil {
-		return responseBody, status, header, err
-	}
-	c.keepAnsweredLimit(ctx, scope, method, target, status, header, responseBody)
-	return responseBody, status, header, nil
-}
-
-// keepAnsweredLimit reads GitHub's answer to a REST call, method to target, for a limit, its wait
-// read against the client's clock (limitNow): one RateLimit reads in it is noted on the attempt ctx
-// carries (githubreads), whatever the client and the scope, and recorded under scope with GitHub's
-// own wait where the client has Limits and scope is named, so no process sends GitHub anything
-// under that scope before the wait ends.
-func (c *Client) keepAnsweredLimit(ctx context.Context, scope, method, target string, status int, header http.Header, body []byte) {
-	limited := rateLimitAt(status, header, body, c.limitNow())
-	if limited == nil {
-		return
-	}
-	noteFailure(ctx, limitNoted(method, target, limited))
-	if c.limits != nil && scope != "" {
-		// Recorded past the caller's own end: see limitRecordContext.
-		record, cancel := c.limitRecordContext(ctx)
-		err := c.limits.Record(record, scope, limited.Wait)
-		cancel()
-		if err != nil {
-			slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
-		}
-	}
-}
-
 // ReadPastHold is Read for the rate reading (githubrate): GET path with an installation token,
 // sent whatever limit the shared ledger holds the token's installation to. The reading reads an
 // installation's counter, and GitHub names the counter in every answer it gives, a refusal at the
@@ -1389,95 +1330,51 @@ func (c *Client) keepAnsweredLimit(ctx context.Context, scope, method, target st
 // each counter reset of every installation, so about 6 + 2N core requests of a held installation
 // an hour from each process reading, N being the App's installations. The reading sends nothing
 // while a secondary limit holds the installation (SecondaryUntil), since GitHub may ban an
-// integration that goes on through one. A limit GitHub answers it with is noted and recorded under
-// the installation's scope as Read's is (keepAnsweredLimit), so every other read of the
-// installation holds, and a refused answer is the caller's, with its status and its headers, never
-// an error.
+// integration that goes on through one. The REST transport still records and notes any limit
+// GitHub answers, and the body, status and headers are returned as data, as in Read.
 func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
-	target := c.base + path
-	// A concurrent mint can prune this token after its expiry while the request is in flight.
-	// Keep the installation that sent it, so a late refusal still holds the right scope.
-	scope := c.TokenScope(token)
-	// No scope, so send obeys no shared limit; the limit the answer names is kept under the
-	// token's own scope below.
-	body, status, header, err := c.send(ctx, c.http, "", http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
-	if err != nil {
-		return body, status, header, err
-	}
-	c.keepAnsweredLimit(ctx, scope, http.MethodGet, target, status, header, body)
-	return body, status, header, nil
+	// Capture the scope before a concurrent mint can prune this token from installationOf.
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{
+		scope: c.TokenScope(token), limit: responseLimit, pastHold: true, raw: true,
+	})
 }
 
-// send is the one function that sends anything to GitHub, so it is where the shared limit on
-// scope is obeyed: while a limit is in force on it nothing is sent and a held *RateLimitError is
-// returned. A limit that cannot be read (the database failing, or not answering within
-// LimitRecordTimeout: limitWait) is logged and the request goes ahead, as
-// embedqueue.reserveTokens goes ahead: GitHub still answers each process's own requests with the
-// limit. An empty scope, or a client without Limits, is no shared limit, which is how
-// ReadPastHold is sent past it.
-//
-// What GitHub's own answer says about a limit is the caller's to read, note and record, since
-// REST and GraphQL read an answer differently and budget it under different scopes: request
-// does it for a REST call and GraphQL for a query.
-//
-// It is also where the attempt ctx carries (githubreads) learns of every request a leased pass
-// sends: each request is marked sent, and each failure no caller takes as data, but a limit
-// GitHub answers, is noted: no answer at all, a body that could not be read or ran past limit, a
-// held limit (noted, though nothing was sent), a 5xx and a 401. A context with no attempt changes
-// nothing.
-//
-// via is what the request goes through: the client's http, which follows a redirect as Go does,
-// for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
-// transport, and follows GitHub's redirect itself.
-//
-// Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
-// keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
-// passes the bound in send's errors.
-func (c *Client) send(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	if c.limits != nil && scope != "" {
-		wait, recorded, err := c.limitWait(ctx, scope)
-		switch {
-		case err != nil:
-			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-		case wait > 0:
-			held := &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
-			noteFailure(ctx, held)
-			return nil, 0, nil, held
-		}
+// send sends the GraphQL query and applies the installation's shared limit before starting
+// the per-call timeout. GraphQL reads and records limits in the answer separately.
+func (c *Client) send(ctx context.Context, scope, target, token string, body []byte) ([]byte, int, http.Header, error) {
+	if held := c.heldLimit(ctx, scope); held != nil {
+		noteFailure(ctx, held)
+		return nil, 0, nil, held
 	}
+	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
-	request, err := http.NewRequestWithContext(bounded, method, target, body)
+	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
-	request.Header.Set("Authorization", authorization)
-	request.Header.Set("Accept", accept)
-	if ifNoneMatch != "" {
-		request.Header.Set("If-None-Match", ifNoneMatch)
-	}
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Accept", mediaTypeJSON)
+	request.Header.Set("Content-Type", "application/json")
 	githubreads.NoteSent(ctx)
-	response, err := via.Do(request)
+	response, err := c.http.Do(request)
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, responseLimit+1))
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}
-	if int64(len(responseBody)) > limit {
-		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: limit})
+	if len(responseBody) > responseLimit {
+		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: responseLimit, Endpoint: method + " /graphql"})
 		noteFailure(ctx, err)
 		return nil, 0, nil, err
 	}
@@ -1492,11 +1389,6 @@ func (c *Client) send(ctx context.Context, via doer, scope, method, target, auth
 	return responseBody, response.StatusCode, response.Header, nil
 }
 
-// doer is what send sends a request through: an *http.Client, or ArtifactZip's roundTrip.
-type doer interface {
-	Do(*http.Request) (*http.Response, error)
-}
-
 // noteFailure notes err on the attempt ctx carries (githubreads) while ctx, the caller's own
 // context, is live. A request its caller's context ended is no failure of GitHub's: the pass's
 // own bound or this process's shutdown cut it off. The client's own request timeout is not the
@@ -1507,8 +1399,8 @@ func noteFailure(ctx context.Context, err error) {
 	}
 }
 
-// failedAnswer is an answer send, request or GraphQL notes as a failure, worded as the client's
-// own errors are: "<METHOD> <target>: status <n>: <body>" (StatusText) for a 408, a 5xx or a 401,
+// failedAnswer records an answered failure in the same words as the client's errors:
+// "<METHOD> <target>: status <n>: <body>" (StatusText) for a 408, a 5xx or a 401,
 // and "<METHOD> <target>: rate-limited by GitHub (status <n>), next request in <wait>: <body>" for
 // a limit GitHub answered (limitNoted, RateLimitError), each with target as ShownBody shows it, as
 // send shows it, and each ending at its head where there is no body (withBody). Its text is made
@@ -1542,7 +1434,7 @@ func (f *failedAnswer[Detail]) Error() string {
 }
 
 // limitNoted is the client's note of limited, a limit GitHub answered method's request to target
-// with (request, GraphQL), worded by limited's own text: GitHub's refusal, or at a 2xx GitHub's
+// with, worded by limited's own text: GitHub's refusal, or at a 2xx GitHub's
 // wording of the limit and nothing of the answer's data (RateLimitError). It notes no held limit,
 // which is noted as its own error (send, GraphQL), and none of the limits a loop words itself
 // (failedAnswer).
@@ -1568,7 +1460,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
 		"/commits/" + url.PathEscape(branch)
-	body, status, _, err := c.request(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeSHA, "", nil, responseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeSHA})
 	if err != nil {
 		return "", err
 	}
@@ -1600,7 +1492,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	}
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
 		"/git/ref/heads/" + url.PathEscape(branch)
-	body, status, _, err := c.do(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
 	if err != nil {
 		return "", err
 	}
@@ -1666,7 +1558,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 	dir = strings.Trim(dir, "/")
 	target := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) +
 		"/git/trees/" + url.PathEscape(sha+":"+dir)
-	body, status, _, err := c.do(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
 	if err != nil {
 		return Dir{}, err
 	}
@@ -1754,7 +1646,7 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 // notes.CheckSize's, which blob gives the path as ShownBody shows it.
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {
 	target := repoBase + "/git/blobs/" + url.PathEscape(sha)
-	body, status, _, err := c.doLimited(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, blobResponseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), limit: blobResponseLimit})
 	if err != nil {
 		return nil, err
 	}

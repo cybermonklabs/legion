@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/nettimeout"
-	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // Delivery is one attempt GitHub recorded for the App's webhook
@@ -56,12 +56,9 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 		if err != nil {
 			return nil, err
 		}
-		body, status, header, err := c.request(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+		body, status, header, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 		if err != nil {
 			return nil, err
-		}
-		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-			return nil, limited
 		}
 		if status != http.StatusOK {
 			return nil, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
@@ -102,12 +99,9 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return err
 	}
 	target := c.base + "/app/hook/deliveries/" + strconv.FormatInt(deliveryID, 10) + "/attempts"
-	body, status, header, err := c.request(ctx, AppScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodPost, target, jwt, restOptions{scope: AppScope})
 	if err != nil {
 		return err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return limited
 	}
 	if status == http.StatusNotFound {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
@@ -182,38 +176,28 @@ func AsRateLimit(err error) (*RateLimitError, bool) {
 	return limited, ok
 }
 
-// RateLimit reads a rate-limited answer, as GitHub's REST rate-limit documentation describes one:
-// a 429, or a 403 with no requests remaining, a Retry-After, or a message naming a rate limit
-// (any other 403 is a refusal of that request). The wait is Retry-After's, in seconds or as an
-// HTTP date, else the time until x-ratelimit-reset when no requests remain, else the one minute
-// GitHub asks for when it gives neither (rateLimitWait). Exported so other GitHub-calling packages
-// (delivery's reconcile) can reuse the same detection this client already has, instead of treating
-// every non-2xx the same. The wait is read against time.Now; a Client reads it against its own
-// clock (WithRateLimitClock, rateLimitAt).
+// RateLimit reads a GitHub REST rate limit and its wait against the wall clock.
+// A Client uses its own clock instead.
 func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
 
 // rateLimitAt is RateLimit with the wait read against now.
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
-	if status != http.StatusTooManyRequests && status != http.StatusForbidden {
+	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
+	if kind == githubrate.NoLimit {
 		return nil
 	}
-	exhausted := header.Get("X-Ratelimit-Remaining") == "0"
-	if status == http.StatusForbidden && header.Get("Retry-After") == "" && !exhausted && !containsFold(body, rateLimitPhrase) {
-		return nil
-	}
-	return answeredLimit(status, header, body, now)
+	return answeredLimit(status, header, body, wait)
 }
 
-// answeredLimit is the RateLimitError of a limit GitHub answered with status, header and body, its
-// wait read against now, and the one constructor of such an error (RateLimit, GraphQLRateLimit).
+// answeredLimit builds the error for a limit GitHub answered with status, header and body.
 // Its Body is body, GitHub's refusal, at every status but a 2xx, and at a 2xx it is empty and
 // wording is GitHub's wording of the limit read from the envelope around the data or from header
 // (graphQLLimitWording), since such a body is the data the request asked for and no text of the
 // error may carry it.
-func answeredLimit(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
-	limited := &RateLimitError{Status: status, Wait: rateLimitWait(header, now)}
+func answeredLimit(status int, header http.Header, body []byte, wait time.Duration) *RateLimitError {
+	limited := &RateLimitError{Status: status, Wait: wait}
 	if status/100 == 2 {
 		limited.wording = graphQLLimitWording(header, body)
 	} else {
@@ -277,7 +261,7 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 		if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
 			return nil, false
 		}
-		limited = answeredLimit(status, header, body, now)
+		limited = answeredLimit(status, header, body, rateLimitWait(header, now))
 	}
 	switch {
 	case worded:
@@ -413,7 +397,6 @@ var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry
 // wording, each lower case and each matched in whatever case it is spelled, and the enum an
 // errors entry carries verbatim.
 var (
-	rateLimitPhrase          = []byte("rate limit")
 	secondaryRateLimitPhrase = []byte("secondary rate limit")
 	graphQLRateLimitedType   = []byte("RATE_LIMITED")
 )
@@ -439,16 +422,14 @@ func containsFold(body, phrase []byte) bool {
 	return false
 }
 
-// rateLimitWait is how long GitHub asks for before the next request under a limit it answered
-// with, read at now through serverwait.Read, else the one minute GitHub asks for when the answer
-// names no wait. Client.request records it in github_rate_limits under the call's scope, so a wait
-// of an hour stops every Dispatch process's calls under that scope for that hour: every App-JWT
-// call, for a limit an App-JWT call met.
+// rateLimitWait reads the wait for a GraphQL envelope, where an exhausted budget is
+// signaled by the same header as for REST even on a 200 answer.
 func rateLimitWait(header http.Header, now time.Time) time.Duration {
-	if wait, named := serverwait.Read(header, now); named {
-		return wait
+	kind := githubrate.SecondaryLimit
+	if header.Get("X-RateLimit-Remaining") == "0" {
+		kind = githubrate.PrimaryLimit
 	}
-	return time.Minute
+	return githubrate.LimitWait(kind, header, now)
 }
 
 // limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's

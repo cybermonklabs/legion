@@ -196,7 +196,8 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	if !found {
 		return false
 	}
-	secondary := current.status == http.StatusForbidden && current.header.Get("X-RateLimit-Remaining") != "0"
+	primary := current.header.Get("X-RateLimit-Remaining") == "0"
+	secondary := current.status == http.StatusForbidden && !primary
 	for name, values := range current.header {
 		if secondary && strings.EqualFold(name, "Retry-After") {
 			continue // WriteSecondaryLimit writes this header.
@@ -205,6 +206,8 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	}
 	if secondary {
 		WriteSecondaryLimit(rw, current.header.Get("Retry-After"))
+	} else if primary {
+		http.Error(rw, `{"message":"API rate limit exceeded for installation ID 7."}`, current.status)
 	} else {
 		http.Error(rw, `{`+secondaryLimitMessage+`}`, current.status)
 	}

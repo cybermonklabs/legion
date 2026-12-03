@@ -79,7 +79,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -8049,12 +8048,12 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 }
 
 // rateLimitRetryAfterSeconds is the Retry-After, in seconds, the GitHub stand-in answers an
-// exhausted limit with: the longest wait the processes honour (serverwait.MaxWait, an hour, past
-// which they hold GitHub's to it), staged state they judge against their own clocks, not a wait.
+// exhausted limit with. It is staged state the processes judge against their own clocks, not
+// a wait in the test.
 // It is longer than the multiprocess job's go test -timeout (20 minutes), the one lane this row
 // runs in, so B's read, however late a loaded machine makes it after A's, comes inside the limit A
 // met.
-const rateLimitRetryAfterSeconds = int(serverwait.MaxWait / time.Second)
+const rateLimitRetryAfterSeconds = 3600
 
 // ───── the database's clock ────────────────────────────────────────────────
 

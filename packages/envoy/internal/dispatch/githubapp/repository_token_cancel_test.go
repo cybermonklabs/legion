@@ -43,12 +43,12 @@ func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testi
 	_, pemText := testKeyPEM(t)
 	synctest.Test(t, func(t *testing.T) {
 		fake := &limitGitHub{installationID: 7}
-		client, err := New(&auth.AppConfig{ClientID: "Iv1.cancel", PEM: pemText}, "https://github.test")
+		transport := &heldLookupTransport{fake: fake, held: make(chan struct{}, 4), release: make(chan struct{})}
+		client, err := New(&auth.AppConfig{ClientID: "Iv1.cancel", PEM: pemText}, "https://github.test",
+			WithHTTPClient(&http.Client{Transport: transport}))
 		if err != nil || client == nil {
 			t.Fatalf("new client: %v", err)
 		}
-		transport := &heldLookupTransport{fake: fake, held: make(chan struct{}, 4), release: make(chan struct{})}
-		client.http = &http.Client{Transport: transport}
 
 		firstCtx, cancelFirst := context.WithCancel(context.Background())
 		defer cancelFirst()

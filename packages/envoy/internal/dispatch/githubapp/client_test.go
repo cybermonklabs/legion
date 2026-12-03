@@ -485,6 +485,9 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 	if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
 		t.Fatalf("Read: err = %v, want a *ResponseTooLargeError with limit %d", err, responseLimit)
 	}
+	if got, want := tooLarge.Endpoint, "GET /repos/{owner}/{repo}/pulls/{id}"; got != want {
+		t.Errorf("Read: endpoint = %q, want %q", got, want)
+	}
 	if body != nil || status != 0 || header != nil {
 		t.Fatalf("Read: body=%d status=%d header=%v, want no truncated response", len(body), status, header)
 	}
@@ -508,6 +511,34 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 	}
 	if status != http.StatusOK || string(body) != want {
 		t.Fatalf("Read: status=%d body length=%d, want 200 and %d bytes", status, len(body), len(want))
+	}
+}
+
+func TestARedirectSendsNoAuthorizationOutsideTheAPIOrigin(t *testing.T) {
+	// Both servers use the same loopback host. net/http can forward Authorization
+	// between ports on that host, but a different port is a different API origin.
+	other := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "" {
+			t.Errorf("the other origin received Authorization %q, want none", auth)
+		}
+		fmt.Fprint(w, "answer from the other origin")
+	}})
+	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if auth := r.Header.Get("Authorization"); auth != "Bearer installation-token" {
+			t.Errorf("the API origin received Authorization %q, want the installation token", auth)
+		}
+		switch r.URL.Path {
+		case "/first":
+			http.Redirect(w, r, "/second", http.StatusFound)
+		case "/second":
+			http.Redirect(w, r, other+"/answer", http.StatusFound)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	})
+	body, status, _, err := client.Read(t.Context(), "installation-token", "/first")
+	if err != nil || status != http.StatusOK || string(body) != "answer from the other origin" {
+		t.Fatalf("Read followed the redirects: body = %q, status = %d, error = %v", body, status, err)
 	}
 }
 

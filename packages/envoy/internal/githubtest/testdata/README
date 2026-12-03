@@ -1,4 +1,13 @@
 GitHub response fixtures
 ========================
 
-rate-limit-*.txt: Use `gh api -i /rate_limit` for header examples. The limit responses use GitHub's documented wording and the daemon's `secondaryLimitMessages`. They are not captures of a live rate limit.
+access-tokens-216.json: Repository objects from `gh api --paginate '/installation/repositories?per_page=100'`, scrubbed by scrub_repos.py. The envelope comes from `gh api repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json -H 'Accept: application/vnd.github.raw' | jq '.components.examples["installation-token"]'`, with a placeholder token.
+
+These constructed responses use headers from `gh api -i /rate_limit`. None is a capture of a live rate limit.
+rate-limit-primary-403.txt: GitHub's documented exhausted-budget response with status 403 and a reset.
+rate-limit-primary-429.txt: The same exhausted budget and reset, with status 429.
+rate-limit-secondary-60.txt: GitHub's documented secondary-limit wording with Retry-After in seconds.
+rate-limit-secondary-7200.txt: The same secondary-limit wording with a two-hour Retry-After.
+rate-limit-secondary-http-date.txt: The same wording with an HTTP-date Retry-After.
+rate-limit-abuse-403.txt: The daemon's secondaryLimitMessages abuse detection wording, with no Retry-After.
+rate-limit-plain-403.txt: GitHub's documented integration refusal, with requests remaining.

@@ -1,0 +1,407 @@
+package githubapp
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+)
+
+const (
+	mintResponseLimit = 16 << 20
+	mintEndpoint      = "/app/installations/{id}/access_tokens"
+)
+
+// restOptions defaults to a 1 MiB JSON read under scope. Raw readers leave a limit
+// GitHub answers in the status/body/headers; a hold always returns an error.
+type restOptions struct {
+	scope, accept, etag string
+	limit               int64
+	pastHold, raw       bool
+	wantStatus          int // A JSON destination decodes only this status when set.
+}
+
+type restCallKey struct{}
+
+type restCall struct {
+	restOptions
+	caller  context.Context
+	bounded context.Context
+	cancel  context.CancelFunc
+	request *http.Request
+	oneTrip bool
+
+	answer   *restAnswer // An answer go-github does not pass to its destination.
+	readErr  error
+	terminal bool
+}
+
+type restAnswer struct {
+	bytes.Reader
+	body    []byte
+	status  int
+	header  http.Header
+	limited *RateLimitError
+}
+
+// Bytes gives the rate counter the bounded body without copying or consuming it.
+func (a *restAnswer) Bytes() []byte { return a.body }
+func (*restAnswer) Close() error    { return nil }
+
+// restStatus stops go-github's own status handling. The REST transport has already
+// read the answer and classified it, and raw readers need the complete body even on errors.
+var restStatus = errors.New("Dispatch handled the GitHub REST status")
+
+type restTransport func(*http.Request) (*http.Response, error)
+
+func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t(req) }
+
+func (c *Client) buildREST() error {
+	httpClient := *c.http
+	base := httpClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	apiBase := c.base + "/"
+	origin, err := url.Parse(apiBase)
+	if err != nil {
+		return fmt.Errorf("parse GitHub API URL: %w", ShownErr(err))
+	}
+	c.apiOrigin = origin
+
+	// Requests without a REST call (GraphQL and artifact storage) still use the same
+	// connection pool and counter. Their own readers decide how to handle the answer.
+	var counted http.RoundTripper = restTransport(func(req *http.Request) (*http.Response, error) {
+		response, err := base.RoundTrip(req)
+		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
+			c.readRESTAnswer(req, response, call)
+		}
+		return response, err
+	})
+	if c.rate != nil {
+		counted = c.rate.Transport(counted)
+	}
+	shared := restTransport(func(req *http.Request) (*http.Response, error) {
+		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call == nil {
+			return counted.RoundTrip(req)
+		}
+		if call.bounded == nil {
+			if !call.pastHold {
+				if held := c.heldLimit(call.caller, call.scope); held != nil {
+					if req.Body != nil {
+						_ = req.Body.Close()
+					}
+					return nil, held
+				}
+			}
+			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			githubreads.NoteSent(call.caller)
+		}
+		call.answer = nil // A redirect starts another round trip of the same call.
+		response, err := counted.RoundTrip(req.WithContext(call.bounded))
+		if call.answer != nil && call.answer.limited != nil {
+			// Note the answer before the ledger write, which can outlive the caller.
+			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
+			c.recordRESTLimit(call.caller, call.scope, call.answer.limited)
+		}
+		return response, err
+	})
+	httpClient.Transport = restTransport(func(req *http.Request) (*http.Response, error) {
+		// net/http can copy Authorization to another port or a subdomain. Check every
+		// hop before the counter or network sees the credential.
+		if req.Header.Get("Authorization") != "" && !c.isAPIOrigin(req.URL) {
+			req = req.Clone(req.Context())
+			req.Header.Del("Authorization")
+		}
+		response, err := shared.RoundTrip(req)
+		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		if call == nil || err != nil || call.answer == nil && call.readErr == nil {
+			return response, err
+		}
+		if call.readErr != nil {
+			return nil, call.readErr
+		}
+		answer := call.answer
+		if answer.limited == nil && (httpoutage.Is(answer.status) || answer.status == http.StatusUnauthorized) {
+			noteFailure(call.caller, &failedAnswer[[]byte]{
+				method: call.request.Method, target: call.request.URL.String(), status: answer.status, detail: answer.body,
+			})
+		}
+		if call.oneTrip || followsRedirect(response) {
+			return response, nil
+		}
+		call.terminal = true
+		if answer.limited != nil {
+			return nil, answer.limited
+		}
+		return nil, restStatus
+	})
+	c.http = &httpClient
+	options := []github.ClientOptionsFunc{
+		github.WithHTTPClient(c.http), github.WithURLs(&apiBase, nil), github.WithDisableRateLimitCheck(),
+	}
+	if c.appREST, err = github.NewClient(options...); err != nil {
+		return err
+	}
+	c.installationREST, err = github.NewClient(options...)
+	return err
+}
+
+func (c *Client) isAPIOrigin(u *url.URL) bool {
+	origin := c.apiOrigin
+	if u.Scheme == origin.Scheme && u.Host == origin.Host {
+		return true
+	}
+	return strings.EqualFold(u.Scheme, origin.Scheme) &&
+		strings.EqualFold(u.Hostname(), origin.Hostname()) && originPort(u) == originPort(origin)
+}
+
+func originPort(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	switch u.Scheme {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	default:
+		return ""
+	}
+}
+
+func followsRedirect(response *http.Response) bool {
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return response.Header.Get("Location") != ""
+	default:
+		return false
+	}
+}
+
+func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call *restCall) {
+	path := strings.TrimPrefix(req.URL.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
+	limit := call.limit
+	if req.Method == http.MethodPost && isMintPath(path) {
+		limit = mintResponseLimit
+	}
+	if response.Body == nil {
+		response.Body = http.NoBody
+	}
+	response.Body = &restBody{ReadCloser: response.Body, method: req.Method, path: path, limit: limit, left: limit}
+	status := response.StatusCode
+	if status/100 == 2 && status != http.StatusAccepted && (call.wantStatus == 0 || status == call.wantStatus) {
+		return // The SDK reads the successful body into its destination.
+	}
+	if !call.oneTrip && c.http.CheckRedirect == nil && followsRedirect(response) {
+		return // net/http follows the redirect; the intermediate body is not an API answer.
+	}
+	data, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	answer := &restAnswer{body: data, status: status, header: response.Header}
+	answer.Reset(data)
+	response.Body = answer
+	if err != nil {
+		call.readErr = err
+		return
+	}
+	call.answer = answer
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		answer.limited = rateLimitAt(status, response.Header, data, c.limitNow())
+	}
+}
+
+type restBody struct {
+	io.ReadCloser
+	method, path string
+	limit, left  int64
+}
+
+func (r *restBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if r.left < 0 {
+		return 0, &ResponseTooLargeError{Limit: r.limit, Endpoint: restEndpoint(r.method, r.path)}
+	}
+	if r.left < int64(len(p)) {
+		p = p[:r.left+1]
+	}
+	n, err := r.ReadCloser.Read(p)
+	if int64(n) > r.left {
+		n = int(r.left)
+		r.left = -1
+		return n, &ResponseTooLargeError{Limit: r.limit, Endpoint: restEndpoint(r.method, r.path)}
+	}
+	r.left -= int64(n)
+	if err != nil && err != io.EOF {
+		err = &restReadError{err}
+	}
+	return n, err
+}
+
+type restReadError struct{ error }
+
+func (e *restReadError) Unwrap() error { return e.error }
+
+func isMintPath(path string) bool {
+	id, ok := strings.CutPrefix(path, "/app/installations/")
+	id, suffix, more := strings.Cut(id, "/")
+	return ok && more && id != "" && suffix == "access_tokens"
+}
+
+// restEndpoint leaves out the request's query and replaces IDs with a path placeholder.
+func restEndpoint(method, path string) string {
+	if method == http.MethodPost && isMintPath(path) {
+		return method + " " + mintEndpoint
+	}
+	parts := strings.Split(path, "/")
+	start := 1
+	if len(parts) > 3 && parts[1] == "repos" {
+		parts[2], parts[3] = "{owner}", "{repo}"
+		start = 4
+	}
+	for i := start; i+1 < len(parts); i++ {
+		switch parts[i] {
+		case "contents":
+			parts = append(parts[:i+1], "{path}")
+		case "installations", "deliveries", "pulls", "issues", "runs", "attempts", "jobs", "artifacts",
+			"check-runs", "check-suites", "commits", "compare", "blobs", "trees", "heads", "branches", "workflows", "statuses":
+			i++
+			parts[i] = "{id}"
+		}
+	}
+	return method + " " + strings.Join(parts, "/")
+}
+
+func (c *Client) heldLimit(ctx context.Context, scope string) *RateLimitError {
+	if c.limits == nil || scope == "" {
+		return nil
+	}
+	wait, recorded, err := c.limitWait(ctx, scope)
+	if err != nil {
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
+	} else if wait > 0 {
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+	}
+	return nil
+}
+
+func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError) {
+	if c.limits == nil || scope == "" {
+		return
+	}
+	// A limit GitHub answered is recorded even after its caller's context ends.
+	record, cancel := c.limitRecordContext(ctx)
+	defer cancel()
+	if err := c.limits.Record(record, scope, limited.Wait); err != nil {
+		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+	}
+}
+
+func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*github.Client, *restCall, error) {
+	sdk := c.installationREST
+	if options.scope == AppScope {
+		sdk = c.appREST
+	}
+	call := &restCall{restOptions: options, caller: ctx}
+	if call.limit == 0 && !call.raw {
+		call.limit = responseLimit
+	}
+	req, err := sdk.NewRequest(context.WithValue(ctx, restCallKey{}, call), method, target, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
+	}
+	if body != nil {
+		// Keep the compact JSON already used for token mints. NewRequest's JSON encoder
+		// would add a newline.
+		req.ContentLength = int64(len(body))
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		req.Body, _ = req.GetBody()
+		req.Header.Set("Content-Type", "application/json")
+	}
+	// WithAuthToken replaces the transport of the shared HTTP client and binds it to one
+	// fixed token. Both kinds of token rotate, so put the current bearer on the request.
+	if c.isAPIOrigin(req.URL) {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if options.accept == "" {
+		options.accept = mediaTypeJSON
+	}
+	req.Header.Set("Accept", options.accept)
+	if options.etag != "" {
+		req.Header.Set("If-None-Match", options.etag)
+	}
+	call.request = req
+	return sdk, call, nil
+}
+
+func (call *restCall) close() {
+	if call.cancel != nil {
+		call.cancel()
+	}
+}
+
+func (c *Client) readREST(ctx context.Context, method, target, token string, options restOptions) ([]byte, int, http.Header, error) {
+	sdk, call, err := c.newRESTRequest(ctx, method, target, token, options, nil)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer call.close()
+	var body bytes.Buffer
+	response, err := sdk.Do(call.request, &body)
+	if response == nil {
+		return call.result(nil, body.Bytes(), err)
+	}
+	return call.result(response.Response, body.Bytes(), err)
+}
+
+func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
+	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
+		if answer.limited != nil && !call.raw {
+			return answer.body, answer.status, answer.header, answer.limited
+		}
+		return answer.body, answer.status, answer.header, nil
+	}
+	if call.readErr != nil {
+		err = call.readErr
+	}
+	if err != nil {
+		if held, ok := AsRateLimit(err); ok && held.Held {
+			noteFailure(call.caller, held)
+			return nil, 0, nil, held
+		}
+		// go-github returns the bare context error when the caller has already ended.
+		// Keep the same URL error shape as net/http for a canceled API request.
+		if !call.oneTrip && response == nil && (err == context.Canceled || err == context.DeadlineExceeded) {
+			method := call.request.Method
+			err = &url.Error{Op: method[:1] + strings.ToLower(method[1:]), URL: call.request.URL.String(), Err: err}
+		}
+		method, target := call.request.Method, ShownBody(call.request.URL.String())
+		var tooLarge *ResponseTooLargeError
+		var readErr *restReadError
+		switch {
+		case errors.As(err, &tooLarge):
+			err = fmt.Errorf("%s %s: %w", method, target, tooLarge)
+		case errors.As(err, &readErr):
+			err = fmt.Errorf("read %s %s response: %w", method, target, ShownErr(readErr.error))
+		default:
+			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
+		}
+		noteFailure(call.caller, err)
+		return nil, 0, nil, err
+	}
+	return body, response.StatusCode, response.Header, nil
+}

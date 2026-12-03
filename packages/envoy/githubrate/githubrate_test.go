@@ -774,14 +774,9 @@ func refusingServer(t *testing.T, status int, header http.Header, body string) s
 	}}).URL
 }
 
-// A secondary limit GitHub answers a registered token with is noted for that token's installation
-// until the end GitHub asked for, from the answer alone: a 403 or 429 whose message names the
-// secondary limit, whatever X-RateLimit-Remaining says, or, with requests remaining, one that
-// carries Retry-After, is a 429, or whose message names a rate limit. The wait is Retry-After's
-// seconds, else a minute. A primary limit, no requests remaining and no secondary wording, is not
-// noted, since its refusal still names the spent counter; neither is a 403 that is a refusal and
-// no limit, nor an answer to a token nobody registered. A body the noting read is still the
-// caller's to read whole.
+// The counter notes a secondary limit for its registered token's installation, leaving the
+// full body for the caller. An exhausted primary budget is not a secondary limit, even when
+// the wording says otherwise. Neither an ordinary 403 nor an unregistered token is noted.
 func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T) {
 	now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 	secondary := `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
@@ -799,7 +794,7 @@ func TestASecondaryLimitIsNotedForItsInstallationFromGitHubsAnswer(t *testing.T)
 		{"a 429 with Retry-After", http.StatusTooManyRequests, http.Header{"Retry-After": {"30"}, "X-Ratelimit-Remaining": {"4000"}}, secondary, "ghs_first", 30 * time.Second, true},
 		{"a 403 naming a secondary limit with no Retry-After", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"4000"}}, secondary, "ghs_first", time.Minute, true},
 		{"a 429 with no Retry-After", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"12"}}, `{}`, "ghs_first", time.Minute, true},
-		{"a 403 naming the secondary limit with no requests remaining", http.StatusForbidden, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"0"}}, secondary, "ghs_first", 2 * time.Minute, true},
+		{"a 403 with no requests remaining despite its secondary wording", http.StatusForbidden, http.Header{"Retry-After": {"120"}, "X-Ratelimit-Remaining": {"0"}}, secondary, "ghs_first", 0, false},
 		{"a 403 with no requests remaining", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, "ghs_first", 0, false},
 		{"a 429 with no requests remaining", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, primary, "ghs_first", 0, false},
 		{"a 403 that refuses and is no limit", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"4000"}}, refusal, "ghs_first", 0, false},

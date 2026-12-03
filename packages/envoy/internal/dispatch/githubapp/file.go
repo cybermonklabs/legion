@@ -36,7 +36,7 @@ func (c *Client) File(ctx context.Context, token, owner, repo, sha, path string)
 	}
 	repoFull := owner + "/" + repo
 	target := c.base + repoPath(owner, repo) + "/contents/" + strings.Join(parts, "/") + "?ref=" + url.QueryEscape(sha)
-	body, status, header, err := c.request(ctx, c.TokenScope(token), http.MethodGet, target, "Bearer "+token, mediaTypeObject, "", nil, blobResponseLimit)
+	body, status, header, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeObject, limit: blobResponseLimit})
 	if err != nil {
 		return nil, err
 	}

@@ -29,7 +29,7 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 // Authorization"): one repository (acme/web) and the installation covering it, token mints, the
 // App's installation list, and any other path answered as a read. A request to limitPath is
 // answered as GitHub answers an exhausted rate limit: 403, X-RateLimit-Remaining: 0 and a
-// Retry-After of an hour, serverwait.MaxWait, the longest wait the client records from an answer.
+// Retry-After of 3,600 seconds, chosen to keep the hold in force during the test.
 // The limit it leaves is staged state for the database's clock, not a wait, and is still in force
 // when the row reads another request under it however slow the row is: no `go test -timeout` CI
 // gives this package reaches an hour.
@@ -107,7 +107,7 @@ func (f *limitGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if limited {
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("Retry-After", "3600")
+		w.Header().Set("Retry-After", stagedRetryAfter)
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -206,9 +206,10 @@ func twoProcesses(t *testing.T, fake *limitGitHub, options ...Option) (database 
 // records itself (ratelimit.Store.Record) or holds on (ratelimittest.HoldLimits). It is staged
 // state for the product's clock, not a wait: longer than any `go test -timeout` CI gives this
 // package, so the limit is still in force when the row's later request is made however slow the
-// row is. A wait GitHub's answer names is held to serverwait.MaxWait, an hour, so no answer the
-// fake gives can stage a limit longer than that.
+// row is.
 const stagedAhead = 24 * time.Hour
+
+const stagedRetryAfter = "3600"
 
 // requireHeld requires err to be a limit recorded by the other process: no request was sent.
 func requireHeld(t *testing.T, err error, what string) {
@@ -228,11 +229,9 @@ func requireHeld(t *testing.T, err error, what string) {
 // REST reads and all, and it is recorded with the doubling backoff GitHub asks of a client that
 // keeps meeting one (a strike), where a primary limit ends at GitHub's own reset.
 //
-// Each shape here is one GitHub answers a limited query with, at either status. A wait GitHub
-// names is an hour, serverwait.MaxWait, the longest the client records, so the limit is still in
-// force when the other process's requests are read however slow the row is (no
-// `go test -timeout` CI gives this package reaches an hour); where GitHub names none, the limit is
-// its minute, which the row reads as recorded and then holds stagedAhead on
+// Each shape here is one GitHub answers a limited query with, at either status. A 3,600-second
+// Retry-After is staged state long enough for the other process to read the hold. Where GitHub
+// names no wait, the row checks the recorded minute and then holds it for stagedAhead
 // (ratelimittest.HoldLimits).
 func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -255,7 +254,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 		answer: graphQLAnswer{status: http.StatusForbidden, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, body: primary},
 	}, {
 		name:      "a secondary limit with a retry-after, at 200",
-		answer:    graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": "3600"}, body: wording},
+		answer:    graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": stagedRetryAfter}, body: wording},
 		secondary: true,
 	}, {
 		name:      "a secondary limit worded alone, at 403",
