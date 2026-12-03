@@ -170,7 +170,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		path, err := e.checkPathAtClose(ctx, tx, issue, mergedPR)
+		path, err := e.checkPathAtClose(ctx, tx, mergedPR)
 		if err != nil {
 			return err
 		}
@@ -194,7 +194,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
 	var path stackedCheckPath
 	if merged {
-		path, err = e.checkPathAtClose(ctx, tx, issue, pr)
+		path, err = e.checkPathAtClose(ctx, tx, pr)
 		if err != nil {
 			return err
 		}
@@ -203,15 +203,20 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the roles that still work the issue after it: the checking role of a merged
-	// child whose close opens a production check or records a wait for one, the agent of the retro
+	// The close spares the claims that still work the issue after it: the claim of the worker on
+	// the checking role's step of a merged child whose close opens a production check or records a
+	// wait for one (Engine.workerClaim, the claim the check's close reaches), the agent of the retro
 	// the close starts or keeps, and the agent of a retro after an earlier close that is still open.
-	var spared []claim.Role
+	var spared []claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		spared = append(spared, e.checkRole())
+		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		if err != nil {
+			return err
+		}
+		spared = spareClaim(spared, checking)
 	}
 	if plan.kind != retroCloseNone {
-		spared = spareRole(spared, plan.agent)
+		spared = spareClaim(spared, plan.agent)
 	}
 	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
 		return err
@@ -400,28 +405,29 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 // checkPathAtClose finds what the check will use or wait for before the close retires claims.
-func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
+func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (stackedCheckPath, error) {
 	if pr == nil || pr.State != record.PullRequestMerged {
 		return stackedCheckPath{}, nil
 	}
-	if mergedIntoNonDefaultBase(issue, pr) {
-		return e.stackedMergePath(ctx, tx, issue, pr)
+	if pr.MergedIntoIssueBase {
+		return e.stackedMergePath(ctx, tx, pr, nil)
 	}
 	return stackedCheckPath{carrier: pr}, nil
 }
 
-// openCheckIfMerged opens the production check on the merge that reached the default branch.
-// If that merge is still owed, it records the branch the check waits for instead, on pr, the
-// merged pull request the caller read.
+// openCheckIfMerged opens the production check on the carrying merge when the project checks
+// production. If that merge is still owed, it records a wait on pr only when a checking role
+// is configured. With neither a carrier nor a wait, it records nothing and logs the missing
+// path if pr is merged and the project checks production.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
 	if path.waitFor != "" && e.checkRole() != "" {
-		e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
+		e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 			"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
 		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after)
 	}
 	if path.carrier == nil {
 		if pr != nil && pr.State == record.PullRequestMerged && e.checkRole() != "" {
-			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed to the default branch, so no production check opened",
+			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed, so no production check opened",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
 		}
 		return nil
@@ -432,8 +438,9 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 // closeCheckOfARunThatLeft closes an earlier run's open production check as not run.
 // On done, it keeps the check open for replacement if the pull request is merged and both
 // its merge and the check path's merge differ from the earlier check's merge.
-// The check path can use a direct merge to the default branch or a later merge of the base
-// that reaches the default branch. A wait for a base or a missing path cannot replace the check.
+// The check path can use the issue's own merge or, for a stacked merge, a later merge of the
+// base that carries the change out of other issues' branches. A wait or a missing path cannot
+// replace the check.
 // A root whose tree an operator holds leaves through leaveUnderOperator, which skips
 // openCheckIfMerged. A check kept for replacement stays open in that branch.
 //
@@ -452,7 +459,7 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 			return err
 		}
 		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
-			path, err := e.checkPathAtClose(ctx, tx, issue, pr)
+			path, err := e.checkPathAtClose(ctx, tx, pr)
 			if err != nil {
 				return err
 			}
@@ -479,8 +486,11 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 		return nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(merged, pr) {
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 		return err
+	}
+	if pr.MergedIntoIssueBase {
+		return nil
 	}
 	waiting, err := e.closeMerged(ctx, tx, merged, pr)
 	if err != nil || len(waiting) > 0 {
@@ -535,12 +545,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Role{}
+	spared := map[string][]claim.Token{}
 	for _, retro := range open {
-		spared[retro.Issue] = spareRole(spared[retro.Issue], retro.Agent)
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
 	if rootRetro != "" {
-		spared[root.Key] = spareRole(spared[root.Key], rootRetro)
+		spared[root.Key] = spareClaim(spared[root.Key], rootRetro)
 	}
 	root.LingerUntil = &until
 	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).
@@ -804,18 +814,29 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 }
 
 // closeTreeRows queues the close of root's tree over members, its issues: a tree_close of every
-// role of every member and the removal of every member's workspace. Each row names the root
-// generation whose linger it closes: a member keeps its own generation across re-admission, so only
-// that tells this linger's rows from a later one's. The linger's expiry writes them for every
-// member but one whose retro after its close is open (lingerExpired). The close the end of the
-// tree's last open retro queued writes them for each member whose retro after a close ended at
-// the linger's deadline or later, and for the root where a retro's wake brought its architect
-// back or where the tree's cleanup is not reserved yet, so that a tree_close of the tree reserves
-// that cleanup even once each such member has left the tree (closeAfterRetros, rootCloseOwed).
+// claim of every member, and the removal of every member's workspace. The rows are the ones every
+// request of every claim of a member writes (claimTargets): one for each stored claim, which names
+// it only where it is not its role's own token, and one by the role alone for each role the member
+// can hold whose step's claim is none of those, so a claim that comes up after this read gets its
+// close when the row runs. The executor at this head reads each row's role alone and closes that
+// role's own token (everyClaim). Each row names the root generation whose linger it closes: a
+// member keeps its own generation across re-admission, so only that tells this linger's rows from
+// a later one's. The linger's expiry writes them for every member but one whose retro after its
+// close is open
+// (lingerExpired). The close the end of the tree's last open retro queued writes them for each
+// member whose retro after a close ended at the linger's deadline or later, and for the root where
+// a retro's wake brought its architect back or where the tree's cleanup is not reserved yet, so
+// that a tree_close of the tree reserves that cleanup even once each such member has left the tree
+// (closeAfterRetros, rootCloseOwed).
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
 	for _, member := range members {
-		for _, role := range claim.Roles {
-			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: role, Generation: member.Generation, Linger: root.Generation}
+		targets, err := e.claimTargets(ctx, tx, member)
+		if err != nil {
+			return err
+		}
+		for _, target := range targets {
+			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: target.role, Claim: target.token,
+				Generation: member.Generation, Linger: root.Generation}
 			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
 				return err
 			}
