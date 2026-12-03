@@ -229,16 +229,13 @@ interface Asking {
   readonly checks: Readonly<Partial<Record<ParentStatusOption, ParentStatusCheck>>>;
   readonly writing: ParentStatusOption | undefined;
   readonly refusal: string | undefined;
-  /** What the move it is for is told where it closes while its chosen write is out. */
-  readonly onGivenUp: OnGivenUp | undefined;
 }
 
-/** The chosen write an open question has out: what it comes to, the key it was pressed under
- *  (`newestKey`), and what the question's move is told of it where the question closes on it. */
+/** The chosen write an open question has out: what it comes to, and the key it was pressed under
+ *  (`newestKey`), which the question's move is told of where the question closes on it. */
 interface ChosenOut {
   readonly landing: Promise<ChosenLanding>;
-  readonly change: string | undefined;
-  readonly onGivenUp: OnGivenUp | undefined;
+  readonly change: string;
 }
 
 /** Reads again each issue `changed` names: what a status change wrote, or a refused one wrote
@@ -343,6 +340,10 @@ export function useParentStatusMove(): ParentStatusMove {
    *  has its own, so a chosen write whose question has already closed sees another and does not
    *  end or update a later question. */
   const settle = useRef<((end: StatusMoveEnd) => void) | undefined>(undefined);
+  /** What the move the open question is for is told where the question closes while its chosen
+   *  write is out (`OnGivenUp`), set as the question opens beside `settle`, and undefined while
+   *  none is open. */
+  const givenUp = useRef<OnGivenUp | undefined>(undefined);
   /** Which round of the choices' dry runs is the question's now: an answer of an earlier round,
    *  or one that comes once the question has closed, is not read. */
   const round = useRef(0);
@@ -413,13 +414,13 @@ export function useParentStatusMove(): ParentStatusMove {
         changed: [],
         checks: checkChoices(pick, issues),
         issues,
-        onGivenUp,
         pick,
         refusal: undefined,
         writing: undefined,
       });
       const { promise, resolve } = Promise.withResolvers<StatusMoveEnd>();
       settle.current = resolve;
+      givenUp.current = onGivenUp;
       return promise;
     },
     [checkChoices]
@@ -433,6 +434,7 @@ export function useParentStatusMove(): ParentStatusMove {
     setAsking(undefined);
     const resolve = settle.current;
     settle.current = undefined;
+    givenUp.current = undefined;
     resolve?.(result);
   }, []);
   /** Closes the open question: `writing` while a chosen write is out, its move told of that write
@@ -442,8 +444,9 @@ export function useParentStatusMove(): ParentStatusMove {
   const shut = useCallback(() => {
     if (settle.current === undefined) return;
     const out = chosen.current;
+    const told = givenUp.current;
     end(closedWith(out?.landing));
-    if (out?.change !== undefined) out.onGivenUp?.(out.change, out.landing);
+    if (out !== undefined) told?.(out.change, out.landing);
   }, [end]);
   // The surface going away - a navigation that unmounts it - ends an open question as `close`
   // ends it (`writing` while a chosen write is out, else `kept`), so its move ends, and with it
@@ -605,8 +608,13 @@ export function useParentStatusMove(): ParentStatusMove {
         return refused;
       }
     );
-    // The key of that press, read in the task that made it (`newestKey`).
-    chosen.current = { change: newestKey(), landing, onGivenUp: asking.onGivenUp };
+    // The key of that press, read in the task that made it (`newestKey`): `mutateAsync` sets it
+    // before it returns, so a press that left none is a page bug.
+    const pressedKey = newestKey();
+    if (pressedKey === undefined) {
+      throw new Error("the chosen status change was made under no key");
+    }
+    chosen.current = { change: pressedKey, landing };
   };
 
   const question: ParentStatusQuestion | undefined =

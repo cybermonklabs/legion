@@ -11,10 +11,10 @@ import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
-import { ApiError, api, NetworkError } from "./api/client";
+import { ApiError, api, issuePatchRequest, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser, Issue, Project } from "./api/types";
-import { AuthGate } from "./app";
+import { AuthGate, unsentChanges } from "./app";
 // These route and shell modules load lazily in the app. The desktop shell row checks only the
 // layout, so it can unmount both renders before the issue route loads. React can then report the
 // completed import outside `act` in another row. Load these modules before any row mounts the app.
@@ -1209,4 +1209,43 @@ test("a create closed over that lands with no answer is said in the status corne
   } finally {
     end();
   }
+});
+
+// A sign-out asks about every change of the person's it would discard, by name, and about
+// nothing they cannot see: a write the shell shows only once it is refused - the mark of a place a
+// board drop gave up - is no change of theirs to lose while it waits its turn behind another, and
+// is named once it is refused, as the shell's Pending changes names it then.
+test("a sign-out names a write shown only once refused once it is refused, and not while it waits", async () => {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const ahead = Promise.withResolvers<Issue>();
+  const refused = new ApiError(422, { code: "ISSUE_INPUT", error: "refused" });
+  answerIssuePatches()
+    .mockImplementationOnce(() => ahead.promise)
+    .mockImplementationOnce(() => Promise.reject(refused));
+  const writes = writesOf(client);
+  for (const [label, presentation] of [
+    ["CORE-1 set to done", "indicator"],
+    ["CORE-1 moved on the board", "refusal"],
+  ] as const) {
+    void writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label,
+        presentation,
+        request: issuePatchRequest("CORE-1", { status: "done" }),
+        target: "issue:CORE-1",
+      })
+      .catch(() => undefined);
+  }
+  const named = () => unsentChanges(writes.rows(), "alice").map((change) => change.label);
+  expect(named(), "the sign-out named a write waiting its turn that nothing shows").toEqual([
+    "CORE-1 set to done",
+  ]);
+  ahead.reject(refused);
+  await waitFor(() =>
+    expect(writes.rows().map((row) => row.status)).toEqual(["refused", "refused"])
+  );
+  expect(named()).toEqual(["CORE-1 set to done", "CORE-1 moved on the board"]);
 });

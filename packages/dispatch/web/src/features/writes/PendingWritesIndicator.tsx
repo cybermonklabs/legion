@@ -23,7 +23,7 @@ import { focusOnDocument } from "../shell/roving";
 import { conflictWords } from "./conflicts";
 import { retryNote, SendInterruptedError, SendStoppedError, WriteRefusedHere } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
-import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
+import { heldForSignOut, seenNow, uploadedPercent, waitingToSend } from "./shown-writes";
 import { useWriteSelection, useWrites, type Write, writeDraft, writeRetries } from "./write-store";
 
 /** Why `refusal` left a write unsaved, in the reader's words. One the page refused itself carries
@@ -72,12 +72,15 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
   );
 }
 
-/** The writes the indicator shows: every one shown there that Dispatch has not yet made, but for
- *  a refusal a surface mounted now settles with the reader (`claimed`), which is that surface's. */
+/** The writes the indicator shows: every one shown there that the reader sees now (`seenNow`: one
+ *  shown only once refused, a board's not-kept mark, not before) and that Dispatch has not yet
+ *  made, but for a refusal a surface mounted now settles with the reader (`claimed`), which is that
+ *  surface's. */
 function shown(rows: readonly Write[]): readonly Write[] {
   return rows.filter(
     (row) =>
-      row.presentation === "indicator" &&
+      (row.presentation === "indicator" || row.presentation === "refusal") &&
+      seenNow(row) &&
       row.status !== "made" &&
       !(row.status === "refused" && row.claimed)
   );
@@ -245,7 +248,10 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * drawn as written, to copy, beside Discard. Nor does a refusal its kind says no Retry can
  * change (`writeRetries`), such as a place the board gave up. A refusal a surface claims stays
  * with that surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A
- * write still within its deadline is only counted, since there is nothing to do about it yet.
+ * write still within its deadline is only counted, since there is nothing to do about it yet. A
+ * write shown here only once refused (`refusal`), the mark of a place the board gave up, is
+ * neither named nor counted before then: it waits behind its change and sends nothing, and a line
+ * for it would say a move of the board waits to send.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();

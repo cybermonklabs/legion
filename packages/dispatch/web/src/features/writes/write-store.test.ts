@@ -2197,6 +2197,59 @@ test("a resumed write that sent nothing makes its attempt on the first Retry", a
   });
 });
 
+/** A kind whose attempt sends nothing to Dispatch and works out at its turn what it comes to, as
+ *  the mark of a place a board drop gave up does, so a reload takes a write of it up on its own at
+ *  any age (`WriteKind.resumesAtAnyAge`). Counts its attempts. */
+let unsentAttempts = 0;
+const sendsNothing = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  name: "test-sends-nothing",
+  resume: () => () => {
+    unsentAttempts += 1;
+    return Promise.resolve(null);
+  },
+  resumesAtAnyAge: true,
+});
+
+// What a reload reads a kept write's age for is a request the reader made long ago, which may no
+// longer be what they mean: one pressed longer ago than a page makes a write again on its own
+// comes back interrupted (above). A write of a kind whose attempt sends nothing makes no such
+// request, so the reload takes it up on its own however old it is, and its attempt runs.
+test("a reload takes up a write of a kind that sends nothing on its own at any age", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    try {
+      const pressedAt = Date.now() - KEPT_SEND_RESUME_MS - 1;
+      const key = keyMinted(pressedAt);
+      unsentAttempts = 0;
+      tab.storage.setItem(
+        `dispatch.write:${key}`,
+        JSON.stringify({
+          detail: null,
+          key,
+          kind: sendsNothing.name,
+          label: "CORE-1 moved on the board",
+          login: "alice",
+          presentation: "refusal",
+          pressedAt,
+          request: null,
+          sent: false,
+          state: { status: "queued" },
+          target: "issue:CORE-1",
+          version: 1,
+        })
+      );
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      await settle();
+      expect(unsentAttempts, "the reload did not make the write on its own").toBe(1);
+      expect(row(writes), "the write was taken up refused").toBeUndefined();
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 // A `PUT` sends no key: Dispatch keeps nothing under one for it, and making it again is the same
 // change. So a tab that slept past the key's lifetime makes that write again rather than ending
 // it and telling the reader a Retry may save it a second time.

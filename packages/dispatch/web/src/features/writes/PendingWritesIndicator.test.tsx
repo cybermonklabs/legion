@@ -884,6 +884,70 @@ test("a write waiting its turn reads Waiting to send and can be discarded", asyn
   }
 });
 
+// A write the shell shows only once it is refused (`refusal`: the mark of a place a board drop
+// gave up) is neither named nor counted while it waits its turn or while it is out: no line says
+// it waits to send, nothing offers to discard it, and no status counts it. Once refused it reads
+// Not saved, with why and Discard, as any refusal does.
+test("a write shown only once refused is neither named nor counted until it is refused", async () => {
+  jest.useFakeTimers();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const sends = answerSends();
+  const ahead = Promise.withResolvers<unknown>();
+  const behind = Promise.withResolvers<unknown>();
+  try {
+    const press = (
+      label: string,
+      presentation: "indicator" | "refusal",
+      answer: () => Promise<unknown>
+    ) =>
+      act(() => {
+        void writes
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label,
+            presentation,
+            request: sends.answer({ ...patch }, answer),
+            target: "issue:CORE-1",
+          })
+          .catch(() => undefined);
+      });
+    press("CORE-1 set to backlog", "indicator", () => ahead.promise);
+    press("CORE-1 moved on the board", "refusal", () => behind.promise);
+    await settle();
+    const indicator = screen.getByTestId("pending-writes");
+    expect(within(indicator).getByRole("status").textContent).toBe("Saving 1 change…");
+    expect(indicator.textContent, "the line named a write waiting its turn").not.toContain(
+      "moved on the board"
+    );
+    expect(within(indicator).queryAllByRole("listitem")).toEqual([]);
+
+    // The write ahead lands, and the one behind it goes out: still nothing of it shows.
+    await act(async () => {
+      ahead.resolve({});
+      await settle();
+    });
+    expect(writes.rows().map((row) => [row.label, row.status])).toEqual([
+      ["CORE-1 moved on the board", "sending"],
+    ]);
+    expect(screen.queryByTestId("pending-writes"), "the line counted a write out").toBeNull();
+
+    await act(async () => {
+      behind.reject(verdict);
+      await settle();
+    });
+    const refused = screen.getByTestId("pending-writes");
+    expect(refused).toHaveTextContent("Not saved: CORE-1 moved on the board");
+    expect(within(refused).getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(refused).queryByRole("status")).toBeNull();
+  } finally {
+    sends.restore();
+    unmount();
+    realClock();
+  }
+});
+
 // W40. An upload whose body is still going up says how far it has got, and is never "still trying"
 // past its deadline until an attempt of it has actually failed; then it is.
 test("an upload in progress reads Uploading… N% until an attempt fails", async () => {

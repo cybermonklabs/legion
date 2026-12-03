@@ -52,7 +52,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
-import { markGivenUpPlace, placeNotKeptMessage } from "./board-place";
+import { markGivenUpPlace, movedOnTheBoard, placeNotKeptMessage } from "./board-place";
 import { IssueBoard } from "./IssueBoard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -3078,10 +3078,24 @@ async function expectGivenUpInPendingChanges(): Promise<void> {
   expect(within(pending).getByRole("button", { name: "Discard" })).toBeEnabled();
 }
 
+/** That the shell's Pending changes says nothing of the mark of CORE-1's given-up place while its
+ *  change is out: it counts the change alone as saving, and names no line - no move of the board
+ *  waiting to send, and no Discard of one. */
+function expectMarkUnsaidInPendingChanges(): void {
+  const pending = screen.getByRole("region", { name: "Pending changes" });
+  expect(within(pending).getByRole("status")).toHaveTextContent("Saving 1 change…");
+  expect(pending, "Pending changes named the mark while its change was out").not.toHaveTextContent(
+    movedOnTheBoard("CORE-1")
+  );
+  expect(within(pending).queryAllByRole("listitem")).toEqual([]);
+}
+
 // While the board is drawn it says the place was not kept, so the write that says it is inline
 // then. Once the reader has left the board nobody is left to say it there, so the store keeps
 // that write's refusal for the shell's Pending changes, in the board's words, with Discard and no
-// Retry: the reader moves the card again on the board to place it.
+// Retry: the reader moves the card again on the board to place it. Until then the write waits
+// behind the change and sends nothing, and Pending changes says nothing of it, the board drawn or
+// gone: no line says a move of the board waits to send.
 test("board: writing - a place given up once the board has gone is said in the shell's Pending changes, with Discard and no Retry", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["issues", "project", "CORE"], laneDropIssues);
@@ -3111,8 +3125,10 @@ test("board: writing - a place given up once the board has gone is said in the s
       question?.close();
       await moved;
     });
+    expectMarkUnsaidInPendingChanges();
     // The reader leaves the board, and the chosen change lands with no board drawn.
     leave();
+    expectMarkUnsaidInPendingChanges();
     await act(async () => {
       write.resolve(fixtureAnswer("changed"));
       await settle();

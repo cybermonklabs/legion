@@ -162,6 +162,14 @@ export interface WriteKind<D, K = D> {
     request: WriteRequest | null,
     client: QueryClient
   ) => Attempt<unknown> | undefined;
+  /** Whether a reload takes a write of this kind that is still out up on its own however long
+   *  ago it was pressed: one whose attempt sends nothing to Dispatch, and works out at its turn
+   *  what it comes to (the mark of a place a board drop gave up, `board-place.ts`). The age a
+   *  take-up reads (`KEPT_SEND_RESUME_MS`) is how long a request the reader made stays theirs to
+   *  send unasked, and such a write makes none: it waits its turn as any write still out, and a
+   *  refusal saying a reload interrupted it would name a request it never sent. Left out, one
+   *  pressed longer ago comes back refused (`SendInterruptedError`), for a Retry or Discard. */
+  readonly resumesAtAnyAge?: boolean;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -1086,7 +1094,9 @@ export class Writes {
    * the request it last was, past its deadline already if it was then, and Dispatch answers the
    * repeat with what the first did; one the reader was stopping is asked once more and lands or
    * ends stopped. One pressed longer ago is not made again on its own: it shows refused
-   * (`SendInterruptedError`), for a Retry under its key or Discard. A refusal shows again; a
+   * (`SendInterruptedError`), for a Retry under its key or Discard - but for one of a kind whose
+   * attempt sends nothing (`WriteKind.resumesAtAnyAge`), which is taken up on its own at any age
+   * and waits its turn as any write still out. A refusal shows again; a
    * conflict a surface takes to settle with the reader (`WriteKind.claims`) comes back as that
    * surface's, claimed, and an unsent claim a refused write carries too goes
    * (`#supersedeUnsent`). A quiet write is let go rather than shown. The app calls this once
@@ -1133,7 +1143,7 @@ export class Writes {
     if (kind.resume !== undefined) attempt = kind.resume(detail, request, this.#client);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const out = kept.state.status !== "refused";
-    const onItsOwn = out && resumesOnItsOwn(kept.pressedAt, now);
+    const onItsOwn = out && (kind.resumesAtAnyAge === true || resumesOnItsOwn(kept.pressedAt, now));
     if (attempt === undefined || (kept.presentation === "quiet" && !onItsOwn)) {
       this.#kept.forget(kept.key);
       if (file !== undefined) void this.#files.delete(kept.key);

@@ -101,6 +101,7 @@ import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { seenNow } from "./features/writes/shown-writes";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
@@ -1366,12 +1367,13 @@ const signIns = new SignInChannel(
   typeof navigator === "undefined" ? undefined : (navigator.locks ?? undefined)
 );
 
-/** What of `login`'s a sign-out would discard here: every write of theirs they can see that
- *  Dispatch has not made - out, waiting its turn, or refused and holding their draft - by its key
- *  and name. A read mark is never shown, and is no change of theirs to lose. */
+/** What of `login`'s a sign-out would discard here: every write of theirs they can see now
+ *  (`seenNow`) that Dispatch has not made - out, waiting its turn, or refused and holding their
+ *  draft - by its key and name. A read mark is never shown, and is no change of theirs to lose;
+ *  nor is a board's not-kept mark until its refusal says the place was not kept. */
 export function unsentChanges(rows: readonly Write[], login: string): UnsentChange[] {
   return rows
-    .filter((row) => row.login === login && row.presentation !== "quiet" && row.status !== "made")
+    .filter((row) => row.login === login && seenNow(row) && row.status !== "made")
     .map((row) => ({ key: row.key, label: row.label }));
 }
 

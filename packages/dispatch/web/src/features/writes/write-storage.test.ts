@@ -309,6 +309,42 @@ test("a quiet write is kept and never raises the leave prompt", () => {
   }
 });
 
+// A write the shell shows only once it is refused - the mark of a place a board drop gave up - is
+// kept across a reload as any write is, and read back as kept, but never has the browser ask
+// before the tab is closed: while it waits its turn or is out nothing of it is on screen to lose,
+// and once refused it is the reader's to discard, as any refusal is.
+test("a write shown only once refused is kept and never raises the leave prompt", () => {
+  const tab = keptTab();
+  const unload = new EventTarget();
+  const page = new WriteStorage(tab.storage, unload);
+  const asks = () => {
+    const leaving = new Event("beforeunload", { cancelable: true });
+    unload.dispatchEvent(leaving);
+    return leaving.defaultPrevented;
+  };
+  const refused = {
+    refusal: { kind: "here", message: "The place you moved CORE-1 to was not kept." },
+    status: "refused",
+  } as const;
+  try {
+    page.keep(kept("mark", { presentation: "refusal", state: { status: "queued" } }));
+    const waiting = { asks: asks(), unconfirmed: page.holdsUnconfirmed() };
+    page.keep(kept("mark", { presentation: "refusal", state: { status: "sending" } }));
+    const out = { asks: asks(), unconfirmed: page.holdsUnconfirmed() };
+    page.keep(kept("mark", { presentation: "refusal", state: refused }));
+    expect({ out, refused: asks(), waiting }).toEqual({
+      out: { asks: false, unconfirmed: false },
+      refused: false,
+      waiting: { asks: false, unconfirmed: false },
+    });
+    expect(tab.page().load("alice")).toEqual([
+      kept("mark", { presentation: "refusal", state: refused }),
+    ]);
+  } finally {
+    tab.close();
+  }
+});
+
 // The page reloads by itself only while it holds no write the reader would lose (a retired build,
 // `DeploymentResilience`), which is exactly while leaving would not ask: a quiet write and a
 // refused one never count, and one still out counts until it is confirmed.

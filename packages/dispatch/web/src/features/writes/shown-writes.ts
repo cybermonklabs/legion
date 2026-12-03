@@ -1,11 +1,20 @@
 import type { Write } from "./write-store";
 
 // How the pending-writes indicator (`PendingWritesIndicator.tsx`) reads each write it lists:
-// whether the write waits its turn, whether it waits for a sign-out in another tab, and how much
-// of its upload has gone up. Another surface shares the first of them: the issue header's writes
-// discard a pick that is still waiting to send (`waitingToSend`,
-// `features/issue/useIssueFieldWrite.ts`). So these readings live here, apart from the
-// indicator, and that surface reads them without importing it.
+// whether the reader sees it at all yet, whether the write waits its turn, whether it waits for a
+// sign-out in another tab, and how much of its upload has gone up. Other surfaces share two of
+// them: the issue header's writes discard a pick that is still waiting to send (`waitingToSend`,
+// `features/issue/useIssueFieldWrite.ts`), and what a sign-out asks about and what a signed-out
+// page keeps list only the writes the reader sees (`seenNow`, `app.tsx`'s `unsentChanges`,
+// `KeptWrites.tsx`). So these readings live here, apart from the indicator, and those surfaces
+// read them without importing it.
+
+/** Whether the reader sees `row` now, wherever it shows (`Write.presentation`): never a quiet one
+ *  (a read mark), and one shown only once refused (`refusal`: a board's not-kept mark) only once it
+ *  is, so nothing of it is named, counted or asked about while it waits its turn or is out. */
+export function seenNow(row: Write): boolean {
+  return row.presentation === "refusal" ? row.status === "refused" : row.presentation !== "quiet";
+}
 
 /** Whether `row` waits its turn behind an earlier write to its target and was never sent. */
 export function waitingToSend(row: Write): boolean {

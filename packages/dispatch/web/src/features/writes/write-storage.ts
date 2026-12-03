@@ -28,7 +28,8 @@ import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } fr
  * An entry that does not parse - another version's, or damaged - is dropped when the page loads,
  * as is every entry of another person's. While any of them the reader sees is unconfirmed the
  * page asks the browser to confirm leaving (`beforeunload`), since a closed tab would lose it; a
- * quiet one (a read mark) is never shown, so it never asks.
+ * quiet one (a read mark) is never shown, and one shown only once refused (a board's not-kept
+ * mark) is not shown while it is out, so neither asks.
  */
 
 const ENTRY_PREFIX = "dispatch.write:";
@@ -39,7 +40,9 @@ const FORMAT_VERSION = 1;
 /** How long after its press a write a reload interrupted is made again on its own. One kept longer
  *  comes back refused (`SendInterruptedError`), for the reader to Retry under its key or discard:
  *  something they did that long ago may no longer be what they mean. A write the reader never
- *  sees (`quiet`) is let go instead. */
+ *  sees (`quiet`) is let go instead. A write of a kind whose attempt sends nothing has no request
+ *  to mean, and is made again on its own however long ago it was pressed
+ *  (`WriteKind.resumesAtAnyAge`). */
 export const KEPT_SEND_RESUME_MS = 5 * 60_000;
 
 /** Whether a write pressed at `pressedAt` that a reload interrupted is made again on its own now. */
@@ -48,9 +51,18 @@ export function resumesOnItsOwn(pressedAt: number, now = Date.now()): boolean {
 }
 
 /** Where a write shows: a composer's own held state (`composer`), the shell's pending-writes
- *  indicator (`indicator`), or nowhere at all (`quiet`: a read mark, tried and kept like any write,
- *  and let go unconfirmed five minutes after its press). */
-export const PRESENTATIONS = ["composer", "indicator", "quiet"] as const;
+ *  indicator (`indicator`), that indicator only once the write is refused (`refusal`: a board's
+ *  not-kept mark, which waits its turn behind its change and says nothing before its refusal says
+ *  the place was not kept, so nothing of it is named, counted or asked about until then), or
+ *  nowhere at all (`quiet`: a read mark, tried and kept like any write, and let go unconfirmed five
+ *  minutes after its press).
+ *
+ *  `refusal` is a member a release older than this one cannot read, and the format's version
+ *  stands still for it, as it does for a refusal the page made itself (`KeptRefusal`): such a
+ *  release drops an entry of it as the page loads, as it drops a write whose kind it does not
+ *  know (`Writes.resume`). The one write kept so, a board's not-kept mark, sends nothing, so
+ *  nothing is lost with it but its words. */
+export const PRESENTATIONS = ["composer", "indicator", "refusal", "quiet"] as const;
 
 export type Presentation = (typeof PRESENTATIONS)[number];
 
@@ -271,7 +283,8 @@ export class WriteStorage {
   readonly #storage: Storage | undefined;
   readonly #unload: EventTarget;
   /** The keys of the writes still out - queued, sending, late or stopping - that the reader sees:
-   *  a quiet one (a read mark) is never shown, so leaving never asks for it. */
+   *  a quiet one (a read mark) is never shown, and one shown only once refused (`refusal`) is not
+   *  shown while it is out, so leaving never asks for either. */
   readonly #unconfirmed = new Set<string>();
   #retired = false;
   /** Whether the page is leaving for the sign-in and coming back to this tab (`letLeave`). */
@@ -285,9 +298,14 @@ export class WriteStorage {
   }
 
   /** Whether leaving no longer asks for `write`: one Dispatch has refused is the reader's to
-   *  retry or discard rather than one still out, and a quiet one is never shown at all. */
+   *  retry or discard rather than one still out, a quiet one is never shown at all, and one shown
+   *  only once refused is not shown before then. */
   static #settled(write: Pick<KeptWrite, "presentation" | "state">): boolean {
-    return write.state.status === "refused" || write.presentation === "quiet";
+    return (
+      write.state.status === "refused" ||
+      write.presentation === "quiet" ||
+      write.presentation === "refusal"
+    );
   }
 
   /** Keeps `write` under its key, replacing what was kept there. One the storage refuses to write

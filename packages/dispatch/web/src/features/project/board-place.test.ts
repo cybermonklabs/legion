@@ -1,11 +1,12 @@
-import { expect, type Mock, test } from "bun:test";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
-import { ApiError } from "../../api/client";
+import { answerRoute } from "../../__tests__/send-answers";
+import { ApiError, issuePatchRequest } from "../../api/client";
 import type { StatusChangeAnswer } from "../../api/types";
 import {
   answerBy,
@@ -22,8 +23,8 @@ import {
   type StatusMoveEnd,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
-import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import type { KeptWrite } from "../writes/write-storage";
+import { SEND_DEADLINE_MS, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../writes/write-storage";
 import { plainWrite, type Write, writeRetries, writesOf } from "../writes/write-store";
 import {
   boardPlaceWrite,
@@ -417,13 +418,15 @@ interface Reloaded {
 /**
  * The page goes - a reload - with the drop's question open and its chosen change out: it closes
  * the question as it goes (`pagehide`), so the tab keeps the change and, behind it on the card's
- * line, the mark of the place the drop gives up. `between` does to the tab what the page the
- * reload brings up reads differently, if anything. That page takes up what the tab keeps
- * (`Writes.resume`), and its write of the change waits for `change`.
+ * line, the mark of the place the drop gives up, which the shell shows only once it is refused.
+ * `between` does to the tab what the page the reload brings up reads differently, if anything.
+ * That page, whose store lives with `client`, takes up what the tab keeps (`Writes.resume`), and
+ * its write of the change waits for `change`.
  */
 async function reloadWhileOut(
   change: Promise<StatusChangeAnswer>,
-  between: () => void = () => {}
+  between: () => void = () => {},
+  client: QueryClient = signedIn()
 ): Promise<Reloaded> {
   const statusChanges = answerTheDrop(inTurn(never, () => change));
   const drop = await dropAndChoose();
@@ -433,14 +436,14 @@ async function reloadWhileOut(
   const markKept = kept.find((write) => write.kind === boardPlaceWrite.name);
   expect(kept, "the tab did not keep the change and its mark alone").toHaveLength(2);
   expect([changeKept?.target, changeKept?.state]).toEqual([`issue:${card}`, { status: "sending" }]);
-  expect([markKept?.detail, markKept?.target, markKept?.state]).toEqual([
+  expect([markKept?.detail, markKept?.target, markKept?.state, markKept?.presentation]).toEqual([
     { change: changeKept?.key, key: card },
     `issue:${card}`,
     { status: "queued" },
+    "refusal",
   ]);
   expect(await drop.ended).toEqual(writing);
   between();
-  const client = signedIn();
   await act(async () => {
     writesOf(client).resume("alice");
     await settle();
@@ -560,15 +563,180 @@ test("after a reload the mark says nothing where another person is signed in by 
   });
 });
 
+// A reload more than five minutes after the question closed, with the change still out: the
+// change comes back interrupted, for the reader to Retry under its key, since something they did
+// that long ago may no longer be what they mean (`KEPT_SEND_RESUME_MS`). The mark sends nothing,
+// so its age stands for nothing: it is taken up on its own, waits its turn behind the change, and
+// at its turn reads the change refused with a Retry offered, so it says the place was not kept in
+// words that do not say the change landed - never that a reload interrupted a request of its own,
+// which it never sent. A Retry that lands the change leaves that one line.
+test("a mark taken up more than five minutes after its question closed says the place was not kept behind the change the reload interrupted", async () => {
+  await onFakeClock(async () => {
+    const change = Promise.withResolvers<StatusChangeAnswer>();
+    const reloaded = await reloadWhileOut(change.promise, () => {
+      jest.setSystemTime(Date.now() + KEPT_SEND_RESUME_MS + 1_000);
+    });
+    try {
+      const rows = writesOf(reloaded.client).rows();
+      const interrupted = rows.find((write) => write.key === reloaded.change);
+      expect(
+        interrupted?.status === "refused" && interrupted.refusal,
+        "the change was taken up on its own though it is older than a reload makes again"
+      ).toBeInstanceOf(SendInterruptedError);
+      const mark = rows.find((write) => write.key === reloaded.mark);
+      await expectNotLandedThenRetried(
+        reloaded.client,
+        Promise.resolve(refusalOf(mark) ?? null),
+        () => change.resolve(fixtureAnswer("changed"))
+      );
+      expect(changeKeysSent(reloaded.statusChanges)).toEqual([reloaded.change, reloaded.change]);
+    } finally {
+      reloaded.drop.leave();
+    }
+  });
+});
+
+// The chosen change waits behind an earlier write to the card's issue, still out, when the page
+// reloads. The page the reload brings up takes all three up, the change still waiting and never
+// sent, so the reader may discard it, and does. Once the earlier write lands the mark's turn
+// comes: the store no longer holds the change, which never went out, and the mark heard that the
+// reader discarded it (`Writes.onOutcome`), so it says nothing - as it says nothing on the page
+// that made the change, where a change discarded unsent is refused to its press, not landed.
+test("after a reload a mark behind a change the reader discards unsent says nothing", async () => {
+  await onFakeClock(async () => {
+    const earlier = Promise.withResolvers<null>();
+    let earlierMade = 0;
+    // The page before the reload makes the earlier write, which never answers; the page after it
+    // makes it again under its key, and that one answers `earlier`.
+    answerRoute<() => Promise<null>>("PATCH", "/api/v1/issues/*").mockImplementation(() => {
+      earlierMade += 1;
+      return earlierMade === 1 ? new Promise<null>(() => {}) : earlier.promise;
+    });
+    const statusChanges = answerTheDrop(never);
+    const client = signedIn();
+    act(() => {
+      void writesOf(client)
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: `${card} set to P1`,
+          presentation: "indicator",
+          request: issuePatchRequest(card, { priority: 1 }),
+          target: `issue:${card}`,
+        })
+        .catch(() => undefined);
+    });
+    const drop = await dropAndChoose(client);
+    try {
+      drop.unload();
+      expect(await drop.ended).toEqual(writing);
+      const changeKey = keptInTab().find(
+        (write) => write.kind === plainWrite.name && write.state.status === "queued"
+      )?.key;
+      const after = signedIn();
+      await act(async () => {
+        writesOf(after).resume("alice");
+        await settle();
+      });
+      expect(held(after), "the reload did not take up the change behind the earlier write").toEqual(
+        [
+          ["write", "sending"],
+          ["write", "queued"],
+          ["board-place", "queued"],
+        ]
+      );
+      const writes = writesOf(after);
+      const waiting = writes.rows().find((write) => write.key === changeKey);
+      expect(waiting?.sent, "the change taken up had gone out").toBe(false);
+      act(() => {
+        expect(writes.discard(waiting?.id ?? 0), "the reader could not discard the change").toBe(
+          true
+        );
+      });
+      await act(async () => {
+        earlier.resolve(null);
+        await settle();
+      });
+      expect(
+        held(after),
+        "the mark said the place of a change the reader discarded unsent was not kept"
+      ).toEqual([]);
+      expect(changesSent(statusChanges), "the discarded change went out").toEqual([]);
+    } finally {
+      drop.leave();
+    }
+  });
+});
+
+/** Counts the listeners for what becomes of its writes (`Writes.onOutcome`) that the store of
+ *  `client` is told of from now on and that have not stopped listening yet. */
+function outcomeListeners(client: QueryClient): () => number {
+  const writes = writesOf(client);
+  const listen = writes.onOutcome;
+  let listening = 0;
+  spyOn(writes, "onOutcome").mockImplementation((listener) => {
+    listening += 1;
+    const stop = listen(listener);
+    return () => {
+      listening -= 1;
+      return stop();
+    };
+  });
+  return () => listening;
+}
+
+// A mark a reload took up listens for what becomes of its change from its take-up on, and only
+// until it has read what it heard: at its turn it stops, so it leaves no listener with the store
+// once it has said its words.
+test("a mark taken up after a reload stops listening for its change at its turn", async () => {
+  await onFakeClock(async () => {
+    const change = Promise.withResolvers<StatusChangeAnswer>();
+    const page = signedIn();
+    const listeners = outcomeListeners(page);
+    const reloaded = await reloadWhileOut(change.promise, undefined, page);
+    try {
+      expect(listeners(), "the mark taken up did not listen for its change").toBe(1);
+      await act(async () => {
+        change.resolve(fixtureAnswer("changed"));
+        await settle();
+      });
+      expect(refusalOf(writesOf(page).rows()[0])).toBe(placeNotKeptMessage(card, "landed"));
+      expect(listeners(), "the mark listened on after its turn").toBe(0);
+    } finally {
+      reloaded.drop.leave();
+    }
+  });
+});
+
+// A mark the store lets go before its turn - here with every write of its person, as a sign-out
+// that lands lets them go (`Writes.clear`) - stops listening for its change as it goes.
+test("a mark taken up after a reload stops listening for its change as the store lets it go before its turn", async () => {
+  await onFakeClock(async () => {
+    const page = signedIn();
+    const listeners = outcomeListeners(page);
+    const reloaded = await reloadWhileOut(never(), undefined, page);
+    try {
+      expect(listeners(), "the mark taken up did not listen for its change").toBe(1);
+      act(() => writesOf(page).clear());
+      expect(writesOf(page).rows()).toEqual([]);
+      expect(listeners(), "the mark the store let go listened on for its change").toBe(0);
+    } finally {
+      reloaded.drop.leave();
+    }
+  });
+});
+
 /** Reads the tab as a build of the page that knows only plain writes reads it: each kept write of
  *  another kind names a kind that build does not know. This build knows the mark's kind, so it
  *  stands for one that does not - a build before the kind, served beside this one during a
  *  rollout or after a rollback - by the kind's name. */
 function knowsOnlyPlainWrites(): void {
-  for (const name of keptWrites()) {
-    const kept = JSON.parse(window.sessionStorage.getItem(name) ?? "null") as KeptWrite;
+  for (const kept of keptInTab()) {
     if (kept.kind === plainWrite.name) continue;
-    window.sessionStorage.setItem(name, JSON.stringify({ ...kept, kind: `unknown ${kept.kind}` }));
+    window.sessionStorage.setItem(
+      `dispatch.write:${kept.key}`,
+      JSON.stringify({ ...kept, kind: `unknown ${kept.kind}` })
+    );
   }
 }
 
