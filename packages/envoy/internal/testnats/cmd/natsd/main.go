@@ -4,6 +4,10 @@
 // runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
 // it under a running listener, and a restart reads back the JetStream store the directory holds.
 //
+// With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
+// after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
+// starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+//
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
 // client but the auth service's own user is sent to the auth service (packages/envoy/scripts/
@@ -35,6 +39,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // readyPace is how often the wait for the server to accept connections asks again; it bounds
@@ -53,11 +58,12 @@ func main() {
 }
 
 // run parses args as nats-server parses its own command line (-p for the client port, -store_dir
-// for the JetStream store) and -callout-keys, starts the server with JetStream on 127.0.0.1 and
-// its log on stdout, and returns once a signal has shut it down.
+// for the JetStream store), plus -callout-keys and -envoy-stream. It starts the server with
+// JetStream on 127.0.0.1 and its log on stdout, and returns once a signal has shut it down.
 func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	help := func() { flags.PrintDefaults() }
 	opts, err := natsserver.ConfigureOptions(flags, args, help, help, help)
 	if err != nil {
@@ -66,6 +72,9 @@ func run(args []string) error {
 	if opts == nil {
 		// -v, -h or -help_tls: ConfigureOptions has printed what was asked for.
 		return nil
+	}
+	if *envoyStream && *calloutDir != "" {
+		return errors.New("-envoy-stream cannot be used with -callout-keys")
 	}
 	if *calloutDir != "" {
 		config, err := calloutConfig(*calloutDir)
@@ -97,11 +106,21 @@ func run(args []string) error {
 		default:
 		}
 	}
+	defer srv.WaitForShutdown()
+	defer srv.Shutdown()
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	if *envoyStream {
+		config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
+			Replicas: 1, Environment: testnats.SeedOnly(""),
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("natsd: provisioned %s\n", config.Name)
+	}
 	<-signals
-	srv.Shutdown()
-	srv.WaitForShutdown()
 	return nil
 }
 

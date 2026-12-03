@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -100,6 +101,19 @@ func CreateStreamOn(t testing.TB, conn *natsgo.Conn, config natsgo.StreamConfig)
 		_, err := js.AddStream(&config)
 		return err
 	})
+	requireCreatedStream(t, js, config, err)
+}
+
+// MakeStreamWith creates a stream through an existing JetStream context. Use CreateStreamOn
+// when the connection is available so a lost reply can be retried on that connection.
+func MakeStreamWith(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) {
+	t.Helper()
+	_, err := js.AddStream(&config)
+	requireCreatedStream(t, js, config, err)
+}
+
+func requireCreatedStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig, err error) {
+	t.Helper()
 	if errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		info, readErr := js.StreamInfo(config.Name)
 		if readErr != nil {
@@ -332,6 +346,21 @@ func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.Stream
 		}
 		return read, false
 	}).info
+}
+
+// SealStream seals name so it no longer takes writes. It returns errors to tests that call it
+// from callbacks, where they can report a failure but cannot stop the test goroutine.
+func SealStream(ctx context.Context, js jetstream.JetStream, name string) error {
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		return fmt.Errorf("read stream %s before sealing it: %w", name, err)
+	}
+	config := stream.CachedInfo().Config
+	config.Sealed = true
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		return fmt.Errorf("seal stream %s: %w", name, err)
+	}
+	return nil
 }
 
 // updateRead is what UpdateStream's tries have seen: the error the update drew, nil while no answer
@@ -649,9 +678,8 @@ func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done f
 	}).info
 }
 
-// StreamWrites records every stream create and update a JetStream account's clients ask for: a
-// request on the account's $JS.API.STREAM.CREATE or $JS.API.STREAM.UPDATE subject, a bucket's
-// stream (KV_<bucket>) among them, reaches its subscriber as it reaches the server.
+// StreamWrites records every stream create, update and delete a JetStream account's clients ask
+// for. Requests for a bucket's stream (KV_<bucket>) reach the subscriber too.
 type StreamWrites struct {
 	conn *natsgo.Conn
 	sub  *natsgo.Subscription
@@ -673,9 +701,9 @@ func WatchStreamWrites(t testing.TB, uri string) *StreamWrites {
 	return &StreamWrites{conn: conn, sub: sub}
 }
 
-// Take returns the subjects of the creates and updates asked since the last Take. Each request
-// reached the subscription before the server answered it, so the flush, a round trip after the
-// writer's answer, leaves every one queued here.
+// Take returns the subjects of the creates, updates and deletes asked since the last Take.
+// Each request reached the subscription before the server answered it, so the flush, a round
+// trip after the writer's answer, leaves every one queued here.
 func (w *StreamWrites) Take(t testing.TB) []string {
 	t.Helper()
 	if err := w.conn.FlushWithContext(Context(t)); err != nil {
@@ -687,7 +715,9 @@ func (w *StreamWrites) Take(t testing.TB) []string {
 		if err != nil {
 			return subjects
 		}
-		if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(msg.Subject, "$JS.API.STREAM.UPDATE.") {
+		if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.CREATE.") ||
+			strings.HasPrefix(msg.Subject, "$JS.API.STREAM.UPDATE.") ||
+			strings.HasPrefix(msg.Subject, "$JS.API.STREAM.DELETE.") {
 			subjects = append(subjects, msg.Subject)
 		}
 	}

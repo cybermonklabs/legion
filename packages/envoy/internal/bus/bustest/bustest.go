@@ -1,8 +1,8 @@
-// Package bustest holds the deployed stream the start tests of envoy-listener and envoy-dispatch
-// both begin from, the check each makes of what a start left of it, the drift table each start
-// corrects, the fill the full-stream tests begin from, the narrowing of a hub move's quiesce with
-// its restore (narrow.go), and the close of a client through the shared wait. The bus's own tests
-// cannot import it (it imports the bus) and keep their own copies: the fixture
+// Package bustest provisions the notification stream and opens buckets for tests that run
+// without a listener. It also holds the deployed stream the listener start tests begin from,
+// their checks and drift table, the fill for full-stream tests, the narrowing of a hub move's
+// quiesce with its restore (narrow.go), and the close of a client through the shared wait.
+// The bus's own tests cannot import it (it imports the bus) and keep their own copies: the fixture
 // deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
 // narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in
 // internal/bus/keeper_test.go. Their full-stream tests use testnats.FillStream, except
@@ -109,11 +109,9 @@ func StreamDrifts() []StreamDrift {
 // when that start has done its work. The watch of the API opens before the first start, so a write
 // of either start is seen.
 //
-// The default-settings start tests of envoy-listener and envoy-dispatch
-// (cmd/listener/stream_replicas_test.go, cmd/dispatch/stream_replicas_test.go) both call it, each
-// with the streams its own binary opens. A second start that creates or updates anything is the
-// failure both tests are for: it reconciles a stream it should leave as it is, and a reconcile of
-// a deployed stream can lower it.
+// The listener's default-settings start test (cmd/listener/stream_replicas_test.go) calls it
+// with the streams that start opens. A second start that creates, updates or deletes anything
+// writes a stream it should leave as it is.
 func RequireFirstStartAtOneCopyAndNoSecondWrite(t testing.TB, url string, streams []string, start func()) {
 	t.Helper()
 	writes := testnats.WatchStreamWrites(t, url)
