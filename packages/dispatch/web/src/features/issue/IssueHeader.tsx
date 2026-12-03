@@ -53,6 +53,7 @@ import {
   secondaryButtonHoverBorder,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { useWaitingItems } from "../dashboard/useWaitingItems";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {
   type IssueStatus,
@@ -322,14 +323,20 @@ export function IssueHeader({
   // The detail carries waiting_on on every open ask; a response without it cannot say whose
   // turn it is, so the indicator stays off rather than shown wrong.
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
-  const waitingForHuman = waitingOnHuman(openAsks);
-  const waitingOnAgents = openAsks.length - waitingForHuman.length;
+  const waitingOnAgents = openAsks.length - waitingOnHuman(openAsks).length;
+  // What waits on the reader is the Dashboard's items - the open questions, the approval items,
+  // the review decisions waiting on them and the unread threads
+  // (`dashboard/useWaitingItems.ts`) - which is the new page's count and the approved one (the
+  // design's 11.1 row 6; its section 5 recorded that the two pages counted this differently,
+  // today's from the open asks waiting on a person alone). Both pages write it the same way
+  // now, "Waiting on you · N", with the design language's middle dot where brackets stood.
+  const waitingOnYou = useWaitingItems(issue.key).items.length;
   const whoseTurn =
-    openAsks.length === 0 || !knowsWhoseTurn
-      ? null
-      : waitingForHuman.length > 0
-        ? `Waiting on you (${waitingForHuman.length})`
-        : `Waiting on agents (${waitingOnAgents})`;
+    waitingOnYou > 0
+      ? `Waiting on you · ${waitingOnYou}`
+      : openAsks.length === 0 || !knowsWhoseTurn || waitingOnAgents === 0
+        ? null
+        : `Waiting on agents · ${waitingOnAgents}`;
   const pinGuard = useSubmitGuard();
   const updateState = useKeyedWrite({
     // A read of the state asked while the pin is out could be answered before Dispatch takes it,
@@ -630,11 +637,11 @@ export function IssueHeader({
           {whoseTurn === null ? null : (
             <span
               className={`inline-flex h-7 shrink-0 items-center gap-2 text-xs font-semibold ${
-                waitingForHuman.length > 0 ? dsOrangeText : textMutedOnSurface
+                waitingOnYou > 0 ? dsOrangeText : textMutedOnSurface
               }`}
               data-testid="issue-whose-turn"
             >
-              {waitingForHuman.length > 0 ? (
+              {waitingOnYou > 0 ? (
                 <span aria-hidden="true" className="size-2 rounded-full bg-current" />
               ) : null}
               {whoseTurn}

@@ -252,10 +252,18 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     >
       {page === null ? (
         <>
-          <span className="shrink-0 font-medium">{number}</span>
-          <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
-            {reference === undefined ? repository : reference.title}
-          </TruncatedText>
+          {/* One link that names the pull request whole, `owner/repo#N`, as the new page draws
+              it (the design's 11.1 row 5, 21.2 rule 5; step 9's review, fix 23): the
+              repository and the number come from the address, so the link names it before the
+              live read answers, and the title stands beside it once that read lands. Today's
+              page drew the number alone, with the repository in the title's place while the
+              read was out. */}
+          <span className="shrink-0 font-medium">{`${repository}${number}`}</span>
+          {reference === undefined ? null : (
+            <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
+              {reference.title}
+            </TruncatedText>
+          )}
         </>
       ) : (
         <>

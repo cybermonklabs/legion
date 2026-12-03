@@ -19,12 +19,7 @@ import { PriorityEditor } from "../issue/PriorityControl";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { StatusIcon } from "../issue/StatusIcon";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import {
-  type IssueStatus,
-  issueStatuses,
-  openIssueStatuses,
-  statusLabel,
-} from "../project/board-model";
+import { type IssueStatus, openIssueStatuses, statusLabel } from "../project/board-model";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress } from "./waiting";
@@ -64,15 +59,14 @@ export function IssuePropertiesRow({
   // item of Dashboard's list, and Dashboard opens first where another control of the row or a
   // document is drawn (`waiting.ts`).
   const pressCount = useWaitingPress(issue.key);
-  const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   // A status picked while a write of the issue is in flight - the title saved by the blur that
   // the press on this control caused, or an earlier pick of the status still being saved - is
   // held by the header's writes (`pickStatus`: a keyed write in the issue's line, sent after the
   // write in flight), so the press lands on the control as it does with nothing edited, and the
-  // header and the sidebar read one status, the newest one held. No write disables the select,
-  // not even its own: only a closed issue does. The browser moves the focus off a control that
-  // turns disabled, so disabling the select while its pick saves would leave a keyboard pick's
-  // focus on the page's body.
+  // header and the sidebar read one status, the newest one held. No write disables the select:
+  // the browser moves the focus off a control that turns disabled, so disabling it while its
+  // pick saves would leave a keyboard pick's focus on the page's body. A closed issue draws no
+  // select at all (below), so the choices are the open statuses.
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   // What waits on the reader: Dashboard's items, from the one rule and the reads Dashboard reads
@@ -111,26 +105,38 @@ export function IssuePropertiesRow({
           menu lists each status by its word. The control carries no tooltip - no element of this
           page does (root R6) - so its name holds the status's word itself (the INFRA-6758
           architect, 2026-12-03, dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03),
-          which is what the tooltip said. */}
+          which is what the tooltip said.
+
+          A closed issue's status is a value and no control: its mark alone, with no chevron to
+          say a menu opens and no select under it, and its word for a screen reader (the
+          design's 11.1 row 3 and 22.9's fault 9; a disabled select with a chevron was a
+          regression against `main`). */}
           <span
             className={`${dsGhostSelectBox} border ${pageLineBorder}`}
             data-header-status={status}
           >
             <StatusIcon status={status} />
-            <ChevronDownIcon />
-            <select
-              aria-label={`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
-              className={dsOverlaySelect}
-              disabled={isClosed}
-              onChange={(event) => writes.pickStatus(event.target.value)}
-              value={status}
-            >
-              {selectableStatuses.map((choice) => (
-                <option key={choice} value={choice}>
-                  {statusLabel(choice)}
-                </option>
-              ))}
-            </select>
+            {isClosed ? (
+              <span className="sr-only">
+                {`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
+              </span>
+            ) : (
+              <>
+                <ChevronDownIcon />
+                <select
+                  aria-label={`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
+                  className={dsOverlaySelect}
+                  onChange={(event) => writes.pickStatus(event.target.value)}
+                  value={status}
+                >
+                  {openIssueStatuses.map((choice) => (
+                    <option key={choice} value={choice}>
+                      {statusLabel(choice)}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
           </span>
           {/* The priority stays enabled while another write is in flight and queues a pick behind
           it, as the status does and as its own control says: a press straight out of the
@@ -160,11 +166,12 @@ export function IssuePropertiesRow({
                 aria-hidden="true"
                 className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`}
               />
-              {/* The words are one item, so the flex gap is the dot's alone: as items of their own,
-              the brackets and the number each took the gap and the count drew "Waiting on
-              you ( 2 )". */}
+              {/* The words are one item, so the flex gap is the dot's alone: as items of their
+              own, the middle dot and the number each took the gap and the count drew
+              "Waiting on you ·  2". The count stands after a middle dot, as the design's 11.1
+              row 6 draws it ("Waiting on you · N"), where brackets stood before. */}
               <span>
-                {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.length}</span>)
+                {PROPERTY_LABELS.waiting_on_you} · <span {...authorText}>{waiting.length}</span>
               </span>
             </button>
           ) : agentsTurn > 0 && knowsWhoseTurn ? (

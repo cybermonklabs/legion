@@ -1157,10 +1157,11 @@ const PERSON_CARD: Drawn = CARD_BYLINE;
  *  drew before the press while "Copied" shows: at the width its host draws it and at the
  *  narrowest and the widest width a sweep reads, the same lines and the same box, each field
  *  where it stood, and the reader's checks green, the header's one control on the kind's line
- *  among them; the confirmation is the check mark in the control's own box, and "Copied" its
- *  status. The readings are taken in the 1.5 s the status shows, and the row says so if it had
- *  gone. The copy stands in the header's "⋯" menu (the design's Part 2, 9.4), so the press
- *  opens the menu first. */
+ *  among them; the confirmation is the control's own status in words, beside it in the menu.
+ *  The readings are taken in the 1.5 s the status shows, and the row says so if it had gone.
+ *  The copy stands in the header's "⋯" menu (the design's Part 2, 9.4), so the press opens the
+ *  menu first; the menu's panel is a layer over the page, which the reader reads as none of the
+ *  header's parts (`ask-header-reader.ts`). */
 async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const read = async (when: string) => {
@@ -1173,14 +1174,15 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
-  // Read at once, not waited for: the readings below are taken in the 1.5 s the status shows,
-  // whether or not the control draws its mark.
-  const marked = await header.locator("[data-copy-ref] button [data-copy-mark]").isVisible();
+  // Read at once, not waited for: the readings below are taken in the 1.5 s the status shows.
+  const said = await status.isVisible();
   const after = await read("while it says Copied");
   await expect(status, `${what}: its readings were taken while it said Copied`).toHaveCount(1);
-  expect
-    .soft(marked, `${what}: the copy control draws its check mark while it says Copied`)
-    .toBe(true);
+  // The confirmation is the control's own status in words, beside the control in the menu:
+  // `main` drew a check mark in the control's box, where the control stood on the header's
+  // first line and had no room for words (`CopyButton`'s `copiedMark`), and the menu's row has
+  // that room, as the card's head reads it (`holdsCardCopied`).
+  expect.soft(said, `${what}: the copy control says it copied, in words`).toBe(true);
   for (const [index, was] of before.entries()) {
     const is = after[index];
     const at = index === 0 ? "its host's width" : `${widths[index - 1]} px`;

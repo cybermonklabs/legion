@@ -133,16 +133,18 @@ export function IssueActionsMenu({
           </svg>
         </span>
       </button>
-      {/* The panel hangs from a zero-size anchor at the wrapper's bottom left, so it opens under
-          the control: placed from the flex wrapper itself, its top was the wrapper's top and it
-          covered the control, which then could not be pressed again to close it. At 760 px and
-          below the panel is fixed at the anchor's height and spans the screen less the page's
-          14 px insets, so it never reaches past the right edge; from 761 px it is absolute
-          at the anchor, at the prototype's menu width. Each action is 44 px tall below 1280 px
-          by its own classes, with any pointer. */}
-      <div className="absolute top-full left-0">
+      {/* The panel hangs from a zero-size anchor at the wrapper's bottom right, so it opens
+          under the control and its right edge is the control's: placed from the flex wrapper
+          itself, its top was the wrapper's top and it covered the control, which then could not
+          be pressed again to close it, and hung from the left it ran past the window's right
+          edge, where the control stands at the end of the header (step 9's review, fix 8). At
+          760 px and below the panel is fixed at the anchor's height and spans the screen less
+          the page's 14 px insets, so it never reaches past either edge; from 761 px it is
+          absolute at the anchor, at the prototype's menu width. Each action is 44 px tall below
+          1280 px by its own classes, with any pointer. */}
+      <div className="absolute top-full right-0">
         <div
-          className={`fixed inset-x-3.5 z-30 mt-1 flex flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:left-0 min-[761px]:w-64 ${pageHairBorder} ${pagePaperBg}`}
+          className={`fixed inset-x-3.5 z-30 mt-1 flex flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:right-0 min-[761px]:w-64 ${pageHairBorder} ${pagePaperBg}`}
           hidden={!open}
           id={panelId}
         >

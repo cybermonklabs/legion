@@ -635,13 +635,19 @@ async function controlsOf(page: Page, selector: string) {
  *    and a field inside a design control's label takes the label's square, as the Inbox's
  *    search box and an option's radio do;
  *  - the square is at least 44 by 44 px and holds the control's drawn box;
- *  - a press on each of the square's four corners, one pixel inside, and on the middle of each
- *    of its four edges lands on the control or inside it. That covers every point the old probe
- *    pressed on a centred square - 21 px each way from its centre - and four more;
- *  - no two squares overlap by more than the one pixel the reading view's head and the strip
- *    over it share by design (`styles.css`: the head's square starts one pixel above the
- *    strip's foot). Two squares of one control - a field and the label around it - are no
- *    overlap. The pass reads every control the window shows at the moment it runs, before any
+ *  - a press on each of the square's four corners, just inside the arc its own `border-radius`
+ *    draws there, and on the middle of each of its four edges lands on the control or inside
+ *    it. That covers every point the old probe pressed on a centred square - 21 px each way
+ *    from its centre - and four more;
+ *  - no two squares of controls that share their nearest scroller overlap by more than the one
+ *    pixel two squares laid against each other round to: a press in a deeper overlap goes to
+ *    whichever of the two is drawn over the other, and the one under it loses that part of the
+ *    square a finger is owed. A pair in two scrollers is left to the presses, which say
+ *    whether each control can still be pressed where it stands. The reading view's head and
+ *    the strip over it stand in different layers and share one pixel by design (`styles.css`:
+ *    the head's square starts one pixel above the strip's foot), which their own check holds
+ *    them to. Two squares of one control - a field and the label around it - are one square,
+ *    not two. The pass reads every control the window shows at the moment it runs, before any
  *    of them is scrolled into the middle of the window.
  *
  *  Each control is brought to the middle of the window before its presses: a press can only
@@ -713,6 +719,18 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       // is no smaller press area than the control it stands in.
       return around(parts);
     };
+    /** The nearest box that scrolls what stands in `element`, or the window itself: a box
+     *  that clips what it draws, and a layer over the page (a `fixed` box) wherever one
+     *  stands between. Two squares in one scroller hold one layout, whatever the reader
+     *  scrolls; two in different scrollers move apart as either scrolls. */
+    const scrollerOf = (element: Element) => {
+      for (let at = element.parentElement; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.position === "fixed") return document.documentElement;
+        if (!/^visible visible$/.test(`${style.overflowX} ${style.overflowY}`)) return at;
+      }
+      return document.documentElement;
+    };
     const read = [...document.querySelectorAll<HTMLElement>(controls)].filter(
       (element) =>
         element.tagName !== "LABEL" &&
@@ -723,7 +741,10 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
     // the middle of the window for its presses would be read in another place than its
     // neighbours.
     const squares = read
-      .map((element) => ({ element, owner: ownerOf(element), square: squareOf(ownerOf(element)) }))
+      .map((element) => {
+        const owner = ownerOf(element);
+        return { element, owner, scroller: scrollerOf(element), square: squareOf(owner) };
+      })
       .filter(({ element }) => {
         const box = element.getBoundingClientRect();
         return box.bottom > 0 && box.top < window.innerHeight;
@@ -731,29 +752,47 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
     // The two lines that stand one under the other at a fixed distance: the phone reading
     // view's strip, which lies over the item, and the frame head of the card right under it.
     // Their squares may share the one pixel `styles.css` gives them and no more (the head's
-    // square starts one pixel above the strip's foot). Every other pair moves with the item's
-    // own scroll - a control the reader scrolls under the strip is covered by it, not clashing
-    // with it - and the presses below are what say whether each control can still be pressed
-    // where it is owed.
+    // square starts one pixel above the strip's foot); the two stand in different layers, so
+    // this pair is read by itself.
     const lines = (one: Element, other: Element) =>
       (one.closest("[data-inbox-reading-bar]") !== null &&
         other.closest("[data-ask-card-head]") !== null) ||
       (other.closest("[data-inbox-reading-bar]") !== null &&
         one.closest("[data-ask-card-head]") !== null);
+    // Every other pair that shares its nearest scroller stands in one layout, and its squares
+    // may share only the pixel where they meet: a press in a deeper overlap goes to whichever
+    // of the two is drawn over the other, and the one under it loses the part of its square a
+    // finger is owed (Part 5, 22.3; INFRA-6758's architect,
+    // dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). The one pixel is the
+    // seam two squares laid against each other round to, which the page draws in five places
+    // of its own, and it is the slack the strip and the head's own check above takes. A pair
+    // in two scrollers moves with whichever the reader scrolls - a control scrolled under a
+    // strip is covered by it, not clashing with it - and the presses below are what say
+    // whether each control can still be pressed where it is owed. Two squares of one control -
+    // a field and the label around it, a clear control inside the box that carries its
+    // square - are one square, not two.
     for (const [at, one] of squares.entries()) {
       for (const other of squares.slice(at + 1)) {
-        if (!lines(one.element, other.element)) continue;
         const across =
           Math.min(one.square.right, other.square.right) -
           Math.max(one.square.left, other.square.left);
         const down =
           Math.min(one.square.bottom, other.square.bottom) -
           Math.max(one.square.top, other.square.top);
-        if (across > 1 && down > 1) {
-          findings.push(
-            `${named(one.element)} and ${named(other.element)}: their press squares overlap by ${Math.round(across)} by ${Math.round(down)} px`
-          );
+        const overlap = `${named(one.element)} and ${named(other.element)}: their press squares overlap by ${Math.round(across)} by ${Math.round(down)} px`;
+        if (lines(one.element, other.element)) {
+          if (across > 1 && down > 1) findings.push(overlap);
+          continue;
         }
+        if (
+          one.owner === other.owner ||
+          one.owner.contains(other.owner) ||
+          other.owner.contains(one.owner) ||
+          one.scroller !== other.scroller
+        ) {
+          continue;
+        }
+        if (across > 1 && down > 1) findings.push(overlap);
       }
     }
     for (const element of read) {
@@ -778,21 +817,35 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       }
       const middleX = (square.left + square.right) / 2;
       const middleY = (square.top + square.bottom) / 2;
-      // A rounded corner is no part of a press area: a press one pixel inside the corner of a
-      // 44 px box with an 8 px radius lands on whatever stands under it, which is the browser's
-      // own reading of the shape and not a fault of the layout. Where the square is the box's
-      // own, each corner is pressed inside that radius; where it is the `::after`'s, which is
-      // drawn square, one pixel in is inside it.
-      const rounded =
-        square.width <= box.width + 0.5 && square.height <= box.height + 0.5
-          ? Number.parseFloat(getComputedStyle(owner).borderTopLeftRadius)
-          : 0;
-      const inset = Math.max(1, Math.ceil(Number.isFinite(rounded) ? rounded : 0));
+      // A rounded corner is no part of a press area: a press inside its arc lands on whatever
+      // stands under it, which is the browser's own reading of the shape and not a fault of
+      // the layout. Each corner is pressed on its own 45° line, just inside that arc: the arc
+      // of a radius `r` stands `r × (1 − 1/√2)` in from each edge there, and the press stands
+      // one pixel further in. A corner with no radius keeps the one pixel (INFRA-6758's
+      // architect, dispatch://INFRA-6758/comment/d5408844-c2b5-4c5c-8b1a-de1db22242f5). The
+      // radius is the square's own - the control's where the square is its box, the
+      // `::after`'s where the square is the one it draws - held to half the square, as a
+      // browser holds a radius that would run past the middle of the box.
+      const ownBox = square.width <= box.width + 0.5 && square.height <= box.height + 0.5;
+      const edges = getComputedStyle(owner, ownBox ? undefined : "::after");
+      const cornerInset = (corner: string) => {
+        const radius = Number.parseFloat(edges.getPropertyValue(`border-${corner}-radius`));
+        const held = Math.min(
+          Number.isFinite(radius) ? radius : 0,
+          square.width / 2,
+          square.height / 2
+        );
+        return held * (1 - 1 / Math.SQRT2) + 1;
+      };
+      const topLeft = cornerInset("top-left");
+      const topRight = cornerInset("top-right");
+      const bottomLeft = cornerInset("bottom-left");
+      const bottomRight = cornerInset("bottom-right");
       for (const [x, y] of [
-        [square.left + inset, square.top + inset],
-        [square.right - inset, square.top + inset],
-        [square.left + inset, square.bottom - inset],
-        [square.right - inset, square.bottom - inset],
+        [square.left + topLeft, square.top + topLeft],
+        [square.right - topRight, square.top + topRight],
+        [square.left + bottomLeft, square.bottom - bottomLeft],
+        [square.right - bottomRight, square.bottom - bottomRight],
         [middleX, square.top + 1],
         [middleX, square.bottom - 1],
         [square.left + 1, middleY],

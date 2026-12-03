@@ -10,6 +10,7 @@ import { usePageWords, useTooltips } from "../../components/tooltips";
 import {
   dsGhostHoverOnHead,
   pageFailedText,
+  pageSegmentBg,
   surfaceMutedStrongBg,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
@@ -49,7 +50,6 @@ import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
 import { EmptyValue, ISSUE_SIDEBAR_ATTRIBUTE, SidebarGroup, SidebarRow } from "./IssueSidebar";
-import { ProgressChips } from "./ProgressChips";
 import { RepoControl, type RepoControlFailure } from "./RepoControl";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 import type { IssueDrafts } from "./useIssueDrafts";
@@ -207,6 +207,40 @@ function closedStoppedNote(
 /** The sidebar's own quiet control: the height of every other control of the design language,
  *  in the quiet grey that darkens under the pointer. */
 const quietButton = `ds-control inline-flex h-7 items-center rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${surfaceMutedStrongBg} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`;
+
+/** What is done of a count, as both rows of "Where it sits" draw it (the design's 11.2, and
+ *  Part 5's 21.2 rules 4 and 6; step 9's review, fix 12): the bar, then "N of M done". The two
+ *  rows drew one form each - Children "N/M children" with a bar, and All under it the words
+ *  with no bar - where the design gives them one. The bar's fill is the page's passed green,
+ *  never the blue of the application's own bar (fix 32), and its track the page's hair. */
+function ProgressValue({
+  done,
+  marks,
+  total,
+}: {
+  done: number;
+  /** What the rows that read this value find it by: a `data-` mark of the row's own. */
+  marks: Record<string, string>;
+  total: number;
+}): ReactNode {
+  return (
+    <span
+      className={`inline-flex min-w-0 items-center gap-2 text-xs ${textSecondaryOnSurface}`}
+      {...marks}
+    >
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-16 shrink-0 overflow-hidden rounded-full ${pageSegmentBg}`}
+      >
+        <span
+          className="block h-full rounded-full bg-page-passed"
+          style={{ width: `${total === 0 ? 0 : (100 * done) / total}%` }}
+        />
+      </span>
+      <span className="whitespace-nowrap">{`${done} of ${total} done`}</span>
+    </span>
+  );
+}
 
 /** How long the page above the Review group must be quiet - no read in flight, no box changing
  *  - to be read as landed, and how long the group waits for that at the outside
@@ -780,17 +814,25 @@ export function IssueSidebarGroups({
           ) : null}
         </SidebarRow>
         <SidebarRow label="Children">
-          {issue.progress === undefined ? (
+          {issue.progress?.children == null ? (
             <EmptyValue>None</EmptyValue>
           ) : (
-            <ProgressChips bar progress={issue.progress} />
+            <ProgressValue
+              done={issue.progress.children.done}
+              marks={{ "data-testid": "issue-progress-children" }}
+              total={issue.progress.children.total}
+            />
           )}
         </SidebarRow>
         <SidebarRow label="All under it">
           {children.length === 0 ? (
             <EmptyValue>None</EmptyValue>
           ) : (
-            <span data-sidebar-under-it="">{`${underIt.done} of ${underIt.total} done`}</span>
+            <ProgressValue
+              done={underIt.done}
+              marks={{ "data-sidebar-under-it": "" }}
+              total={underIt.total}
+            />
           )}
         </SidebarRow>
         {/* The day the issue is due, beside the children's progress: the row draws the day, or
@@ -939,6 +981,8 @@ export function IssueSidebarGroups({
         </SidebarRow>
       </SidebarGroup>
       <SidebarGroup title="About">
+        {/* Who opened the issue and when, both (the design's 11.2, About; step 9's review, fix
+            19): the row said who alone, and the reader had to read the history for the day. */}
         <SidebarRow label="Opened by">
           {issue.created_by == null ? (
             <EmptyValue>Unknown</EmptyValue>
@@ -953,6 +997,7 @@ export function IssueSidebarGroups({
             // owner it acts for. Today's page keeps the tooltip, which R6 does not bind.
             <span {...page?.authorText}>{agentText.label(issue.created_by)}</span>
           )}
+          <Timestamp at={issue.created_at} />
         </SidebarRow>
         <SidebarRow label="Updated">
           <Timestamp at={issue.updated_at} />

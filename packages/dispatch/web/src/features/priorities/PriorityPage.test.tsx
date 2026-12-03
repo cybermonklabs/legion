@@ -886,8 +886,13 @@ test("a title another person's change refused goes once the page reads it, so le
 test("going to another priority's page hands the title another person's change refused back to the line", async () => {
   const { client, patch, priorities } = page();
   const { user } = await refusedTitle(priorities, patch);
+  // The description's editor finishes after its first batch, and its text goes in then
+  // (`PriorityDescription`'s `reveal`): the row waits for it on the page it leaves and on the
+  // page it arrives at, so no render of either lands outside the row.
+  await screen.findByRole("textbox", { name: "Description" });
   await user.click(screen.getByRole("link", { name: "The runbook's page" }));
   await waitFor(() => expect(titleHeading().textContent).toBe("The fleet has a runbook"));
+  await screen.findByRole("textbox", { name: "Description" });
   const line = await screen.findByTestId("pending-writes");
   expect(within(line).getByRole("note", { name: "Your text:" }).textContent).toBe(
     `${ROWS[1]?.title}, mine`

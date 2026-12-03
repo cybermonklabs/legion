@@ -161,7 +161,12 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           />
         </div>
       ) : null}
-      <div className="flex min-w-0 flex-col items-stretch xl:flex-row xl:items-start">
+      {/* The row turns at the width the Contents pane mounts at (`CONTENTS_PANE_QUERY`, 1024
+          px, Tailwind's `lg:`), not at 1280: a column row that began at 1280 drew the pane over
+          the Conversation between the two widths (step 9's review, fix 1). The sidebar's own
+          column still begins at 1280 (`xl:` on the `aside` below), where it is no longer
+          folded. */}
+      <div className="flex min-w-0 flex-col items-stretch lg:flex-row lg:items-start">
         <IssueContentsPane {...props} />
         {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
             from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it

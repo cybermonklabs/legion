@@ -73,3 +73,12 @@ export function issueDetailsRow(page: Page, id: string): Locator {
   if (label === undefined) throw new Error(`the sidebar draws no row for ${id}`);
   return issueSidebar(page).locator(`[data-sidebar-row="${label}"]`);
 }
+
+/** What references the issue, where both pages now draw it: under the body, at the foot of the
+ *  page (`issue/IssueReferencedBy.tsx`). The design's 11.3 puts "'Referenced by (N)' at the
+ *  foot of the page" and 11.4 takes it out of the header and of Details, so a row that read it
+ *  in the header reads it here. The control carries its count once its list has been read, and
+ *  opens the list, which is the region named "Referenced by". */
+export function issueReferencedBy(page: Page): Locator {
+  return page.locator("[data-issue-references]");
+}

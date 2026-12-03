@@ -144,6 +144,9 @@ function readHeader(
    *  the menu's own button where there is one, since the copy control it holds stands inside
    *  its panel. */
   const HEADER_CONTROL = "[data-ask-more], [data-copy-ref] button";
+  /** The "⋯" menu's open panel: a layer the header draws over the page rather than a part of
+   *  its own layout (`parts`). */
+  const MENU_PANEL = "[data-ask-more-menu]";
   interface Box {
     bottom: number;
     left: number;
@@ -289,6 +292,7 @@ function readHeader(
       if (child instanceof Text) {
         if (child.data.trim() !== "") rects.push(...textRects(child));
       } else if (child instanceof Element && shown(child)) {
+        if (child.matches(MENU_PANEL)) continue;
         if (child.matches("svg, [role='img']")) rects.push(...boxRects(child));
         else inside(child, rects);
       }
@@ -308,6 +312,13 @@ function readHeader(
           rects: textRects(child),
         });
       } else if (child instanceof Element && shown(child)) {
+        // The "⋯" menu's open panel is none of the header's parts: it is a layer drawn over
+        // the page, standing over whatever is under it, as it stands over the card below the
+        // card's head (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`; the design's Part 2, 9.4,
+        // which gives the menu the copy icon's place in a decision block's header). The
+        // header's layout is read as it is read with the menu shut, and the menu's own button
+        // is read as the header's one control (`HEADER_CONTROL`).
+        if (child.matches(MENU_PANEL)) continue;
         if (boxed(child)) {
           const rects = boxRects(child);
           inside(child, rects);
@@ -405,14 +416,13 @@ function readHeader(
       const control = row.querySelector(HEADER_CONTROL);
       // A part on a line of its own (`Drawn.alone`) is none of the row's: its own check below
       // holds it, and the row's lines are the ones the place draws without it. Nor is a part
-      // placed against a frame outside the header (`placed`), nor the "⋯" menu's panel, which
-      // the card's head holds but draws over the card while it is open
-      // (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`).
+      // placed against a frame outside the header (`placed`). The "⋯" menu's open panel is no
+      // part at all (`parts`), so no line of the row is its.
       const inRow = all.filter(
         (part) =>
           row.contains(part.element) &&
           !part.placed &&
-          part.element.closest("[data-copy-ref], [data-ask-more-menu]") === null &&
+          part.element.closest("[data-copy-ref]") === null &&
           (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );

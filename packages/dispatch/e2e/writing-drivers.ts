@@ -22,6 +22,7 @@ import {
 } from "./editor";
 import { askCard, inboxPane, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
+import { openIssueDetails } from "./issue-details";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { openedRecord, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
@@ -201,7 +202,16 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
   "approval-reason": {
     drive: async (page, world) => {
       await page.goto(`/issues/${world.host}`);
-      await page.getByRole("button", { name: "Request changes" }).click();
+      // Approve and Request changes stand in the sidebar's Review group now (the design's Part
+      // 2, 11.2), where the header drew them, and the dialog the press opens is the page's own
+      // (`doc/ApprovalChip.tsx`). The card in the body answers an open request with two
+      // controls of its own and no dialog (`ask-body/AskBody.tsx`'s `approvalActions`), so the
+      // reason box is reached through the group's control.
+      const sidebar = await openIssueDetails(page);
+      await sidebar
+        .locator('[data-sidebar-group="Review"]')
+        .getByRole("button", { exact: true, name: "Request changes" })
+        .click();
       const dialog = page.getByRole("dialog", { name: "Request changes" });
       const field = dialog.getByRole("textbox", { name: "Reason" });
       await expect(field).toBeVisible();
