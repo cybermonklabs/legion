@@ -5,7 +5,12 @@
 // moves it when the view moves to another session id or the server swaps in a new connection, and
 // takes nothing on a connection closed for good or once the view stopped. What a control message
 // is answered with is each view's own (`answer`).
-import { type AgentStreamControlMessage, agentStreamControlSubject } from "@legion/contracts"
+import {
+  type AgentStreamControlMessage,
+  type AgentStreamHistoryRequest,
+  agentStreamControlSubject,
+  parseAgentStreamHistoryRequest,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ChannelConnection, ChannelTopicSubscription } from "./channel-topics"
 
@@ -50,7 +55,11 @@ export interface ControlSubscriptionOptions {
     request: AgentStreamControlMessage,
     replying: boolean,
     forSession: string,
-  ) => string | undefined
+  ) => string | undefined | Promise<string | undefined>
+  readonly history?: (
+    request: AgentStreamHistoryRequest,
+    forSession: string,
+  ) => Promise<string | undefined>
 }
 
 export interface ControlSubscription {
@@ -80,23 +89,49 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
   let subscription: ChannelTopicSubscription | undefined
   let stopped = false
 
-  const pump = async (taken: ChannelTopicSubscription, forSession: string): Promise<void> => {
+  const pump = async (
+    taken: ChannelTopicSubscription,
+    forSession: string,
+    on: ChannelConnection,
+  ): Promise<void> => {
+    const current = (): boolean =>
+      !stopped && subscription === taken && connection === on && options.session() === forSession
+    const send = (reply: string, answer: string | undefined): void => {
+      if (answer !== undefined && current() && !on.isClosed()) {
+        on.publish(reply, encoder.encode(answer))
+      }
+    }
+    const warn = (error: unknown): void => {
+      options.warn(`a live view control message failed — ${messageFor(error)}`)
+    }
     try {
       for await (const message of taken) {
+        if (!current()) continue
         // Any client on the bus can publish here. A `null` payload parses cleanly and then
         // throws on `.type`, and a reply over the server's max_payload throws out of the
         // publish; either would end the iterator and take the session deaf with it.
         try {
           const parsed: unknown = JSON.parse(decoder.decode(message.data))
           if (typeof parsed !== "object" || parsed === null) continue
+          const reply = message.reply
+          if (options.history !== undefined && reply !== undefined && reply !== "") {
+            const history = parseAgentStreamHistoryRequest(parsed)
+            if (history !== null) {
+              void options
+                .history(history, forSession)
+                .then((answer) => send(reply, answer))
+                .catch(warn)
+              continue
+            }
+          }
           const request = parsed as AgentStreamControlMessage
           if (request.type !== "replay" && request.type !== "watch") continue
-          const reply = message.reply
           const answer = options.answer(request, reply !== undefined, forSession)
-          if (answer === undefined || reply === undefined) continue
-          connection.publish(reply, encoder.encode(answer))
+          if (reply === undefined || answer === undefined) continue
+          if (typeof answer === "string") send(reply, answer)
+          else void answer.then((value) => send(reply, value)).catch(warn)
         } catch (error) {
-          options.warn(`a live view control message failed — ${messageFor(error)}`)
+          warn(error)
         }
       }
     } catch {
@@ -120,7 +155,7 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
     const forSession = options.session()
     const taken = connection.subscribe(agentStreamControlSubject(forSession))
     subscription = taken
-    void pump(taken, forSession)
+    void pump(taken, forSession, connection)
   }
 
   /** Takes `forSession`'s control subject once the connection may take it (`admitted`), unless the

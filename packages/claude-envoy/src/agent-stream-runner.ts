@@ -15,6 +15,7 @@ import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
+import { type ClaudeTranscript, createClaudeTranscript } from "./claude-transcript"
 import { controlSubscription } from "./control-subscription"
 import type { ModLink } from "./mod-link"
 
@@ -48,6 +49,8 @@ export interface AgentStreamOptions {
   readonly connection: ChannelConnection
   /** The session id the Agents page knows this session by, which both subjects name. */
   readonly sessionId: string
+  /** The native Claude session, which can differ from the Envoy route under an override. */
+  readonly transcript?: { readonly configDir: string; readonly sessionId: string }
   /**
    * Whether the stream follows the session's id through a `/clear`. Claude Code mints a new one on
    * `/clear` and the channel rebinds to it (`adoptHandoff`), so the two are the same id; the
@@ -135,11 +138,8 @@ export interface AgentStreamRunner {
  * Publish this session's conversation for the Agents page's live view (INFRA-1026).
  *
  * The mod's events become messages on the shared publisher (`./agent-stream-claude`), and this
- * answers the viewer's control subject the way every Oh My Pi session does (`packages/pi-envoy`,
- * `pumpAgentStreamControl`): a message that is neither `replay` nor `watch` is ignored, the
- * replay answer is taken before the message arms anything, so a bare replay from a client that
- * never attached a viewer gets an empty history, and every message runs inside a guard, since
- * one throw out of the iterator would leave the session deaf until the resubscribe.
+ * answers the viewer's control subject the way Oh My Pi does. History never arms a viewer, and a
+ * replay from a client that never attached a viewer gets an empty history before arming it.
  *
  * What differs from an Oh My Pi session is where the header's values come from. That host reads
  * its model, its levels and its commands out of its own memory; here they are three calls on the
@@ -153,6 +153,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const now = options.now ?? Date.now
   /** The id both subjects name now; it moves with the mod's own id after a `/clear`. */
   let session = options.sessionId
+  let nativeSession = options.transcript?.sessionId
+  let transcript: ClaudeTranscript | undefined
+  let restoreStarted = false
+  let transcriptPriorTo = 0
+  let restoring: Promise<void> | undefined
   /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
   const control = controlSubscription({
     connection: options.connection,
@@ -161,6 +166,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    history: async (request, forSession) => {
+      const page = await publisher.history(forSession, request.before)
+      return page === undefined ? undefined : JSON.stringify(page)
+    },
   })
   const publisher = new AgentStreamPublisher({
     now,
@@ -170,6 +179,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     isPane: options.isPane === true,
     now,
     publisher,
+    noteRow: (row) => transcript?.noteRow(row),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -177,6 +187,56 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       : { runsUnreadPrompt: options.runsUnreadPrompt }),
     ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
   })
+
+  function attachTranscript(): void {
+    restoreStarted = false
+    restoring = undefined
+    transcript = undefined
+    if (
+      options.transcript === undefined ||
+      nativeSession === undefined ||
+      options.liveView === false
+    ) {
+      return
+    }
+    transcriptPriorTo = now()
+    transcript = createClaudeTranscript({
+      appendMessages: stream.appendMessages,
+      configDir: options.transcript.configDir,
+      sessionId: nativeSession,
+      ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+      warn,
+    })
+    publisher.attachHistory(session, transcript)
+  }
+  attachTranscript()
+
+  function restoreTranscript(): void {
+    const reader = transcript
+    if (reader === undefined || restoreStarted) return
+    restoreStarted = true
+    const priorTo = transcriptPriorTo
+    restoring = reader
+      .read()
+      .then((read) => {
+        if (read === undefined || control.stopped || transcript !== reader) return
+        // The mod reports current-process rows itself. A read racing its event queue must not
+        // restore a just-written response before the mod establishes its live identity.
+        const { messages } = read
+        function* priorTurns() {
+          for (const message of messages) {
+            if (message.timestamp < priorTo) yield message
+          }
+        }
+        publisher.restore(priorTurns(), read.dispatchMessageIdOf)
+      })
+      .catch((error: unknown) => {
+        warn(`${LIVE_VIEW_READ_FAILED}transcript — ${messageFor(error)}`)
+      })
+      .finally(() => {
+        if (transcript === reader) restoring = undefined
+      })
+  }
   /** What the mod last said of the session's model, its `/config` rows and its commands. They
    *  survive a session id change: the process and its model do not change with the id. */
   let model: string | undefined
@@ -260,7 +320,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     request: AgentStreamControlMessage,
     replying: boolean,
     forSession: string,
-  ): string | undefined {
+  ): string | undefined | Promise<string | undefined> {
     refreshSettings()
     if (
       request.type === "replay" ||
@@ -273,12 +333,15 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     // Taken before this message arms anything, so a bare replay from a client that never
     // attached a viewer gets an empty history rather than the ring.
     const answer =
-      request.type === "replay" && replying
-        ? JSON.stringify(publisher.replay(forSession))
-        : undefined
+      request.type !== "replay" || !replying
+        ? undefined
+        : publisher.watched && restoring !== undefined
+          ? restoring.then(() => JSON.stringify(publisher.replay(forSession)))
+          : JSON.stringify(publisher.replay(forSession))
     const arming = !publisher.watched
     publisher.noteViewer()
     viewerAttached = true
+    restoreTranscript()
     if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
     return answer
   }
@@ -286,10 +349,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   /** A `/clear` ends the conversation and the process goes on under `next`: the ring holds the
    *  previous one, and a viewer opening the new id must not be served it. */
   const moveTo = (next: string): void => {
-    if (control.stopped || !options.followsSessionId || next === session) return
-    session = next
+    if (control.stopped) return
+    const movesRoute = options.followsSessionId && next !== session
+    const movesTranscript = options.transcript !== undefined && next !== nativeSession
+    if (!movesRoute && !movesTranscript) return
+    if (movesRoute) session = next
+    if (movesTranscript) nativeSession = next
     publisher.reset()
     stream.reset()
+    attachTranscript()
+    seenRows.clear()
     viewerAttached = false
     commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
     // `reset` dropped the two header frames with the conversation; what the mod already said

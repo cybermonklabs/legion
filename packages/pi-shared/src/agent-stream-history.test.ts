@@ -121,6 +121,32 @@ test("equal timestamps cross the ring and page count cuts without missing or rep
   expect(all.toSorted()).toEqual(transcript.map(({ tag }) => `u10:${tag}`).toSorted());
 });
 
+test("native stream IDs use a host's identity instead of its live or transcript clock", () => {
+  const stream = publisher();
+  const live = [
+    { content: "repeat", role: "user", streamId: "row-1", timestamp: 2 },
+    { ...assistant(3, "repeat"), streamId: "response-1" },
+    { content: "repeat", role: "user", streamId: "row-2", timestamp: 4 },
+    { ...assistant(5, "repeat"), streamId: "response-2" },
+  ];
+  const transcript = live.map((message) => ({ ...message, timestamp: message.timestamp + 10 }));
+  stream.attachHistory(SESSION, { read: () => ({ messages: transcript }) });
+  stream.noteViewer();
+  for (const message of live) stream.record(SUBJECT, message, false);
+  stream.restore(transcript);
+  const initial = stream.replay(SESSION);
+  const expected = ["u:row-1", "a:response-1", "u:row-2", "a:response-2"];
+  expect(ids(initial.frames)).toEqual(expected);
+  const times = initial.frames.flatMap((frame) =>
+    frame.kind === "message" ? [frame.message.at] : []
+  );
+  expect(times).toEqual(live.map((message) => message.timestamp));
+  const restarted = publisher();
+  restarted.restore(transcript);
+  restarted.noteViewer();
+  expect(ids(restarted.replay(SESSION).frames)).toEqual(expected);
+});
+
 test("history prefers retained live content, fills from the transcript, and reaches the first frame", async () => {
   const stream = publisher();
   let reads = 0;

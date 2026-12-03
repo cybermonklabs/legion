@@ -1,3 +1,6 @@
+import { readdir, stat } from "node:fs/promises"
+import { join } from "node:path"
+
 export interface ClaudeSessionEnvironment {
   readonly ENVOY_SESSION_ID?: string | undefined
   readonly CLAUDE_CODE_SESSION_ID?: string | undefined
@@ -35,4 +38,26 @@ export function claudeProjectDirectory(
   fallback: string,
 ): string {
   return configuredValue(environment.CLAUDE_PROJECT_DIR) ?? fallback
+}
+
+/** Locate this session's transcript without waiting for Claude Code to create it. */
+export async function findClaudeTranscript(
+  configDir: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  if (!/^[\w-]+$/.test(sessionId)) return undefined
+  const projects = join(configDir, "projects")
+  const directories = await readdir(projects, { withFileTypes: true }).catch(() => [])
+  for (const directory of directories) {
+    if (!directory.isDirectory() && !directory.isSymbolicLink()) continue
+    const path = join(projects, directory.name, `${sessionId}.jsonl`)
+    if (
+      await stat(path).then(
+        (entry) => entry.isFile(),
+        () => false,
+      )
+    )
+      return path
+  }
+  return undefined
 }

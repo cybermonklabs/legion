@@ -71,6 +71,8 @@ interface HostMessage {
   readonly model?: unknown;
   readonly provider?: unknown;
   readonly tag?: unknown;
+  /** Stable message identity supplied by a host whose live and persisted timestamps can differ. */
+  readonly streamId?: unknown;
   readonly customType?: unknown;
   readonly display?: unknown;
   readonly details?: unknown;
@@ -353,6 +355,10 @@ function streamedCard(host: HostMessage): boolean {
 function keyFor(message: ReadableMessage): string | null {
   if (message.role === "toolResult") {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
+  }
+  if (message.role === "assistant" || message.role === "user") {
+    const id = stringField(message.host, "streamId");
+    if (id !== undefined) return `m:${message.role === "assistant" ? "a" : "u"}:${id}`;
   }
   if (message.role === "assistant") return `m:a${message.timestamp}`;
   if (message.role === "custom") {
