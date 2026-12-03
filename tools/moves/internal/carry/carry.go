@@ -6,6 +6,7 @@ package carry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -94,7 +95,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
 		if baseSide, err = transform.Compose(ctx, r, base+"^{tree}", moves); err != nil {
-			return result, fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+			return result, baseTransformRefusal(ctx, r, base, upstream, target, err)
 		}
 		if headSide, err = transform.Compose(ctx, r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
@@ -134,6 +135,56 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	}
 	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
 	return result, nil
+}
+
+// baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and
+// gives the branch author a commit they can merge before carrying again.
+func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream, _ string, err error) error {
+	var original *refuse.Refusal
+	mapID, mapped := transform.FailedMap(err)
+	if !mapped || !errors.As(err, &original) {
+		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+	}
+	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" {
+		return original
+	}
+	parent, parentErr := moveParent(ctx, r, base, upstream, mapID)
+	if parentErr != nil {
+		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+	}
+	m, readErr := manifest.Read(ctx, r, upstream, mapID)
+	if readErr != nil {
+		return original
+	}
+	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m.Manifest); applyErr != nil {
+		return original
+	}
+	refusal := *original
+	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), mapID, original.Reason)
+	refusal.Next = fmt.Sprintf("legion-carry %s && legion-carry", gitx.Short(parent))
+	return &refusal
+}
+
+func moveParent(ctx context.Context, r *gitx.Repo, base, upstream, mapID string) (string, error) {
+	out, err := r.Run(ctx, nil, "rev-list", "--first-parent", "--reverse", base+".."+upstream)
+	if err != nil {
+		return "", err
+	}
+	mapPath := manifest.RegistryDir + "/" + mapID + "/manifest.json"
+	for commit := range strings.Lines(string(out)) {
+		commit = strings.TrimSpace(commit)
+		if commit == "" {
+			continue
+		}
+		added, err := r.Run(ctx, nil, "diff-tree", "--diff-merges=first-parent", "--no-commit-id", "--name-only", "--diff-filter=A", "-r", commit, "--", mapPath)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(string(added)) != "" {
+			return r.Commit(ctx, commit+"^")
+		}
+	}
+	return "", fmt.Errorf("no commit in %s..%s adds %s", gitx.Short(base), gitx.Short(upstream), mapPath)
 }
 
 // mergeBase is B: the explicit base where one is given, which must be an ancestor of H past which

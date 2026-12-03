@@ -405,3 +405,25 @@ func TestCarryRefusesGroupedDeclaration(t *testing.T) {
 		fmt.Sprintf("%s/model.go:%d: Anchor is declared in a grouped type (...) block with Unmoved", modelDir, lineOf(t, branch, "\tAnchor struct {")),
 		fmt.Sprintf("%s/model.go:%d: AnchorInput is declared in a grouped type (...) block with Other", modelDir, lineOf(t, branch, "\tAnchorInput struct")))
 }
+
+func TestCarryExplainsMoveBaseRefusal(t *testing.T) {
+	testrepo.Isolate(t)
+	broken := extractBase()
+	broken[modelDir+"/caller.go"] = "package model\n\nfunc newAnchor() Anchor { return Anchor{\"x\", 3, \"y\"} }\n"
+	dir := testrepo.Init(t, broken)
+	r := openRepo(t, dir)
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	fixed := testrepo.Commit(t, dir, map[string]string{
+		modelDir + "/caller.go": "package model\n\nfunc newAnchor() Anchor { return Anchor{ArtifactID: \"x\", Version: 3, Quote: \"y\"} }\n",
+	}, nil, "name the anchor fields")
+	upstream := testrepo.MoveCommit(t, r, fixed, anchorsMap())
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	head := testrepo.Commit(t, dir, map[string]string{"notes.txt": "branch work\n"}, nil, "branch work")
+
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	refused(t, o, "unkeyed-literal", dir, head, "")
+	testrepo.Contains(t, "the base refusal", o.printed,
+		"merge base "+gitx.Short(base),
+		"Next: legion-carry "+gitx.Short(fixed)+" && legion-carry")
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -38,6 +40,26 @@ func anchorsMap(aliases bool) manifest.Manifest {
 		Reads:   []string{modelDir},
 		Writes:  []string{modelDir, anchorsDir, "api"},
 	}
+}
+
+func extractMap(types, funcs []string, aliases bool) manifest.Manifest {
+	return manifest.Manifest{
+		ID: anchorsID, Kind: manifest.GoDeclExtract,
+		Sources:       []string{modelDir},
+		Destinations:  []string{anchorsFile},
+		SourcePackage: modelPkg, DestPackage: anchorsPkg,
+		Types: types, Funcs: funcs, Aliases: aliases,
+		Reads: []string{modelDir}, Writes: []string{modelDir, anchorsDir},
+	}
+}
+
+func lineOf(t testing.TB, content, needle string) int {
+	t.Helper()
+	i := strings.Index(content, needle)
+	if i < 0 {
+		t.Fatalf("no line holds %q:\n%s", needle, content)
+	}
+	return strings.Count(content[:i], "\n") + 1
 }
 
 const modelGo = `package model
@@ -449,5 +471,376 @@ func TestExternal(t *testing.T) { _ = slices.Clone([]model.%s{{}})[0].TestLabel(
 		m.Destinations = []string{anchorsDir, anchorsDir + "/anchor_test.go"}
 		_, err := transform.Apply(ctx, r, tree, m)
 		refusedAs(t, err, "invalid-map", anchorsID)
+	})
+}
+
+func TestGoExtractAnalysisRegressions(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("a staying implementer cannot satisfy a moved interface", func(t *testing.T) {
+		source := `package model
+
+type Event interface{ isEvent() }
+type Created struct{}
+func (Created) isEvent() {}
+type Deleted struct{}
+func (Deleted) isEvent() {}
+func All() []Event { return []Event{Created{}, Deleted{}} }
+`
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Event", "Created"}, nil, true))
+		refusal := refusedAs(t, err, "private-method", fmt.Sprintf("%s/model.go:%d", modelDir, lineOf(t, source, "func (Deleted) isEvent")))
+		testrepo.Contains(t, "the refusal", refusal.Reason, "Deleted.isEvent", "Event")
+	})
+
+	t.Run("a staying method cannot match an interface literal in a moved function", func(t *testing.T) {
+		source := `package model
+
+func Name(v any) string {
+	if n, ok := v.(interface{ name() string }); ok {
+		return n.name()
+	}
+	return ""
+}
+type Unmoved struct{}
+func (Unmoved) name() string { return "unmoved" }
+`
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		_, err := transform.Apply(ctx, r, tree, extractMap(nil, []string{"Name"}, true))
+		refusal := refusedAs(t, err, "private-method", fmt.Sprintf("%s/model.go:%d", modelDir, lineOf(t, source, "func (Unmoved) name")))
+		testrepo.Contains(t, "the refusal", refusal.Reason, "Unmoved.name", "Name")
+	})
+
+	t.Run("a moved type cannot keep satisfying a staying private interface", func(t *testing.T) {
+		source := `package model
+
+type Event interface{ isEvent() }
+type Created struct{}
+func (Created) isEvent() {}
+`
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Created"}, nil, true))
+		refusedAs(t, err, "private-method", fmt.Sprintf("%s/model.go:%d", modelDir, lineOf(t, source, "isEvent()")))
+	})
+
+	t.Run("a conversion cannot cross a moved private struct", func(t *testing.T) {
+		source := `package model
+
+type Moved struct{ private string }
+type Other Moved
+func Convert(v Moved) Other { return Other(v) }
+`
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Moved"}, nil, true))
+		refusal := refusedAs(t, err, "private-method", fmt.Sprintf("%s/model.go:%d", modelDir, lineOf(t, source, "Other(v)")))
+		testrepo.Contains(t, "the refusal", refusal.Reason, "Moved", "Other")
+	})
+
+	t.Run("the destination cannot reach itself through a moved import", func(t *testing.T) {
+		source := `package model
+
+import "example.com/m/y"
+
+type Moved struct{}
+func (Moved) Label() string { return y.Label }
+`
+		files := map[string]string{
+			"go.mod":                    "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":      source,
+			"y/y.go":                    "package y\n\nimport \"example.com/m/wire/anchors\"\n\nconst Label = anchors.Label\n",
+			anchorsDir + "/existing.go": "package anchors\n\nconst Label = \"anchor\"\n",
+		}
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Moved"}, nil, true))
+		refusedAs(t, err, "import-cycle", fmt.Sprintf("%s/model.go:%d", modelDir, lineOf(t, source, "y.Label")))
+	})
+
+	t.Run("the destination cannot reach the source through another package", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                    "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":      "package model\n\ntype Moved struct{}\n",
+			"internal/x/x.go":           "package x\n\nimport \"example.com/m/internal/model\"\n\nvar Value = model.Moved{}\n",
+			anchorsDir + "/existing.go": "package anchors\n\nimport \"example.com/m/internal/x\"\n\nvar _ = x.Value\n",
+		}
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Moved"}, nil, true))
+		refusedAs(t, err, "import-cycle", anchorsDir+"/existing.go:3")
+	})
+
+	t.Run("a local generic import that uses a standard package carries", func(t *testing.T) {
+		source := `package model
+
+import "example.com/m/value"
+
+type Anchor struct{}
+func (Anchor) label() string { return "anchor" }
+type Unmoved struct{}
+func (Unmoved) label() string { return "unmoved" }
+func Label(u Unmoved) string { return value.Keep(u).label() }
+`
+		files := map[string]string{
+			"go.mod":               "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go": source,
+			"value/value.go":       "package value\n\nimport \"io\"\n\nvar Discard = io.Discard\n\nfunc Keep[T any](v T) T { return v }\n",
+		}
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("an unresolved package selector is not a private method", func(t *testing.T) {
+		source := `package model
+
+import cmp "example.com/third/cmp"
+
+type Anchor struct{}
+func (Anchor) equal() bool { return true }
+func Same() bool { return cmp.equal(1, 1) }
+`
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		if _, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true)); err != nil {
+			t.Fatalf("Apply = %v, want no refusal for cmp.equal", err)
+		}
+	})
+
+	t.Run("a test-only member name does not match production code", func(t *testing.T) {
+		source := `package model
+
+import "example.com/m/value"
+
+type Anchor struct{}
+type Unmoved struct{}
+func (Unmoved) label() string { return "unmoved" }
+func Label(u Unmoved) string { return value.Keep(u).label() }
+`
+		files := map[string]string{
+			"go.mod":                     "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":       source,
+			modelDir + "/anchor_test.go": "package model\n\nfunc (Anchor) label() string { return \"test\" }\n",
+			"value/value.go":             "package value\n\nimport \"io\"\n\nvar Discard = io.Discard\n\nfunc Keep[T any](v T) T { return v }\n",
+		}
+		m := extractMap([]string{"Anchor"}, nil, true)
+		m.Sources = append(m.Sources, modelDir+"/anchor_test.go")
+		m.Destinations = append(m.Destinations, anchorsDir+"/anchor_test.go")
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("an external package name survives an edited file", func(t *testing.T) {
+		source := `package model
+
+import "k8s.io/api/core/v1"
+
+type Moved struct{}
+func Pod() v1.Pod { return v1.Pod{} }
+`
+		r, dir, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		got, err := transform.Apply(ctx, r, tree, extractMap([]string{"Moved"}, nil, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.Contains(t, modelDir+"/model.go", testrepo.Show(t, dir, got, modelDir+"/model.go"), `"k8s.io/api/core/v1"`)
+	})
+	t.Run("a missing Go tool explains unresolved members", func(t *testing.T) {
+		source := `package model
+
+import "io"
+
+type Anchor struct{}
+func (Anchor) label() string { return "anchor" }
+func Check() { _ = io.Discard.label }
+`
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true))
+		refusal := refusedAs(t, err, "unresolved-member", modelDir+"/model.go:7")
+		testrepo.Contains(t, "the refusal", refusal.Reason, "installed Go tool could not be read")
+	})
+	t.Run("a test-only member does not match an unresolved production selector", func(t *testing.T) {
+		source := `package model
+
+import "io"
+
+type Anchor struct{}
+func Check() { _ = io.Discard.label }
+`
+		files := map[string]string{
+			"go.mod":                     "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":       source,
+			modelDir + "/anchor_test.go": "package model\n\nfunc (Anchor) label() string { return \"test\" }\n",
+		}
+		m := extractMap([]string{"Anchor"}, nil, true)
+		m.Sources = append(m.Sources, modelDir+"/anchor_test.go")
+		m.Destinations = append(m.Destinations, anchorsDir+"/anchor_test.go")
+		r, _, tree := repo(t, files)
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if _, err := transform.Apply(ctx, r, tree, m); err != nil {
+			t.Fatalf("Apply = %v, want no production match for the test-only label", err)
+		}
+	})
+}
+
+func TestGoExtractRefusalKindsNameOffendingLines(t *testing.T) {
+	testrepo.Isolate(t)
+	base := func(files map[string]string) map[string]string {
+		files["go.mod"] = "module example.com/m\n\ngo 1.27\n"
+		return files
+	}
+	for _, tc := range []struct {
+		name, kind, subject string
+		files               map[string]string
+		m                   manifest.Manifest
+	}{
+		{
+			name: "cgo", kind: "cgo", subject: modelDir + "/model.go:5",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nimport \"C\"\n\ntype Anchor struct{}\n"}),
+			m:     extractMap([]string{"Anchor"}, nil, true),
+		},
+		{
+			name: "dot import", kind: "dot-import", subject: modelDir + "/model.go:3",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nimport . \"fmt\"\n\ntype Anchor struct{}\n"}),
+			m:     extractMap([]string{"Anchor"}, nil, true),
+		},
+		{
+			name: "import cycle", kind: "import-cycle", subject: anchorsDir + "/other.go:3",
+			files: base(map[string]string{
+				modelDir + "/model.go":   "package model\n\ntype Anchor struct{}\n",
+				anchorsDir + "/other.go": "package anchors\n\nimport \"example.com/m/internal/model\"\n\nvar _ = model.Anchor{}\n",
+			}),
+			m: extractMap([]string{"Anchor"}, nil, true),
+		},
+		{
+			name: "destination import", kind: "destination-import", subject: modelDir + "/model.go:5",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nimport anchors \"example.com/m/wire/anchors\"\n\nfunc Move() { _ = anchors.Name }\n"}),
+			m:     extractMap(nil, []string{"Move"}, true),
+		},
+		{
+			name: "unknown import", kind: "unknown-import", subject: modelDir + "/model.go:4",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nimport (\n\t\"example.com/a/foo-go\"\n\t\"example.com/b/bar-go\"\n)\n\nfunc Move() { _, _ = x.Value, y.Value }\n"}),
+			m:     extractMap(nil, []string{"Move"}, true),
+		},
+		{
+			name: "import conflict", kind: "import-conflict", subject: modelDir + "/b.go:5",
+			files: base(map[string]string{
+				modelDir + "/a.go": "package model\n\nimport one \"example.com/shared/pkg\"\n\nfunc First() { _ = one.Value }\n",
+				modelDir + "/b.go": "package model\n\nimport two \"example.com/shared/pkg\"\n\nfunc Second() { _ = two.Value }\n",
+			}),
+			m: extractMap(nil, []string{"First", "Second"}, true),
+		},
+		{
+			name: "declaration kind", kind: "declaration-kind", subject: modelDir + "/model.go:3",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nfunc Anchor() {}\n"}),
+			m:     extractMap([]string{"Anchor"}, nil, true),
+		},
+		{
+			name: "unparsable", kind: "unparsable", subject: modelDir + "/model.go:3",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nfunc Anchor( {\n"}),
+			m:     extractMap(nil, []string{"Anchor"}, true),
+		},
+		{
+			name: "unresolved member", kind: "unresolved-member", subject: modelDir + "/model.go:7",
+			files: base(map[string]string{modelDir + "/model.go": "package model\n\nimport \"io\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\nfunc Check() { _ = io.Discard.label }\n"}),
+			m:     extractMap([]string{"Anchor"}, nil, true),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _, tree := repo(t, tc.files)
+			_, err := transform.Apply(context.Background(), r, tree, tc.m)
+			refusedAs(t, err, tc.kind, tc.subject)
+		})
+	}
+}
+
+func TestGoExtractSecondReviewRegressions(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("destination external tests do not create import cycles", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                       "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":         "package model\n\ntype Anchor struct{}\n",
+			anchorsDir + "/anchor_test.go": "package anchors_test\n\nimport (\n\t\"example.com/m/internal/model\"\n\t\"example.com/m/wire/anchors\"\n)\n\nvar _ = model.Anchor{}\nvar _ = anchors.Anchor{}\n",
+		}
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("unnamed private structs cannot remain identical", func(t *testing.T) {
+		source := "package model\n\ntype Anchor struct{ private struct{ nested string } }\nvar _ struct{ private struct{ nested string } } = Anchor{}\n"
+		r, _, tree := repo(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", modelDir + "/model.go": source})
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true))
+		refusedAs(t, err, "private-method", modelDir+"/model.go:4")
+	})
+
+	t.Run("rewritten importers cannot close an existing destination cycle", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                 "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":   "package model\n\ntype Anchor struct{}\n",
+			"internal/x/x.go":        "package x\n\nimport \"example.com/m/internal/model\"\n\nvar Value = model.Anchor{}\n",
+			anchorsDir + "/other.go": "package anchors\n\nimport \"example.com/m/internal/x\"\n\nvar _ = x.Value\n",
+		}
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, false))
+		refusedAs(t, err, "import-cycle", anchorsDir+"/other.go:3")
+	})
+
+	t.Run("moved internal test imports cannot close a cycle", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                     "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":       "package model\n\ntype Anchor struct{}\n",
+			modelDir + "/anchor_test.go": "package model\n\nimport \"example.com/m/y\"\n\nvar _ = y.Value\n",
+			"y/y.go":                     "package y\n\nimport \"example.com/m/wire/anchors\"\n\nvar Value = anchors.Existing{}\n",
+			anchorsDir + "/other.go":     "package anchors\n\ntype Existing struct{}\n",
+		}
+		m := extractMap([]string{"Anchor"}, nil, true)
+		m.Sources = append(m.Sources, modelDir+"/anchor_test.go")
+		m.Destinations = append(m.Destinations, anchorsDir+"/anchor_test.go")
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, m)
+		refusedAs(t, err, "import-cycle", modelDir+"/anchor_test.go:3")
+	})
+
+	t.Run("destination methods cannot satisfy a moved interface", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                 "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":   "package model\n\ntype Event interface{ isEvent() }\n",
+			anchorsDir + "/other.go": "package anchors\n\ntype Deleted struct{}\nfunc (Deleted) isEvent() {}\n",
+		}
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Event"}, nil, true))
+		refusedAs(t, err, "private-method", anchorsDir+"/other.go:4")
+	})
+
+	t.Run("partially typed local imports retain resolved members", func(t *testing.T) {
+		source := "package model\n\nimport \"example.com/m/value\"\n\ntype Anchor struct{}\nfunc (Anchor) label() string { return \"anchor\" }\ntype Unmoved struct{}\nfunc (Unmoved) label() string { return \"unmoved\" }\nfunc Label(u Unmoved) string { return value.Keep(u).label() }\n"
+		files := map[string]string{
+			"go.mod":               "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go": source,
+			"value/value.go":       "package value\n\nimport \"example.com/third/missing\"\n\nvar _ = missing.Value\nfunc Keep[T any](v T) T { return v }\n",
+		}
+		r, _, tree := repo(t, files)
+		if _, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true)); err != nil {
+			t.Fatal(err)
+		}
 	})
 }

@@ -24,6 +24,7 @@ git worktree remove "$src"
 
 `go mod download` fetches the modules `tools/go.sum` pins, checked against it; the `GOPROXY=off` build then reads the module cache alone, so a dependency update never changes a reviewed move.
 It needs git 2.43 or later, and jj on `PATH` for a jj workspace.
+A `go_decl_extract` carry also needs `go` on `PATH`: it reads the installed standard-library export data to resolve a possible `unresolved-member` refusal.
 It computes the merge without your global and system git configuration and attributes, so no merge driver, rename setting or conflict style of yours changes it, and it keeps only the `GIT_SSH*`, `GIT_ASKPASS`, `GIT_TERMINAL_PROMPT`, `GIT_TRACE*` and identity variables of your environment for that.
 In a Git checkout, the carry writes and commits with your Git configuration, including signing, hooks and filters.
 In a jj workspace, it uses the name and email from jj for the merge commit. It does not run Git commit hooks or use jj's signing configuration.
@@ -191,7 +192,9 @@ Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then 
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
 The commands in `Next:` keep the original path characters so that you can paste them into your shell.
-A `go_decl_extract` refuses before writing. Each check lists the lines it found before it stops.
+A refusal while transforming B says it is about the merge base and gives `legion-carry <P> && legion-carry`, where P is the parent of the commit that added the map.
+A `go_decl_extract` parses the tree, discovers moved declarations, analyzes the move, then generates edits.
+Each stage lists every offending line it finds before the next stage; the carry transforms B before it transforms H.
 Common refusals include:
 
 - A moved declaration uses one the map leaves (`unmoved-dependency`).
