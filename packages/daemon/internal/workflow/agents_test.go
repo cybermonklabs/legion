@@ -318,10 +318,11 @@ func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 // goes to step 1, the nearest implementer step before it. The task's counts hold it under its own
 // pair, implementing-implementing, and it fires a hook of the deployment that names no moves and
 // an every of 1, which watches every move back as the shipped work-back hook does, so the outbox
-// holds that hook's prompt of the move for each role it names. Before, phase.MovePairs held no
-// implementing-implementing, so the outbox refused the hook prompt of that move (record's
-// validateOutboxPayload), the fact's transaction rolled back whole, the task stayed at step 3, and
-// the route answered 500 FACT_APPLY_FAILED on every retry.
+// holds that hook's prompt of the move for each role it names. implementing-implementing is a pair
+// phase.MovePairs holds, so the outbox takes its hook prompt; a pair MovePairs lacked would be a
+// move the daemon cannot record (record's validateOutboxPayload refuses the prompt, the fact's
+// transaction rolls back whole, the task keeps its place, and the route answers 500
+// FACT_APPLY_FAILED on every retry).
 func TestAMoveBackBetweenTwoStepsOfOnePhaseFiresTheHookThatWatchesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

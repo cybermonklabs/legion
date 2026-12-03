@@ -652,11 +652,7 @@ func readTreeMembers(ctx context.Context, tx pgx.Tx, records record.Store, steps
 // phase before it that a move back reaches, is an error, so no news goes out with an answer that
 // names no move back.
 func moveBackOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) ([]phase.Phase, error) {
-	line, err := workflow.LineOf(ctx, records, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	back, err := workflow.MoveBackTargets(line)
+	back, err := workflow.MoveBackTargetsOf(ctx, records, tx, issue)
 	if err != nil {
 		return nil, fmt.Errorf("the answer to the news of %s in accepting: %w", issue.Key, err)
 	}

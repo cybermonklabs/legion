@@ -67,12 +67,11 @@ var All = []Phase{
 // MovesBack answers false for it.
 //
 // Both internal/config and internal/workflow read this set. The loader takes a hook's move as a
-// pair of MovePairs (all 42 ordered pairs of the seven, the 15 pairs of step, and the self-pair of
-// each of the five phases of stepPhases) that some task's line makes as a move back
-// (plan.CanMoveBack, 49 of them), since it reads the file with no plan, and refuses the other 13,
-// which would never fire. plan.CanMoveBack's doc says why. The engine counts the pair of each move
-// back the task's own line reads (Walk.MovesBack), and a pass. It lives here, not in
-// internal/workflow, because internal/config cannot import internal/workflow.
+// pair of MovePairs that some task's line makes as a move back (plan.CanMoveBack), since it reads
+// the file with no plan, and refuses the others, which would never fire. plan.CanMoveBack's doc
+// says why. The engine counts the pair of each move back the task's own line reads
+// (Walk.MovesBack), and a pass. It lives here, not in internal/workflow, because internal/config
+// cannot import internal/workflow.
 // Measured with
 // `go list`: every test file of package workflow is `package workflow`, and 42 of its 57 test
 // files import internal/config (`go list -f '{{.TestImports}}' ./internal/workflow/` names
@@ -158,7 +157,7 @@ var backwardPairs = buildBackwardPairs()
 
 // movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
 // it, then step to each phase of Order, each phase of Order to step, step-step, and the self-pair
-// of each phase of stepPhases, 62 pairs.
+// of each phase of stepPhases.
 var movePairs = buildMovePairs()
 
 // stepPhases is every phase a step of a plan runs as but step itself: the phases of Legion's five

@@ -340,17 +340,19 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 }
 
 // MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
+// the phases its task walks (Walk.Line, LineOf), before the accepting step the task stands at,
+// whose place is accepting (1-indexed; MoveBackTargetsOf reads it with Walk.placeIn, never the
+// first accepting where a role stands at two): each phase that stands once before that step, in
 // the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
 // more than one place before it, two steps of roles the deployment defines that run as step, names
 // no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
 // answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
 // has no step for it or more than one, and leaves out none a move reaches. A line that holds no
-// accepting, or no phase before it that a move back reaches, is an error: an issue stands in
+// phase before the accepting step that a move back reaches is an error: an issue stands in
 // accepting only on a task with an acceptance after its implementer step (plan.Supported), so such
 // a line is a record the news cannot answer.
-func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	before := line[:max(slices.Index(line, phase.Accepting), 0)]
+func MoveBackTargets(line []phase.Phase, accepting int) ([]phase.Phase, error) {
+	before := line[:max(accepting-1, 0)]
 	var back []phase.Phase
 	for i, p := range before {
 		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
@@ -358,7 +360,7 @@ func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
 		}
 	}
 	if len(back) == 0 {
-		return nil, fmt.Errorf("the line %v holds no step before an acceptance that a move back reaches", line)
+		return nil, fmt.Errorf("the line %v holds no step before the acceptance at %d that a move back reaches", line, accepting)
 	}
 	return back, nil
 }

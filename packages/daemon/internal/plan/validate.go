@@ -605,18 +605,18 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 
 // stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
 // names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps of two agents, at its first two; no implementer; each
-// step of a role that reads a pull request with no implementer step before it, in step order,
-// named by its word as the plan writes it; and each step after the implementer's whose role d
-// gives the type implementation, in step order. The owner does the accepting step in this release,
-// so a key on it but owner would name an agent Legion does not run it in.
+// step order; each role whose steps are not one agent (AgentOf), at its first step and the first
+// step whose agent differs from it; no implementer; each step of a role that reads a pull request
+// with no implementer step before it, in step order, named by its word as the plan writes it; and
+// each step after the implementer's whose role d gives the type implementation, in step order. The
+// owner does the accepting step in this release, so a key on it but owner would name an agent
+// Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
 	firstAt := map[string]int{}
-	var roles []string // each role once, in the order of its first step
-	secondAt := map[string]int{}
-	firstKey := map[string]string{} // the key of a role's first step
-	oneAgent := map[string]bool{}   // whether every step of the role names one key, none empty, so one agent does them all
-	implementerAt := 0              // the place of the first step of the implementer, 0 before it
+	firstAgent := map[string]Agent{} // the agent of the role's first step (AgentOf)
+	var roles []string               // each role once, in the order of its first step
+	secondAt := map[string]int{}     // the first step of a role whose agent differs from its first
+	implementerAt := 0               // the place of the first step of the implementer, 0 before it
 	for i, step := range t.Steps {
 		at := i + 1
 		switch {
@@ -630,23 +630,17 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		}
 		if _, seen := firstAt[step.Role]; !seen {
 			firstAt[step.Role] = at
-			firstKey[step.Role] = step.Key
-			oneAgent[step.Role] = step.Key != ""
+			firstAgent[step.Role] = AgentOf(t.ID, at, step)
 			roles = append(roles, step.Role)
-		} else {
-			if _, seen := secondAt[step.Role]; !seen {
-				secondAt[step.Role] = at
-			}
-			if step.Key != firstKey[step.Role] {
-				oneAgent[step.Role] = false
-			}
+		} else if _, had := secondAt[step.Role]; !had && AgentOf(t.ID, at, step) != firstAgent[step.Role] {
+			secondAt[step.Role] = at
 		}
 		if implementerAt == 0 && step.Role == "implementer" {
 			implementerAt = at
 		}
 	}
 	for _, role := range roles {
-		if second, ok := secondAt[role]; ok && !oneAgent[role] {
+		if second, ok := secondAt[role]; ok {
 			found.yet(roleTwice, t.ID, func() string {
 				return fmt.Sprintf("task %s names the role %s at steps %d and %d.", t.ID, quoted(role), firstAt[role], second)
 			})

@@ -29,6 +29,8 @@ func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 			Counts: map[string]int{"implementing-implementing": 1}, Prompt: "Say what is in your way."},
 		{Hook: "work-back", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing, Count: 1,
 			Counts: map[string]int{"reviewing-implementing": 1}, Prompt: "Say what is in your way."},
+		{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Testing, Count: 1,
+			Counts: map[string]int{"testing-testing": 1}, Prompt: "Say what is in your way."},
 	} {
 		row, err := NewOutboxRow("LEGION-208", prompt, now)
 		if err != nil {
@@ -45,11 +47,5 @@ func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
 		if message := decoded.(HookPrompt).Message("LEGION-208"); !strings.Contains(message, "Counts by move: "+pair+"=1.") {
 			t.Fatalf("the message of a hook prompt of %s lists no count of it:\n%s", pair, message)
 		}
-	}
-	// A phase a step runs as, moved back to itself, is a move a task that names one role at two
-	// steps makes (phase's stepPhases), so its hook prompt is written like any other.
-	if _, err := NewOutboxRow("LEGION-208", HookPrompt{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Testing,
-		Count: 1, Counts: map[string]int{"testing-testing": 1}, Prompt: "Say what is in your way."}, now); err != nil {
-		t.Fatalf("NewOutboxRow(testing to testing): %v, want it written: a role at two steps of one task makes that move back", err)
 	}
 }

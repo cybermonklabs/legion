@@ -370,6 +370,7 @@ func TestARoleCanStandAtTwoSteps(t *testing.T) {
 		{"implementer:a reviewer implementer:b", "task t names the role implementer at steps 1 and 3."},
 		{"implementer:a implementer:b", "task t names the role implementer at steps 1 and 2."},
 		{"implementer reviewer:a tester:a reviewer", "task t names the role reviewer at steps 2 and 4."},
+		{"implementer:a reviewer implementer:a tester implementer:b", "task t names the role implementer at steps 1 and 5."},
 	} {
 		p := oneTask("t", tc.steps)
 		want := []Refusal{{Task: "t", Reason: tc.reason + yet}}

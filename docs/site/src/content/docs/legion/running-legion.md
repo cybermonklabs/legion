@@ -890,11 +890,12 @@ What each part is for:
   name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
   but in `step-step` and in a phase a step runs as moved back to itself, which a role at two steps
   of one task makes (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  `implementing-implementing`, or any other of the 49 moves back a task's line can make, such as
+  `implementing-implementing`, or any other of the 36 moves back a task's line can make, such as
   `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
   `any`, which is also what a hook that leaves the key out takes. A pair that no line makes as a
   move back is refused, since the hook would never fire: a move into `retro` or `merging`, which
-  end every line in that order.
+  end every line in that order, and a move into or out of `step`, the phase a role the deployment
+  defines runs as, which no task of this release makes.
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`

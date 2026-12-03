@@ -682,7 +682,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   rounds left out.
 - Each move back is counted by its kind, as the pair `<from>-<to>` of the phase it leaves
   and the phase it goes to — `testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  or any other of the 49 moves back a task's line can make, such as `testing-reviewing` on a
+  or any other of the 36 moves back a task's line can make, such as `testing-reviewing` on a
   task whose reviewer step comes before its tester step —
   beside the round count.
   A move made while the daemon's request to merge the base forward onto

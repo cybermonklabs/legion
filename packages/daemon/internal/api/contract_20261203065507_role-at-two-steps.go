@@ -15,6 +15,10 @@ package api
 // `workers.<role>` serves the role's row of the step that started last. No answer changes its
 // shape, so every contract is served the same keys and values, and the entry adds no row to a
 // table.
+// A rollback past this release refuses a stored plan that names a role at two steps (`roleTwice`)
+// and fails a stored hook prompt of a self-pair move on every retry until the roll forward, so the
+// rollback lets each such task finish or stops it, and drops those moves from each hook, first
+// (`docs/kubernetes.md`, Rolling back the release that takes a role at two steps of one key).
 const roleAtTwoStepsContract = 20261203065507
 
 func init() {

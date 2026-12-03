@@ -3680,6 +3680,46 @@ A deleted row is a hook's words that no worker reads for that move.
 The counts of moves back a task's row holds (`plan_tasks.backward_moves`) can keep a pair in another order; the release before reads the map and lists only its own pairs in a hook's words, so such a count stays and harms nothing.
 The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
 
+#### Rolling back the release that takes a role at two steps of one key
+
+This release takes a plan whose steps name one role twice where at most one of their agents starts with it, such as `implementer:a reviewer implementer:a` (`Supported` in `internal/plan/validate.go`), and holds the self-pair of each step phase in its moves back, so a role that stands at two steps of one phase moves back from the later step to the earlier (`phase.MovePairs` holds `planning-planning`, `implementing-implementing`, `testing-testing`, `reviewing-reviewing` and `accepting-accepting`; `plan.CanMoveBack`).
+It adds no migration: the plan rows of the release before hold such a plan as they hold any other.
+The release before refuses that plan wherever it reads it, and refuses those self-pair moves, so a rollback has three things to settle first, in this order.
+
+**1. Let no task with a role at two steps of one key run.**
+The release before refuses a plan that names one role at two steps (`roleTwice` in `internal/plan/validate.go`, with the reason that ends `This release of Legion does not carry it out yet.`), so it starts no later version of such a plan, and a move back between the two steps of one phase is a move it does not count.
+With this release still running, list each task of the project that is in the workflow and names one role at two steps of one key:
+
+```sql
+select distinct a.issue, a.task, t.state
+from plan_steps a
+join plan_steps b on b.issue = a.issue and b.generation = a.generation and b.task = a.task
+  and b.position > a.position and b.role = a.role and b.agent_key = a.agent_key
+join plan_tasks t on t.issue = a.issue and t.generation = a.generation and t.task = a.task
+where split_part(a.issue, '-', 1) = '<PROJECT>' and t.state not in ('done', 'left');
+```
+
+Roll back only when it lists no row.
+For each row, let the issue run to `done`, or have its architect stop the task (`stop_task`) and give it a later version of the plan that names each role once (`register_plan`), which starts that task at its first step.
+
+**2. Make `legion.yaml` one the release before takes.**
+Its loader refuses a hook whose `moves` names a pair that is no move back it counts (`readHookMoves`: `… which is no move back the daemon counts …`).
+This release takes five self-pairs more than that one: `planning-planning`, `implementing-implementing`, `testing-testing`, `reviewing-reviewing` and `accepting-accepting`.
+So remove those five pairs from each hook before you pin the earlier image; a daemon of the release before does not start on a file it refuses.
+Run the earlier release's `legion start --check-config` on the file to see it taken.
+
+**3. Delete the hook prompts the release before refuses.**
+A `hook_prompt` row of a self-pair move names a pair the release before does not take: its decode refuses it (`a hook prompt names the move back that fired it; … is no move back`, `validateOutboxPayload` in `record/outbox.go`), which is no permanent refusal for that kind (`permanentRefusal` in `internal/daemon/outbox.go`), so it fails the row at every attempt and retries it on its backoff until the roll forward, and its words reach nobody.
+Run this with the daemon stopped, before the earlier image is pinned:
+
+```sql
+delete from outbox where kind = 'hook_prompt' and split_part(issue, '-', 1) = '<PROJECT>'
+  and payload->>'from' = payload->>'to';
+```
+
+A deleted row is a hook's words that no worker reads for that move.
+The outbox and the plan rows are shared by every project's daemon on the database, and each statement above takes the rows of the project that rolls back alone (`split_part(issue, '-', 1)` is a row's project, since a project key holds no hyphen), so one project can roll back while another stays on this release.
+
 #### Rolling back the release that counts each step's models
 
 This release names, on the end of each step record, the model the step's role was set to (`set_model`) and each model that answered (`answers`).

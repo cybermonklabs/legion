@@ -40,7 +40,9 @@ func launchSpecsOf(rt *fake.Runtime, token claim.Token) []runtime.SpawnSpec {
 	return specs
 }
 
-// takeTask takes c's next task, answers it and starts its turn, and reads the task's words.
+// takeTask takes c's next task, answers it and starts its turn, and reads the task's words. Unlike
+// stepClaimant.take it does not wait for the fact that records the take: the driver reads what the
+// task names, not the counts a later read holds, so the words alone are enough.
 func (c *stepClaimant) takeTask() string {
 	c.r.t.Helper()
 	prompt := c.receive()

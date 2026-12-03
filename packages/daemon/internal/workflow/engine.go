@@ -3148,11 +3148,12 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
-// its run: the step before the acceptance's place on the task of w, by place and never by type, so
-// the step after the sign-off reads the report the owner read. An issue with no plan rows walks
-// today's line on today's steps (todaysWalk), where the review stands before accepting.
+// its run: the step before the acceptance the task stands at (placeIn, never the first accepting
+// where a role stands at two), by place and never by type, so the step after the sign-off reads
+// the report the owner read. An issue with no plan rows walks today's line on today's steps
+// (todaysWalk), where the review stands before accepting.
 func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
-	place, ok := w.PlaceOf(phase.Accepting)
+	place, ok := w.placeIn(phase.Accepting)
 	if !ok || place.Position < 2 {
 		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
 	}

@@ -86,6 +86,21 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 	return w.Line, err
 }
 
+// MoveBackTargetsOf is MoveBackTargets for issue standing in accepting, over the line of its task
+// and the accepting step the task stands at (placeIn), so the news from a second acceptance names
+// the phases before it, not those before the first.
+func MoveBackTargetsOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
+	w, err := readWalk(ctx, store, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	at, ok := w.placeIn(phase.Accepting)
+	if !ok {
+		return nil, fmt.Errorf("the line %v of %s holds no accepting the task stands at", w.Line, issue.Key)
+	}
+	return MoveBackTargets(w.Line, at.Position)
+}
+
 // readWalk is the walk of issue's run as store holds it in tx (walk).
 func readWalk(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (Walk, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
