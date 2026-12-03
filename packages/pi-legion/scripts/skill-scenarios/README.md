@@ -54,7 +54,8 @@ bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records
 
 The staging command checks that both session-store file variables are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches both without GitHub credentials and does not check out a working tree.
-It then reads Dispatch and the named session entry, and scans the exact bundle it will upload with `legion leak-check text`.
+It then reads Dispatch and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
+The tool sends each on its own line and preserves embedded line breaks.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
 Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
 The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.

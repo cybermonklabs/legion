@@ -336,9 +336,32 @@ export async function rebuild(
   }
 }
 
+/** Read the bundle's text without treating JSON escapes or field boundaries as prose. */
+function* scanLines(value: unknown): Generator<string> {
+  if (typeof value === "string") {
+    yield `${value}\n`;
+  } else if (Array.isArray(value)) {
+    for (const item of value) yield* scanLines(item);
+  } else if (value !== null && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      yield `${key}\n`;
+      yield* scanLines(item);
+    }
+  }
+}
+
 export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
+  const lines = scanLines(await Bun.file(file).json());
+  const encoder = new TextEncoder();
+  const stdin = new ReadableStream({
+    pull(controller) {
+      const line = lines.next();
+      if (line.done) controller.close();
+      else controller.enqueue(encoder.encode(line.value));
+    },
+  });
   const proc = Bun.spawn([legion, "leak-check", "text", "rebuilt case"], {
-    stdin: Bun.file(file),
+    stdin,
     stdout: "ignore",
     stderr: "ignore",
   });

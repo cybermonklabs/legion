@@ -332,8 +332,9 @@ async function credentialScanner(dir: string): Promise<string> {
     legion,
     `#!/bin/sh
 [ "$1:$2:$3" = 'leak-check:text:rebuilt case' ] || exit 2
-exec ${JSON.stringify(process.execPath)} -e '
+SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
   const text = await Bun.stdin.text();
+  await Bun.write(process.env.SCAN_INPUT, text);
   process.exit(/ghp_[A-Za-z]{36}/.test(text) ? 3 : 0);
 '
 `,
@@ -356,6 +357,16 @@ test("rebuild stages no case that holds a credential shape", async () => {
   expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
     { case: kase.id, event: "scan", result: "refused" },
   ]);
+
+  const bundle = path.join(dir, "scan-text.json");
+  const nested = [3, true, null, { second: "next value" }];
+  const contents = JSON.stringify({ first: "line one\nline two", nested });
+  await writeFile(bundle, contents);
+
+  expect(await scanWithLeakGuard(bundle, legion)).toBe("clean");
+  expect(await readFile(`${legion}.stdin`, "utf8")).toBe(
+    "first\nline one\nline two\nnested\nsecond\nnext value\n"
+  );
 });
 
 test("rebuild stages no case whose world holds a credential shape", async () => {
