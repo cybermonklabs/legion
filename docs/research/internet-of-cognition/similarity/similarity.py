@@ -25,8 +25,6 @@ import os
 import sys
 from pathlib import Path
 
-# The clone root defaults as check.sh and env.sh default it: IOC_CLONES, else
-# $TMPDIR/ioc-clones, else /tmp/ioc-clones.
 CLONE_ROOT = os.environ.get("IOC_CLONES") or os.path.join(os.environ.get("TMPDIR") or "/tmp", "ioc-clones")
 CLONE = Path(os.environ.get("ACCORD_SRC") or os.path.join(CLONE_ROOT, "cognition-protocols"))
 INITIATOR = CLONE / "protocols/accord/skills/accord-initiator/scripts/accord_initiator.py"
@@ -57,7 +55,6 @@ def verdict(score: float) -> str:
     return "flagged"
 
 
-# (id, truth, left, right, provenance)
 PAIRS = [
     ("p1", "differs by 100x", "fraction 0-1", "fraction 0-100",
      "named in the task"),
