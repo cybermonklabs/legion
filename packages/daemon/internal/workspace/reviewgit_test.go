@@ -1,9 +1,13 @@
 package workspace
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -21,7 +25,10 @@ func TestReviewerGitAllowsOrdinaryDiffsButRefusesUnsupportedDiffModes(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := f.ordinaryDiff(base, head)
+	args := []string{"diff", "--no-renames", base, head}
+	plainTrace := filepath.Join(t.TempDir(), "git.jsonl")
+	want := f.fixture.With("GIT_TRACE2_EVENT="+plainTrace).Out(f.ws.Clone, append([]string{f.git}, args...)...)
+	requireReviewDiffPolicy(t, plainTrace, false)
 	if !strings.Contains(want, "\n+two") {
 		t.Fatalf("ordinary diff lacks the fixture change: %s", want)
 	}
@@ -35,9 +42,12 @@ func TestReviewerGitAllowsOrdinaryDiffsButRefusesUnsupportedDiffModes(t *testing
 			run := func(args ...string) (string, error) {
 				return fixture.Try(f.ws.Clone, append([]string{wrapper.path}, args...)...)
 			}
-			if got, err := run("diff", "--no-renames", base, head); err != nil || got != want {
+			trace := filepath.Join(t.TempDir(), "git.jsonl")
+			traced := fixture.With("GIT_TRACE2_EVENT=" + trace)
+			if got, err := traced.Try(f.ws.Clone, append([]string{wrapper.path}, args...)...); err != nil || got != want {
 				t.Fatalf("reviewer Git returned %v and %q; want ordinary diff %q", err, got, want)
 			}
+			requireReviewDiffPolicy(t, trace, true)
 			for _, args := range [][]string{
 				{"diff", "--ext-diff", base, head},
 				{"diff", "--textconv", base, head},
@@ -52,4 +62,49 @@ func TestReviewerGitAllowsOrdinaryDiffsButRefusesUnsupportedDiffModes(t *testing
 			}
 		})
 	}
+}
+
+// Read the actual Git process's invocation. A plain fixture diff looks the same
+// with or without the protections; the trace distinguishes them without installing drivers.
+func requireReviewDiffPolicy(t *testing.T, trace string, protected bool) {
+	t.Helper()
+	data, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.SplitSeq(bytes.TrimSpace(data), []byte{'\n'}) {
+		var event struct {
+			Event string   `json:"event"`
+			Argv  []string `json:"argv"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatalf("reading Git Trace2: %v", err)
+		}
+		if event.Event != "start" {
+			continue
+		}
+		diff := slices.Index(event.Argv, "diff")
+		if diff < 1 {
+			t.Fatalf("expected a Git diff start, got %q", event.Argv)
+		}
+		for _, flag := range []string{"--no-ext-diff", "--no-textconv"} {
+			if slices.Contains(event.Argv[diff+1:], flag) != protected {
+				t.Errorf("Git diff has wrong protection for %s (want present: %t): %q", flag, protected, event.Argv)
+			}
+		}
+		for _, setting := range []string{"core.fsmonitor=false", "core.hooksPath=/dev/null"} {
+			found := false
+			for i := 2; i < diff; i++ {
+				if event.Argv[i-1] == "-c" && event.Argv[i] == setting {
+					found = true
+					break
+				}
+			}
+			if found != protected {
+				t.Errorf("Git diff has wrong protection for %s (want present: %t): %q", setting, protected, event.Argv)
+			}
+		}
+		return
+	}
+	t.Fatal("Git Trace2 contains no start event")
 }
