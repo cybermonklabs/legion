@@ -353,7 +353,7 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				row, err := engine.phaseRow(ctx, tx, "LEGION-208", claim.RoleTester)
+				row, err := engine.phaseRow(ctx, tx, *issue, claim.RoleTester)
 				if err != nil {
 					return err
 				}

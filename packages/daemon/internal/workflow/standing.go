@@ -694,22 +694,26 @@ func StandingOf(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Phas
 	return standingText(issue, dir, w, rows)
 }
 
-// reportsBefore is one report for each step of w's task before the step at place whose role's
-// phases row holds a handoff record: the step's place, its word of words (plan.Words), as its plan
-// writes it, and the record that role's completion of that step named, by its phase word and its
-// version, which `dispatch handoff-read --phase <word> --version <v>` reads. A role runs at most
-// one step of an issue, so its row holds that step's facts, and each step before a running one
-// completed in the run that led to it: a step that runs again after a return writes its new record
-// on the row before the step after it starts. A step whose role writes no handoff (the owner's
-// acceptance) has no report.
+// reportsBefore is one report for each step of w's task before the step at place whose row holds
+// a handoff record: the step's place, its word of words (plan.Words), as its plan writes it, and
+// the record that role's completion of that step named, by its phase word and its version, which
+// `dispatch handoff-read --phase <word> --version <v>` reads. The run of each step keeps a row of
+// its own, its role's row of its task's step at its place (record.StepRowOf, which reads a role's
+// row of no step, one that ran before the plan's rows, as its step's until the step's own row
+// stands), and each step before a running one completed in the run that led to it: a step that
+// runs again after a return writes its new record on its row before the step after it starts. A
+// step whose role writes no handoff record has no report: the owner's acceptance, the architect's,
+// and a step of a role the deployment defines, which runs as step, the phase RoleFor names no role
+// for.
 func reportsBefore(rows []record.PhaseRow, w Walk, words []string, place int) []texts.StepReport {
 	var reports []texts.StepReport
 	for j := 1; j < place; j++ {
 		role := phase.RoleFor(w.Line[j-1])
-		for _, row := range rows {
-			if row.Role == role && row.HandoffRecord != "" {
-				reports = append(reports, texts.StepReport{Step: j, Role: words[j-1], HandoffPhase: handoffWord(role), HandoffVersion: row.HandoffVersion})
-			}
+		if role == "" || role == claim.RoleArchitect {
+			continue
+		}
+		if row, _ := record.StepRowOf(rows, role, w.Task, j); row.HandoffRecord != "" {
+			reports = append(reports, texts.StepReport{Step: j, Role: words[j-1], HandoffPhase: handoffWord(role), HandoffVersion: row.HandoffVersion})
 		}
 	}
 	return reports

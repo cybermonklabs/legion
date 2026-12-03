@@ -111,8 +111,10 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
 // that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
 // row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
-// no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue
-// and role, so the subquery reads one row at most. The claims it reads are the issue's own
+// no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue,
+// role and step, so a role can hold several rows; the subquery takes the role's row now, the
+// first in record's phaseRowNowOrder, and tests that one row's step and claim, as
+// record.WorkerClaim reads it. The claims it reads are the issue's own
 // project's, the project the issue's key names, in the spelling claims.project holds
 // (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
 // the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
@@ -123,8 +125,9 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 // project's issue. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and c.token = coalesce((select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
-				and p.step_task <> '' and p.claim <> ''),
+		and c.token = coalesce((select case when p.step_task <> '' and p.claim <> '' then p.claim end
+				from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
+				order by p.entry desc, p.step_task collate "C" desc, p.step_place desc limit 1),
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
@@ -1100,9 +1103,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 // phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
 // of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
 // of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases).
-// The phases table keys a row by issue and role, so the map holds every row.
+// The phases table keys a row by issue, role and step, so a role can hold several rows; the read
+// takes each role's row now, the first in record's phaseRowNowOrder, as record.WorkerClaim reads it.
 func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
-	rows, err := tx.Query(ctx, `select role, claim, step_task from phases where issue = $1`, issue)
+	rows, err := tx.Query(ctx, `select distinct on (role) role, claim, step_task from phases where issue = $1
+		order by role, entry desc, step_task collate "C" desc, step_place desc`, issue)
 	if err != nil {
 		return nil, err
 	}
