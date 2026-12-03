@@ -79,14 +79,15 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 // judgedTables is every table an admission judgement reads (blockers.JudgeLine over
-// ReadLineFacts): the issue records, the slots, the tree lifecycles, the design gates, the outbox
-// rows of the starts owed (OwedStarts), the Dispatch mirror with its claims (DispatchIssuesOf,
-// DispatchChildren), and the plan rows each issue's record reads its running steps from
-// (issueColumns' last column, pods.RunningColumn, Issue.Running): whether its run has a plan
-// (issue_plans), its tasks and their steps. TestAnAdmissionJudgementReadsOnlyTheJudgedTables
-// holds a judgement's reads to this list.
-var judgedTables = []string{"issues", "slots", "tree_lifecycles", "design_gates", "outbox", "dispatch_issues", "dispatch_claims",
-	"issue_plans", "plan_tasks", "plan_steps"}
+// ReadLineFacts): the issue records with the moment each hold began (issue_holds, Hold.Since),
+// the slots with the moment each holder's wait began (slot_waits, Slot.WaitsSince), the tree
+// lifecycles, the design gates, the outbox rows of the starts owed (OwedStarts), the Dispatch
+// mirror with its claims (DispatchIssuesOf, DispatchChildren), and the plan rows each issue's
+// record reads its running steps from (issueColumns' last column, pods.RunningColumn,
+// Issue.Running): whether its run has a plan (issue_plans), its tasks and their steps.
+// TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
+var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -155,14 +156,19 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
-// stands. Its last column is no column of issues: it is the read of the issue's running steps
-// from the plan rows of its generation (pods.RunningColumn), one row for each task whose step
-// runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and each statement
-// that selects it is a package variable built once (issueByKeySQL and those beside each reader
-// below), never text built again at every call.
+// stands. Its second-last column is the time the issue's hold began (Hold.Since), read off
+// issue_holds, which only the engine's three moves into held write (MarkHoldBegan: a failed
+// claim's hold, the stop of a task and a parent's hold before its retro); scanIssue keeps it for a
+// held issue alone, so the lookup runs for a held issue alone too. Its last column is no column
+// of issues: it is the read of the issue's running steps from the plan rows of its generation
+// (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads as
+// Issue.Running. So issueColumns is no constant, and each statement that selects it is a package
+// variable built once (issueByKeySQL and those beside each reader below), never text built again
+// at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, ` +
+	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
@@ -616,6 +622,23 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
+// MarkHoldBegan records at as when key's hold began (Hold.Since), the time the slots reading
+// dates a held holder by. It is the one writer of issue_holds, and its callers are the engine's
+// three moves of an issue into held from a phase that is not held (workflow's holdBegan): a
+// failed claim's hold (claimFailed), the stop of a task (stopTask) and a parent's hold before its
+// retro (holdBeforeRetro), each in the transaction that writes the hold. A later hold of the same
+// issue replaces the time, so the row always dates the hold the issue stands in, and a hold's end
+// deletes nothing, since an issue that is not held never reads the row (issueColumns). The row
+// goes with its issue (issue_holds' foreign key), and a key with no record has no row to hold and
+// fails the write.
+func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
+	if _, err := tx.Exec(ctx, `insert into issue_holds (issue, held_at) values ($1, $2)
+		on conflict (issue) do update set held_at = excluded.held_at`, key, at); err != nil {
+		return fmt.Errorf("mark the hold of %s begun at %s: %w", key, at, err)
+	}
+	return nil
+}
+
 // MarkTreeStalledTold records at as the movement the daemon told root's tree stopped for. It is
 // the one writer of tree_stalled_told_at: PutIssue names the column nowhere, so the pass can
 // hold a copy of the root read before the telling and still mark it.
@@ -825,7 +848,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var answeredStep string
 	var repoBefore, repoChangePending, repoChangeReason string
 	var sinceSeq *int64
-	var since, declaredAt, repoCorrectedAt, treeStalledToldAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt *time.Time
+	var since, declaredAt, repoCorrectedAt, treeStalledToldAt, releasedForWaitAt, childrenWaitSince, childrenWaitedAt, heldSince *time.Time
 	var childrenWaitStart, childrenWaitTask, childrenWaitReason *string
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
@@ -845,7 +868,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &claimLeft, &running); err != nil {
+		&observedStepRole, &claimLeft, &heldSince, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -895,6 +918,10 @@ func scanIssue(row scanner) (*Issue, error) {
 	issue.Phase = phase.Phase(phaseValue)
 	if heldFrom != nil {
 		issue.Hold = &Hold{From: phase.Phase(*heldFrom), Reason: HoldReason(holdReason)}
+		if heldSince != nil {
+			utc := heldSince.UTC()
+			issue.Hold.Since = &utc
+		}
 	}
 	issue.Awaiting = awaitingOf(awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredBy, answeredDetail, sinceSeq, since)
 	if issue.Awaiting != nil && answeredFenced {
@@ -2017,6 +2044,79 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
+	}
+	return claims, nil
+}
+
+// HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
+// (HolderClaim), in one statement and no order. For every claim of the project that stands on an
+// issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
+// turn times, the queued time of the task it holds or else of its handshake's first queue,
+// whether it holds a task, when it stopped — failed_at for a failed claim, stopped_at, which the
+// claim store writes on the move into suspended or retired, for the other two — and what of its
+// role is on its way: the oldest start of the role the outbox holds, and the wake of a released
+// pod coming back for it. For every role of such an issue that the outbox holds a start of and
+// the project holds no claim of, it reads the issue, the role and the oldest of those starts.
+//
+// A start is a supervise row of op `start` keyed by the issue that names the role, read whatever
+// its lease, its due time or the pause that holds it, since each is on its way
+// (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
+// (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the role's
+// one open resume (pod_resumes_one_open_per_role: no first turn and no close) that no stuck pass
+// has marked (HolderClaim.WakeAt).
+//
+// Every time column is nullable and reads back as the zero time, a time the record does not
+// hold. The slots are read in the statement itself, so they are the ones the caller's transaction
+// holds: both callers read their slots in that same transaction, with no write of a slot between
+// (admit's tickRead, and the state route's read-only repeatable-read snapshot). The answer is
+// never nil, a project no slot holder of which has a claim or a start included.
+//
+// project is the claim project token, the spelling `claims.project` holds, which the caller
+// converts to (the interface's own doc).
+func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
+	rows, err := tx.Query(ctx, `with starts as (
+			select o.issue, coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
+			from outbox o
+			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
+				and o.issue in (select issue from slots)
+			group by 1, 2)
+		select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
+			coalesce(d.queued_at, c.handshake_queued_at), s.queued_at, r.at, d.claim_token is not null,
+			case when c.state = 'failed' then c.failed_at else c.stopped_at end
+		from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		left join starts s on s.issue = c.issue and s.role = c.role
+		left join pod_resumes r on r.project = c.project and r.issue = c.issue and r.role = c.role
+			and r.first_turn_at is null and r.closed_at is null and not r.stuck
+		where c.project = $1 and c.issue in (select issue from slots)
+		union all
+		select '', s.issue, s.role, '', '', '', null, null, null, s.queued_at, null, false, null
+		from starts s
+		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.role = s.role)`,
+		project, string(OutboxKindSupervise))
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
+	}
+	defer rows.Close()
+	claims := []HolderClaim{}
+	for rows.Next() {
+		var (
+			held                                                     HolderClaim
+			token, role, state, by                                   string
+			turnStart, turnEnd, queuedAt, startQueued, wake, stopped *time.Time
+		)
+		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startQueued,
+			&wake, &held.Pending, &stopped); err != nil {
+			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
+		}
+		held.Token, held.Role = claim.Token(token), claim.Role(role)
+		held.State, held.SuspendedBy = supervise.ClaimState(state), supervise.SuspendSource(by)
+		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
+		held.QueuedAt, held.StartQueuedAt, held.WakeAt = utcOrZero(queuedAt), utcOrZero(startQueued), utcOrZero(wake)
+		held.StoppedAt = utcOrZero(stopped)
+		claims = append(claims, held)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 	}
 	return claims, nil
 }
@@ -3874,8 +3974,12 @@ func nullableText(text string) any {
 	return text
 }
 
+// Slots is every slot of the database, in slot order, each with the time its holder began to wait
+// on another issue while it keeps the slot, where the pass marked one (Slot.WaitsSince, the row of
+// slot_waits that goes with the slot's).
 func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
-	rows, err := tx.Query(ctx, "select issue, index, admitted_at from slots order by index, issue")
+	rows, err := tx.Query(ctx, `select slots.issue, slots.index, slots.admitted_at, slot_waits.since from slots
+		left join slot_waits on slot_waits.issue = slots.issue order by slots.index, slots.issue`)
 	if err != nil {
 		return nil, fmt.Errorf("list slots: %w", err)
 	}
@@ -3883,8 +3987,13 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 	slots := []Slot{}
 	for rows.Next() {
 		var slot Slot
-		if err := rows.Scan(&slot.Issue, &slot.Index, &slot.AdmittedAt); err != nil {
+		var waitsSince *time.Time
+		if err := rows.Scan(&slot.Issue, &slot.Index, &slot.AdmittedAt, &waitsSince); err != nil {
 			return nil, fmt.Errorf("list slots: %w", err)
+		}
+		if waitsSince != nil {
+			utc := waitsSince.UTC()
+			slot.WaitsSince = &utc
 		}
 		slots = append(slots, slot)
 	}
@@ -3892,6 +4001,24 @@ func (s *Postgres) Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error) {
 		return nil, fmt.Errorf("list slots: %w", err)
 	}
 	return slots, nil
+}
+
+// MarkSlotWait writes or deletes issue's row of slot_waits (Slot.WaitsSince): the insert keeps a
+// row that stands, so a wait keeps the moment it began across every pass that reads it again, and
+// a holder holding no slot has no row to write, since the row references the slot's and goes
+// with it.
+func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error {
+	if !waits {
+		if _, err := tx.Exec(ctx, "delete from slot_waits where issue = $1", issue); err != nil {
+			return fmt.Errorf("clear the wait of %s's slot holder: %w", issue, err)
+		}
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `insert into slot_waits (issue, since) select issue, $2 from slots where issue = $1
+		on conflict (issue) do nothing`, issue, at); err != nil {
+		return fmt.Errorf("mark the wait of %s's slot holder begun at %s: %w", issue, at, err)
+	}
+	return nil
 }
 
 // PutSlot grants issue its slot, or moves it to another index. With the state events on
@@ -4546,7 +4673,7 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 // names a phase and carries that phase's task, which workflow.StartOrOwe alone writes and
 // refuses to write without either. $1 is the issue. It is the shape of the row an issue holds
 // one of per wait, so it is what EnqueueStart takes out; the slot mark alone cannot do that work,
-// since a start of accepting, retro or merging carries none (PhaseKeepsSlot).
+// since a start of accepting, retro or merging carries none (SlotRule.PhaseKeepsSlot).
 //
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
@@ -4587,9 +4714,9 @@ const pendingPhaseStart = `issue = $1 and kind = 'supervise'
 // that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
 // start behind that suspend, so the worker comes back after the stop rather than before it). Two
 // rows can stand together only where they were written for different phases — the mark is read
-// from the phase (PhaseKeepsSlot) and every caller writes the phase on the record before it
-// calls — so the issue stands in the newer row's phase and the outbox's phase fence finishes the
-// older without acting, as admission's repair does where that row waits in the line.
+// from the phase (SlotRule.PhaseKeepsSlot) and every caller writes the phase on the record before
+// it calls — so the issue stands in the newer row's phase and the outbox's phase fence finishes
+// the older without acting, as admission's repair does where that row waits in the line.
 //
 // The row written carries the replaced row's created_at because the waiting line is ordered on
 // created_at before id (OwedStart): the issue queued when its work first came back, and a second
