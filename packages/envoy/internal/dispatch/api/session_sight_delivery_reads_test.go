@@ -260,9 +260,11 @@ func noHiddenTitle(t *testing.T, what, body string) {
 // the delivery as a missing one, in its replay and as it is relayed live, where its payloads list
 // their keys as the missing id's do too (M8); a kept list answer is served only to a viewer of the
 // same sight (M9); a mention of a role whose holder the reader does not see reads as a mention of a
-// role nobody holds (M10); and the payloads of an edited or a deleted comment, suggestion or
-// message about such a session or such a role list their keys as the same post's about a missing
-// id or a role nobody holds do (M11).
+// role nobody holds (M10); the payloads of an edited or a deleted comment, suggestion or message
+// about such a session or such a role list their keys as the same post's about a missing id or a
+// role nobody holds do (M11); and the frame Dispatch sends a mentioned session, or a role's holder,
+// carries another session its reader does not see as the same frame about a missing id does, and
+// truly once its reader sees it (M12).
 func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	t.Run("M1_a_btw_mention_reads_as_a_missing_session", func(t *testing.T) {
@@ -720,4 +722,106 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			}
 		}
 	})
+	t.Run("M12_a_mention_frame_follows_its_recipients_sight", func(t *testing.T) {
+		t.Parallel()
+		// A frame Dispatch sends itself is a copy bound for one destination, so it carries
+		// another session as the outbox's copy there does (deliverymask.Readers): sendsOutside's
+		// own subject, whose reader is rlsMember, the person it is tied to, who does not see
+		// sendsHidden while rlsHush is private; and the kept lane of role:reviewer, which
+		// sendsOutside holds, whose reader is whoever holds the role next. Each frame of a comment
+		// that mentions sendsHidden beside the frame's recipient is compared with the same frame
+		// of a comment that mentions sendsUnknown there.
+		w := newHiddenReadsWorld(t)
+		w.listener.hold("reviewer", sendsOutside)
+		both := func(route, other string) string {
+			return w.commentWith(t, rlsOwner, rlsOpen, map[string]any{
+				"body":     "Over to both of you.",
+				"mentions": []map[string]string{{"target": route}, {"target": "session:" + other}},
+				"delivery": "btw",
+			})
+		}
+		for _, route := range []string{"session:" + sendsOutside, "role:reviewer"} {
+			hidden, missing := both(route, sendsHidden), both(route, sendsUnknown)
+			hiddenFrames, missingFrames := w.mentionFrames(t, sendsOutside, hidden), w.mentionFrames(t, sendsOutside, missing)
+			sameReads(t, "the mentions of the frame sent on "+route, sendsHidden, sendsUnknown, hiddenFrames, missingFrames,
+				func(frame sentMentionFrame, name string) string { return asIDOf(string(frame.mentions), name) })
+			sameReads(t, "the key order of the frame sent on "+route, sendsHidden, sendsUnknown, hiddenFrames, missingFrames,
+				func(frame sentMentionFrame, _ string) string { return keyordertest.Of(t, frame.payload) })
+			for _, frame := range hiddenFrames {
+				if frame.role != routeRole(route) {
+					t.Errorf("the frame sent on %s was marked with role %q, want %q", route, frame.role, routeRole(route))
+				}
+				if strings.Contains(string(frame.mentions), `"session_id":"`+sendsHidden+`"`) {
+					t.Errorf("the frame sent on %s carries %s's pin, which its reader may not learn of: %s", route, sendsHidden, frame.mentions)
+				}
+			}
+		}
+		// Once sendsHidden has acted in rlsHush and rlsMember sees rlsHush, sendsOutside's reader
+		// sees sendsHidden, and the frame on sendsOutside's own subject carries sendsHidden's pin,
+		// as the stored comment does.
+		placeSessions(t, w.database, rlsHush, sendsHidden)
+		w.seeHush(t, true)
+		if !w.agentsListed(t, rlsMember, sendsHidden) {
+			t.Fatalf("rlsMember's agents list does not name %s once it acted in %s and he sees it: the row proves nothing", sendsHidden, rlsHush)
+		}
+		seen := both("session:"+sendsOutside, sendsHidden)
+		for _, frame := range w.mentionFrames(t, sendsOutside, seen) {
+			if !strings.Contains(string(frame.mentions), `"session_id":"`+sendsHidden+`"`) {
+				t.Errorf("the frame sent to %s once its person sees %s carries no pin of it: %s", sendsOutside, rlsHush, frame.mentions)
+			}
+		}
+	})
+}
+
+// sentMentionFrame is one frame the stand-in listener took for a comment's mention: the role its send
+// was marked with, its event's payload, and that payload's mentions.
+type sentMentionFrame struct {
+	role     string
+	payload  json.RawMessage
+	mentions json.RawMessage
+}
+
+// mentionFrames is each frame the stand-in listener took to session for comment id's mentions, in
+// the order it took them, failing t for none.
+func (w *sendsWorld) mentionFrames(t *testing.T, session, id string) []sentMentionFrame {
+	t.Helper()
+	w.listener.Lock()
+	sends := slices.Clone(w.listener.sends)
+	w.listener.Unlock()
+	frames := []sentMentionFrame{}
+	for _, send := range sends {
+		if send.target != session || len(send.frame) == 0 {
+			continue
+		}
+		var frame struct {
+			Event struct {
+				Payload json.RawMessage `json:"payload"`
+			} `json:"event"`
+			Delivery struct {
+				CommentID string `json:"comment_id"`
+			} `json:"delivery"`
+		}
+		// The send carries its frame as a string of JSON (the listener's payload).
+		var carried string
+		if err := json.Unmarshal(send.frame, &carried); err != nil {
+			t.Fatalf("decode the payload of a send to %s: %v", session, err)
+		}
+		if err := json.Unmarshal([]byte(carried), &frame); err != nil {
+			t.Fatalf("decode a frame sent to %s: %v", session, err)
+		}
+		if frame.Delivery.CommentID != id {
+			continue
+		}
+		var post struct {
+			Mentions json.RawMessage `json:"mentions"`
+		}
+		if err := json.Unmarshal(frame.Event.Payload, &post); err != nil {
+			t.Fatalf("decode the payload of a frame sent to %s: %v", session, err)
+		}
+		frames = append(frames, sentMentionFrame{role: send.role, payload: frame.Event.Payload, mentions: post.Mentions})
+	}
+	if len(frames) == 0 {
+		t.Fatalf("the listener took no frame to %s for comment %s: the row proves nothing", session, id)
+	}
+	return frames
 }

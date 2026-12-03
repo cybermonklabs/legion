@@ -154,9 +154,13 @@ type sendOutcome struct {
 // session, still the one Dispatch resolved, is not who receives it. The attempt keeps naming that
 // session, and the role's holder answers it as any role-route attempt is answered
 // (lookUpRoleHolderReply).
+//
+// The frame is sent as its reader may read it (encodeFrame): another session it names that the
+// reader does not see is carried as a session id that does not exist. A read of that which fails
+// sends nothing and records why (frameUnreadFailure), which the next try reads again.
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame outboundFrame, connectedOnly bool,
 ) sendOutcome {
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
@@ -164,8 +168,12 @@ func (s *server) sendResolvedDelivery(
 	if target.SessionID == nil {
 		return sendOutcome{failure: deliverymask.NoLiveSessionPrefix}
 	}
+	encoded, err := s.encodeFrame(ctx, frame, route, *target.SessionID)
+	if err != nil {
+		return sendOutcome{failure: frameUnreadFailure(*target.SessionID, err)}
+	}
 	input := listenerSendInput(
-		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, frame, connectedOnly,
+		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, encoded, connectedOnly,
 	)
 	input.Role = routeRole(route)
 	send, err := s.deps.Envoy.Send(ctx, input)
@@ -860,10 +868,7 @@ func (s *server) deliverResolvedCommentMention(
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
 		return settled, nil, err
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	frame := outboundFrame{
 		Event: mentionFrameEvent(created, stored),
 		Delivery: map[string]any{
 			"attempt":    claimed.attempt,
@@ -871,9 +876,8 @@ func (s *server) deliverResolvedCommentMention(
 			"comment_id": stored.ID,
 			"target":     target.Target,
 		},
-	})
-	if err != nil {
-		return model.CommentDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
+		issueKey:   stored.IssueKey,
+		artifactID: stored.ArtifactID,
 	}
 	// The key is the mention's: its target and the mode the comment recorded on it, never the
 	// mode of this attempt (model.CommentMentionIdempotencyKey), so a second frame of this

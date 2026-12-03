@@ -307,7 +307,7 @@ func TestAQueuedSendWhoseSessionDoesNotSeeTheProjectIsWithheld(t *testing.T) {
 	})
 	t.Run("the queue of a session no listener knows", func(t *testing.T) {
 		session := sendsOutside
-		pending := pendingMessageDelivery{frame: []byte(`{}`), resolved: ResolvedMention{
+		pending := pendingMessageDelivery{resolved: ResolvedMention{
 			Target: "session:" + sendsOutside, Delivery: "btw", SessionID: &session, attemptSessionID: sendsOutside,
 		}}
 		queue := func(project string) sendOutcome {
@@ -441,7 +441,7 @@ func TestASendWhoseSightReadFailsIsTriedAgain(t *testing.T) {
 			try := sendOutcome{failure: w.served.withheldFromDelivery(ctx, target, &issue, nil)}
 			if try.failure == "" {
 				try = w.served.sendResolvedDelivery(ctx, target, target.Target, "body", "m1:btw", nil,
-					contracts.ExpectsReplyOptional, []byte(`{}`), false)
+					contracts.ExpectsReplyOptional, outboundFrame{}, false)
 			}
 			tries = append(tries, try)
 			return try.failure

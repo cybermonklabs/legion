@@ -74,9 +74,15 @@ func (s *server) queueForUnknownSession(
 	if withheld := s.withheldFromSession(ctx, pending.resolved.attemptSessionID, message.IssueKey, nil); withheld != "" {
 		return sendOutcome{failure: withheld}
 	}
+	// The copy goes to the session's own subject, so its frame is what that session may read
+	// (encodeFrame), as a send's is.
+	frame, err := s.encodeFrame(ctx, pending.frame, "session:"+pending.resolved.attemptSessionID, pending.resolved.attemptSessionID)
+	if err != nil {
+		return sendOutcome{failure: frameUnreadFailure(pending.resolved.attemptSessionID, err)}
+	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, pending.frame, false,
+		pending.urgency, wanted, frame, false,
 	))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {
