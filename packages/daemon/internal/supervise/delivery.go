@@ -2038,7 +2038,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		return err
 	}
 	d := *m.claim.Pending
-	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
+	token, issue, generation, role, loc := m.claim.Token, m.claim.Issue, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting := m.adopts(d)
 	prompt, carried := d.message(m.claim)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
@@ -2055,13 +2055,14 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	go func() {
 		// The send runs on a goroutine of its own, so its adoption, its prompt and its outcome's
 		// decision share one fresh context, one after another. The goroutine holds no lock of the
-		// machine, so it writes nothing of it: what the adoption learned of the pod reaches the
-		// machine with the outcome, whose decision records it (fenceOutcome).
+		// machine, so it reads only what this decision took of the claim and writes nothing of the
+		// machine: what the adoption learned of the pod reaches the machine with the outcome, whose
+		// decision records it (fenceOutcome).
 		working := m.worker()
 		var fixCopyPod string
 		var err error
 		if adopting {
-			fixCopyPod, err = m.adopt(working, role, loc, &d)
+			fixCopyPod, err = m.adopt(working, token, issue, role, loc, &d)
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
@@ -2262,17 +2263,19 @@ func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
 // with an error that wraps runtime.ErrAdoptionUnsupported, which the refusal charges nothing
 // (table.go's refused), and that pod is asked no such adoption again (awaitsNewerShim).
 //
-// adopt runs on the send's goroutine, which holds no lock of the machine, so it writes nothing of
-// the machine. An answer that echoes the fix's working copy answers the pod (podOf) whose shim made
-// it, "" where d names no fix's commit, and the send's outcome carries the pod to the decision that
-// records it (Machine.fixCopyPod, fenceOutcome).
-func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locator, d *Delivery) (string, error) {
+// adopt runs on the send's goroutine, which holds no lock of the machine, so it reads none of the
+// machine's claim, which a decision may write meanwhile (a rebuild's build among them): the claim's
+// token, issue, role and locator are the ones startSend took under the lock. Nor does it write
+// anything of the machine. An answer that echoes the fix's working copy answers the pod (podOf)
+// whose shim made it, "" where d names no fix's commit, and the send's outcome carries the pod to
+// the decision that records it (Machine.fixCopyPod, fenceOutcome).
+func (m *Machine) adopt(ctx context.Context, token claim.Token, issue string, role claim.Role, loc *runtime.Locator, d *Delivery) (string, error) {
 	if loc == nil {
-		return "", fmt.Errorf("adopt the working copy of %s: the claim has no locator", m.claim.Token)
+		return "", fmt.Errorf("adopt the working copy of %s: the claim has no locator", token)
 	}
-	id, err := m.deps.Identity(ctx, role, m.claim.Issue)
+	id, err := m.deps.Identity(ctx, role, issue)
 	if err != nil {
-		return "", fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
+		return "", fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, token, err)
 	}
 	started := m.deps.Clock.Now()
 	adoption := runtime.Adoption{FixFrom: d.FixFrom, MoveTo: d.MoveTo, FixBranch: d.FixBranch}
@@ -2282,7 +2285,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 	}
 	if (d.FixFrom != "" && adopted.FixDir == "") || adopted.MovedTo != d.MoveTo {
 		return "", fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
-			runtime.ErrAdoptionUnsupported, m.claim.Token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
+			runtime.ErrAdoptionUnsupported, token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
 	}
 	fixCopyPod := ""
 	if d.FixFrom != "" {
