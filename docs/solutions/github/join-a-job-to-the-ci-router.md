@@ -52,8 +52,8 @@ Write every name only its gate uses in its gate file.
    Every output carries the every-job term, since a run that selects every job (a dispatch of main, or one given `every-job`) skips the filter step:
    `<filter>: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.<filter> }}`.
    `ci-router-outputs.test.sh` fails an output without it, since a dispatch of main then leaves its job off.
-   A slow suite carries the `full-ci` term too, with its own `lane:<filter>` label beside it (the section on the job's class below says why), and ends with the `'false'` that makes the skip `changes`' own:
-   `<filter>: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:<filter>')) && steps.filter.outputs.<filter> || 'false' }}`.
+   A slow suite carries its own `lane:<filter>` label term (the section on the job's class below says why), and ends with the `'false'` that makes the skip `changes`' own:
+   `<filter>: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:<filter>')) && steps.filter.outputs.<filter> || 'false' }}`.
    Which jobs are slow suites is `.github/ci-notes/ci.md`'s rule ("Which lane a job runs in: the pull request or the merge queue"): a test job above 10 minutes at the 90th percentile of its pull-request runs. A build, vet, format, typecheck or lint check runs on every pull request whatever its time, so it never takes this term. No job runs in part: a job that mixes such checks with slow tests is split in two, the checks in a job of their own that a pull request runs and the tests in the job that keeps the old id and takes this term, so each runs all its steps wherever it runs (step 4 says where the second job's steps go).
 3. **`needs: changes`** on the job, and
    `if: needs.changes.outputs.<filter> == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')`.
@@ -119,8 +119,8 @@ exactly one class:
 
 A job an event must hold back gets its `changes` output
 set false on that event instead of an `if:` that skips it, so `ci-ok` reads the skip as
-unselected: that is how the slow suites are held back on a pull request that carries neither
-the label `full-ci` nor the job's own `lane:<filter>` (the output's term in step 2). `ci-ok`
+unselected: that is how the slow suites are held back on a pull request that does not carry
+the job's own `lane:<filter>` (the output's term in step 2). `ci-ok`
 names such a job as not run at this head, with the label that would run it. An `if:` that tests
 two outputs of `changes`, or one for not `'true'`, leaves the job in no class: `ci-ok` fails it,
 and `check-ci-filters.sh` refuses it, as it refuses an env that still binds one of the lists the
@@ -473,8 +473,8 @@ text is checked on the group by ci.yaml's `pr-title` job, which finds it with
 find-pr-payload.sh; pr-title.yaml runs on an edit alone, which a group never
 carries. The slow suites go the
 other way: the queue is where their result normally comes from, and a pull request runs one only
-under its `lane:<output>` label, for a need the pull request names (`full-ci` runs them all, for
-the few cases `.github/ci-notes/ci.md` names). The
+under its `lane:<output>` label, for a need the pull request names. No label runs them all;
+`.github/ci-notes/ci.md` says what to do where every slow suite is wanted on a head. The
 docs job runs on a group and on a pull request alike; docs-pages.yaml builds and publishes main's
 site on a push trigger of its own.
 
