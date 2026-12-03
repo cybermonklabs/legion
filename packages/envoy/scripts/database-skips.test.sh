@@ -167,45 +167,62 @@ cpu_file_count() {
   fi
 }
 
-# count NAME COMMAND...: runs COMMAND, keeping its stdout, stderr and exit status as NAME. It also
-# adds both to runs.log, which keeps every run's output for control 8, though a later run of the
-# same NAME replaces NAME's own files; each ends with a line break there, so that a last line
-# without one does not run into the next file's first.
-count() {
-  local name="$1"
-  shift
-  local code=0
-  local file before_cpu kept=0
-  local -A before_events=()
-  if [ -n "$JOB_RUNNER_TEMP" ]; then
-    before_cpu="$(cpu_file_count)"
-    for file in "$WORK"/{runner,events-*}/go-test-events/*.jsonl; do
-      [ ! -f "$file" ] || before_events["$file"]=1
-    done
-  fi
-  RUNNER_TEMP="$WORK/runner" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err" || code=$?
-  echo "$code" >"$WORK/$name.exit"
-  { cat "$WORK/$name.out"; echo; cat "$WORK/$name.err"; echo; } >>"$WORK/runs.log"
-
-  if [ -z "$JOB_RUNNER_TEMP" ]; then
-    return
-  fi
-  # go_cpu_record.py kept compares these controls' tests between commits. Both go-test-events-check and
-  # go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
-  local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
+event_files() {
+  local file
   for file in "$WORK"/{runner,events-*}/go-test-events/*.jsonl; do
-    if [ -f "$file" ] && [ -z "${before_events[$file]:-}" ]; then
+    if [ -f "$file" ]; then
+      printf '%s\0' "$file"
+    fi
+  done
+}
+
+keep_events() {
+  local name="$1" before_cpu="$2"
+  shift 2
+  local -A existing=()
+  local file kept=0
+  for file; do
+    existing["$file"]=1
+  done
+  # go_cpu_record.py kept compares these controls' tests between commits. Both go-test-events-check
+  # and go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
+  local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
+  while IFS= read -r -d '' file; do
+    if [ -z "${existing[$file]:-}" ]; then
       mkdir -p "$dest"
       cp "$file" "$dest/"
       kept=1
     fi
-  done
+  done < <(event_files)
   if [ "$kept" = 0 ] && [ "$(cpu_file_count)" -gt "$before_cpu" ]; then
     echo "database-skips.test.sh: $name ran a test binary but kept no go test events" >&2
     echo "database-skips.test.sh: failed (UNKNOWN: $name kept no go test events)"
     exit 1
   fi
 }
+
+# count NAME COMMAND...: runs COMMAND, saving its stdout, stderr and exit status by NAME.
+# It keeps both streams from every run in runs.log for control 8, ending each with a line break.
+# With a job's RUNNER_TEMP, it copies the command's new go test event files into the named
+# control's artifact and fails if a recorded test binary produced no new file.
+count() {
+  local name="$1"
+  shift
+  local code=0 before_cpu
+  local -a before_events=()
+  if [ -n "$JOB_RUNNER_TEMP" ]; then
+    before_cpu="$(cpu_file_count)"
+    mapfile -d '' -t before_events < <(event_files)
+  fi
+  RUNNER_TEMP="$WORK/runner" "$@" >"$WORK/$name.out" 2>"$WORK/$name.err" || code=$?
+  echo "$code" >"$WORK/$name.exit"
+  { cat "$WORK/$name.out"; echo; cat "$WORK/$name.err"; echo; } >>"$WORK/runs.log"
+
+  if [ -n "$JOB_RUNNER_TEMP" ]; then
+    keep_events "$name" "$before_cpu" "${before_events[@]}"
+  fi
+}
+
 out() { cat "$WORK/$1.out"; }
 code() { cat "$WORK/$1.exit"; }
 # seen NAME: the run's exit status and what it printed, on one line.

@@ -24,6 +24,7 @@ import (
 )
 
 const query = "select 1"
+const concurrentWorkers = 4
 
 var pathName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -33,7 +34,7 @@ type probe struct {
 	clock          clock.Clock
 	stdout, stderr io.Writer
 
-	idleTrips  int // Divisible by four for the concurrent pattern.
+	idleTrips  int // Divisible by concurrentWorkers for the concurrent pattern.
 	mixedTrips int
 
 	// Notifies a test just before and just after the mixed pattern's SQL loop.
@@ -205,7 +206,7 @@ func (p probe) idle(ctx context.Context, rows *bufio.Writer, paths []probePath, 
 		if err := report("batch", p.batch(ctx, path.url)); err != nil {
 			return failed, err
 		}
-		if err := report("concurrent", p.serial(ctx, path.url, 4)); err != nil {
+		if err := report("concurrent", p.serial(ctx, path.url, concurrentWorkers)); err != nil {
 			return failed, err
 		}
 		start := p.clock.Now()
@@ -229,7 +230,7 @@ func (p probe) idle(ctx context.Context, rows *bufio.Writer, paths []probePath, 
 
 func (p probe) serial(ctx context.Context, url string, workers int) idleResult {
 	var result idleResult
-	var conns [4]*pgx.Conn
+	var conns [concurrentWorkers]*pgx.Conn
 	n := 0
 	perConn := p.idleTrips / workers
 	for range workers {
@@ -243,33 +244,30 @@ func (p probe) serial(ctx context.Context, url string, workers int) idleResult {
 		n++
 	}
 	result.times = make([]timing, n*perConn)
-	measure := func(conn *pgx.Conn, times []timing, errs *failures) {
-		for i := range times {
-			start := p.clock.Now()
-			cause := checkOne(conn.QueryRow(ctx, query))
-			times[i] = timing{start, p.clock.Now().Sub(start)}
-			if cause != "" {
-				errs.add(1, cause)
-			}
-		}
+	if n == 0 {
+		return result
 	}
-	if n == 1 {
-		measure(conns[0], result.times, &result.failures)
-	} else if n > 1 {
-		var wg sync.WaitGroup
-		var errs [4]failures
-		start := make(chan struct{})
-		for i, conn := range conns[:n] {
-			wg.Go(func() {
-				<-start
-				measure(conn, result.times[i*perConn:(i+1)*perConn], &errs[i])
-			})
-		}
-		close(start)
-		wg.Wait()
-		for _, f := range errs[:n] {
-			result.add(f.count, f.cause)
-		}
+	var wg sync.WaitGroup
+	var errs [concurrentWorkers]failures
+	start := make(chan struct{})
+	for i, conn := range conns[:n] {
+		wg.Go(func() {
+			<-start
+			times := result.times[i*perConn : (i+1)*perConn]
+			for j := range times {
+				start := p.clock.Now()
+				cause := checkOne(conn.QueryRow(ctx, query))
+				times[j] = timing{start, p.clock.Now().Sub(start)}
+				if cause != "" {
+					errs[i].add(1, cause)
+				}
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	for _, f := range errs[:n] {
+		result.add(f.count, f.cause)
 	}
 	return result
 }
@@ -344,6 +342,16 @@ func percentileIndex(n, pct int) int {
 	return (n*pct+99)/100 - 1 // Nearest rank, converted to a zero-based index.
 }
 
+func percentiles[T any](samples []T, elapsed func(T) time.Duration) (int64, int64) {
+	n := len(samples)
+	if n == 0 {
+		return 0, 0
+	}
+	slices.SortFunc(samples, func(a, b T) int { return cmp.Compare(elapsed(a), elapsed(b)) })
+	return elapsed(samples[percentileIndex(n, 50)]).Microseconds(),
+		elapsed(samples[percentileIndex(n, 90)]).Microseconds()
+}
+
 func (p probe) reportIdle(rows *bufio.Writer, kind, name, pattern string, result idleResult) error {
 	var total time.Duration
 	for _, t := range result.times {
@@ -356,12 +364,7 @@ func (p probe) reportIdle(rows *bufio.Writer, kind, name, pattern string, result
 		return err
 	}
 	n := len(result.times)
-	var p50, p90 int64
-	if n != 0 {
-		slices.SortFunc(result.times, func(a, b timing) int { return cmp.Compare(a.elapsed, b.elapsed) })
-		p50 = result.times[percentileIndex(n, 50)].elapsed.Microseconds()
-		p90 = result.times[percentileIndex(n, 90)].elapsed.Microseconds()
-	}
+	p50, p90 := percentiles(result.times, func(t timing) time.Duration { return t.elapsed })
 	_, err := fmt.Fprintf(p.stdout, "pg roundtrips %s: path=%s pattern=%s n=%d total_ms=%.3f p50_us=%d p90_us=%d errors=%d\n", kind, name, pattern, n, float64(total)/float64(time.Millisecond), p50, p90, result.count)
 	return err
 }
@@ -369,7 +372,7 @@ func (p probe) reportIdle(rows *bufio.Writer, kind, name, pattern string, result
 type samplePath struct {
 	probePath
 	conn      *pgx.Conn
-	latencies []int64
+	latencies []time.Duration
 	errors    int
 }
 
@@ -393,13 +396,8 @@ func (p probe) sample(ctx context.Context, rows *bufio.Writer, paths []probePath
 		select {
 		case <-ctx.Done():
 			for _, state := range states {
-				var p50, p90 int64
 				n := len(state.latencies)
-				if n != 0 {
-					slices.Sort(state.latencies)
-					p50 = state.latencies[percentileIndex(n, 50)]
-					p90 = state.latencies[percentileIndex(n, 90)]
-				}
+				p50, p90 := percentiles(state.latencies, func(d time.Duration) time.Duration { return d })
 				if _, err := fmt.Fprintf(p.stdout, "pg roundtrips load: path=%s n=%d p50_us=%d p90_us=%d errors=%d\n", state.name, n, p50, p90, state.errors); err != nil {
 					return err
 				}
@@ -443,7 +441,7 @@ func (p probe) sampleOne(ctx context.Context, rows *bufio.Writer, state *sampleP
 		_ = state.conn.Close(ctx)
 		state.conn = nil
 	} else {
-		state.latencies = append(state.latencies, t.elapsed.Microseconds())
+		state.latencies = append(state.latencies, t.elapsed)
 	}
 	return t.write(rows, "load", state.name, "sample", cause != "")
 }

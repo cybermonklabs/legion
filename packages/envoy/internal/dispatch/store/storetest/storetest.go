@@ -169,14 +169,8 @@ func clone(t testing.TB, template string) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
-	defer timing.record()
-	if err := timedAdminExec(t, cloneStatement(name, template), &timing); err != nil {
-		t.Fatalf("clone isolated database from template %s: %v", template, err)
-	}
-	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := timedAdminExec(t, testdb.WithoutJIT(name), &timing); err != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
-	}
+	defer clones.record(&timing)
+	createTestDatabase(t, name, template, &timing)
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
 	database, err := store.Open(context.Background(), url)
@@ -258,15 +252,32 @@ func Empty(t testing.TB) string {
 	ready(t)
 	name := randomName(t, "dispatch_test_")
 	var timing cloneTiming
-	defer timing.record()
-	if err := timedAdminExec(t, "create database "+name+" strategy file_copy", &timing); err != nil {
-		t.Fatalf("create empty database: %v", err)
+	defer clones.record(&timing)
+	createTestDatabase(t, name, "", &timing)
+	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
+}
+
+func createTestDatabase(t testing.TB, name, template string, timing *cloneTiming) {
+	t.Helper()
+	statement := ""
+	if template == "" {
+		statement = "create database " + name + " strategy file_copy"
+	} else {
+		statement = cloneStatement(name, template)
+	}
+	if err := adminExec(t, statement, timing); err != nil {
+		if template == "" {
+			t.Fatalf("create empty database: %v", err)
+		}
+		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	if err := timedAdminExec(t, testdb.WithoutJIT(name), &timing); err != nil {
-		t.Fatalf("turn JIT off on %s: %v", name, err)
+	if err := adminExec(t, testdb.WithoutJIT(name), timing); err != nil {
+		if template == "" {
+			t.Fatalf("turn JIT off on %s: %v", name, err)
+		}
+		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
-	return testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 }
 
 // templates are the templates this test binary made, by key, each once: Open's (openKey) and each
@@ -314,13 +325,13 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 		}
 		name := "dispatch_template_" + suffix
 		// The template is a file copy of template1, for the reason each clone of it is one.
-		if err := adminExec(t, "create database "+name+" strategy file_copy"); err != nil {
+		if err := adminExec(t, "create database "+name+" strategy file_copy", nil); err != nil {
 			entry.err = fmt.Errorf("create template database: %w", err)
 			return
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
+		if err := adminExec(t, testdb.WithoutJIT(name), nil); err != nil {
 			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
 			return
 		}
@@ -330,7 +341,7 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.
-		if err := adminExec(t, "alter database "+entry.name+" with allow_connections false"); err != nil {
+		if err := adminExec(t, "alter database "+entry.name+" with allow_connections false", nil); err != nil {
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
@@ -348,11 +359,70 @@ func cloneStatement(name, template string) string {
 	return "create database " + name + " template " + template + " strategy file_copy"
 }
 
-// adminExec runs the template's statements through timedAdminExec without counting them in the
-// clone summary.
-func adminExec(t testing.TB, statement string) error {
-	var untimed cloneTiming
-	return timedAdminExec(t, statement, &untimed)
+// adminExec runs statement on the admin pool. A non-nil timing records the wait and the
+// statement's run in the clone summary.
+//
+// Its wait for one of the pool's connections ends by the connect end (testdb.ConnectEnd), or a
+// second from now where less than one is left: testdb.TimeoutUntil, the rule each new connection's
+// connect bound follows (openAdmin). That one bound ends the wait whatever it waits for: the pool's
+// semaphore, while drops or other statements hold all four of its connections (MaxConns); a new
+// connection's connect, where the pool has none idle; and pgxpool's ping of a connection idle more
+// than a second. So past the connect end the wait for a busy pool and that ping get one second,
+// and a new connection's connect has a second of its own. A drop holds a connection for up to
+// testdb.NoDeadlineConnectTimeout while the server holds its login, so a statement whose wait had
+// no bound waited for four such drops past the connect end, into go test's alarm
+// (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool, and in CI
+// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
+// itself then runs with no bound of this package's, so a test that makes one after its connect
+// end, on a server that answers, still gets its database once its wait has a connection within
+// that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
+// failed docs' leak-check child, whose template, under load, was still being made 5 s past its
+// connect end. So a statement that hangs once it has its connection, on a server that accepted it
+// and never answers, is bounded only by go test's alarm, as at main: the connect end is too short
+// a bound for it, and this package names no other. Where t names no deadline the wait has none.
+// A failed wait says how long it waited and its bound ("wait for an admin connection (waited 1.001s
+// of a 1s bound)"), so a reader can tell a wait that ran out from one that never waited
+// (TestATestsAdminStatementPastTheConnectEndStillRuns skips only on the first). The wait is
+// measured from before its deadline is set, so one that ran out reads at least its bound.
+func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
+	began := time.Now()
+	if timing != nil && timing.start.IsZero() {
+		timing.start = began
+	}
+	ctx, cancel := context.Background(), func() {}
+	var timeout time.Duration
+	if end, bounded := testdb.ConnectEnd(t); bounded {
+		timeout = testdb.TimeoutUntil(end)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	connection, err := shared.admin.Acquire(ctx)
+	acquired := time.Now()
+	cancel()
+	if timing != nil {
+		timing.wait += acquired.Sub(began)
+	}
+	if err != nil {
+		if timing != nil && !timing.end.IsZero() {
+			// The create ran, but the wait for its ALTER failed.
+			timing.end = acquired
+		}
+		bound := "no"
+		if timeout != 0 {
+			bound = "a " + timeout.String()
+		}
+		return fmt.Errorf("wait for an admin connection (waited %s of %s bound): %w", acquired.Sub(began).Round(time.Millisecond), bound, err)
+	}
+	defer connection.Release()
+	var executing time.Time
+	if timing != nil {
+		executing = time.Now()
+	}
+	_, err = connection.Exec(context.Background(), statement)
+	if timing != nil {
+		timing.end = time.Now()
+		timing.create += timing.end.Sub(executing)
+	}
+	return err
 }
 
 // DefaultParallel is how many tests of a package run at once when its TestMain calls
@@ -406,7 +476,7 @@ func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
 	code := run()
-	printCloneSummary(os.Stderr, time.Since(started))
+	clones.print(os.Stderr, time.Since(started))
 	if shared.admin == nil {
 		return code
 	}

@@ -99,7 +99,7 @@ start() {
     if ! sudo modprobe sch_netem; then
       # A runner image's package lists can be stale or absent, so read them before the install.
       sudo apt-get update -q || error "could not read the package lists to install netem for ${services[*]}"
-      sudo apt-get install -y "linux-modules-extra-$(uname -r)" || error "could not install netem for ${services[*]}"
+      sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || error "could not install netem for ${services[*]}"
       sudo modprobe sch_netem || error "could not load netem for ${services[*]}"
     fi
     for i in "${!services[@]}"; do
