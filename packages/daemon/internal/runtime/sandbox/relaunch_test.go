@@ -1403,13 +1403,13 @@ func TestALaunchThatWaitsOutItsPodSaysWhatTheSandboxReports(t *testing.T) {
 	result := make(chan error, 1)
 	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
 	name := SandboxName(workerToken)
-	g.eventually("the store to hold the controller's condition", func() bool {
-		u, err := g.r.storedObject(name)
-		if err != nil || u == nil {
+	g.eventually("the store to hold the Running Sandbox with Ready=False PodSchedulingBlocked", func() bool {
+		s, err := g.r.storedSandbox(name)
+		if err != nil || s == nil || s.mode() != modeRunning {
 			return false
 		}
-		conditions, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
-		return len(conditions) > 0
+		ready := s.condition(conditionReady)
+		return ready != nil && ready.Status == blocked.Status && ready.Reason == blocked.Reason
 	})
 	awaitArmedAt(t, fc, "the launch's wait for its new pod", fc.Now().Add(g.r.bootTimeout), nil)
 	fc.Advance(g.r.bootTimeout)

@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -496,7 +497,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			// it creates (replaceSupersededSandbox).
 			s = suspended
 		case s.mode() != modeSuspended:
-			if err := r.suspendRecordingEnd(bounded, s, pod); err != nil {
+			if s, err = r.suspendRecordingEnd(bounded, s, pod); err != nil {
 				return fail("suspend its sandbox", err)
 			}
 		default:
@@ -510,7 +511,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("mark its kept volume for the reset", err)
 			}
 		}
-		old, err := r.awaitPodGone(bounded, s)
+		old, err := r.waitOutPod(bounded, s, replacement == "")
 		if err != nil {
 			return fail("wait out its previous pod", err)
 		}
@@ -1619,11 +1620,32 @@ func (r *Runtime) unstrand(name string) {
 // nothing about it (decision 2). It returns every uid it saw holding the name, none of which is
 // the incarnation the relaunch will return.
 func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox) (map[types.UID]bool, error) {
+	return r.waitOutPod(ctx, s, false)
+}
+
+// waitOutPod also waits for the controller's acknowledgement when the launch will set the same
+// Sandbox Running again. An earlier Running reconcile can still create a pod after a GET found
+// none, and a Suspended reconcile can select it for deletion before the mode changes back. In
+// Agent Sandbox v1.0.3, reconciles of one Sandbox run in order; Suspended=True for the current
+// generation means the controller has reconciled that spec and found no pod. Check the API for
+// absence after that acknowledgement, still within the single boot timeout.
+func (r *Runtime) waitOutPod(ctx context.Context, s *sandbox, confirmSuspension bool) (map[types.UID]bool, error) {
+	suffix := " to be gone"
+	if confirmSuspension {
+		suffix = " to be gone and the controller to confirm its suspension"
+	}
+	what := "the pod of sandbox " + s.Name + suffix
 	old := map[types.UID]bool{}
 	gone := func(ctx context.Context) (bool, error) {
 		if pod := r.storedPod(s.Name); ownedBy(pod, s.UID) {
 			old[pod.UID] = true
 			return false, nil
+		}
+		if confirmSuspension {
+			held, err := r.storedObject(s.Name)
+			if err != nil || held == nil || held.GetUID() != s.UID || !suspensionObserved(held, s.Generation) {
+				return false, err
+			}
 		}
 		pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -1638,8 +1660,28 @@ func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox) (map[types.UID]b
 		}
 		return true, nil
 	}
-	err := r.await(ctx, r.bootTimeout, fmt.Sprintf("the pod of sandbox %s to be gone", s.Name), gone)
+	err := r.await(ctx, r.bootTimeout, what, gone)
 	return old, err
+}
+
+// suspensionObserved reads only the mode and status; decoding the pod template on each wake
+// while the old pod goes is unnecessary.
+func suspensionObserved(s *unstructured.Unstructured, generation int64) bool {
+	current := s.GetGeneration()
+	mode, _, _ := unstructured.NestedString(s.Object, "spec", "operatingMode")
+	if current < generation || mode != modeSuspended || s.GetDeletionTimestamp() != nil {
+		return false
+	}
+	value, _, _ := unstructured.NestedFieldNoCopy(s.Object, "status", "conditions")
+	conditions, _ := value.([]any)
+	for _, entry := range conditions {
+		c, _ := entry.(map[string]any)
+		if c["type"] == conditionSuspended && c["status"] == string(metav1.ConditionTrue) {
+			observed, _ := c["observedGeneration"].(int64)
+			return observed == current
+		}
+	}
+	return false
 }
 
 // awaitNewPod waits, bounded by the boot timeout, for a pod the Sandbox owns that is none of old
@@ -2187,15 +2229,14 @@ func (daemonEnd) annotations() map[string]*string { return map[string]*string{} 
 // of the pod the Sandbox owns is recorded under daemonSuspendedAct (meanToEndPodOf) whether or not
 // the reset mark makes the patch a merge patch: a pod whose init container keeps failing shows no
 // reason, and its end, with no record, would read as one from outside the pod (suspend).
-func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
+func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *corev1.Pod) (*sandbox, error) {
 	var names suspensionNames = daemonEnd{}
 	if ownedBy(pod, s.UID) {
 		if end := runtime.PodEnd(pod.Status.Reason, pod.Status.Message); end != "" {
 			names = ownEnd{uid: pod.UID, end: end}
 		}
 	}
-	_, err := r.suspendOver(ctx, s, pod, names)
-	return err
+	return r.suspendOver(ctx, s, pod, names)
 }
 
 // suspendOver sets the Sandbox read as s Suspended to take pod down, and writes on it the
@@ -2220,11 +2261,11 @@ func (r *Runtime) suspendRecordingEnd(ctx context.Context, s *sandbox, pod *core
 //
 // A Sandbox that is not Suspended has the end recorded once (meanToEnd), and then takes the bare
 // JSON patch of the mode, which records nothing, where there is no annotation to write
-// (sendSuspended), and otherwise one merge patch of the mode and the annotations
-// (suspendAnnotating). A Sandbox already Suspended takes a merge patch of the annotations alone
+// (sendSuspended), and otherwise one merge patch of the mode and the annotations (suspendAnnotating).
+// A Sandbox already Suspended takes a merge patch of the annotations alone
 // (annotate), of those it does not carry with the same value already, and no write where there is
-// none; it records nothing, since no such patch ends the pod. It returns the Sandbox as the patch
-// left it, and s where it wrote no merge patch.
+// none; it records nothing, since no such patch ends the pod. It returns the Sandbox as any patch
+// left it, or s where it wrote none.
 func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames) (*sandbox, error) {
 	annotations := names.annotations()
 	if fault := volumeFault(s, pod); fault != "" {
@@ -2233,7 +2274,7 @@ func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, 
 	if s.mode() != modeSuspended {
 		names.meanToEnd(ctx, r, s)
 		if len(annotations) == 0 {
-			return s, r.sendSuspended(ctx, s)
+			return r.sendSuspended(ctx, s)
 		}
 		return r.suspendAnnotating(ctx, s, annotations)
 	}

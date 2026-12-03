@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -42,9 +44,10 @@ const sandboxNamespace = "legion"
 //
 // The controller stand-in reconciles every Sandbox a few times a second, as the real one does: a
 // Running Sandbox with no pod gets the pod its podTemplate describes, Ready, with the owner
-// reference and labels the controller gives it; a Suspended Sandbox's pod is deleted; a Sandbox's
-// Service is made when it asks for one and removed with it. Each pod it reports Ready starts the
-// pod's processes through onPodReady — in this rig, a real `legion launcher` per role.
+// reference and labels the controller gives it; a Suspended Sandbox's pod is deleted and a pass
+// that finds no pod reports it Suspended. A Sandbox's Service is made when it asks for one and
+// removed with it. Each pod it reports Ready starts the pod's processes through onPodReady —
+// in this rig, a real `legion launcher` per role.
 type issueSandboxAPI struct {
 	// url is the server a test served the API on (serve), empty until one did.
 	url     string
@@ -236,6 +239,8 @@ func (a *issueSandboxAPI) reconcile() {
 		case mode != "Running" && hasPod:
 			a.deleteLocked("pods", name)
 			todo = append(todo, work{pod: name, gone: true})
+		case mode == "Suspended" && !hasPod:
+			a.reportSuspendedLocked(name, object)
 		}
 		if service, _ := spec["service"].(bool); service {
 			if _, made := a.objects["services"][name]; !made {
@@ -266,6 +271,49 @@ func (a *issueSandboxAPI) reconcile() {
 			ready(w.pod, w.uid, w.roles)
 		}
 	}
+}
+
+// reportSuspendedLocked acknowledges the Sandbox's current generation after a pass found no pod.
+func (a *issueSandboxAPI) reportSuspendedLocked(name string, object map[string]any) {
+	const suspended = "Suspended"
+	metadata, _ := object["metadata"].(map[string]any)
+	generation := kubeGeneration(metadata)
+	status, _ := object["status"].(map[string]any)
+	conditions, _ := status["conditions"].([]any)
+	index := len(conditions)
+	var transitionTime string
+	for i, entry := range conditions {
+		c, _ := entry.(map[string]any)
+		if c["type"] != suspended {
+			continue
+		}
+		if c["status"] == string(metav1.ConditionTrue) {
+			if c["observedGeneration"] == generation {
+				return
+			}
+			transitionTime, _ = c["lastTransitionTime"].(string)
+		}
+		index = i
+		break
+	}
+	if transitionTime == "" {
+		transitionTime = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	// Copy only the containers being changed. putLocked snapshots the whole object for watchers.
+	updated := make([]any, max(len(conditions), index+1))
+	copy(updated, conditions)
+	updated[index] = map[string]any{
+		"type": suspended, "status": string(metav1.ConditionTrue), "observedGeneration": generation,
+		"lastTransitionTime": transitionTime, "reason": "PodTerminated",
+		"message": "Pod has been terminated. Sandbox is suspended",
+	}
+	nextStatus := make(map[string]any, len(status)+1)
+	maps.Copy(nextStatus, status)
+	nextStatus["conditions"] = updated
+	next := maps.Clone(object)
+	next["status"] = nextStatus
+	a.putLocked("sandboxes", name, next)
 }
 
 // launcherTokensLocked is every role of the pod with the launcher token the daemon wrote into its
@@ -783,6 +831,7 @@ func (a *issueSandboxAPI) replace(w http.ResponseWriter, r *http.Request, kind k
 // patch applies the runtime's JSON patch (a Sandbox's operatingMode and labels, each with its
 // `test` preconditions) or a JSON merge patch (a role's address record, a suspension naming a
 // displaced pod), as outbox_issue_suspend_test.go's stand-in does.
+// Only a changed Sandbox spec bumps its generation, once per patch.
 func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kubeResource, name string) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -798,12 +847,14 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 	}
 	object := kubeClone(held)
 	meta, _ := object["metadata"].(map[string]any)
+	var specPatched bool
 	if strings.HasPrefix(strings.TrimSpace(string(body)), "{") {
 		var merge map[string]any
 		if err := json.Unmarshal(body, &merge); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		_, specPatched = merge["spec"]
 		kubeMerge(object, merge)
 	} else {
 		var ops []struct {
@@ -825,7 +876,7 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 				return
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/spec/"):
 				spec[kubePointer(strings.TrimPrefix(op.Path, "/spec/"))] = op.Value
-				meta["generation"] = kubeGeneration(meta) + 1
+				specPatched = true
 			case op.Op == "add" && strings.HasPrefix(op.Path, "/metadata/labels/"):
 				labels, _ := meta["labels"].(map[string]any)
 				if labels == nil {
@@ -844,6 +895,16 @@ func (a *issueSandboxAPI) patch(w http.ResponseWriter, r *http.Request, kind kub
 				http.Error(w, "unexpected patch "+op.Op+" "+op.Path, http.StatusConflict)
 				return
 			}
+		}
+	}
+	if kind.resource == "sandboxes" {
+		heldMeta, _ := held["metadata"].(map[string]any)
+		if specPatched && !reflect.DeepEqual(held["spec"], object["spec"]) {
+			meta["generation"] = kubeGeneration(heldMeta) + 1
+		} else if generation, ok := heldMeta["generation"]; ok {
+			meta["generation"] = generation
+		} else {
+			delete(meta, "generation")
 		}
 	}
 	stored := a.putLocked(kind.resource, name, object)

@@ -1155,7 +1155,8 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // two deletes write theirs (deleteSandbox, deleteFenced).
 func (r *Runtime) suspend(ctx context.Context, s *sandbox) error {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
-	return r.sendSuspended(ctx, s)
+	_, err := r.sendSuspended(ctx, s)
+	return err
 }
 
 // suspendedMode is the JSON patch operation that sets a Sandbox Suspended. The bare JSON patch of
@@ -1165,11 +1166,10 @@ var suspendedMode = jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: m
 
 // sendSuspended sends the bare JSON patch of the mode, suspendedMode alone, fenced to the Sandbox
 // read as s (patch): a Sandbox replaced in between is never written. It records nothing: its two
-// callers, suspend and suspendOver, record the daemon's end of the pod before they call it, so
-// each suspension it sends is recorded once.
-func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) error {
-	_, err := r.patch(ctx, s, suspendedMode)
-	return err
+// callers, suspend and suspendOver, record the daemon's end of the pod before they call it. It
+// returns the Sandbox as patched, with the generation the controller must acknowledge.
+func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, error) {
+	return r.patch(ctx, s, suspendedMode)
 }
 
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the

@@ -10984,7 +10984,10 @@ Agent Sandbox then makes a new, empty claim under the live Sandbox.
 **The move of a volume.**
 A `ReadWriteOnce` volume attaches to one node.
 After a drain, an eviction or a scale-down, the kubelet unmounts the volume, and the next pod attaches it in seconds.
-When a node stops answering, its pod stays `Terminating` until something removes the pod's object, and each launch until then fails in `awaitPodGone`, as for every pod.
+When a node stops answering, the pod can stay `Terminating`, and the launch fails if Kubernetes does not remove the Pod object within the boot timeout.
+Before it sets the same Sandbox `Running` again, the daemon waits for Agent Sandbox to report `Suspended=True` for that Sandbox generation.
+The daemon then confirms with a Pod read from the API server that the old pod is absent.
+Both checks use the same boot timeout: an earlier `Running` reconciliation can still create a pod after a Pod read found none.
 Once the old pod is gone from the API, Kubernetes force-detaches the volume from that node after 6 minutes.
 Until the volume detaches, the next pod stands `Pending`, and a launch reads a pod in that state as one that never started once it is older than the boot timeout (`worker_boot_timeout_seconds`, 120 s by default).
 
