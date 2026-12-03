@@ -32,11 +32,29 @@ func servingReleasedClaim(t *testing.T, st *Store, role claim.Role) {
 	}
 }
 
-// openWorkers is the open steps' workers as workflow.OpenWorkers names them, read from the issue in
-// tx, which the store cannot import: at step the role of the running step (pods.StepRoleSQL, the
-// plan rows of the issue's run), elsewhere the role phase.RoleFor names, and none for the
-// architect's phases.
-func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Role, error) {
+// implementingWorkers is the claims of the open steps' workers as workflow.OpenWorkers and
+// record.WorkerClaim name them for the phases these tests use, read from the issue in tx: the
+// implementer's own claim while the issue implements, and nobody otherwise.
+func implementingWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
+	var stands string
+	if err := tx.QueryRow(ctx, `select phase from issues where key = $1`, issue).Scan(&stands); err != nil {
+		return nil, err
+	}
+	if phase.Phase(stands) != phase.Implementing {
+		return nil, nil
+	}
+	worker, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+	if err != nil {
+		return nil, err
+	}
+	return []claim.Token{worker}, nil
+}
+
+// openWorkers is the claims of the open steps' workers as workflow.OpenWorkers and
+// record.WorkerClaim name them, read from the issue in tx, which the store cannot import: at step
+// the claim of the role of the running step (pods.StepRoleSQL, the plan rows of the issue's run),
+// elsewhere the claim of the role phase.RoleFor names, and none for the architect's phases.
+func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error) {
 	var stands, stepRole string
 	if err := tx.QueryRow(ctx, `select i.phase, `+pods.StepRoleSQL("i.key", "i.generation")+` from issues i where i.key = $1`,
 		issue).Scan(&stands, &stepRole); err != nil {
@@ -49,7 +67,11 @@ func openWorkers(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Role, er
 	if role == "" || role == claim.RoleArchitect {
 		return nil, nil
 	}
-	return []claim.Role{role}, nil
+	worker, err := claim.NewToken("legion", issue, role)
+	if err != nil {
+		return nil, err
+	}
+	return []claim.Token{worker}, nil
 }
 
 // getsBackstop stands in for the daemon's rule of whether an open step's worker gets a backstop
@@ -337,6 +359,63 @@ func TestACancelWhilePausedAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T)
 	}
 	if want := []string{"checker at step, run 1"}; !slices.Equal(asked, want) {
 		t.Fatalf("the cancel at step 2 asked whether %q get a backstop, want %q: the role of the running step alone", asked, want)
+	}
+}
+
+// A cancel made while the project is paused arms the backstop of the claim that works an open step
+// (ReleaseCancelPause.OpenWorkers), which a released claim is by its token: two claims of one issue
+// can hold one role, the agent of a key on the implementer's step beside the implementer's own
+// claim, and only the step's worker gets a backstop. Here the release stopped the implementer's own
+// claim while the key's agent, live, works the implementer's step, so the cancel records that claim
+// stopped by the pause and arms it no backstop. The control is the same cancel where the
+// implementer's own claim works the step, which arms its backstop. A cancel that matched the
+// released claim by its role would arm one in both.
+func TestACancelWhileThePausedProjectArmsTheBackstopOfTheStepsWorkerAlone(t *testing.T) {
+	t.Parallel()
+	const own, keyed = claim.Token("legion-legion-legion-208-implementer"), claim.Token("legion-legion-legion-208-implementer-2")
+	for _, tc := range []struct {
+		name     string
+		worker   claim.Token
+		backstop bool
+	}{
+		{name: "the implementer's own claim works the step", worker: own, backstop: true},
+		{name: "a keyed agent works the implementer's step", worker: keyed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := migratedStore(t)
+			openRunningTree(t, st)
+			servingReleasedClaim(t, st, claim.RoleImplementer)
+			if err := st.PutClaim(ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+				Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateReady}); err != nil {
+				t.Fatalf("seed the key's agent: %v", err)
+			}
+			markRelease(t, st, 18, 20, 22, 0, claim.RoleImplementer)
+			pause, _ := pauseLegion(t, st, pausedAt)
+			at := pausedAt.Add(time.Minute)
+			worker := func(context.Context, pgx.Tx, string) ([]claim.Token, error) { return []claim.Token{tc.worker}, nil }
+
+			cancelled, err := st.CancelIssueRelease(ctx, "legion", rootIssue, resumeRow, record.OutOfWorkflow,
+				ReleaseCancelPause{At: at, Backstop: time.Hour, OpenWorkers: worker, GetsBackstop: getsBackstop})
+			if err != nil {
+				t.Fatalf("cancel the release while paused: %v", err)
+			}
+			if cancelled.Pause != pause.ID || !slices.Equal(cancelled.Stopped, []claim.Role{claim.RoleImplementer}) {
+				t.Fatalf("the cancel = %+v; want pause %d and the implementer's own claim stopped", cancelled, pause.ID)
+			}
+			if n := pauseCount(t, st, `select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'`,
+				pause.ID, string(own)); n != 1 {
+				t.Fatalf("the stops of %s ended stopped = %d, want 1", own, n)
+			}
+			want := 0
+			if tc.backstop {
+				want = 1
+			}
+			if n := pauseCount(t, st, `select count(*) from pod_wake_backstops where issue = $1 and role = 'implementer' and not fired`,
+				rootIssue); n != want {
+				t.Fatalf("the implementer's backstops after the cancel = %d, want %d: the step's worker is %s", n, want, tc.worker)
+			}
+		})
 	}
 }
 
