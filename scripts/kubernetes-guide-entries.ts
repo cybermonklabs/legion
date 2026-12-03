@@ -1,15 +1,15 @@
 // Converts the Kubernetes rollback guide to its canonical layout.
 //
 // Each migration entry above the phase entry goes in docs/rollbacks/<migration>.md.
-// A section uses its pointer's destination, then a page with its heading, then an
-// inferred migration owner or a page under docs/rollbacks/sections/.
+// A section's pointer and any page with its heading must agree on the destination.
+// With neither, the section uses an inferred migration owner or a page under docs/rollbacks/sections/.
 // Historical headings keep their pointers. A new standalone section lives only in its own page.
 //
 // `--carry` normalizes the inline guide, former split and canonical layout against one map
 // before merging. It stages clean changes and tracked deletions and leaves conflicts unmerged.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -17,6 +17,8 @@ import {
   assertCarryMigrationEntry,
   GUIDE,
   guideBaseForCarry,
+  isCanonicalRollbackPage,
+  isLegacyCarryPage,
   type Layout,
   normalizeRollbackLayout,
   type RollbackSnapshot,
@@ -85,23 +87,6 @@ function snapshotAt(root: string, rev: string): RollbackSnapshot {
   };
 }
 
-/** Normalize one snapshot under the destination map shared by all carry sides. */
-function layoutAt(
-  snapshot: RollbackSnapshot,
-  rev: string,
-  atCommit: boolean,
-  edited: boolean,
-  destinations: ReadonlyMap<string, string>
-): Layout {
-  return normalizeRollbackLayout(
-    snapshot.guide,
-    snapshot.pages,
-    rev,
-    atCommit,
-    edited,
-    destinations
-  );
-}
 /** Whether `rev` names a commit in the repository at `root`. */
 function exists(root: string, rev: string): boolean {
   return (
@@ -182,9 +167,16 @@ async function carry(root: string): Promise<boolean> {
   const oursSnapshot = snapshotAt(root, sides[0]);
   const theirsSnapshot = snapshotAt(root, sides[1]);
   const destinations = resolveCanonicalDestinations([baseSnapshot, oursSnapshot, theirsSnapshot]);
-  const base = layoutAt(baseSnapshot, baseRevision, atCommit, false, destinations);
-  const ours = layoutAt(oursSnapshot, sides[0], atCommit, true, destinations);
-  const theirs = layoutAt(theirsSnapshot, sides[1], atCommit, false, destinations);
+  const [base, ours, theirs] = [baseSnapshot, oursSnapshot, theirsSnapshot].map((snapshot, side) =>
+    normalizeRollbackLayout(
+      snapshot.guide,
+      snapshot.pages,
+      snapshot.source ?? "a carry input",
+      atCommit,
+      side === 1,
+      destinations
+    )
+  );
   const paths = new Set([
     GUIDE,
     ...base.files.keys(),
@@ -201,6 +193,7 @@ async function carry(root: string): Promise<boolean> {
       theirs.removed?.has(path) === true;
     assertCarryOutputPath(path, legacyDeletion);
   }
+  const beforeWrites = await snapshotOutputs(root, paths);
   refuseLocalCarryEdits(root, paths, atCommit, sides);
   const indexedPaths = indexedCarryPaths(root);
   const guideBase = guideBaseForCarry(base, ours, theirs);
@@ -234,10 +227,6 @@ async function carry(root: string): Promise<boolean> {
       );
     }
   }
-  const beforeWrites = await snapshotOutputs(
-    root,
-    planned.map(({ path }) => path)
-  );
   await persistOutputs(root, planned, beforeWrites, true);
   const cleanPaths: string[] = [];
   for (const { path, conflict } of planned) {
@@ -289,7 +278,15 @@ function stageConflict(
 function stageClean(root: string, paths: readonly string[]): void {
   const result = spawnSync(
     "git",
-    ["-C", root, "add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+    [
+      "--literal-pathspecs",
+      "-C",
+      root,
+      "add",
+      "--all",
+      "--pathspec-from-file=-",
+      "--pathspec-file-nul",
+    ],
     { input: `${paths.join("\0")}\0`, encoding: "utf8" }
   );
   if (result.status !== 0) throw new Error(`git add carried files: ${result.stderr}`);
@@ -373,16 +370,9 @@ function refuseLocalCarryEdits(
   }
 }
 
-const CANONICAL_ROLLBACK_PAGE = /^docs\/rollbacks\/(?:[^/]+|sections\/[^/]+)\.md$/;
-const LEGACY_CARRY_PAGE = /^docs\/kubernetes\/(?:migrations|rollback)\/[^/]+\.md$/;
-
 interface Output {
   path: string;
   text?: string;
-}
-
-function isCanonicalRollbackPage(path: string): boolean {
-  return CANONICAL_ROLLBACK_PAGE.test(path);
 }
 
 function assertNormalOutputPath(path: string): void {
@@ -394,7 +384,7 @@ function assertCarryOutputPath(path: string, legacyDeletion: boolean): void {
   if (
     path === GUIDE ||
     isCanonicalRollbackPage(path) ||
-    (legacyDeletion && LEGACY_CARRY_PAGE.test(path))
+    (legacyDeletion && isLegacyCarryPage(path))
   )
     return;
   throw new Error(`the guide carry would write outside the canonical rollback layout: ${path}`);
@@ -441,7 +431,7 @@ async function snapshotOutputs(
   return snapshots;
 }
 
-/** Verify every input snapshot before persisting any output. */
+/** Compare every output path with the working copy snapshot taken before planning its writes. */
 async function persistOutputs(
   root: string,
   outputs: readonly Output[],
@@ -496,7 +486,7 @@ async function main() {
     strict: true,
     allowPositionals: false,
   });
-  const root = resolve(values.root ?? join(import.meta.dir, ".."));
+  const root = await realpath(values.root ?? join(import.meta.dir, ".."));
   if (values.carry) {
     if (!(await carry(root))) process.exit(1);
     process.stdout.write(

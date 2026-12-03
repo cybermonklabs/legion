@@ -1,6 +1,6 @@
 // Exercises the Kubernetes guide command's split and carry behavior in the tooling-checks job.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GIT_DEADLINE, git, OLD } from "./kubernetes-guide-test-fixtures.ts";
@@ -31,6 +31,26 @@ test(
       expect(await readFile(join(directory, path), "utf8")).toBe(text);
       expect(run.stdout.toString()).toContain(`${path}\n`);
     }
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "the command accepts a link to the selected checkout root",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-root-"));
+    scratchDirectories.push(directory);
+    const checkout = join(directory, "checkout");
+    const alias = join(directory, "selected");
+    await Bun.write(join(checkout, GUIDE), OLD);
+    await symlink(checkout, alias, "dir");
+
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", alias]);
+
+    expect(run.stderr.toString()).toBe("");
+    expect(run.exitCode).toBe(0);
+    const path = "docs/rollbacks/sections/rolling-back-idle-release.md";
+    expect(await readFile(join(checkout, path), "utf8")).toContain("# Rolling back idle release");
   },
   GIT_DEADLINE
 );
@@ -947,6 +967,42 @@ test.each(["separate", "shared", "later migration"])(
     expect(git(repo.directory, "ls-files", "-u", "--", GUIDE, "docs/rollbacks").stdout).toBe("");
     expect(await Bun.file(join(repo.directory, firstSection)).exists()).toBe(false);
     expect(await Bun.file(join(repo.directory, secondSection)).exists()).toBe(false);
+  },
+  GIT_DEADLINE
+);
+
+test(
+  "carry will not write a clean migration page without its own entry",
+  async () => {
+    const migration = "20990101000100_fixture";
+    const page = `docs/rollbacks/${migration}.md`;
+    const procedure = "Restore the previous image.";
+    const heading = "Rolling back idle release";
+    const base = `# Legion on Kubernetes\n\n#### ${heading}\n\n${procedure}\n`;
+    const target = `# Legion on Kubernetes\n\n#### ${heading}\n\nThis section is a file of its own: [\`${page}\`](rollbacks/${migration}.md#rolling-back-idle-release).\n`;
+    const repo = await scratchRepo("migration-entry-required");
+    await repo.commit(base, "Inline procedure before the migration");
+    git(repo.directory, "checkout", "-q", "-b", "target");
+    await Bun.write(join(repo.directory, page), `# ${heading}\n\n${procedure}\n`);
+    git(repo.directory, "add", "--", page);
+    await repo.commit(target, "Move the procedure to its migration page");
+    git(repo.directory, "checkout", "-q", "-b", "pr", "before");
+    await repo.commit(
+      base.replace(procedure, "Restore the recorded previous image."),
+      "Edit the procedure"
+    );
+    expect(git(repo.directory, "merge", "-q", "--no-commit", "target").exitCode).toBe(1);
+    const guideBefore = await repo.read(GUIDE);
+    const pageBefore = await repo.read(page);
+    const indexBefore = git(repo.directory, "ls-files", "--stage").stdout;
+
+    const carried = repo.carry();
+
+    expect(carried.exitCode).toBe(1);
+    expect(carried.stderr).toContain(page);
+    expect(await repo.read(GUIDE)).toBe(guideBefore);
+    expect(await repo.read(page)).toBe(pageBefore);
+    expect(git(repo.directory, "ls-files", "--stage").stdout).toBe(indexBefore);
   },
   GIT_DEADLINE
 );

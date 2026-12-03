@@ -438,7 +438,7 @@ emitted from is not named here: a change to it is judged by envoy-go-build's
 
 The step checks semantic line breaks in the six guides, the rollback pages, and the rollback README.
 It also runs the rollback layout tests and the Git tests of the carry command.
-The `guide_layout` filter names the three test files, the line-break checker, the layout module, and the carry command.
+The `guide_layout` filter names the three test files, their shared fixtures, the line-break checker, the layout module, and the carry command.
 The `tooling_checks` filter selects their parent job so this step can run for those changes.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that

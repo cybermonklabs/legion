@@ -310,8 +310,24 @@ export interface RollbackSnapshot {
   source?: string;
 }
 
-function isCanonicalRollbackPage(path: string): boolean {
-  return /^docs\/rollbacks\/(?:[^/]+|sections\/[^/]+)\.md$/.test(path);
+export function isCanonicalRollbackPage(path: string): boolean {
+  return markdownPageIn(path, MIGRATIONS_DIR, ROLLBACK_DIR);
+}
+
+/** Former split pages can be removed by carry, but are never output destinations. */
+export function isLegacyCarryPage(path: string): boolean {
+  return markdownPageIn(path, LEGACY_MIGRATIONS_DIR, LEGACY_ROLLBACK_DIR);
+}
+
+function markdownPageIn(path: string, directory: string, second: string): boolean {
+  const parent = posix.dirname(path);
+  const name = posix.basename(path);
+  return (
+    (parent === directory || parent === second) &&
+    path === `${parent}/${name}` &&
+    name.length > 3 &&
+    name.endsWith(".md")
+  );
 }
 
 function isCanonicalDestination(path: string): boolean {
@@ -384,10 +400,7 @@ export function resolveCanonicalDestinations(
     const source = snapshot.source ?? "a carry input";
     for (const [path, text] of snapshot.pages) {
       if (text === undefined || !isCanonicalRollbackPage(path)) continue;
-      for (const line of text.split("\n")) {
-        const title = /^# (.+)$/.exec(line)?.[1];
-        if (title === undefined) continue;
-        const anchor = anchorOf(title);
+      for (const anchor of pageProcedures(text).keys()) {
         if (anchors.has(anchor)) addAuthority(anchor, path, `${source}'s ${path}`, true);
       }
     }
@@ -493,6 +506,8 @@ function relinked(
       if (to === destination) return `#${anchor}`;
       return `${posix.relative(fromDir, destination)}#${anchor}`;
     }
+    // If the page and the link target both stayed put, keep the author's link spelling.
+    if (from === to && legacy === undefined) return target;
     if (file === to) return anchor === "" ? target : `#${anchor}`;
     const relative = posix.relative(fromDir, file) + (path.endsWith("/") ? "/" : "");
     return anchor === "" ? relative : `${relative}#${anchor}`;
@@ -543,7 +558,7 @@ function relinkCanonicalPages(
     if (generated !== undefined && generated !== normalized) {
       layout.conflicts ??= new Set();
       layout.conflicts.add(path);
-    } else if (generated !== undefined || normalized !== text) {
+    } else if (normalized !== text) {
       layout.files.set(path, normalized);
     }
   }
@@ -673,8 +688,8 @@ function writeMovedSections(
   return procedures;
 }
 
-/** The refusal region spans the ledger's and list's prose paragraphs, then ends at a level-three
- * heading or a bold procedure title after the list. */
+/** The refusal region spans the ledger's and list's prose paragraphs, then ends at a heading
+ * of level three or higher, or a bold procedure title after the list. */
 function refusalRegion(
   kept: readonly string[],
   keptFence: readonly boolean[],

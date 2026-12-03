@@ -92,6 +92,7 @@ test("a plain split relinks a canonical page snapshot to its moved procedure", (
   const page = `# Related
 
 See [the rollback](../../kubernetes.md#${anchor}).
+Keep [the directory](./), [this page](.), and [the other page](./other.md).
 `;
 
   const layout = splitGuide(
@@ -104,6 +105,7 @@ See [the rollback](../../kubernetes.md#${anchor}).
     `# Related
 
 See [the rollback](../20261120210000_issue_release_committed.md#${anchor}).
+Keep [the directory](./), [this page](.), and [the other page](./other.md).
 `
   );
 });
@@ -141,6 +143,22 @@ test("a page whose heading matches inline content is its destination", () => {
   expect(layout.guide).toContain(pointer(destination, anchor));
 });
 
+test("a heading inside example code does not assign a rollback to that page", () => {
+  const title = "Rolling back idle release";
+  const anchor = "rolling-back-idle-release";
+  const destination = "docs/rollbacks/sections/idle.md";
+  const example = "docs/rollbacks/sections/example.md";
+  const pages = new Map([
+    [destination, `# ${title}\n\nStop the daemon.\n`],
+    [example, `# Read the restart log\n\n\`\`\`sh\n# ${title}\nprintf 'example\\n'\n\`\`\`\n`],
+  ]);
+
+  const destinations = resolveCanonicalDestinations([
+    { guide: guide(title, "Stop the daemon."), pages },
+  ]);
+
+  expect(destinations.get(anchor)).toBe(destination);
+});
 test("two pages that name one rollback heading are refused", () => {
   const title = "Rolling back a release named twice";
   const page = `# ${title}\n\nStop the daemon.\n`;
