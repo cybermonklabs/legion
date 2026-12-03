@@ -578,72 +578,244 @@ func TestATaskSentAgainKeepsItsMarkWhenItsAdoptionNamesAStaleCommit(t *testing.T
 	}
 }
 
-// A turn that starts while the adoption of a task's send runs confirms the task, and tells the
-// claim's untold records by the task's id (confirmCarrying). That confirmation is in doubt while
-// the send's answer is still to come: the turn may be another input's. Where the adoption then
-// brings a stale working copy up to date, leftEdits gives the task a new id, and first takes back
-// what that confirmation told (untellInFlight), in memory and in the store. So the prompt composed
-// under the new id says why the previous process ended as well as where the edits went, and a busy
-// answer to that prompt sends the task again with both sentences.
+// A turn that starts while the adoption of a task's send runs confirms the task and tells the
+// claim's untold records by the task's id (confirmCarrying). When that adoption brings a stale
+// working copy up to date and leftEdits gives the task a new id, what it does with that
+// confirmation follows m.awaitsResult:
 //
-// The negative control is leftEdits without the untelling: the prompt then goes without the
-// record's sentence, and so does the task the busy answer sends again.
+//   - With no earlier prompt of the task outstanding, the turn began before this send called
+//     Prompt and is another input's: leftEdits takes back the confirmation and the handshake's
+//     (takeBackConfirmation) and untells the records (moveTelling to ""), so the prompt under the
+//     new id carries both sentences, a real turn later confirms and tells both records, a restart
+//     before Prompt does not retire the task unserved, and an owed write failure carries the
+//     take-back (carryTakeBack).
+//   - With an earlier prompt of the task still outstanding, the turn may be that prompt's, which
+//     never carried the new LeftEdits: leftEdits keeps the confirmation and moves ToldBy to the
+//     new id (moveTelling), so a clean result of that prompt leaves LeftEdits untold for the next
+//     task, and a later take-back still finds ToldBy under the new id.
+//
+// Negative controls: leftEdits with untellInFlight alone fails all four subtests; leftEdits
+// taking back the confirmation when awaitsResult is true fails the third; and leftEdits without
+// carryTakeBack fails the fourth.
 func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnded(t *testing.T) {
-	const task = "implement the plan"
-	c := queuedClaim()
-	c.Generation = 1
-	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
-		Background: true, Kinds: []string{"subagent"}, Reported: true}
-	h := newBareHarness(t)
-	h.token = c.Token
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
-	}
-	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
-	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateRegistered)
-	h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Generation: 5})
-	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
-	want := relaunchSentence(c.EndedWork, true) + "\n\n" + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
-
-	if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the adoption of the ready's send", gated.entered)
-	before := h.pending().ID
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
-		t.Fatal(err)
-	}
-	h.wantEndedTold(true, before, "once the turn that began during the adoption confirmed the task")
-	gated.release <- struct{}{}
-	h.m.Wait()
-	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
-	go func() {
-		for range gated.entered {
-			gated.release <- struct{}{}
+	const task, nextTask = "implement the plan", "the next task"
+	setup := func(t *testing.T) (*harness, *gatedAdoption, string) {
+		t.Helper()
+		c := queuedClaim()
+		c.Generation = 1
+		c.Handshake = EntryHandshake{Entry: 2, Generation: 5}
+		c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
+			Background: true, Kinds: []string{"subagent"}, Reported: true}
+		h := newBareHarness(t)
+		h.token = c.Token
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 		}
-	}()
+		gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
+		h.deps.Runtime = gated
+		if err := h.store.PutClaim(h.ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		h.start(c)
+		h.reach(StateRegistered)
+		h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Entry: 2, Generation: 5})
+		return h, gated, relaunchSentence(c.EndedWork, true) + "\n\n" + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+	}
+	passAdoptions := func(ctx context.Context, gated *gatedAdoption) {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-gated.entered:
+					gated.release <- struct{}{}
+				}
+			}
+		}()
+	}
+	confirmDuringAdoption := func(t *testing.T, h *harness, gated *gatedAdoption) string {
+		t.Helper()
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the adoption of the ready's send", gated.entered)
+		before := h.pending().ID
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatal(err)
+		}
+		h.wantEndedTold(true, before, "once the turn that began during the adoption confirmed the task")
+		if h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatal("the handshake was not confirmed by the turn during the adoption")
+		}
+		return before
+	}
 
-	p := h.pending()
-	if p.ID == before {
-		t.Fatalf("the pending task kept its id %s after the adoption named a commit, want a new one", before)
-	}
-	prompts := h.conn.Prompts()
-	if len(prompts) != 1 || prompts[0].DeliveryID != p.ID || prompts[0].Message != want {
-		t.Fatalf("the agent was sent %+v, want one prompt under %s:\n%q", prompts, p.ID, want)
-	}
-	h.wantEndedTold(false, "", "after the adoption gave the task a new id")
+	t.Run("no earlier prompt is outstanding; the real turn tells both records", func(t *testing.T) {
+		h, gated, want := setup(t)
+		before := confirmDuringAdoption(t, h, gated)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		passAdoptions(h.ctx, gated)
 
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	prompts = h.conn.Prompts()
-	if len(prompts) != 2 || prompts[1].Message != want {
-		t.Fatalf("after the busy answer the agent was sent %+v, want the task sent again as\n%q", prompts, want)
-	}
+		p := h.pending()
+		stored, ok := h.store.delivery(testToken)
+		if p.ID == before || !p.ConfirmedAt.IsZero() || !ok || !stored.ConfirmedAt.IsZero() || !h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatalf("after leftEdits: pending=%+v stored=%+v (%v) handshake=%+v; want a new id with confirmation and handshake cleared",
+				p, stored, ok, h.claim().Handshake)
+		}
+		prompts := h.conn.Prompts()
+		if len(prompts) != 1 || prompts[0].DeliveryID != p.ID || prompts[0].Message != want {
+			t.Fatalf("the agent was sent %+v, want one prompt under %s:\n%q", prompts, p.ID, want)
+		}
+		h.wantEndedTold(false, "", "after leftEdits took the unproven confirmation back")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after leftEdits")
+
+		// Busy answer on the foreign turn, then the foreign turn ends and the real prompt runs.
+		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		prompts = h.conn.Prompts()
+		if len(prompts) != 2 || prompts[1].Message != want {
+			t.Fatalf("after the busy answer the agent was sent %+v, want the task sent again as\n%q", prompts, want)
+		}
+		realID := prompts[1].DeliveryID
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantEndedTold(true, realID, "once the real turn confirmed the task")
+		h.wantLeftEdits([]string{staleEditsCommit}, realID, "once the real turn confirmed the task")
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: realID, AgentInvoked: true})
+		h.must(StreamTurnEnd{Claim: testToken})
+		if h.claim().Pending != nil {
+			t.Fatalf("the served task was not retired: %+v", h.claim().Pending)
+		}
+		h.wantEndedTold(true, realID, "after the served task retired")
+		h.wantLeftEdits([]string{staleEditsCommit}, realID, "after the served task retired")
+
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		if next := h.wantPrompts(3)[2]; next.Message != nextTask {
+			t.Fatalf("the next task was sent as %q, want bare %q", next.Message, nextTask)
+		}
+	})
+
+	t.Run("a restart after leftEdits' write and before Prompt does not retire the unserved task", func(t *testing.T) {
+		h, gated, want := setup(t)
+		conn := newGatedConn()
+		h.conns.Register(testToken, conn)
+		before := confirmDuringAdoption(t, h, gated)
+		gated.release <- struct{}{}
+		sentID := waitFor(t, "Prompt after leftEdits", conn.entered)
+		if sentID == before {
+			t.Fatalf("Prompt carried old id %s, want a rotated id", sentID)
+		}
+		if stored, ok := h.store.delivery(testToken); !ok || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("stored delivery before restart = %+v (%v), want ConfirmedAt zero", stored, ok)
+		}
+		conn.FailPrompt(errBoom)
+		conn.release <- struct{}{}
+		h.m.Wait()
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		passAdoptions(h.ctx, gated)
+		h.conns.Register(testToken, h.conn)
+
+		h.restart()
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.observe(runtime.Alive) // the sweep's re-send
+		if p := h.claim().Pending; p == nil || p.Task != task {
+			t.Fatalf("after restart and the foreign turn's end, pending = %+v, want the unserved task kept", p)
+		}
+		if got := h.wantPrompts(1)[0]; got.Message != want {
+			t.Fatalf("after restart the agent was sent %q, want\n%q", got.Message, want)
+		}
+	})
+
+	t.Run("an earlier prompt of the task is still outstanding", func(t *testing.T) {
+		h, gated, _ := setup(t)
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		// Let the first adoption through so prompt 1 is sent and acknowledged.
+		if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the first send's adoption", gated.entered)
+		gated.release <- struct{}{}
+		h.m.Wait()
+		first := h.wantPrompts(1)[0]
+		// Prompt 1's turn wait runs out: noTurn rotates the id while prompt 1 stays outstanding.
+		h.advance(testRPC)
+		secondID := h.pending().ID
+		if secondID == first.DeliveryID {
+			t.Fatalf("noTurn did not rotate %s", first.DeliveryID)
+		}
+		// The sweep starts a second send whose adoption names a stale commit; prompt 1's turn
+		// starts while that adoption is out and confirms secondID.
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the second send's adoption", gated.entered)
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatal(err)
+		}
+		h.wantEndedTold(true, secondID, "once the outstanding prompt's turn confirmed the task")
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		passAdoptions(h.ctx, gated)
+
+		p := h.pending()
+		stored, ok := h.store.delivery(testToken)
+		if p.ID == secondID || p.ConfirmedAt.IsZero() || !ok || stored.ConfirmedAt.IsZero() || h.claim().Handshake.ConfirmedAt.IsZero() {
+			t.Fatalf("after leftEdits with an outstanding prompt: pending=%+v stored=%+v (%v) handshake=%+v; want confirmation kept under a new id",
+				p, stored, ok, h.claim().Handshake)
+		}
+		h.wantEndedTold(true, p.ID, "after leftEdits moved ToldBy to the new id")
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after leftEdits: the earlier prompt never carried it")
+
+		// Prompt 1 finishes cleanly: LeftEdits must stay untold for the next task.
+		h.must(StreamPromptResult{Claim: testToken, DeliveryID: first.DeliveryID, AgentInvoked: true})
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.wantLeftEdits([]string{staleEditsCommit}, "", "after the earlier prompt's turn ended")
+		h.must(RequestDeliver{Claim: testToken, Task: nextTask, Phase: phase.Implementing, Generation: 6})
+		wantNext := nextTask + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+		if got := h.wantPrompts(3)[2]; got.Message != wantNext {
+			t.Fatalf("the next task was sent as %q, want %q", got.Message, wantNext)
+		}
+	})
+
+	t.Run("an owed write failure in leftEdits carries the take-back", func(t *testing.T) {
+		h, gated, _ := setup(t)
+		before := confirmDuringAdoption(t, h, gated)
+		// memStore's PutClaimAndDelivery fails on either of its halves' failures; failing both
+		// keeps the acknowledgement's own PutDelivery from landing the row in the meantime.
+		h.store.fail("PutClaim", brokenConnection())
+		h.store.fail("PutDelivery", brokenConnection())
+		gated.release <- struct{}{}
+		h.m.Wait()
+		h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+		passAdoptions(h.ctx, gated)
+
+		h.m.mu.Lock()
+		carried := h.m.carryPending
+		h.m.mu.Unlock()
+		if lines := h.logs.lines("were not written; they are written again at the next decision"); !carried || len(lines) != 1 {
+			t.Fatalf("after an owed failure of leftEdits' write carryPending=%v and the log holds %v, want true and one line", carried, lines)
+		}
+		if stored, ok := h.store.delivery(testToken); !ok || stored.ID != before || stored.ConfirmedAt.IsZero() {
+			t.Fatalf("stored delivery after failed write = %+v (%v), want the old confirmed row %s", stored, ok, before)
+		}
+		h.store.fail("PutClaim", nil)
+		h.store.fail("PutDelivery", nil)
+		// The next claim write carries the unconfirmed delivery with it.
+		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		if stored, ok := h.store.delivery(testToken); !ok || !stored.ConfirmedAt.IsZero() {
+			t.Fatalf("stored delivery after repair = %+v (%v), want ConfirmedAt cleared", stored, ok)
+		}
+		h.m.mu.Lock()
+		carried = h.m.carryPending
+		h.m.mu.Unlock()
+		if carried {
+			t.Fatal("carryPending stayed true after the carried write landed, want false")
+		}
+	})
 }
 
 // The role is told where a stale adoption left its edits in the next task it takes, whatever

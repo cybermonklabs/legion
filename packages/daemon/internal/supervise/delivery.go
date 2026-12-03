@@ -2581,11 +2581,20 @@ const (
 // together, and a write that fails leaves both in memory for the next decision to write.
 //
 // A turn that started while the adoption ran confirmed the task and told the claim's untold
-// records by the task's id (confirmCarrying), and that confirmation is in doubt while the send's
-// answer is still to come: the turn may be another input's (confirmationInDoubt). So the new id
-// first takes back what that confirmation told (untellInFlight), as interrupted does before its id
-// moves, and the prompt composed here carries those records' sentences again; the same write
-// stores the records untold.
+// records by the task's id (confirmCarrying). What the new id does with that confirmation follows
+// the same split as takeBackPending and refused:
+//
+//   - With no earlier prompt of the task outstanding (!awaitsResult) and that confirmation in
+//     doubt (confirmationInDoubt), the turn began before this send called Prompt and is another
+//     input's. The confirmation and the handshake's are taken back (takeBackConfirmation) and the
+//     records are untold (moveTelling to "") before the id moves, so the prompt composed here
+//     carries those records' sentences again, a real turn later confirms and tells them, and a
+//     restart before Prompt does not retire the task unserved. An owed failure of the write below
+//     carries the take-back (carryTakeBack).
+//   - With an earlier prompt of the task still outstanding, or a confirmation no longer in doubt,
+//     the confirmation stays and moveTelling moves any telling under the old id to the new one,
+//     so a later take-back still finds it and an earlier prompt's clean result cannot mark the
+//     new LeftEdits told.
 func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string, adoptionErr error) (next Delivery, prompt string, outcome leftEditsOutcome) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -2619,18 +2628,29 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 		return Delivery{}, "", leftEditsUnchanged
 	}
 	was := send.id
-	m.untellInFlight()
+	id := rotateTaskID(was)
+	var cleared bool
+	if !m.awaitsResult() && m.confirmationInDoubt() {
+		cleared, _ = m.takeBackConfirmation(p)
+		m.moveTelling(was, "")
+	} else {
+		m.moveTelling(was, id)
+	}
 	next = *p
-	next.ID = rotateTaskID(was)
+	next.ID = id
 	*m.claim.Pending = next
 	if m.claim.EndedWork.SentAgain == was {
-		m.claim.EndedWork.SentAgain = next.ID
+		m.claim.EndedWork.SentAgain = id
+	}
+	if m.ranTask == was {
+		m.ranTask = id
 	}
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
 		if m.refusal != nil {
 			m.refusal.adoptionErr = adoptionErr
 			return Delivery{}, "", leftEditsEnded
 		}
+		m.carryTakeBack(cleared)
 		m.log.Warn("supervise: the claim that records the commits the adoption left the edits in, and its task under a new id, were not written; they are written again at the next decision",
 			"delivery", next.ID, "error", err)
 	}
@@ -3540,12 +3560,12 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // reading where the confirmation is in doubt (confirmationInDoubt), and keeps it where a turn of
 // the task did take it.
 //
-// Its three callers each take a confirmation back with no prompt of the task acknowledged and still
-// outstanding (takeBackPending, refused; letGo, for a confirmation that rests on its own send
-// alone, sendUnproven), so no turn of a prompt that carried news of the approved design can start
-// any more, and the copy of that news goes with the confirmation (Delivery.Carried, copyTurnNews,
-// which writes none with no prompt outstanding): the write that records the take-back ends the
-// credit the copy held, and no other (the claim store's design_news_told_in).
+// Its four callers each take a confirmation back with no prompt of the task acknowledged and still
+// outstanding (takeBackPending, refused, leftEdits; letGo, for a confirmation that rests on its
+// own send alone, sendUnproven), so no turn of a prompt that carried news of the approved design
+// can start any more, and the copy of that news goes with the confirmation (Delivery.Carried,
+// copyTurnNews, which writes none with no prompt outstanding): the write that records the
+// take-back ends the credit the copy held, and no other (the claim store's design_news_told_in).
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
@@ -3593,6 +3613,10 @@ func (m *Machine) carryTakeBack(cleared bool) {
 //   - takeBackPending again, where that write failed in the kept case: it moves the telling back
 //     to the id the store still holds the confirmation under, and writes nothing, since the store
 //     never took the move.
+//   - leftEdits, a send whose adoption brought a stale working copy up to date and gives the task
+//     a new id: with no earlier prompt outstanding and a confirmation in doubt, it takes the
+//     confirmation and its telling back; otherwise it keeps the confirmation and moves the telling
+//     to the new id, in the claim-and-task write it already makes.
 //   - untellInFlight, a let-go's take-back of a confirmation a turn took while the send of its
 //     prompt was in flight or a prompt of the task still waited on its result. Of its two callers,
 //     interrupted writes the claim with the delivery (putClaimAndDelivery) when this reports true,
