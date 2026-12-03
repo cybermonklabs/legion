@@ -33,8 +33,8 @@ import (
 // which keeps what the server sends (Freeze), the first client's flush to be answered too. A
 // stalled link drops what the server sends for good (Stall), so no flush on it can be answered.
 //
-// The negative control is main's toServer, which forwards each read as it comes: the Reload holds
-// the other client's flush, and the row fails naming that flush when the shared wait gives up.
+// The negative control is a toServer that forwards each read as it comes: the Reload holds the
+// other client's flush, and the row fails naming that flush when the shared wait gives up.
 func TestAStallRelayStalledPartWayThroughAMessageHoldsNoReloadOfItsServer(t *testing.T) {
 	t.Parallel()
 	for _, link := range []struct {

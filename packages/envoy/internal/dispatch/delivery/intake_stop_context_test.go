@@ -122,9 +122,7 @@ func (row stopContextRow) requireStopping(t *testing.T, when string, ended bool)
 // A Run's stop is armed exactly one deadline, the budget from the moment it is armed, by whichever
 // comes first, its ctx's end or run's own call of arm as its stop begins (stopContext). The context
 // package closes a parent's Done before it starts the function context.AfterFunc scheduled there, so
-// a Run whose stop is short can see Done, stop and release before that function starts: a
-// stopContext that armed only there left such a stop with no deadline, and a row that waits for
-// each intake's deadline (TestAHandlerTheStopGivesUpIsRedeliveredAtOnce) waited for one never armed.
+// a Run whose stop is short can see Done, stop and release before that function starts.
 // Each subtest runs stopContext on a parent it ends by hand (endedByHand), runs the function
 // scheduled there where it chooses, and reads the deadlines armed on a fake clock nothing moves. The
 // context package starts that function on a goroutine of its own and nothing here does I/O, so each
@@ -134,12 +132,12 @@ func (row stopContextRow) requireStopping(t *testing.T, when string, ended bool)
 //     context and leaves that deadline armed, a timer that later calls a cancel release has already
 //     run (stopContext). TestAHandlerTheStopGivesUpIsRedeliveredAtOnce counts the job intake's
 //     deadline, whose stop ends first, by that timer.
-//   - ctx ends and release runs before the scheduled function, the order the old race took: release
-//     stops the function, so no deadline is armed after release, nor once the function has run.
+//   - ctx ends and release runs before the scheduled function: release stops the function, so no
+//     deadline is armed after release, nor once the function has run.
 //   - release with ctx not ended: no deadline armed, and the stop's context ended.
 //
-// Control: stopContext and run with the fix taken out (arm does nothing, and only the scheduled
-// function arms the deadline) fail the first subtest by name at its first read, after arm.
+// Control: stopContext and run (arm does nothing, and only the scheduled function arms the
+// deadline) fail the first subtest by name at its first read, after arm.
 func TestAStopIsArmedOneDeadlineByWhicheverOfItsCtxsEndAndRunArmsItFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("run arms the deadline before the function scheduled at ctx's end runs", func(t *testing.T) {

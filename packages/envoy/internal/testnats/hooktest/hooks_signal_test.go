@@ -47,10 +47,9 @@ const (
 // sequence at its making. The control first: a publish, answered, and the durable then counts its
 // message pending, the stream's last sequence the answered one. Then the signal of a second publish
 // held at streamSignal: the publish is answered while the hold holds, and the durable reads nothing
-// pending, nothing outstanding and its ack floor level with what it delivered, the condition
-// awaitEverythingAcknowledged read alone before it read the stream first; the stream's last
-// sequence is the answered one and the durable's ack floor is below it, so the condition that wait
-// reads now does not hold. Released, the durable counts the message pending.
+// pending, nothing outstanding and its ack floor level with what it delivered; the stream's last
+// sequence is the answered one and the durable's ack floor is below it, so the condition
+// awaitEverythingAcknowledged reads does not hold. Released, the durable counts the message pending.
 func TestForcedOrderAPublishIsAnsweredBeforeItsConsumersCountIt(t *testing.T) {
 	srv, hooks, _, js := heldStream(t)
 
@@ -114,7 +113,7 @@ func signalDurable(t *testing.T, js natsgo.JetStreamContext, name string) {
 // everythingAcknowledged is awaitEverythingAcknowledged's condition (internal/dispatch/delivery)
 // on info: nothing outstanding, nothing pending, the ack floor level with what the durable has
 // delivered, and that floor at or past stream sequence last, the stream's last sequence the wait
-// read first. With last 0 it is the condition that wait read before it read the stream.
+// read first.
 func everythingAcknowledged(info *natsgo.ConsumerInfo, last uint64) bool {
 	return info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0 && info.AckFloor.Consumer == info.Delivered.Consumer
 }

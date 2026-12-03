@@ -366,8 +366,7 @@ func (h *HandshakeHold) TakeWriteLock(conn *natsgo.Conn) (release func(), err er
 // after they have filled the proxy's queue. That read frees room, and the proxy's end sends a
 // window update. Under load the client processes that update only after stalledForGood has read
 // its socket, which until then shows all that stalledForGood reads. The write then completes and
-// lets the lock go, as it did in TestALostHoldSeversAPendingHandBackBehindAConnectedRead, whose
-// hand-back took the lock.
+// lets the lock go.
 //
 // The func it returns thaws the proxy (Restore) and stops the publishes; the test's end calls it
 // too. Both of its waits go through the shared wait's helper form (testwait.InHelper). It fails the
