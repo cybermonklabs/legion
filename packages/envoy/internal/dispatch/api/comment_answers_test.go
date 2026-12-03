@@ -82,6 +82,15 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 	read := readCommentThread(t, handler, leaf.ID)
 	requireReplyTo(t, "GET the leaf", read.Comment.ReplyTo, root.ID)
 	requireAnswers(t, "GET the leaf", read.Comment.Answers, &middle.ID)
+	if len(read.Replies) != 0 {
+		t.Fatalf("the leaf's replies = %#v, want none", read.Replies)
+	}
+	focused := readCommentThread(t, handler, middle.ID)
+	if len(focused.Replies) != 1 || focused.Replies[0].ID != leaf.ID {
+		t.Fatalf("the focused reply's chain = %#v, want the leaf %s", focused.Replies, leaf.ID)
+	}
+	requireAnswers(t, "the leaf in the focused read", focused.Replies[0].Answers, &middle.ID)
+	requireReplyTo(t, "the leaf in the focused read", focused.Replies[0].ReplyTo, root.ID)
 	thread := readCommentThread(t, handler, root.ID)
 	if len(thread.Replies) != 2 {
 		t.Fatalf("the root's replies = %#v, want the two replies", thread.Replies)

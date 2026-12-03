@@ -302,7 +302,11 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return commentRead{}, err
 	}
-	replies, err := s.loadReplyChain(ctx, s.deps.Store.Pool, who, "reply_to", comment.ID)
+	query := focusedReplyChainQuery
+	if comment.ReplyTo == nil && comment.AskID == nil {
+		query = fmt.Sprintf(replyChainQuery, "reply_to")
+	}
+	replies, err := s.readReplyChain(ctx, s.deps.Store.Pool, who, query, comment.ID)
 	if err != nil {
 		return commentRead{}, err
 	}
@@ -354,6 +358,21 @@ const replyChainQuery = `
 		from replies
 		order by created_at, id`
 
+// focusedReplyChainQuery follows direct answers below a comment within a thread. A
+// newer reply stores the thread head in reply_to and the comment it answers in
+// answers. The reply_to edges also reach older replies without an answers value.
+const focusedReplyChainQuery = `
+		with recursive replies as (
+			select ` + commentThreadColumns + `
+			from comments c where c.answers = $1 or c.reply_to = $1
+			union
+			select ` + commentThreadColumns + `
+			from comments c join replies r on c.answers = r.id or c.reply_to = r.id
+		)
+		select ` + commentColumns + `
+		from replies
+		order by created_at, id`
+
 // inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
 // comment under two asks yields one row per ask. Planned by query_plan_test.go too.
@@ -377,7 +396,11 @@ const inboxAskReplyChainsQuery = `
 // that replies to one of those via reply_to). seedColumn is caller-controlled
 // and never derived from request input.
 func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor, seedColumn, seedValue string) ([]model.Comment, error) {
-	rows, err := q.Query(ctx, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
+	return s.readReplyChain(ctx, q, who, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
+}
+
+func (s *server) readReplyChain(ctx context.Context, q queryer, who model.Actor, query, seedValue string) ([]model.Comment, error) {
+	rows, err := q.Query(ctx, query, seedValue)
 	if err != nil {
 		return nil, err
 	}
