@@ -11,9 +11,8 @@ import (
 )
 
 // A role of the deployment that stands at two steps of a task has a row for each under the key by
-// step, and the issue's roles name it once: each walk of them (a close, a linger and its end)
-// reaches its claim once. Before the dedupe the role was listed once for each of its rows. The
-// control is the dedupe removed, where this test reads the checker twice.
+// step, and IssueRoles names it once, so each walk of the roles (a close, a linger and its end)
+// reaches its claim once.
 func TestIssueRolesNameARoleAtTwoStepsOnce(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
