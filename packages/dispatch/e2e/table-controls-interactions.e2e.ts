@@ -3277,7 +3277,7 @@ test("Edit priorities opens its list in view with the focus in its text box, and
 // is in sight, else to the nearest row in sight before it, else to the list's own stop, and never
 // to the body. That ruling also said the press never scrolls; INFRA-3135's architect's ruling of
 // 2026-11-23 11:42Z replaces that rule: the press scrolls by no more than the line that closes
-// above the list in its commit (below `sm`, Mark all read's line), so the landing's row stands
+// above the list in its commit, so the landing's row stands
 // where the row marked last stood. A focused control taken away, for which Firefox and WebKit
 // fire no `focusout`: the clause of the `webkit` and `firefox` projects that names the page-own
 // focus row (e2e/playwright.config.ts).
@@ -3435,8 +3435,9 @@ test("a bulk Dismiss deep in the Inbox's list hands the focus to the row now at 
         );
       }
       // The landing's row stands where the row marked last stood on screen, and the window moved
-      // by the height that closed above the list in the press's commit and no more: below `sm`,
-      // Mark all read's line, which goes with the last unread threads. One read of the list's box
+      // by the height that closed above the list in the press's commit and no more. Below 768 px
+      // Mark all read stands in the Inbox options panel, so the header has no line for it to close.
+      // One read of the list's box
       // and the landing's row: every hand-off of the press has run, and nothing else moves them.
       const placed = await rowAndList(null);
       const closed = stood.listTop - placed.listTop;
