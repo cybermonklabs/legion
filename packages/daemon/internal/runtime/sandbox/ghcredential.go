@@ -159,20 +159,27 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			continue
 		}
 		// Read the pod's own repository once, for its boot Secret's two tokens and for every
-		// role's bundle (refreshGitHubCredential). It is the pod's repository, not the role's.
-		// Refresh only roles both built into the pod and still configured. A newly added role has
-		// no Secret in an old pod, and a dropped role's GitHub lease should expire without another
-		// mint.
+		// slot's bundle (refreshGitHubCredential). It is the pod's repository, not the slot's. The
+		// slots are the ones the pod was built with (builtRoles), and of those a slot in which no
+		// stored claim runs is refreshed only where its role is still configured: a newly added
+		// role has no Secret in an old pod, and a dropped role's GitHub lease should expire without
+		// another mint. So the slot of an agent of the plan whose name is no role (`implementer-2`)
+		// is passed over while no stored claim runs in it: its name names no App, and nothing in it
+		// reads its files before a claim's launch writes them. A slot in which a stored claim runs
+		// is refreshed whatever its name, and only where the role it would be refreshed for names an
+		// App (refreshGitHubCredential).
 		repo, named := fetchRepository(pod)
 		configuredRoles := kind.roles(r.issueRoles)
 		for _, role := range builtRoles(pod.Spec) {
-			if !slices.Contains(configuredRoles, role) {
-				continue
-			}
 			if holdersErr != nil && role != claim.RoleController {
 				continue
 			}
-			r.refreshGitHubCredential(ctx, pod, owner.UID, claim.Agent(role), holders, repo, bundles)
+			// The pod's launcher of each role serves the slot of that role's name.
+			slot := claim.Agent(role)
+			if _, runs := holders[slotKey{sandbox: pod.Name, slot: slot}]; !runs && !slices.Contains(configuredRoles, role) {
+				continue
+			}
+			r.refreshGitHubCredential(ctx, pod, owner.UID, slot, holders, repo, bundles)
 		}
 		if _, issue := kind.(issuePod); !issue || !named {
 			continue

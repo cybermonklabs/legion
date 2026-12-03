@@ -347,6 +347,13 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 // directory where the pod enrolls with the secrets broker.
 var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
 
+// isSlotName reports whether name can be the name of a slot of a pod: a role's, the controller's,
+// or an agent's of an issue's plan, so any name of the agent grammar. It is the one rule that reads
+// a slot back out of the name of a Secret Legion gives a slot (launcherCredentials.forgetSandbox).
+func isSlotName(name claim.Role) bool {
+	return claim.IsRole(name) || name == claim.RoleController
+}
+
 // agentSlotVolumeForm is the prefix of slotVolumePrefixes whose form name has, `<prefix>-<agent>`
 // for the name of an agent an issue's plan can name beside its role's own: a numbered agent of one
 // of roles (claim.NumberedAgentRole), such as `implementer-2`. It answers that agent too, and ""
@@ -432,9 +439,14 @@ type launch struct {
 	// launch.shapeKey, and an issue pod's disk's class, diskSpec); a role started in a pod the
 	// launch keeps reads none of them.
 	microVM *MicroVM
-	// roles are the pod's launcher roles, all of them served by the pod's one container: the roles
-	// of the kind its labels name (podKindOf).
+	// roles are the pod's launcher slots, all of them served by the pod's one container: the roles
+	// of the kind its labels name (podKindOf), and for an issue pod each agent name of its plan
+	// beside them (Runtime.issueSlots).
 	roles []claim.Role
+	// agentRoles are the role of the first step of each agent of the issue's plan whose name is no
+	// role of the kind (Runtime.issueSlots), by its slot: the App its slot holds where no claim of
+	// it has run yet (gitHubBundles).
+	agentRoles map[claim.Role]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
 	// the controller's own volume, TreeRoot.
@@ -971,7 +983,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(spec.Role))
+		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slotRole(spec.Claim)))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
@@ -981,7 +993,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		// (claudeResumeSession, runtime/tmux/claude.go): a transcript of this pod's own Claude
 		// Code directory and nothing else. One that starts a session names a fresh uuid.
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(claudeConfigDir(spec.Role), spec.ResumeSessionFile)
+			session, err := claudelaunch.ResumeSession(claudeConfigDir(slotRole(spec.Claim)), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
@@ -1103,7 +1115,7 @@ func (l launch) agentArgv(agent []string) []string {
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
-		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
+		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slotRole(l.spec.Claim)), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
@@ -1134,7 +1146,7 @@ func (l launch) agentArgv(agent []string) []string {
 // name itself is never passed. Options.Agent, the operator's Oh My Pi override, does not reach
 // here: the Claude command is the runtime's, as the tmux lane's is the host's boot-resolved one.
 func (l launch) claudeArgv() []string {
-	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
+	claude := claudeCodeBinary(roleStateHome(slotRole(l.spec.Claim)), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
 		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
@@ -1889,6 +1901,14 @@ func roleStateHome(role claim.Role) string {
 	return scratchRoot + "/state/" + string(role)
 }
 
+// slotRole is the role name of a claim's slot (claim.Token.Slot), which can be an agent name no
+// role has: the name under which the agent's own state home and Claude Code directory stand, so two
+// agents of one role each keep their own.
+func slotRole(token claim.Token) claim.Role {
+	slot, _ := token.Slot()
+	return claim.Role(slot)
+}
+
 // claudeConfigDir is a Claude Code role's CLAUDE_CONFIG_DIR, `<role state home>/claude`: its
 // transcripts, its plugin data and the rest of Claude Code's own state. It is the role's own
 // directory of the issue's scratch (roleStateHome), so it is writable by the pod's uid and gid
@@ -2139,7 +2159,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// so the result is read in a turn the daemon sees rather than after one it thinks has
 		// ended. Both names are the runtime's (runtimeOwned), so neither a spec nor an operator's
 		// pod.env may place them.
-		for _, pair := range claudelaunch.Environment(claudeConfigDir(spec.Role)) {
+		for _, pair := range claudelaunch.Environment(claudeConfigDir(slotRole(spec.Claim))) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
@@ -2153,7 +2173,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// start command alone (launchEnvironment) and changes nothing of the pod.
 		add(claudelaunch.SessionVariable, l.claude.session)
 	}
-	env = append(env, roleEnvironment(spec.Role)...)
+	env = append(env, roleEnvironment(slotRole(spec.Claim))...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
 	}})

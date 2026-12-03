@@ -44,13 +44,15 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 		{"a role outside the role grammar", func(s *SpawnSpec) { s.Role = "Operator" }, `spawn legion-omp-legion-43-tester: "Operator" is not a role`},
 		{"the controller's role on an issue", func(s *SpawnSpec) { s.Role = claim.RoleController },
 			`spawn legion-omp-legion-43-tester: the controller's claim is on no issue and no tree (issue "LEGION-43", tree "LEGION-42")`},
-		// The token is derived from the project, issue and role, and every runtime names the
-		// agent's workspace, Secret and pod after it. A spec whose token is another claim's would
-		// run this claim's work under that one's name, with that one's credentials beside it.
+		// The token is the token of one agent of the spec's issue, and every runtime names the
+		// agent's workspace, Secret and pod after it. A spec whose token is another issue's would
+		// run this issue's work under that one's name, with that one's credentials beside it. The
+		// agent's name need not be the spec's role, since an agent runs the steps of each role its
+		// key names, so a token of another role of the issue is taken.
 		{"a claim token of another issue", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-99-tester" },
 			`spawn legion-omp-legion-99-tester: the claim token of omp/LEGION-43/tester is legion-omp-legion-43-tester`},
-		{"a claim token of another role", func(s *SpawnSpec) { s.Claim = "legion-omp-legion-43-planner" },
-			`spawn legion-omp-legion-43-planner: the claim token of omp/LEGION-43/tester is legion-omp-legion-43-tester`},
+		{"a token that names no agent of an issue", func(s *SpawnSpec) { s.Claim = claim.ControllerToken("omp") },
+			`spawn legion-omp-controller: the claim token names no agent of an issue`},
 		{"no role prompt", func(s *SpawnSpec) { s.Prompt.RolePromptPaths = nil }, "spawn legion-omp-legion-43-tester: no role prompt"},
 		{"an Env name that is not a variable name", func(s *SpawnSpec) { s.Env["BAD NAME"] = "x" }, `spawn legion-omp-legion-43-tester: Env name "BAD NAME" is not an environment variable name`},
 		{"a variable the runtime sets", func(s *SpawnSpec) { s.Env["LEGION_TREE"] = "OTHER-1" }, "spawn legion-omp-legion-43-tester: Env sets LEGION_TREE, which the runtime sets itself"},

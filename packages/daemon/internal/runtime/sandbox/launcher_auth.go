@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -194,7 +195,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if err != nil {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
-		token, err := kind.claimToken(project, credential.issue, role)
+		token, err := kind.claimToken(project, credential.issue, claim.Agent(role))
 		if err != nil || SandboxName(token) != hello.Sandbox {
 			return nil, shimwire.LauncherHelloAck{}, "launcher credential does not name this pod's role"
 		}
@@ -471,25 +472,44 @@ func (c *launcherCredentials) forget(name string) {
 	delete(c.secrets, name)
 }
 
+// forgetSandbox drops whatever is held of each slot Secret of the Sandbox named sandbox, for every
+// Sandbox, once that Sandbox is deleted or its Secrets are: each name of roleSecretName's form for
+// it, `<sandbox>-<slot>-boot`, whatever the slot (isSlotName), a role's, the deployment's among
+// them, or the name of an agent of the issue's plan. No other Sandbox's slot Secret has a name of
+// that form, since a slot's name begins with a letter and no other Sandbox's name is sandbox, a
+// dash and a letter: an issue's part ends in its number or in a hash at the name's full length.
+func (c *launcherCredentials) forgetSandbox(sandbox string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prefix := sandbox + "-"
+	for name := range c.secrets {
+		rest, ours := strings.CutPrefix(name, prefix)
+		slot, secret := strings.CutSuffix(rest, "-boot")
+		if ours && secret && isSlotName(claim.Role(slot)) {
+			delete(c.secrets, name)
+		}
+	}
+}
+
 // cacheLauncherCredential holds secret's credential, read under its pod's launch turn or written as
 // bound to its pod, for the Sandbox s (launcherCredentials.bind).
 func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 	r.launcherAuth.bind(secret.Name, s.UID, credentialFromSecret(secret))
 }
 
-// forgetLauncherCredentials drops what is held of the role Secret of each role of the Sandbox read
-// as s (sandboxRoles: the roles a pod of its kind is built with now, then each other role its stored
-// template names, a role the deployment dropped since its pod was built among them), once that
-// Sandbox is deleted: no other Sandbox's Secret has a name of its. It also drops each slot's
-// last App. While a launch is in flight, keep its version because a refresh compares that
-// version to detect a launch that started after it began. The release of a kept volume
-// forgets each Secret it deletes itself (deleteRoleSecrets).
+// forgetLauncherCredentials drops what is held of every slot Secret of the Sandbox read as s
+// (launcherCredentials.forgetSandbox), once that Sandbox is deleted, and drops each slot's last App
+// for the slots of s (sandboxRoles: the roles a pod of its kind is built with now, then each other
+// role its stored template names, a role the deployment dropped since its pod was built among
+// them). While a launch is in flight, keep its version because a refresh compares that version to
+// detect a launch that started after it began. The release of a kept volume forgets each Secret it
+// deletes itself (deleteRoleSecrets).
 func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
+	r.launcherAuth.forgetSandbox(s.Name)
 	roles := r.sandboxRoles(s)
 	r.launchedMu.Lock()
 	defer r.launchedMu.Unlock()
 	for _, role := range roles {
-		r.launcherAuth.forget(roleSecretName(s.Name, role))
 		key := slotKey{sandbox: s.Name, slot: claim.Agent(role)}
 		delete(r.launchedApp, key)
 		if r.launching[key] == 0 {
