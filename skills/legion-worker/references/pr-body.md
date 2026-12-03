@@ -17,8 +17,7 @@ Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .b
 - <two to five bullets, each one behaviour a user or operator meets, never a file name>
 **Look at first:** <one to three `path:line` places where a wrong decision would hurt> (the reviewer writes this line; with no reviewer step, the implementer does)
 **Proven by:** <the surface and the run of the check the change turns on, one line>
-**Not proven / risk:** <what you did not do, check or measure, and why it remains open. Omit if no gap remains>
-
+**Not proven / risk:** <each gap and why it remains open. State any outstanding risk that is not a gap in one sentence. For each claimed check whose run has not concluded at the head, give its name and status. Put each such check on a separate line from the gaps. Omit only if none of these apply.>
 **Size:** <files changed, +added/−removed>
 
 ## Verification
@@ -57,11 +56,14 @@ The implementer keeps `Outcome`, `Why`, `Change`, `Proven by` and `Size` true af
 The implementer updates its entries under `Not proven / risk` before it publishes results and before each handoff.
 The reviewer checks those entries and updates them as needed.
 Explain why each gap remains open in plain words, as `skill://legion-worker/references/results.md#gaps-in-results` specifies.
-Omit `Not proven / risk` if no gaps remain.
+State any outstanding risk that is not a gap in one sentence, even if no gaps remain.
+If the body claims a check whose run has not concluded at the head, the implementer lists it.
+Give its name and status on a separate line under `Not proven / risk`, apart from the gaps.
+A scheduled `after_merge` check listed only in `Checks` does not need this entry.
+Omit `Not proven / risk` only if no gap, risk or such check remains.
 Keep private evidence and request links in Dispatch, and summarize them in the PR body without private details.
 The reviewer writes `Look at first` at each round.
 With no reviewer step, the implementer also writes `Look at first`.
-If the body claims a check that has not concluded at the head, give its status separately from the gap items.
 With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the tester's handoff where the task has a tester step.
 A stale `Outcome` is a finding against the implementer; the merger rewrites nothing.
 

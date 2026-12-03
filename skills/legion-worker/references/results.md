@@ -42,9 +42,16 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 ## Gaps in results
 
-A gap is anything a result or pull request body says it did not do, check or measure, including an unknown outcome.
+A gap is anything a source below says was not done, checked or measured, including an unknown outcome.
 
-Use the live pull request body, current implementation reports and results for the current head.
+Use these sources for gaps at the head:
+
+- The live pull request body.
+
+- Check results that count for the head.
+
+- Each document the implementer published on the issue as a result of its work at that head.
+
 Ignore results from older check versions and those Dispatch marks retracted or not counted.
 
 Before you publish a result in `implementing` and again before you complete the step, review those sources and any draft result.

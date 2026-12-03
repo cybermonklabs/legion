@@ -59,7 +59,14 @@ End each turn of that hold with a WAITING line naming the defect and the answer 
    When no point qualifies, write no comment and say so in step 5's message.
 
 4. **Update the PR body** per `skill://legion-retro/references/pr-body-content.md`: the lines the repository derives from changed paths, where it derives any.
-   With no reviewer step, also record step 1's bot threads in `Threads` at the head you found, and bring `Not proven / risk` up to date from the tester's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
+   With no reviewer step:
+
+   - Record step 1's bot threads in `Threads` at the head you found.
+
+   - Update `Not proven / risk` as "The brief for the human" in `skill://legion-worker/references/pr-body.md` directs.
+     Use the tester's handoff if the task has a tester step.
+     For each check the body claims whose run has not concluded at that head, give its name and status.
+     Put each on a separate line, apart from the gaps.
 
 5. **Post one Dispatch message on the issue**, at most 32,000 characters (never a `gh issue` write):
 

@@ -9,9 +9,9 @@ Read the skills and the repository docs that every task of the plan names, and f
 
 Read the plan first: where a planner step comes before yours, or your task has no `Task:` line, it is the issue's `plan.md` at the newest version the plan review approved, as the daemon part below says; where no planner step comes before yours, it is your task's `Task text:`, read beside the issue's spec. Read it again before you write your review, because the change is reviewed against the plan as it stands then.
 
-Read the live PR body and the implementer's published results for the head you review.
-Read any current published implementation report for that head.
-Judge each gap by `skill://legion-worker/references/results.md#gaps-in-results`.
+Read the sources that `skill://legion-worker/references/results.md#gaps-in-results` lists for the head you review.
+Use the `dispatch results` output for check results.
+Judge each gap by that section.
 Treat each rejected gap as a finding that requires `REQUEST_CHANGES`.
 Cite the gap and the evidence for the finding.
 Put an evidence finding with no diff line in the review body.
@@ -28,7 +28,10 @@ The footer of a review names the head you reviewed and the entry of your round: 
 
 You cannot resolve a thread as your own App: GitHub lets only the pull request's author's App resolve its threads, and the implementer opens every Legion pull request, so the review App may reply but GitHub refuses it `resolveReviewThread`. The implementer resolves the threads it answers itself, and the ones you answered — a bot's findings you adjudicated — once you name them. List the pull request's threads with `gh api graphql --paginate -f query='query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(last:1){nodes{author{login} body}}}}}}}' -F o=<owner> -F r=<repo> -F n=<number>`, reply on each you answer, then tell the implementer which of them you accepted, by node id, never one you have not read: `envoy_publish` to its role topic (it is live on this issue and answers while you wait), or your review body (it reads that at its next round). `--paginate` follows the thread pages, which it prints as one JSON object per page, so add `--slurp` when you want a single document; `comments(last:1)` needs no paging of its own. The implementer resolves exactly those with its own `gh`, as the pull request's author, and records them in the PR body's `Threads` section. When you disagree with a resolution, reply and unresolve it. GitHub cannot tell a CI bot from a person whose `gh` is routed to an App, so such a thread may be a person's finding: accept it only when the finding itself is settled (fixed at the head, or judged not a defect; a clear fix in a file this pull request touches is settled only by its fix, whatever its label), since the resolution says you judged it. The No-deferrals rule (`skill://legion-worker`) is the criterion: "A finding that changes behaviour, hides an error, or breaks a gate is fixed in this pull request."
 
-At each round, fill `Look at first` and list each remaining gap under `Not proven / risk` in the live PR body.
+At each round, fill `Look at first` in the live PR body.
+Verify `Not proven / risk` and update it as needed.
+List each remaining gap.
+List any outstanding risk, even if no gaps remain.
 Follow "The brief for the human" in `skill://legion-worker/references/pr-body.md`.
 Use ordinary oracle, scout, or reviewer subagents if useful.
 Never spawn a Legion role.

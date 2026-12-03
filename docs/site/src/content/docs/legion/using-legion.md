@@ -129,12 +129,18 @@ template, and the later phases fill in their own lines:
 - **Look at first**: where a wrong decision would hurt.
   The reviewer writes it, or the implementer when the task has no reviewer step.
 
-- **Not proven / risk**: what the implementer did not do, check, or measure, and why.
+- **Not proven / risk**: open gaps (what the implementer did not do, check, or measure) and why they remain open.
   Before publishing a result and before completing its step, the implementer does any remaining work it can do with authorized data and tools.
-  For each item still open, it says what access, record, or help it needs and whether it asked for it.
-  It can instead explain how little the item could change the result.
-  Legion keeps private details in Dispatch and omits this section if nothing remains open.
+  For each gap still open, it says what access, record, or help it needs and whether it asked for it.
+  It can instead explain how little the gap could change the result.
+  The implementer also lists outstanding risks that are not gaps, even if no gaps remain.
+  The implementer lists each check the body claims if its run has not concluded at the head.
+  Each such check has its own line with its name and status, separate from the gaps.
+  The implementer updates this section before publishing results and before each handoff.
   The reviewer checks these entries and updates them as needed.
+  If the task has no reviewer step, the implementer updates this section again at retro.
+  Legion omits this section only when no gap, risk, or such check remains.
+  Legion keeps private details in Dispatch.
 
 - The `after_merge` check, recorded after the merge closes the issue by the role your project's
   `production_check` names — the tester, unless the setting is `off`, where no production check
