@@ -11,6 +11,7 @@ go_test(
     name = "textcheck_test",
     srcs = [
         "both_readings_test.go",
+        "branch_refusals_way_back_doc_test.go",
         "classify_imports_test.go",
         "credential_argument_test.go",
         "done_by_checks_way_back_doc_test.go",
@@ -22,6 +23,7 @@ go_test(
         "look_id_way_back_doc_test.go",
         "merged_new_work_way_back_doc_test.go",
         "migration_entry_link_test.go",
+        "news_ledger_test.go",
         "operator_guides_code_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",
@@ -52,7 +54,7 @@ go_test(
     # textcheck_go_list_test's (below).
     args = [
         "-test.skip",
-        "^(TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
+        "^(TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent|TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
     ],  # keep
     data = [
         "//:docs/kubernetes.md",  # keep
@@ -110,7 +112,7 @@ go_test_part(
     of = "textcheck_test",
     args = [
         "-test.run",
-        "^(TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
+        "^(TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent|TestEveryReaderOfTheRunningStepsNamesItsTest|TestNoTransactionOrStatementBypassesTheBoundary|TestTheBoundaryGuardRefusesALoadOfNoPackage)$$",
     ],
     data = [
         "//:go.work",

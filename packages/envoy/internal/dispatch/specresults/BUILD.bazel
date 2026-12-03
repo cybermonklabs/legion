@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "specresults",
-    srcs = ["specresults.go"],
+    srcs = [
+        "reads.go",
+        "specresults.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -20,7 +23,20 @@ go_library(
 
 go_test(
     name = "specresults_test",
-    srcs = ["specresults_test.go"],
+    srcs = [
+        "main_test.go",
+        "reads_test.go",
+        "specresults_test.go",
+    ],
     embed = [":specresults"],
-    deps = ["//packages/envoy/internal/dispatch/architecture/notes"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )

@@ -5,4 +5,5 @@ go_library(
     srcs = ["placeholder.go"],
     importpath = "github.com/sjawhar/envoy/internal/cipher/placeholder",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/cipheraddr"],
 )

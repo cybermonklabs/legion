@@ -143,7 +143,7 @@ def main():
               "ci-ok fails this run (selector_failed=true).")
     for name, runs in decided.items():
         jobs = jobs_of.get(name, [name])
-        carried = [x for x in ("full-ci", f"lane:{name}") if x in lowered]
+        carried = [f"lane:{name}"] if f"lane:{name}" in lowered else []
         reached = select_outputs.get(name) == "true"
         text, error = line(", ".join(jobs), name, runs, event, every_job, reached, reached_text(jobs, whole), carried)
         print(text)

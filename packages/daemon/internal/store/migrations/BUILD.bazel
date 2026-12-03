@@ -227,6 +227,8 @@ go_library(
         "20261201223438_merged_new_work.up.sql",
         "20261202072600_task_copies.up.sql",
         "20261202072700_pull_requests_by_task.up.sql",
+        "20261201070351_design_news_agents.up.sql",
+        "20261202160500_branch_refusals.up.sql",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store/migrations",
     visibility = ["//packages/daemon:__subpackages__"],

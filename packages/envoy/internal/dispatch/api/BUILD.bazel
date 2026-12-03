@@ -663,6 +663,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",

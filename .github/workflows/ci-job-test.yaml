@@ -19,7 +19,7 @@ name: CI job test
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
 # script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
 # the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label full-ci or lane:test, so it runs in the merge queue
+# pull request without the label lane:test, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are

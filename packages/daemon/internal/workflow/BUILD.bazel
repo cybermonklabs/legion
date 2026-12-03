@@ -149,6 +149,7 @@ go_test(
         "conflict_round_test.go",
         "cyber_policy_notice_test.go",
         "deployment_step_test.go",
+        "design_news_agents_test.go",
         "design_news_baseline_test.go",
         "design_news_basis_test.go",
         "design_news_outside_text_test.go",

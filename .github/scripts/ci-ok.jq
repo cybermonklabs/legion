@@ -11,13 +11,13 @@
 # `$out.bazel_units` is the tool's own answer, before the label terms: each job whose units
 # target-determinator's answer reached (or that the first job runs whole) and the legs each runs
 # (bazel/bazel-select.sh). It is what tells a job a pull request held back from one the change
-# never reached: a slow suite's output is written `false` on a pull request without the label
-# full-ci or the job's own lane:<output> label whether the tool reached it or not, so the output
-# alone reads the same in both cases. Only a pull request can hold a job back that way - on every
-# other event the label term of those expressions is already true, so the output is the tool's
-# answer and this reading never fires. The verdict itself does not move: such a job was not
-# selected, and ci-ok accepts its skip exactly as before. `gated` marks it, so ci-ok.sh can name
-# it apart from the jobs that ran: the tool reached it and it did not run at this head.
+# never reached: a slow suite's output is written `false` on a pull request without the job's own
+# lane:<output> label whether the tool reached it or not, so the output alone reads the same in
+# both cases. Only a pull request can hold a job back that way - on every other event the label
+# term of those expressions is already true, so the output is the tool's answer and this reading
+# never fires. The verdict itself does not move: such a job was not selected, and ci-ok accepts
+# its skip exactly as before. `gated` marks it, so ci-ok.sh can name it apart from the jobs that
+# ran: the tool reached it and it did not run at this head.
 #
 # One other output reads `false` while the tool reached its job: dispatch_browser_pr, on a pull
 # request whose run selects the full dispatch-browser lane, which runs the subset's rows on the

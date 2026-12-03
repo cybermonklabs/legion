@@ -128,6 +128,7 @@ go_test(
     name = "legion_test",
     srcs = [
         "bounds_test.go",
+        "branch_refused_test.go",
         "claims_compact_test.go",
         "claims_fresh_session_test.go",
         "claims_suspend_test.go",

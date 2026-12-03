@@ -6,7 +6,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 # workers. held-port.test.ts builds the listener with the host go, which reads the job's module
 # and build caches and fetches what they lack (--config=ci passes GOCACHE, GOMODCACHE and
 # GOPROXY), so the target runs outside the sandbox. tar-pin-verdict.test.ts parses the worker
-# image's Dockerfile.
+# image's Dockerfile; claude-backend-choices.test.ts reads testnats.HubImage from nats.go.
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -42,6 +42,7 @@ bun_test(
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:test_support",
+        "//packages/envoy/internal/testnats:nats.go",
         "//packages/envoy:listener_go_srcs",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/test-fixtures:srcs",
