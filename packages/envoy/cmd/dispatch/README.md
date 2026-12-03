@@ -2199,7 +2199,7 @@ A process that finds it held tries again
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), sends every delivery a process that died left owed (Keyed writes, below), and last runs one pass of the check-result retention, which deletes superseded `before_merge` results of issues done for a week whose commits head no open or merged pull request (`api/results_retention.go`; it reads GitHub, so it runs last and a slow pass delays none of the others), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
@@ -5390,7 +5390,7 @@ Each item below names a status and code, then its meaning.
 
 - The first status with `ANSWER_NOT_KEPT`
 
-  A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, or one that holds a comment or a message that was deleted or a document version name a delete replaced.
+  A repeat whose first answer Dispatch gives no copy of: one larger than the 1 MiB a key keeps, a success of a route that writes nothing (the four markdown round trips, whose keys keep a success's status and headers alone; a refusal of theirs is kept and replayed), or one that holds a comment or a message that was deleted or a document version name a delete replaced.
   What a caller does with it - what a request that wrote made is read back, and a call that wrote nothing may be sent again under a new key - is `IDEMPOTENCY_ANSWER_NOT_KEPT`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
 - `409 KEY_IN_FLIGHT`, `Retry-After: 1`

@@ -51,11 +51,11 @@ func ShadowedTables() []string {
 	return tables
 }
 
-// createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
-// the cut, as the row stands. created_at is the inserting transaction's now(), the clock events
-// keep. Every column of the table is the row's own, so a column added later is answered with no
-// change here. These writers change such a row after its insert, and the row as it stands is
-// right at the cut too:
+// createdByTheCut is the shadow of a table whose rows are only inserted (one writer deletes rows
+// of one of them, below): each row whose insert began at or before the cut, as the row stands.
+// created_at is the inserting transaction's now(), the clock events keep. Every column of the
+// table is the row's own, so a column added later is answered with no change here. These writers
+// change such a row after its insert, and the row as it stands is right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
 //     accept of a suggestion (api/comment_actions.go).
