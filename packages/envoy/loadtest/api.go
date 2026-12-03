@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -380,6 +381,37 @@ func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, bo
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// findListed GETs path, a route that answers a JSON array of objects, and answers the strings
+// that fields name in its first element whose field match is the string want and each of fields a
+// string; nil when no element is. A keyed write that landed with no answer to give
+// (callResult.landed) made its object all the same, and its route's own list holds it, under a
+// field the write set that no other element of that list holds.
+func (a *api) findListed(ctx context.Context, path, match, want string, fields ...string) ([]string, error) {
+	res := a.callRetry(ctx, "GET", path, who{}, nil)
+	if !res.ok() {
+		return nil, fmt.Errorf("GET %s: %d %s", path, res.status, loopAnswerCode(res))
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(res.body, &rows); err != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, err)
+	}
+next:
+	for _, row := range rows {
+		var got string
+		if json.Unmarshal(row[match], &got) != nil || got != want {
+			continue
+		}
+		found := make([]string, len(fields))
+		for i, field := range fields {
+			if json.Unmarshal(row[field], &found[i]) != nil {
+				continue next
+			}
+		}
+		return found, nil
+	}
+	return nil, nil
 }
 
 // sessionActor is a write's actor body field for a session id, the form a request body and

@@ -532,22 +532,12 @@ func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	if s.kind == loopKindIssue {
 		path, id = s.url+"?project="+url.QueryEscape(w.project), "key"
 	}
-	res := w.api.callRetry(ctx, "GET", path, who{}, nil)
-	if !res.ok() {
-		return "", fmt.Errorf("GET %s: %d %s", path, res.status, loopAnswerCode(res))
-	}
-	var rows []map[string]json.RawMessage
-	if err := json.Unmarshal(res.body, &rows); err != nil {
-		return "", fmt.Errorf("GET %s: %w", path, err)
-	}
 	want, _ := s.body.(map[string]any)[s.match].(string)
-	for _, row := range rows {
-		var got, local string
-		if json.Unmarshal(row[s.match], &got) == nil && got == want && json.Unmarshal(row[id], &local) == nil {
-			return local, nil
-		}
+	found, err := w.api.findListed(ctx, path, s.match, want, id)
+	if found == nil {
+		return "", err
 	}
-	return "", nil
+	return found[0], nil
 }
 
 // loopAnswerCode names an answer the seed could not use: the error code Dispatch's body names, the

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -140,7 +142,8 @@ func runSeed(args []string) error {
 // then routes issue i (in key order) to session i. Content is deterministic: each issue's
 // generator is seeded by its project and number, never the clock, so which worker writes it does
 // not change it. Each create is sent under a key of its own (seedKey), under an id fresh for this
-// call, so a create repeated after an outage is run once.
+// call, so a create repeated after an outage is run once; an issue or comment create that landed
+// with no answer to give (callResult.landed) is read back from Dispatch (seedReadBack).
 //
 // The projects are created as seedPerson, who each of them then names as its default assignee;
 // everything else is written as a session, as it has always been.
@@ -231,32 +234,49 @@ func seedIssueWith(ctx context.Context, a *api, run, sess, project string, proje
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
 	spec, quotes := specMarkdown(r, placeholder, size, big)
+	title := fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5))
 	res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
-		"project": project, "title": fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5)),
+		"project": project, "title": title,
 		"spec": spec, "force": true, "actor": sessionActor(sess),
 	}, seedKey(run, "issue."+placeholder))
-	if !res.ok() {
+	if !res.createStands("") {
 		return seedIssue{}, fmt.Errorf("create issue %s: %d %s %v", placeholder, res.status, trunc(res.body), res.err)
 	}
 	var created struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	if err := json.Unmarshal(res.body, &created); err != nil || created.Key == "" || created.PrimaryArtifactID == "" {
+	if res.landed() {
+		found, err := seedReadBack(ctx, a, "create issue "+placeholder+": POST /api/v1/issues", res,
+			"/api/v1/issues?project="+url.QueryEscape(project), "title", title, "key", "primary_artifact_id")
+		if err != nil {
+			return seedIssue{}, err
+		}
+		created.Key, created.PrimaryArtifactID = found[0], found[1]
+	} else if err := json.Unmarshal(res.body, &created); err != nil || created.Key == "" || created.PrimaryArtifactID == "" {
 		return seedIssue{}, fmt.Errorf("decode issue %s: %v %s", placeholder, err, trunc(res.body))
 	}
 	is := seedIssue{Key: created.Key, Project: project, ArtifactID: created.PrimaryArtifactID, SpecName: specName, SpecBytes: len(spec), Quotes: quotes}
+	commentsURL := "/api/v1/issues/" + is.Key + "/comments"
 	for c := range comments {
 		anchored := c%2 == 1
-		payload := map[string]any{"body": fmt.Sprintf("Seed comment %d: %s", c, sentence(r, 25)), "actor": sessionActor(sess)}
+		body := fmt.Sprintf("Seed comment %d: %s", c, sentence(r, 25))
+		payload := map[string]any{"body": body, "actor": sessionActor(sess)}
 		if anchored {
 			payload["anchor"] = map[string]any{"artifact": "spec", "quote": quotes[r.IntN(len(quotes))]}
 		}
-		res := a.callRetryKeyed(ctx, "POST", "/api/v1/issues/"+is.Key+"/comments", who{}, payload, seedKey(run, fmt.Sprintf("comment.%s.%d", placeholder, c)))
+		res := a.callRetryKeyed(ctx, "POST", commentsURL, who{}, payload, seedKey(run, fmt.Sprintf("comment.%s.%d", placeholder, c)))
 		var comment struct {
 			ID string `json:"id"`
 		}
-		if res.ok() {
+		switch {
+		case res.landed():
+			found, err := seedReadBack(ctx, a, fmt.Sprintf("seed comment %d on %s: POST %s", c, is.Key, commentsURL), res, commentsURL, "body", body, "id")
+			if err != nil {
+				return seedIssue{}, err
+			}
+			comment.ID = found[0]
+		case res.ok():
 			_ = json.Unmarshal(res.body, &comment)
 		}
 		if comment.ID == "" {
@@ -269,6 +289,22 @@ func seedIssueWith(ctx context.Context, a *api, run, sess, project string, proje
 		}
 	}
 	return is, nil
+}
+
+// seedReadBack reads back what a seed create that landed with no answer to give made
+// (callResult.landed): Dispatch ran it and kept no copy of its answer, so the fields the seed
+// records of it (fields) come from its route's own list at path, in the element whose field
+// match holds want, which the seed gave this create alone. The create is there, so a read that
+// fails or finds no such element stops the seed: it cannot name what it made.
+func seedReadBack(ctx context.Context, a *api, create string, res callResult, path, match, want string, fields ...string) ([]string, error) {
+	found, err := a.findListed(ctx, path, match, want, fields...)
+	if err == nil && (found == nil || slices.Contains(found, "")) {
+		err = fmt.Errorf("GET %s lists no element whose %s is %q, with its %s", path, match, want, strings.Join(fields, " and "))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s landed (%d %s), and what it made was not read back: %w", create, res.status, errorCode(res.body), err)
+	}
+	return found, nil
 }
 
 // --- spec generation -------------------------------------------------------------------------
