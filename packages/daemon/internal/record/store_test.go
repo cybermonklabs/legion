@@ -3308,6 +3308,103 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 	})
 }
 
+// Two claims hold the implementer's role of an issue holding a slot: the role's own and a keyed
+// agent's, both idle. The read of the slot holders' roles reads a queued start for the claim it
+// stands for (SuperviseRequest.ClaimOf), as RoleRuns reads a row: a start that names the keyed
+// claim is on that claim's way alone, one that names no claim is on the own claim's way alone,
+// and one that names a claim the record holds no row of yet is read on its own, as that claim's
+// issue, role and start, with neither claim beside it on its way. Each claim is read once, two
+// starts that name it on two roles included: a keyed agent's claim takes the role of each step
+// it runs.
+func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	const (
+		own        = claim.Token("legion-legion-legion-208-implementer")
+		keyed      = claim.Token("legion-legion-legion-208-implementer-2")
+		unrecorded = claim.Token("legion-legion-legion-208-implementer-3")
+	)
+	for _, tc := range []struct {
+		name  string
+		named claim.Token
+		// tester says a second start names the same claim on the tester's role.
+		tester bool
+	}{
+		{name: "a start that names the keyed claim", named: keyed},
+		{name: "a start that names no claim"},
+		{name: "a start that names a claim the record holds no row of", named: unrecorded},
+		{name: "two starts that name the keyed claim on two roles", named: keyed, tester: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, AdmittedAt: time.Now()}))
+			})
+			for _, token := range []claim.Token{own, keyed} {
+				must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+					Role: claim.RoleImplementer, Generation: issue.Generation, State: supervise.StateIdle}))
+			}
+			var queued time.Time
+			inTx(t, st, func(tx pgx.Tx) {
+				starts := []SuperviseRequest{{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+					Generation: issue.Generation, Phase: phase.Implementing, Claim: tc.named}}
+				if tc.tester {
+					starts = append(starts, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+						Generation: issue.Generation, Phase: phase.Testing, Claim: tc.named})
+				}
+				for _, start := range starts {
+					row, err := NewOutboxRow(issue.Key, start, time.Now())
+					must(t, err)
+					must(t, records.Enqueue(ctx, tx, row))
+				}
+				must(t, tx.QueryRow(ctx, "select min(created_at) from outbox where kind = $1", string(OutboxKindSupervise)).Scan(&queued))
+			})
+			var read []HolderClaim
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				read, err = records.HolderClaims(ctx, tx, "legion")
+				must(t, err)
+			})
+			// stands is the claim the start stands for: the one it names, else the role's own.
+			stands := tc.named
+			if stands == "" {
+				stands = own
+			}
+			byToken := make(map[claim.Token]HolderClaim, len(read))
+			for _, held := range read {
+				if _, twice := byToken[held.Token]; twice {
+					t.Fatalf("HolderClaims read %q twice: %+v", held.Token, read)
+				}
+				byToken[held.Token] = held
+			}
+			for _, token := range []claim.Token{own, keyed} {
+				held, found := byToken[token]
+				switch {
+				case !found:
+					t.Errorf("HolderClaims read no row of the claim %s", token)
+				case token == stands && !held.StartQueuedAt.Equal(queued):
+					t.Errorf("the claim %s, which the start stands for, reads it queued at %v, want %v", token, held.StartQueuedAt, queued)
+				case token != stands && !held.StartQueuedAt.IsZero():
+					t.Errorf("the claim %s reads a start queued at %v, want none: the start stands for %s", token, held.StartQueuedAt, stands)
+				}
+			}
+			rows := 2
+			if stands == unrecorded {
+				rows = 3
+				if held := byToken[""]; held.Issue != issue.Key || held.Role != claim.RoleImplementer || !held.StartQueuedAt.Equal(queued) {
+					t.Errorf("the start of %s, a claim the record holds no row of, reads %+v, want %s's implementer start queued at %v",
+						stands, held, issue.Key, queued)
+				}
+			}
+			if len(read) != rows {
+				t.Errorf("HolderClaims read %d rows, want %d: %+v", len(read), rows, read)
+			}
+		})
+	}
+}
+
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
 // statement without its first. The undecodable supervise row of the same issue is the witness
 // that no row is read at all — RoleRuns fails that very role's run on it — and a token no claim

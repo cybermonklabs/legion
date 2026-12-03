@@ -2074,13 +2074,18 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
 // turn times, the queued time of the task it holds or else of its handshake's first queue,
 // whether it holds a task, when it stopped — failed_at for a failed claim, stopped_at, which the
-// claim store writes on the move into suspended or retired, for the other two — and what of its
-// role is on its way: the oldest start of the role the outbox holds, and the wake of a released
-// pod coming back for it. For every role of such an issue that the outbox holds a start of and
-// the project holds no claim of, it reads the issue, the role and the oldest of those starts.
+// claim store writes on the move into suspended or retired, for the other two — and what of it is
+// on its way: the oldest start of it the outbox holds, and the wake of a released pod coming back
+// for its role. For every claim a start of such an issue stands for that the project holds no
+// row of, it reads the issue, the oldest of those starts and the role that start names.
 //
-// A start is a supervise row of op `start` keyed by the issue that names the role, read whatever
-// its lease, its due time or the pause that holds it, since each is on its way
+// A start is a supervise row of op `start` keyed by the issue, read for the claim it stands for:
+// the claim the row names, which a writer names wherever it is not the role's own, else its
+// role's own claim, whose token names the role's own agent (SuperviseRequest.ClaimOf,
+// claim.NewToken), whatever role that claim is on now. So a start of a keyed agent's claim is on
+// the way of that claim alone, and never of the role's own claim beside it; the starts of one
+// claim are read as one, the oldest, whatever role each names, so no claim is read twice. A start
+// is read whatever its lease, its due time or the pause that holds it, since each is on its way
 // (HolderClaim.StartQueuedAt). A row is the project's where its key's project is
 // (claim.KeyOfProject), which project, a project token, spells lowercased. The wake is the role's
 // one open resume (pod_resumes_one_open_per_role: no first turn and no close) that no stuck pass
@@ -2096,7 +2101,10 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string)
 // converts to (the interface's own doc).
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error) {
 	rows, err := tx.Query(ctx, `with starts as (
-			select o.issue, coalesce(o.payload->>'role', '') as role, min(o.created_at) as queued_at
+			select o.issue,
+				coalesce(o.payload->>'claim', 'legion-' || $1 || '-' || lower(o.issue) || '-' || (o.payload->>'role')) as token,
+				(array_agg(coalesce(o.payload->>'role', '') order by o.created_at, o.id))[1] as role,
+				min(o.created_at) as queued_at
 			from outbox o
 			where o.kind = $2 and o.payload->>'op' = 'start' and lower(split_part(o.issue, '-', 1)) = $1
 				and o.issue in (select issue from slots)
@@ -2105,14 +2113,14 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, project string) 
 			coalesce(d.queued_at, c.handshake_queued_at), s.queued_at, r.at, d.claim_token is not null,
 			case when c.state = 'failed' then c.failed_at else c.stopped_at end
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
-		left join starts s on s.issue = c.issue and s.role = c.role
+		left join starts s on s.issue = c.issue and s.token = c.token
 		left join pod_resumes r on r.project = c.project and r.issue = c.issue and r.role = c.role
 			and r.first_turn_at is null and r.closed_at is null and not r.stuck
 		where c.project = $1 and c.issue in (select issue from slots)
 		union all
 		select '', s.issue, s.role, '', '', '', null, null, null, s.queued_at, null, false, null
 		from starts s
-		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.role = s.role)`,
+		where not exists (select 1 from claims c where c.project = $1 and c.issue = s.issue and c.token = s.token)`,
 		project, string(OutboxKindSupervise))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)

@@ -1144,7 +1144,7 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 // (or the role's own claim where it names none) rather than the phases rows, so a kept hook prompt
 // naming no claim holds no pod while the implementer's own claim has failed, whichever phases rows
 // stand.
-func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
+func TestTheIdleViewCarriesTheRowNowAndAHookPromptNamingNoClaimIsDecidedByTheOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	own := claim.Token("legion-legion-legion-208-implementer")
 	keyed := claim.Token("legion-legion-legion-208-implementer-2")
@@ -1159,7 +1159,7 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 		name string
 		rows []row
 	}{
-		{name: "the highest-entry row's live claim decides over an older row of the failed own claim",
+		{name: "the row now is a live keyed claim's highest-entry row over an older row of the failed own claim, and the prompt holds no pod",
 			rows: []row{
 				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 2},
 				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
@@ -1169,7 +1169,7 @@ func TestTheIdleViewReadsAnImplementersRowNowForBothReaders(t *testing.T) {
 				{stepTask: "b", stepPlace: 1, claim: keyed, entry: 2},
 				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
 			}},
-		{name: "a highest-entry row a new generation cleared holds no pod above an older row that runs a step",
+		{name: "the row now is a highest-entry row a new generation cleared over an older row that runs a step, and the prompt holds no pod",
 			rows: []row{
 				{stepTask: "", stepPlace: 0, claim: keyed, entry: 2},
 				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 1},

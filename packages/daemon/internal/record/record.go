@@ -3379,9 +3379,10 @@ type Store interface {
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
-	// such an issue, with the oldest start of its role the outbox holds and the wake of a
-	// released pod coming back for it, and each role of such an issue the outbox holds a start
-	// of that no claim of the project is on. It is what the admission pass reads for the slots
+	// such an issue, with the oldest start of it the outbox holds and the wake of a released
+	// pod coming back for its role, and each claim a start of such an issue stands for that the
+	// project holds no row of. A start is read for the claim its row names, else for its role's
+	// own claim (SuperviseRequest.ClaimOf). It is what the admission pass reads for the slots
 	// reading of the tick notice, and what the daemon's state source reads for its projection,
 	// so the two read a holder's roles through one statement. The slots are the ones the
 	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
