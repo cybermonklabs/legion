@@ -977,27 +977,78 @@ func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	return errors.Join(err, walkErr)
 }
 
-// handOverKeptLanes walks one lane at a time under their role's guard. Each lane's result can
-// inform a wake without changing whether any other lane is walked.
+// handOverKeptLanes walks the lanes in order under their role's guard, one pass per lane
+// per turn. A lane that must pause waits while the other lanes are walked. Each lane's
+// result can inform a wake without changing whether any other lane is walked.
 func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time, ended func(keptLane, keptRoleHandover)) error {
-	var failed error
-	for _, lane := range lanes {
-		if ctx.Err() != nil {
+	// One lane can wait the full pause without computing when it is due or allocating a list.
+	if len(lanes) == 1 {
+		outcome, err := handOverKeptLane(ctx, cfg, lanes[0], now)
+		if ended != nil {
+			ended(lanes[0], outcome)
+		}
+		return err
+	}
+
+	config := cfg
+	walks := make([]keptLaneHandover, len(lanes))
+	for i, lane := range lanes {
+		walks[i] = keptLaneHandover{lane: lane, cfg: &config, now: now}
+	}
+	clk := cfg.clk()
+rounds:
+	for {
+		var earliest time.Time
+		var ready bool
+		for i := range walks {
+			walk := &walks[i]
+			if walk.done {
+				continue
+			}
+			if ctx.Err() != nil {
+				break rounds
+			}
+			if walk.due.IsZero() || !clk.Now().Before(walk.due) {
+				walk.done = walk.pass(ctx)
+				if walk.done {
+					if ended != nil {
+						ended(walk.lane, walk.outcome)
+					}
+					continue
+				}
+				walk.due = time.Time{}
+				if walk.pause > 0 {
+					walk.due = clk.Now().Add(walk.pause)
+				}
+			}
+			if walk.due.IsZero() {
+				ready = true
+			} else if earliest.IsZero() || walk.due.Before(earliest) {
+				earliest = walk.due
+			}
+		}
+		if ready {
+			continue
+		}
+		if earliest.IsZero() {
 			break
 		}
-		// Preserve the claim retry of a default-only handover. A busy keep-time lane, or a
-		// busy default lane alongside other lanes, is left to its current walk and the sweep.
-		retryBusy := len(lanes) == 1 && lane.keepFor == 0
-		outcome, err := handOverKeptLane(ctx, cfg, lane, now, retryBusy)
-		if ended != nil {
-			ended(lane, outcome)
+		if wait := earliest.Sub(clk.Now()); wait > 0 && clk.Sleep(ctx, wait) != nil {
+			break
 		}
-		if err != nil {
-			if failed == nil {
-				failed = err
-			} else {
-				failed = errors.Join(failed, err)
-			}
+	}
+
+	var failed error
+	for i := range walks {
+		walk := &walks[i]
+		outcome, err := walk.ended()
+		if !walk.done && ended != nil {
+			ended(walk.lane, outcome)
+		}
+		if failed == nil {
+			failed = err
+		} else if err != nil {
+			failed = errors.Join(failed, err)
 		}
 	}
 	return failed
@@ -1052,11 +1103,11 @@ type keptRoleHandover struct {
 // every one of their senders answered 202 kept. The handover walks the lane again instead, for
 // the role's holder as it is then, until the lane is drained, a walk with no holder stops at a
 // copy inside its keep window, or the walks stop making progress (roleKeepDrainIdleRounds). What
-// ended the walk says how long it waits first: a drained lane, and a copy a walk with no holder stopped
-// at, end the lane's handover; a walk the budget or the scan ended is followed at once, since the
-// copies behind it have senders answered 202 kept; one that found the lane busy ends this lane's
-// handover unless retryBusy preserves the default lane's wait for the other walk's claim; and one
-// whose holder moved is followed at once, for the holder the next pass resolves.
+// ended the walk says how long that lane pauses before its next turn: a drained lane, and a copy
+// a walk with no holder stopped at, end the lane's handover. A walk the budget or the scan ended
+// needs no pause, since the copies behind it have senders answered 202 kept. A busy keep-time lane
+// ends its handover, but today's lane pauses for the other walk's claim to expire. A walk whose
+// holder moved needs no pause before the next pass resolves the holder again.
 //
 // A walk that failed is not one that made no progress: it is waited out on a widening cadence
 // (roleKeepDrainBackoff) and its error is carried out of the handover. A walk or a read the
@@ -1103,168 +1154,186 @@ type keptRoleHandover struct {
 // handover: a test moves it rather than keeping a copy for an hour, since the age is taken from
 // the stream's own store time, which no caller may choose. An outstanding claim's age is measured
 // the same way, against the time the stream stored the cursor that carries it.
-func handOverKeptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, now func() time.Time, retryBusy bool) (keptRoleHandover, error) {
-	role := lane.role
-	var (
-		err, readErr   error
-		idle           int
-		backoff, pause time.Duration
-		// outcome is what the pass under way has found, which the handover returns at its end.
-		outcome keptRoleHandover
-	)
-	// ended is what this handover reports at every exit, by the rule above.
-	ended := func() (keptRoleHandover, error) {
-		if err != nil {
-			return outcome, err
+func handOverKeptLane(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, now func() time.Time) (keptRoleHandover, error) {
+	walk := keptLaneHandover{lane: lane, cfg: &cfg, now: now}
+	for {
+		if ctx.Err() != nil {
+			return walk.ended()
 		}
-		return outcome, readErr
+		if walk.pause > 0 && cfg.clk().Sleep(ctx, walk.pause) != nil {
+			return walk.ended()
+		}
+		if walk.pass(ctx) {
+			return walk.ended()
+		}
 	}
-	// waitOut earns the next of this handover's widening pauses (roleKeepDrainBackoff).
-	waitOut := func() {
-		backoff = roleKeepDrainBackoff(backoff)
-		pause = backoff
+}
+
+// keptLaneHandover keeps one lane's result and retry state between passes so other lanes can
+// be walked during its pause.
+type keptLaneHandover struct {
+	lane           keptLane
+	cfg            *listenerDeliveryHandlerConfig
+	now            func() time.Time
+	err, readErr   error
+	idle           int
+	backoff, pause time.Duration
+	// outcome is what the pass under way has found, which the handover returns at its end.
+	outcome keptRoleHandover
+	due     time.Time
+	done    bool
+}
+
+// ended is what this handover reports at every exit, by the rule above.
+func (s *keptLaneHandover) ended() (keptRoleHandover, error) {
+	if s.err != nil {
+		return s.outcome, s.err
 	}
-	// shutDown reports whether the listener's shutdown, and not a deadline, ended ctx.
-	shutDown := func() bool { return errors.Is(ctx.Err(), context.Canceled) }
-	// retry is what a pass does with a read that failed - it did not answer, or answered something
-	// that does not decode: it writes line for that read and reports whether this handover reads
-	// again, which the rule above decides. Where it does not read again because no claim record
-	// names a holder, the handover returns no error of that read's (ended), so that exit logs the
-	// read at WARN: the role's next claim and the sweep then take the lane over with nothing else to
-	// say why. bound is the window the read was given, not how long it took: ctx, or a holder
-	// session read's roleHolderReadTimeout, can end it sooner, and a read that does not decode ends
-	// at once. A lane whose cursor does not decode, which any publisher on notifications.> can
-	// write, has this WARN written at every handover of a role no record names, the one each keep
-	// for that role starts included.
-	retry := func(line string, bound time.Duration, cause error) bool {
-		cfg.logger.LogEvent(slog.LevelDebug, line,
-			slog.String("role", role),
-			slog.String("error", cause.Error()))
-		if errors.Is(cause, bus.ErrPublishDenied) {
-			readErr = cause
-			return false
-		}
-		if shutDown() {
-			return false
-		}
-		claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), cfg, role)
-		if shutDown() {
-			return false
-		}
-		if claimErr == nil && claimed != "" {
-			readErr = cause
-			waitOut()
-			return true
-		}
-		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain left the lane to the role's next claim",
-			slog.String("role", role),
-			slog.String("read", line),
-			slog.Duration("bound", bound),
-			slog.String("error", cause.Error()),
-			slog.Bool("claim_read_failed", claimErr != nil))
+	return s.outcome, s.readErr
+}
+
+// waitOut earns the next of this handover's widening pauses (roleKeepDrainBackoff).
+func (s *keptLaneHandover) waitOut() {
+	s.backoff = roleKeepDrainBackoff(s.backoff)
+	s.pause = s.backoff
+}
+
+// handoverShutDown reports whether the listener's shutdown, and not a deadline, ended ctx.
+func handoverShutDown(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
+
+// retry is what a pass does with a read that failed - it did not answer, or answered something
+// that does not decode: it writes a line for that read and reports whether this handover reads
+// again, which the rule above decides. Where it does not read again because no claim record
+// names a holder, the handover returns no error of that read's (ended), so that exit logs the
+// read at WARN: the role's next claim and the sweep then take the lane over with nothing else to
+// say why. bound is the window the read was given, not how long it took: ctx, or a holder
+// session read's roleHolderReadTimeout, can end it sooner, and a read that does not decode ends
+// at once. A lane whose cursor does not decode, which any publisher on notifications.> can
+// write, has this WARN written at every handover of a role no record names, the one each keep
+// for that role starts included.
+func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Duration, cause error) bool {
+	role := s.lane.role
+	s.cfg.logger.LogEvent(slog.LevelDebug, line,
+		slog.String("role", role),
+		slog.String("error", cause.Error()))
+	if errors.Is(cause, bus.ErrPublishDenied) {
+		s.readErr = cause
 		return false
 	}
+	if handoverShutDown(ctx) {
+		return false
+	}
+	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
+	if handoverShutDown(ctx) {
+		return false
+	}
+	if claimErr == nil && claimed != "" {
+		s.readErr = cause
+		s.waitOut()
+		return true
+	}
+	s.cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain left the lane to the role's next claim",
+		slog.String("role", role),
+		slog.String("read", line),
+		slog.Duration("bound", bound),
+		slog.String("error", cause.Error()),
+		slog.Bool("claim_read_failed", claimErr != nil))
+	return false
+}
+
+// pass reads and walks the lane once. It reports whether the handover ended and otherwise
+// sets the pause before the next turn.
+func (s *keptLaneHandover) pass(ctx context.Context) bool {
+	role, cfg := s.lane.role, s.cfg
 	// unresolved is the line a pass writes for a resolution of the role's holder that failed
 	// (retry), which the WARN of a walk with no holder that drained the lane names too.
 	const unresolved = "listener kept role message could not resolve the role's holder"
-	for {
-		if ctx.Err() != nil {
-			return ended()
-		}
-		if pause > 0 && cfg.clk().Sleep(ctx, pause) != nil {
-			return ended()
-		}
-		// Past that pause, the read before this pass is behind this handover, answered or not,
-		// and so is what the pass before this one found.
-		readErr, outcome = nil, keptRoleHandover{}
-		headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
-		head, headErr := readKeptLaneHead(headCtx, cfg.client, lane)
-		cancelHead()
-		if headErr != nil {
-			if !retry("listener kept role message could not read the role's kept lane", roleKeepDrainWindow, headErr) {
-				return ended()
-			}
-			continue
-		}
-		if !head.left {
-			return ended()
-		}
-		holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderWindow)
-		resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
-		cancelHolder()
-		// The walk forwards to a live holder alone, and walks with no holder for every other
-		// resolution, one that did not answer included.
-		var (
-			holder string
-			entry  session.SessionEntry
-		)
-		if holderErr == nil {
-			outcome.resolved = resolved.State
-			if resolved.State == roles.Live {
-				holder, entry = resolved.Holder, resolved.Entry
-			}
-		}
-		var result roleKeepDrainResult
-		result, err = walkKeptRole(ctx, cfg, lane, holder, entry, head, now)
-		outcome.waiting = result.waiting
-		// A walk the listener's shutdown cancelled is as quiet as a read it cancelled (retry),
-		// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
-		// next walk forwards or sends again.
-		if err != nil && !result.unconfirmed && shutDown() {
-			return outcome, nil
-		}
-		// A walk the grant refused ends the handover whatever else this pass found, a holder
-		// resolution that did not answer included: the grant refuses the walk again however often
-		// the lane is walked.
-		if errors.Is(err, bus.ErrPublishDenied) {
-			return ended()
-		}
-		if result.end == roleKeepLaneBusy && !retryBusy {
-			return ended()
-		}
-		progressed := result.forwarded > 0 || result.ended > 0
-		if progressed {
-			idle, backoff = 0, 0
-		}
-		if holderErr != nil {
-			if result.end != roleKeepLaneDrained {
-				if !retry(unresolved, roleKeepHolderWindow, holderErr) {
-					return ended()
-				}
-				continue
-			}
-			// A walk with no holder that drained the lane ends the handover with no read of the
-			// role's claim record (retry), so this line is the one that says why it had no holder:
-			// the dead letter it sent for a copy whose hour ended can say that no session held the
-			// role while one did.
-			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain walked the role's copies with no holder because the holder lookup failed",
-				slog.String("role", role),
-				slog.String("read", unresolved),
-				slog.Duration("bound", roleKeepHolderWindow),
-				slog.String("error", holderErr.Error()))
-		}
-		switch result.end {
-		case roleKeepLaneDrained, roleKeepCopyWaits:
-			return ended()
-		case roleKeepDrainFailed:
-			waitOut()
-			continue
-		case roleKeepLaneBusy:
-			pause = bus.KeptRoleClaimWindow
-		case roleKeepWorkLeft, roleKeepHolderMoved:
-			pause = 0
-		}
-		if progressed {
-			continue
-		}
-		if idle++; idle >= roleKeepDrainIdleRounds {
-			cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain gave the lane up with copies left on it",
-				slog.String("role", role),
-				slog.String("session_id", holder),
-				slog.Int("idle_walks", idle))
-			return ended()
+	// Past that pause, the read before this pass is behind this handover, answered or not,
+	// and so is what the pass before this one found.
+	s.readErr, s.outcome = nil, keptRoleHandover{}
+	headCtx, cancelHead := context.WithTimeout(ctx, roleKeepDrainWindow)
+	head, headErr := readKeptLaneHead(headCtx, cfg.client, s.lane)
+	cancelHead()
+	if headErr != nil {
+		return !s.retry(ctx, "listener kept role message could not read the role's kept lane", roleKeepDrainWindow, headErr)
+	}
+	if !head.left {
+		return true
+	}
+	holderCtx, cancelHolder := context.WithTimeout(ctx, roleKeepHolderWindow)
+	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+	cancelHolder()
+	// The walk forwards to a live holder alone, and walks with no holder for every other
+	// resolution, one that did not answer included.
+	var (
+		holder string
+		entry  session.SessionEntry
+	)
+	if holderErr == nil {
+		s.outcome.resolved = resolved.State
+		if resolved.State == roles.Live {
+			holder, entry = resolved.Holder, resolved.Entry
 		}
 	}
+	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
+	s.err = err
+	s.outcome.waiting = result.waiting
+	// A walk the listener's shutdown cancelled is as quiet as a read it cancelled (retry),
+	// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
+	// next walk forwards or sends again.
+	if err != nil && !result.unconfirmed && handoverShutDown(ctx) {
+		s.err = nil
+		return true
+	}
+	// A walk the grant refused ends the handover whatever else this pass found, a holder
+	// resolution that did not answer included: the grant refuses the walk again however often
+	// the lane is walked.
+	if errors.Is(err, bus.ErrPublishDenied) {
+		return true
+	}
+	if result.end == roleKeepLaneBusy && s.lane.keepFor != 0 {
+		return true
+	}
+	progressed := result.forwarded > 0 || result.ended > 0
+	if progressed {
+		s.idle, s.backoff = 0, 0
+	}
+	if holderErr != nil {
+		if result.end != roleKeepLaneDrained {
+			return !s.retry(ctx, unresolved, roleKeepHolderWindow, holderErr)
+		}
+		// A walk with no holder that drained the lane ends the handover with no read of the
+		// role's claim record (retry), so this line is the one that says why it had no holder:
+		// the dead letter it sent for a copy whose hour ended can say that no session held the
+		// role while one did.
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role drain walked the role's copies with no holder because the holder lookup failed",
+			slog.String("role", role),
+			slog.String("read", unresolved),
+			slog.Duration("bound", roleKeepHolderWindow),
+			slog.String("error", holderErr.Error()))
+	}
+	switch result.end {
+	case roleKeepLaneDrained, roleKeepCopyWaits:
+		return true
+	case roleKeepDrainFailed:
+		s.waitOut()
+		return false
+	case roleKeepLaneBusy:
+		s.pause = bus.KeptRoleClaimWindow
+	case roleKeepWorkLeft, roleKeepHolderMoved:
+		s.pause = 0
+	}
+	if progressed {
+		return false
+	}
+	if s.idle++; s.idle >= roleKeepDrainIdleRounds {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain gave the lane up with copies left on it",
+			slog.String("role", role),
+			slog.String("session_id", holder),
+			slog.Int("idle_walks", s.idle))
+		return true
+	}
+	return false
 }
 
 // keptLaneHead is the opening read of a role's kept lane: what the stream holds on it, where the

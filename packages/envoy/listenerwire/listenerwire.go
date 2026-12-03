@@ -226,16 +226,23 @@ type SendRequest struct {
 	// then carries (Envelope.Role): the target is the session the role's claim named when
 	// Dispatch resolved the route. The listener takes it from Dispatch's own verified principal
 	// alone (its dispatchFieldRefusal), since the body's source is the caller's own word, and refuses
-	// every other caller carrying it 403 naming the field. A send that carries it is answered 200
-	// SendResponse while the role's claim still names the target, and 202 KeptSendResponse when
-	// the claim names another session that holds the role live. With no live holder it is handed
-	// to the role's Legion daemon where one answers (200), and otherwise answered 202 when it names
-	// a SourceSession or asks for KeepFor, and 404 with nothing kept when it names neither, as
-	// such a role publish is. Its RoleRefusal carries CodeRoleNotKept. Absent, nothing changes.
+	// every other caller carrying it 403 naming the field. A send that carries it takes the
+	// ordinary send path while the role's claim still names the target, normally a 200
+	// SendResponse. With KeepFor, a target that is not live instead takes the same path as
+	// a send with no live holder. Without ConnectedOnly, a send whose role moved to another
+	// live session is answered 202 KeptSendResponse. With no live holder, the listener hands it
+	// to the role's Legion daemon where one answers (200), otherwise keeps it (202) when it
+	// names a SourceSession or asks for KeepFor, and answers 404 with nothing kept when it names
+	// neither, as such a role publish is. Its RoleRefusal carries CodeRoleNotKept.
+	// ConnectedOnly refuses with 409 if the target no longer holds the role or, with KeepFor,
+	// is not live, without handing it off or keeping it. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
-	// KeepFor asks the listener to keep a role-marked send for a positive Go duration of up to
-	// three hours. The listener takes it from Dispatch's own verified principal alone and
-	// refuses it on an unmarked send or a ConnectedOnly send. An empty value keeps the default.
+	// KeepFor asks the listener to keep a role-marked send for a Go duration in whole minutes
+	// from 1 minute to 3 hours. The listener first refuses it with 403 from any caller other
+	// than Dispatch's own verified principal, including when no principal is configured. It
+	// then refuses an unmarked send with 400, then a bad duration with 400 naming both bounds.
+	// A marked send with no live holder can be handed off or kept (202); ConnectedOnly instead
+	// refuses it with 409 and keeps nothing. An empty value keeps the default.
 	KeepFor string `json:"keep_for,omitempty"`
 }
 
@@ -254,9 +261,15 @@ type PublishRequest struct {
 	// handed off or kept, as SendRequest.ConnectedOnly refuses a stopped target. Only a
 	// role publish can set it; absent, nothing changes.
 	ConnectedOnly bool `json:"connected_only,omitempty"`
-	// KeepFor asks the listener to keep a role publish for a positive Go duration of up to
-	// three hours. The listener takes it from Dispatch's own verified principal alone and
-	// refuses it beside Keep false or ConnectedOnly. An empty value keeps the default.
+	// KeepFor asks the listener to keep a role publish for a Go duration in whole minutes from
+	// 1 minute to 3 hours. The listener first refuses it with 403 from any caller other than
+	// Dispatch's own verified principal, including when no principal is configured. It then
+	// refuses a publish to a non-role topic with 400, then a bad duration with 400 naming both
+	// bounds. With a live holder, a successful publish answers 200 and the frame carries
+	// Envoy-Keep-For and Envoy-Keep-Key, even with ConnectedOnly. With no live holder,
+	// ConnectedOnly refuses the publish with 409 and keeps nothing. Otherwise, Keep false
+	// still refuses it with 404 and keeps nothing if no hand-off takes it. An empty value keeps
+	// the default.
 	KeepFor string `json:"keep_for,omitempty"`
 	// DispatchPost names the Dispatch post this publish is a delivery of: Dispatch's publish of a
 	// person's message or mention for a role no session holds, kept for the role's first holder

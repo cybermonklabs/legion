@@ -441,10 +441,16 @@
       "canonical": "notifications.envoy.kept.role.PRIV.lead-reviewer",
       "twin": "notifications.envoy.kept.role.lead-reviewer"
     },
-    { "canonical": "notifications.envoy.kept.for.180.role.legion-priv-priv-1-architect", "twin": null },
+    {
+      "canonical": "notifications.envoy.kept.for.180.role.legion-priv-priv-1-architect",
+      "twin": null
+    },
     { "canonical": "notifications.envoy.kept.for.180.role.PRIV.lead-reviewer", "twin": null },
     { "canonical": "notifications.envoy.kept.for.180.role._.lead-reviewer", "twin": null },
-    { "canonical": "notifications.envoy.kept.for.180.cursor.legion-priv-priv-1-architect", "twin": null },
+    {
+      "canonical": "notifications.envoy.kept.for.180.cursor.legion-priv-priv-1-architect",
+      "twin": null
+    },
     { "canonical": "notifications.envoy.kept.for.180.cursor.PRIV.lead-reviewer", "twin": null },
     { "canonical": "notifications.envoy.kept.for.180.cursor._.lead-reviewer", "twin": null },
     { "canonical": "notifications.legion.priv.wake", "twin": null },
