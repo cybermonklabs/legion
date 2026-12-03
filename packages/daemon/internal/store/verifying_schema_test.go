@@ -45,10 +45,11 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // upgraded as it does them, and on one more: a database with every migration but
 // 20261201223437_done_by_checks, 20261201223438_merged_new_work and the task copies'
 // 20261202072600_task_copies. That is the shape of a database main migrated before the three, as
-// the outbox check reads it: all three stand above every other migration but
-// 20261202072700_pull_requests_by_task, the one migration above them, which writes no
-// outbox_kind_check, so the upgrade applies them after main's lists, in version order, as a fresh
-// database does.
+// the outbox check reads it: all three stand above every other migration but the two above them,
+// 20261202072700_pull_requests_by_task and 20261202200000_task_held, which this database applies
+// before the three. Neither writes outbox_kind_check, and task_held writes none of the objects of
+// the three, so applying it before them changes nothing they write, and the upgrade applies them
+// after main's lists, in version order, as a fresh database does.
 // The task copies' 20261202072600 is the last migration that writes outbox_kind_check: it stands
 // above the merged-new-work migration's 20261201223438, the done-by-checks 20261201223437, the
 // controller publication's 20261201022639, the removal of the merge holds' 20261129041016, the
