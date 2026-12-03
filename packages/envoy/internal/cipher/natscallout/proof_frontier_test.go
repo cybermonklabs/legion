@@ -27,6 +27,15 @@ import (
 // TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables exercises ordinary
 // JetStream authorization on the test dependency, not deployment on the patched hub.
 func TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables(t *testing.T) {
+	testProofFrontierServicePulls(t, "*", false)
+}
+
+func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *testing.T) {
+	testProofFrontierServicePulls(t, "EXAMPLE", true)
+}
+
+func testProofFrontierServicePulls(t *testing.T, scope string, readDispatch bool) {
+	t.Helper()
 	const (
 		audience     = "envoy-nats"
 		otherStream  = "PROOF_FRONTIER_OTHER"
@@ -34,11 +43,18 @@ func TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables(t *testing.T
 		thirdDurable = "example-third-consumer"
 		payload      = "inert fixture"
 	)
-	allowed := []struct{ durable, filter, repo, branch string }{
-		{natsgrant.ProofFrontierStatusExportDurable, "notifications.github.example.proof.push.branch.dev/status-export", "proof", "dev/status-export"},
-		{natsgrant.ProofFrontierCheckerMainDurable, "notifications.github.example.checker.push.branch.main", "checker", "main"},
+	type delivery struct{ durable, filter, subject string }
+	allowed := []delivery{
+		{natsgrant.ProofFrontierStatusExportDurable, "notifications.github.example.proof.push.branch.dev/status-export",
+			contracts.GithubPushSubject("example", "proof", "branch", "dev/status-export")},
+		{natsgrant.ProofFrontierCheckerMainDurable, "notifications.github.example.checker.push.branch.main",
+			contracts.GithubPushSubject("example", "checker", "branch", "main")},
 	}
-	services, err := config.ParseNATSServices("proof-frontier/-/*=" + proofFrontierAccount)
+	dispatch := delivery{"proof-frontier-dispatch-EXAMPLE", contracts.DispatchIssueTopicPrefix + "EXAMPLE.>",
+		contracts.DispatchIssueSubject("EXAMPLE", "EXAMPLE-1", "comment.created")}
+	otherDispatch := delivery{"proof-frontier-dispatch-OTHER", contracts.DispatchIssueTopicPrefix + "OTHER.>",
+		contracts.DispatchIssueSubject("OTHER", "OTHER-1", "comment.created")}
+	services, err := config.ParseNATSServices("proof-frontier/-/" + scope + "=" + proofFrontierAccount)
 	require.NoError(t, err)
 
 	issuer := oidctest.New(t)
@@ -76,13 +92,19 @@ func TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables(t *testing.T
 		return consumer.CachedInfo().Config
 	}
 	first := allowed[0]
-	statusExport := provision(bus.Stream, first.durable, first.filter,
-		contracts.GithubPushSubject("example", first.repo, "branch", first.branch))
+	statusExport := provision(bus.Stream, first.durable, first.filter, first.subject)
 	other := allowed[1]
-	provision(bus.Stream, other.durable, other.filter, contracts.GithubPushSubject("example", other.repo, "branch", other.branch))
+	provision(bus.Stream, other.durable, other.filter, other.subject)
 	const thirdSubject = "notifications.example.third"
 	provision(bus.Stream, thirdDurable, thirdSubject, thirdSubject)
 	provision(otherStream, first.durable, otherSubject, otherSubject)
+	dispatchConfig := provision(bus.Stream, dispatch.durable, dispatch.filter, dispatch.subject)
+	refusedDispatch := dispatch.durable
+	if readDispatch {
+		provision(bus.Stream, otherDispatch.durable, otherDispatch.filter, otherDispatch.subject)
+		allowed = append(allowed, dispatch)
+		refusedDispatch = otherDispatch.durable
+	}
 
 	settings := serviceSettings(t, url, calloutKeys)
 	settings.Services = services
@@ -107,7 +129,7 @@ func TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables(t *testing.T
 			msgs := batch.Messages()
 			msg, ok := <-msgs
 			require.True(t, ok, "no message: %v", batch.Error())
-			require.Equal(t, want.filter, msg.Subject())
+			require.Equal(t, want.subject, msg.Subject())
 			require.Equal(t, payload, string(msg.Data()))
 			<-msgs // Wait for the batch to finish before reading its error.
 			require.NoError(t, batch.Error())
@@ -118,16 +140,21 @@ func TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables(t *testing.T
 	t.Run("refused JetStream requests", func(t *testing.T) {
 		pull := map[string]int{"batch": 1}
 		statusExport.MaxAckPending++
+		dispatchConfig.MaxAckPending++
 		for _, attempt := range []struct {
 			subject string
 			body    any
 		}{
 			{"$JS.API.CONSUMER.INFO." + bus.Stream + "." + thirdDurable, nil},
 			{"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + thirdDurable, pull},
+			{"$JS.API.CONSUMER.INFO." + bus.Stream + "." + refusedDispatch, nil},
+			{"$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + refusedDispatch, pull},
 			{"$JS.API.CONSUMER.INFO." + otherStream + "." + first.durable, nil},
 			{"$JS.API.CONSUMER.MSG.NEXT." + otherStream + "." + first.durable, pull},
 			{"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + first.durable,
 				map[string]any{"stream_name": bus.Stream, "config": statusExport, "action": "update"}},
+			{"$JS.API.CONSUMER.CREATE." + bus.Stream + "." + dispatch.durable,
+				map[string]any{"stream_name": bus.Stream, "config": dispatchConfig, "action": "update"}},
 		} {
 			t.Run(attempt.subject, func(t *testing.T) {
 				t.Parallel()
@@ -143,7 +170,7 @@ func TestProofFrontierServicePullsAndAcknowledgesOnlyItsTwoDurables(t *testing.T
 		testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
 	})
 	t.Run("refused subscriptions", func(t *testing.T) {
-		for _, subject := range []string{"_INBOX.>", natsgrant.JSReadInbox + ".other.*", "notifications.>"} {
+		for _, subject := range []string{"_INBOX.>", natsgrant.JSReadInbox + ".other.*", "notifications.>", dispatch.subject} {
 			_, err := reader.SubscribeSync(subject)
 			require.NoError(t, err)
 			require.NoError(t, reader.Flush())

@@ -180,8 +180,9 @@ func credentialKind(req Request) string {
 // scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
 // the leader of the notification stream or of one of its consumers to step down and reads
 // nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
-// *, so scopeGrant passes it whole. The proof frontier service also takes its fixed grant
-// whole. The operator's grant is the hold row's phase's, which decideOperator reads.
+// *, so scopeGrant passes it whole. The proof frontier grant adds Dispatch consumers only for
+// the entry's validated project list. The operator's grant is the hold row's phase's, which
+// decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -200,7 +201,11 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	case config.NATSJSRead:
 		return natsgrant.JSRead()
 	case config.NATSProofFrontier:
-		return natsgrant.ProofFrontier()
+		if entry.AllProjects && len(entry.Projects) != 0 {
+			return natsgrant.Permissions{}
+		}
+		grant, _ := natsgrant.ProofFrontier(entry.Projects)
+		return grant
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
 	case config.NATSProbe:

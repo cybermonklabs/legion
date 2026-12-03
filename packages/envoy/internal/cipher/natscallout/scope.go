@@ -5,15 +5,14 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// scopeGrant is grant, entry's kind's grant, held to the projects entry may reach. An all-projects
-// entry takes the grant whole, and so does an edge listener's: its grant is already built for the
-// projects its entry lists (serviceGrant, natsgrant.Edge), which name its role subjects and their
-// exception lanes, and no other subject or key of it names a project yet, so its read is the whole
-// bus. Any other entry would have to be held to the projects the broker's own exchange list gives
-// its account, which this service does not read, so it refuses that entry's connection by name
-// rather than admit it to every project.
+// scopeGrant keeps a grant whole if the entry asks for it whole or serviceGrant already built
+// it for the entry's projects. An edge listener's projects name its role subjects and their
+// exception lanes, but its read reaches the whole bus. A proof frontier entry with named projects
+// gets one Dispatch consumer per project. Any other scoped entry would use the account's exchange
+// projects, which this service does not read, so it refuses that connection.
 func scopeGrant(entry config.NATSService, grant natsgrant.Permissions) (natsgrant.Permissions, error) {
-	if entry.AllProjects || entry.Kind == config.NATSEdgeListener {
+	if entry.AllProjects || entry.Kind == config.NATSEdgeListener ||
+		(entry.Kind == config.NATSProofFrontier && len(entry.Projects) > 0) {
 		return grant, nil
 	}
 	return natsgrant.Permissions{}, refuse(labelHeldToProjects, "held to exchange projects, which this broker cannot read: service "+entry.Name())

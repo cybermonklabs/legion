@@ -885,9 +885,9 @@ type Config struct {
 	// grant publishes GitHub's lane; jsread is the JetStream reader, whose grant reads every
 	// stream's and consumer's names and infos and no message (natsgrant.JSRead): its entry takes
 	// no machine id and refuses -, and a deployment lists one for each account its Legion pods run
-	// under; proof-frontier pulls and acknowledges messages on two named consumers
-	// (natsgrant.ProofFrontier). A deployment can list one proof-frontier/-/* entry for a
-	// Kubernetes ServiceAccount. It takes no machine ID, and * selects only its fixed grant;
+	// under; proof-frontier pulls and acknowledges messages on two fixed consumers
+	// (natsgrant.ProofFrontier). List one proof-frontier/-/* entry for a Kubernetes ServiceAccount.
+	// Replace * with comma-separated project keys to add one Dispatch consumer per project;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
 	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list

@@ -936,23 +936,30 @@ const (
 )
 
 // ProofFrontier lets the proof-frontier service read consumer info, pull messages, and acknowledge
-// messages on two pre-provisioned consumers on ENVOY_NOTIFICATIONS. The grant names no other
-// publish subjects and subscribes only under ProofFrontierInbox. Enable this service only on
-// the patched clustered hub (NATS 2.15.3), never on the old rollback hub.
-func ProofFrontier() Permissions {
-	const statusExport = bus.Stream + "." + ProofFrontierStatusExportDurable
-	const checkerMain = bus.Stream + "." + ProofFrontierCheckerMainDurable
-	return Permissions{
-		Publish: []string{
-			jsAPI + "CONSUMER.INFO." + statusExport,
-			jsAPI + "CONSUMER.MSG.NEXT." + statusExport,
-			jsAck + statusExport + ".>",
-			jsAPI + "CONSUMER.INFO." + checkerMain,
-			jsAPI + "CONSUMER.MSG.NEXT." + checkerMain,
-			jsAck + checkerMain + ".>",
-		},
-		Subscribe: []string{ProofFrontierInbox + ".>"},
+// messages on two fixed pull consumers on ENVOY_NOTIFICATIONS and on proof-frontier-dispatch-<PROJECT>
+// for each explicitly listed project. Projects must be sorted, unique uppercase keys. An empty
+// list adds no Dispatch consumer. The deployment provisions the consumers and their filters. The
+// grant subscribes only under ProofFrontierInbox. Enable it only on the patched clustered hub
+// (NATS 2.15.3), never on the old rollback hub.
+func ProofFrontier(projects []string) (Permissions, error) {
+	if err := oauthwire.ValidProjects(projects); err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
+
+	publish := make([]string, 0, 3*(2+len(projects)))
+	addConsumer := func(durablePrefix, project string) {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durablePrefix+project,
+			jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durablePrefix+project,
+			jsAck+bus.Stream+"."+durablePrefix+project+".>",
+		)
+	}
+	addConsumer(ProofFrontierStatusExportDurable, "")
+	addConsumer(ProofFrontierCheckerMainDurable, "")
+	for _, project := range projects {
+		addConsumer("proof-frontier-dispatch-", project)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil
 }
 
 // StepDownInbox is the leader step-down service's inbox prefix (nats.CustomInboxPrefix), the one

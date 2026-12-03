@@ -5172,7 +5172,7 @@ of `BROKER_NATS_SERVICES`; none of those entries configures a static user. List 
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
-`proof-frontier/-/*=<account>` at most once, for the dedicated Kubernetes workload below. A
+at most one `proof-frontier` entry for the dedicated Kubernetes workload below. A
 client asks for a `stepdown` entry with the CONNECT user `stepdown` (`natscred.StepDownUser`,
 which `natscred.StepDown` presents) and for an entry of every other kind with the user
 `service`. The user selects one entry when an account has both a `stepdown` entry and one
@@ -5250,23 +5250,34 @@ broker refuses one with a machine id or with `-` at its start, naming the entry.
 private while `BROKER_NATS_SERVICES` lists a `jsread` entry. This repository's auth service holds
 no privacy rule for any kind; the rule is the deployment repository's (dispatch://INFRA-6425, R7).
 
-`natsgrant.ProofFrontier()` grants only `CONSUMER.INFO`, `CONSUMER.MSG.NEXT` and
-acknowledgements on two pull consumers on `ENVOY_NOTIFICATIONS`:
-`proof-frontier-status-export` and `proof-frontier-checker-main`.
+`natsgrant.ProofFrontier(projects)` grants only `CONSUMER.INFO`, `CONSUMER.MSG.NEXT`, and
+`$JS.ACK` on these pull consumers on `ENVOY_NOTIFICATIONS`:
 
-1. Deploy a broker that recognizes the `proof-frontier` entry. Use a patched NATS hub.
-2. Provision both consumers with explicit acknowledgement. Verify each has the single
-   source-branch filter specified by the deployment. The grant does not create either consumer.
+- `proof-frontier-status-export` and `proof-frontier-checker-main`, in both configuration forms.
+- `proof-frontier-dispatch-<PROJECT>` for each project key the entry lists. The durable name
+  preserves the uppercase project key exactly.
+
+1. Deploy a broker that recognizes the entry form you use. Use only the patched NATS hub.
+2. Pre-provision each consumer with explicit acknowledgement. Verify the two fixed consumers
+   use their deployment's single source-branch filters. Give each Dispatch consumer the
+   exact filter `notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its
+   durable name. The grant does not create consumers or configure their filters.
 3. Add the service entry. It grants access as soon as the broker loads it.
 
 Remove the entry before rolling the broker back to a version that does not recognize it.
 
-Use `BROKER_NATS_SERVICES` entry `proof-frontier/-/*=system:serviceaccount:<namespace>:<name>`.
-The `-` means no machine ID. The `*` means the whole fixed grant above, not access to
-all projects. This kind takes no project, consumer selector, Google identity or static
-credential. Use a dedicated, non-default ServiceAccount for this workload only. Connect as
-`service` with a projected token for `BROKER_NATS_K8S_AUDIENCE`. Set the client reply prefix to
-`_INBOX_proof_frontier` (`natsgrant.ProofFrontierInbox`).
+Use one `BROKER_NATS_SERVICES` entry:
+
+- `proof-frontier/-/*=system:serviceaccount:<namespace>:<name>` permits only the two fixed
+  consumers. `*` does not grant access to any Dispatch project.
+- `proof-frontier/-/EXAMPLE,SECOND=system:serviceaccount:<namespace>:<name>` also allows the
+  two Dispatch consumers for `EXAMPLE` and `SECOND`. List at most 16 exact uppercase project
+  keys, separated by commas, with no repetitions.
+
+The first `-` means no machine ID. The broker refuses `-` as a scope, arbitrary consumer names,
+Google identities, and static credentials. Use a dedicated, non-default ServiceAccount for this
+workload only. Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE`. Set the
+client reply prefix to `_INBOX_proof_frontier` (`natsgrant.ProofFrontierInbox`).
 
 The only subscription allowed is `_INBOX_proof_frontier.>`. Look up the consumer by name
 without requesting stream info. The grant does not allow stream or consumer enumeration,

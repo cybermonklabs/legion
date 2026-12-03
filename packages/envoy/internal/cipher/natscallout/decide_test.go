@@ -271,13 +271,17 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 	}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
 	require.NoError(t, err)
+	grant, err := natsgrant.ProofFrontier(nil)
+	require.NoError(t, err)
 	require.Equal(t, Decision{
-		Name: "proof-frontier/" + proofFrontierAccount, Grant: natsgrant.ProofFrontier(), Expires: expiry,
+		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Expires: expiry,
 	}, decision)
 
 	// The parser refuses this entry, and a programmatically assembled list must not admit it either.
 	googleEntry := services[0]
 	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
+	exchangeEntry := services[0]
+	exchangeEntry.AllProjects = false
 	for _, row := range []struct {
 		name     string
 		services []config.NATSService
@@ -287,6 +291,7 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 		{"not configured", nil, serviceRequest("listed"), labelServiceNotListed},
 		{"same name in another namespace", services, serviceRequest("other-pod"), labelServiceNotListed},
 		{"Google identity", []config.NATSService{googleEntry}, serviceRequest("google"), labelServiceNotListed},
+		{"exchange scope", []config.NATSService{exchangeEntry}, serviceRequest("listed"), labelHeldToProjects},
 		{"stepdown user", services, stepDownRequest("listed"), labelServiceNotListed},
 		{"unverified credential", services, serviceRequest("unverified"), labelServiceToken},
 		{"expired token", services, serviceRequest("expired"), labelTokenNotLive},
@@ -298,6 +303,29 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 			require.ErrorAs(t, err, &refusal)
 			require.Equal(t, row.label, refusal.Label)
 			require.Equal(t, Decision{}, decision)
+		})
+	}
+}
+
+func TestProofFrontierEntryWithInvalidScopeGetsNoGrant(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		allProjects bool
+		projects    []string
+	}{
+		{"invalid project", false, []string{"*"}},
+		{"projects on the fixed grant", true, []string{"EXAMPLE"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entry := config.NATSService{
+				Kind: config.NATSProofFrontier, Account: inCluster(proofFrontierAccount),
+				AllProjects: test.allProjects, Projects: test.projects,
+			}
+			grant := serviceGrant(entry)
+			require.Equal(t, natsgrant.Permissions{}, grant)
+			refusal := guard(grant)
+			require.NotNil(t, refusal)
+			require.Equal(t, labelOpenDirection, refusal.Label)
 		})
 	}
 }
