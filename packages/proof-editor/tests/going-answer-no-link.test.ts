@@ -32,6 +32,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { remarkDispatchMarks } from "../src/dispatch-marks.js";
 import { remarkSoftBreakAsSpace } from "../src/dispatch-soft-breaks.js";
+import { remarkLinkedImages } from "../src/editor/schema/linked-image";
 import { remarkHtmlBlockParagraphs, remarkStrictHtmlFlow } from "../src/html-blocks.js";
 import { remarkContainerDirectives } from "../src/lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "../src/nested-links.js";
@@ -97,6 +98,7 @@ const APP_PARSE_PLUGINS = [
   "remarkRawHtmlAsText",
   "remarkHtmlBlockParagraphs",
   "remarkInlineLinks",
+  "remarkLinkedImages",
   "remarkHoistNestedLinks",
 ];
 
@@ -121,6 +123,7 @@ const answerParser = unified()
   .use(remarkRawHtmlAsText)
   .use(remarkHtmlBlockParagraphs)
   .use(remarkInlineLinks)
+  .use(remarkLinkedImages)
   .use(remarkHoistNestedLinks)
   .use(remarkSoftBreakAsSpace);
 

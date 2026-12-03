@@ -23,6 +23,11 @@
 
 import { BLOCK_ID_DOM_ATTR, blockIdOf, blockIdPlugins } from './editor/schema/block-ids';
 import { withoutLeafMarks } from './editor/schema/leaf-marks';
+import {
+  libraryRemarkLinkedImagesPlugin,
+  linkedImagePastePlugin,
+  linkedImageSchemas,
+} from './editor/schema/linked-image';
 import { documentFromJSON, type DocumentJSON } from './document-json';
 import {
   assertCreatable,
@@ -457,6 +462,10 @@ export async function createProofEditor(
     // ProseMirror's own basic schema defines `link` first.
     .use(linkSchema)
     .use(commonmark)
+    // After commonmark, whose image and link schemas these two replace in place, so `link` keeps
+    // rank 0: the image gains `link` and `linkTitle`, the link around a whole image
+    // (./editor/schema/linked-image.ts).
+    .use(linkedImageSchemas)
     .use(gfm)
     // After remark-gfm, whose two readers of bare addresses may start an email or a URL inside a
     // `dispatch://` address: each such link is text again, so a paste and `setMarkdown` keep the
@@ -478,6 +487,8 @@ export async function createProofEditor(
     .use(collab)
     .use(cursor)
     .use(clipboard)
+    // A pasted or dropped picture holds no link mark: its link is its own `link` attribute.
+    .use(linkedImagePastePlugin)
     // Register proof mark schemas, plus this library's own dispatchAsk mark
     .use(proofMarkPlugins as unknown as MilkdownPlugin[])
     .use(dispatchMarkPlugins as unknown as MilkdownPlugin[])
@@ -487,6 +498,10 @@ export async function createProofEditor(
     // read it: a block of HTML becomes a paragraph holding the same text, which the schema has a
     // node for. Before the fit check below, which reads that paragraph as the block's content.
     .use(libraryRemarkHtmlBlockPlugin)
+    // Before the hoist below, which splits a label holding another link: a link whose label is one
+    // whole image becomes that image, holding the link (./editor/schema/linked-image.ts), as the
+    // headless engine and Go's reader read it.
+    .use(libraryRemarkLinkedImagesPlugin)
     // Last of the remark plugins that shape inline content, so the links it splits are every link
     // the tree holds: a link inside a link label (an autolink, the only nesting CommonMark allows)
     // is hoisted beside the runs around it (./nested-links.ts). `$remark` puts it in `remarkCtx`,

@@ -1,0 +1,242 @@
+/**
+ * A link around one whole image: `[![x](i.png)](https://u.com "lt")`, a README badge.
+ *
+ * The commonmark preset reads that as an image under a link mark, and the editor drops every mark
+ * on an image (./leaf-marks.ts), so the link was lost. Here the image keeps it as two attributes of
+ * its own, `link` and `linkTitle`, as dispatch://INFRA-190's design (version 9) and
+ * dispatch://INFRA-7437 give them, and as Go's reader of the same document
+ * (`packages/envoy/internal/dispatch/pmdoc/parse.go`) reads them:
+ *
+ * - `remarkLinkedImages` reads a link as a linked image when its label is exactly one image and
+ *   its destination is not empty. Every other shape - text beside the image, white space around it,
+ *   a mark between the link and the image, an empty destination - is left as it was, and the image
+ *   loses the link as before. A mark around the link (`**[![x](i.png)](u)**`) keeps the link, and
+ *   the image drops the mark as it drops every mark. It runs before the nested-link hoist
+ *   (../../nested-links.ts), which splits a label that holds another link, so such a label
+ *   (`[![x](i.png)<https://u.test>](u)`) is not one whole image.
+ * - The image schema declares both attributes as the preset declares `title` (default `""`), and
+ *   its markdown reader passes `null` for an absent link or title, as the preset passes `title`.
+ *   Its writer puts a link around the image when `link` is set, its title left out when empty.
+ * - Drawn, the `<img>` carries the link as `data-link` and `data-link-title`: the preset's drawing
+ *   spreads every attribute onto the `<img>`, which has no `link` attribute. An address a text link
+ *   would draw (the preset's `sanitizeLinkHref`, or a `dispatch://` address, ../../dispatch-links.ts)
+ *   wraps the picture in an anchor; any other draws the picture bare, so nothing can be clicked.
+ * - Read from HTML, the picture takes its link from those attributes, else from an anchor whose
+ *   only child it is (a paste of a rendered README), and the link mark skips that anchor, so the
+ *   picture holds no link mark. A pasted picture holds no link mark at all
+ *   (`linkedImagePastePlugin`): an anchor around a picture and text links the text alone.
+ */
+
+import {
+  Fragment,
+  type MarkType,
+  type NodeType,
+  type Node as ProseMirrorNode,
+  Slice,
+} from "@milkdown/kit/prose/model";
+import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import type { Root } from "@milkdown/kit/transformer";
+import { $prose, $remark } from "@milkdown/kit/utils";
+import { imageAttr, imageSchema, linkSchema, sanitizeLinkHref } from "@milkdown/preset-commonmark";
+import type { Transformer } from "unified";
+import { dispatchHrefAttribute } from "../../dispatch-links";
+
+type MdastNode = {
+  type: string;
+  url?: string;
+  title?: string | null;
+  children?: MdastNode[];
+  data?: object;
+  position?: unknown;
+};
+
+/** What `remarkLinkedImages` puts in a linked image's mdast `data`, for the schema's reader. */
+interface LinkedImageData {
+  link?: string;
+  linkTitle?: string | null;
+}
+
+/** `node` as the linked image it stands for, or undefined when it is no link around one whole
+ *  image. The image takes the link's place, and its source span, which is the whole of both. */
+function asLinkedImage(node: MdastNode): MdastNode | undefined {
+  if (node.type !== "link" || !node.url || node.children?.length !== 1) return undefined;
+  const [image] = node.children;
+  if (image.type !== "image") return undefined;
+  const data: LinkedImageData = { link: node.url, linkTitle: node.title ?? null };
+  return { ...image, data: { ...image.data, ...data }, position: node.position ?? image.position };
+}
+
+function readLinkedImages(node: MdastNode): void {
+  const children = node.children;
+  if (children === undefined) return;
+  for (let index = 0; index < children.length; index += 1) {
+    const image = asLinkedImage(children[index]);
+    if (image === undefined) readLinkedImages(children[index]);
+    else children[index] = image;
+  }
+}
+
+/**
+ * remark transformer: every parse seam registers it, after remark-inline-links (so a reference
+ * link around an image is a link already) and before the nested-link hoist. Import only: a unified
+ * transformer runs on parse and never on `stringify`.
+ */
+export function remarkLinkedImages() {
+  return (tree: MdastNode) => {
+    readLinkedImages(tree);
+  };
+}
+
+export const libraryRemarkLinkedImagesPlugin = $remark(
+  "remarkLinkedImages",
+  () => remarkLinkedImages as () => Transformer<Root, Root>
+);
+
+/** Whether `element` is an anchor whose only child is a picture: the anchor of a linked image. */
+function linksOnePicture(element: Element): boolean {
+  const only = element.firstChild;
+  return (
+    element.nodeName === "A" &&
+    element.hasAttribute("href") &&
+    element.childNodes.length === 1 &&
+    only?.nodeName === "IMG" &&
+    (only as Element).hasAttribute("src")
+  );
+}
+
+/** The link a drawn or pasted picture holds: its own `data-link`, else its anchor's. */
+function pictureLink(picture: HTMLElement): LinkedImageData {
+  const link = picture.getAttribute("data-link");
+  if (link !== null) return { link, linkTitle: picture.getAttribute("data-link-title") };
+  const anchor = picture.parentElement;
+  if (anchor === null || !linksOnePicture(anchor)) return {};
+  return { link: anchor.getAttribute("href") ?? "", linkTitle: anchor.getAttribute("title") };
+}
+
+const linkedImageSchema = imageSchema.extendSchema((prev) => (ctx) => {
+  const image = prev(ctx);
+  return {
+    ...image,
+    attrs: {
+      ...image.attrs,
+      link: { default: "", validate: "string" },
+      linkTitle: { default: "", validate: "string" },
+    },
+    parseDOM: image.parseDOM?.map((rule) => ({
+      ...rule,
+      getAttrs: (picture: HTMLElement) => {
+        const attrs = rule.getAttrs === undefined ? {} : rule.getAttrs(picture);
+        return attrs === false ? false : { ...attrs, ...pictureLink(picture) };
+      },
+    })),
+    toDOM: (node) => {
+      const { src, alt, title, link, linkTitle } = node.attrs;
+      const picture = [
+        "img",
+        {
+          ...ctx.get(imageAttr.key)(node),
+          src,
+          alt,
+          title,
+          "data-link": link || null,
+          "data-link-title": (link && linkTitle) || null,
+        },
+      ] as const;
+      if (!link) return picture;
+      const href = sanitizeLinkHref(link);
+      const dispatch = dispatchHrefAttribute(link);
+      if (href === "" && !("data-dispatch-href" in dispatch)) return picture;
+      return ["a", { href, title: linkTitle || null, ...dispatch }, picture];
+    },
+    parseMarkdown: {
+      match: image.parseMarkdown.match,
+      runner: (state, node, type) => {
+        const { link = null, linkTitle = null } = (node.data ?? {}) as LinkedImageData;
+        state.addNode(type, { src: node.url, alt: node.alt, title: node.title, link, linkTitle });
+      },
+    },
+    toMarkdown: {
+      match: image.toMarkdown.match,
+      runner: (state, node) => {
+        const { link, linkTitle } = node.attrs;
+        if (!link) {
+          image.toMarkdown.runner(state, node);
+          return;
+        }
+        state.openNode(
+          "link",
+          undefined,
+          linkTitle ? { url: link, title: linkTitle } : { url: link }
+        );
+        image.toMarkdown.runner(state, node);
+        state.closeNode();
+      },
+    },
+  };
+});
+
+/** The link mark, whose `a[href]` rule skips a linked image's anchor: the picture takes its link. */
+const linkedImageLinkSchema = linkSchema.extendSchema((prev) => (ctx) => {
+  const link = prev(ctx);
+  return {
+    ...link,
+    parseDOM: link.parseDOM?.map((rule) =>
+      "tag" in rule && rule.tag === "a[href]"
+        ? {
+            ...rule,
+            getAttrs: (anchor: HTMLElement) =>
+              linksOnePicture(anchor) ? false : (rule.getAttrs?.(anchor) ?? null),
+          }
+        : rule
+    ),
+  };
+});
+
+/** Both schemas, installed after the commonmark preset's. Each replaces the preset's in place, so
+ *  `link` keeps its rank. */
+export const linkedImageSchemas = [linkedImageLinkSchema, linkedImageSchema].flat();
+
+/** `fragment` with no link mark on any image in it; the same fragment when none holds one. */
+function withoutImageLinkMarks(fragment: Fragment, image: NodeType, link: MarkType): Fragment {
+  let children: ProseMirrorNode[] | null = null;
+  for (let index = 0; index < fragment.childCount; index += 1) {
+    const child = fragment.child(index);
+    let next = child;
+    if (child.type === image) {
+      if (link.isInSet(child.marks)) next = child.mark(link.removeFromSet(child.marks));
+    } else if (child.childCount > 0) {
+      const content = withoutImageLinkMarks(child.content, image, link);
+      if (content !== child.content) next = child.copy(content);
+    }
+    if (next !== child && children === null) {
+      children = [];
+      for (let earlier = 0; earlier < index; earlier += 1) children.push(fragment.child(earlier));
+    }
+    children?.push(next);
+  }
+  return children === null ? fragment : Fragment.fromArray(children);
+}
+
+/**
+ * A pasted or dropped picture holds no link mark. The link mark's rule reads an anchor around a
+ * picture and text over all of it, the picture with it; that picture's link is no attribute of its
+ * own, so it holds none, and the anchor links the text alone. Every other mark a picture holds is
+ * kept, a reader's comment or ask among them.
+ */
+export const linkedImagePastePlugin = $prose(
+  () =>
+    new Plugin({
+      key: new PluginKey("linked-image-paste"),
+      props: {
+        transformPasted(slice, view) {
+          const { image } = view.state.schema.nodes;
+          const { link } = view.state.schema.marks;
+          if (image === undefined || link === undefined) return slice;
+          const content = withoutImageLinkMarks(slice.content, image, link);
+          return content === slice.content
+            ? slice
+            : new Slice(content, slice.openStart, slice.openEnd);
+        },
+      },
+    })
+);
