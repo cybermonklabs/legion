@@ -1,4 +1,9 @@
-import type { CreateProofEditorOptions, ProofEditorHandle, StoredMark } from "@legion/proof-editor";
+import type {
+  CreateProofEditorOptions,
+  ProofEditorConstruction,
+  ProofEditorHandle,
+  StoredMark,
+} from "@legion/proof-editor";
 import type { Doc } from "yjs";
 
 import type { BlockSchema } from "../../api/types";
@@ -21,6 +26,9 @@ export type {
 } from "@legion/proof-editor";
 
 export type EditorHandle = ProofEditorHandle;
+/** The editor as `createEditor` hands it to its host before the build (`onConstructed`); `bind`
+ *  stays `createEditor`'s own. */
+export type EditorConstruction = Omit<ProofEditorConstruction, "bind">;
 export type EditorOptions = CreateProofEditorOptions & {
   /** Which block hosts a thread, and who to tell when its slot comes and goes, for the
    *  `AnchoredBlockView` `installTypedBlocks` mounts below. The reading pane passes one; a
@@ -33,6 +41,12 @@ export type EditorOptions = CreateProofEditorOptions & {
   blockSchema: BlockSchema;
   /** The document's decision blocks, in document order, whenever the set changes. */
   onAskBlockHosts: (hosts: readonly AskBlockHost[]) => void;
+  /** Called once with the editor's construction, as it stands before its build draws a block.
+   *  The handle comes only after the build's last batch, many tasks after the first batch
+   *  showed the editor and began taking edits, so a host that tears the editor down or changes
+   *  its access while the batches run does so through this (`destroy`, `setAccess`): a
+   *  destroyed construction's build stops. */
+  onConstructed?: (construction: EditorConstruction) => void;
   /** What a version-less picture's latest version is read through, for the `image` node view
    *  `installTypedBlocks` mounts below. The reading is the page's (`watchPicturePath`, bound to
    *  its query client), so a picture shares one summary read with the links and cards beside it;
@@ -57,25 +71,35 @@ export const editorAttributes = {
 // them after the editor existed would parse a quarter of a megabyte of the editor's library
 // before its first paint - which is the very thing this `import()` is here to prevent.
 export const createEditor: CreateEditor = async (root, options) => {
-  const [{ createProofEditor }, { installTypedBlocks }] = await importWhenOnline(() =>
+  const [{ constructProofEditor }, { installTypedBlocks }] = await importWhenOnline(() =>
     Promise.all([
       import("@legion/proof-editor"),
       import("./ask-block"),
       import("@legion/proof-editor/style.css"),
     ])
   );
-  const handle = await createProofEditor(root, { ...options, drawMermaid: requestMermaidDrawing });
+  // `createProofEditor`'s two phases, run here so the caller holds the construction between
+  // them (`onConstructed`).
+  const construction = await constructProofEditor(root, {
+    ...options,
+    beforeBuild: (view) => {
+      installTypedBlocks(
+        view,
+        options.blockSchema,
+        options.onAskBlockHosts,
+        options.watchPicture,
+        options.anchoredBlock,
+        options.askStateOf
+      );
+      options.beforeBuild?.(view);
+    },
+    drawMermaid: requestMermaidDrawing,
+  });
+  options.onConstructed?.(construction);
+  const handle = await construction.bind();
   for (const [name, value] of Object.entries(editorAttributes)) {
     handle.view.dom.setAttribute(name, value);
   }
-  installTypedBlocks(
-    handle.view,
-    options.blockSchema,
-    options.onAskBlockHosts,
-    options.watchPicture,
-    options.anchoredBlock,
-    options.askStateOf
-  );
   return handle;
 };
 
