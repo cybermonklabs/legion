@@ -24,12 +24,11 @@ import (
 // is. A frame on a session's own subject whose event names no other session reads nothing. Every
 // other frame that names a session reads one statement, which with no private project and no
 // limited member answers that no reader may be hidden anything (Readers.MayHide), and the frame is
-// sent as it was before.
+// sent unmasked.
 
 // outboundFrame is one frame Dispatch sends: the event it delivers and its delivery's own fields
-// (attempt, mode and the like), encoded as {"event":..., "delivery":...}. The event's owner
-// (model.Event.IssueKey, ArtifactID) is the project a frame on a role route is read for
-// (frameReader).
+// (attempt, mode and the like), encoded as {"event":..., "delivery":...}. A frame on a role route
+// is read for the project of the event's owner (model.Event.IssueKey, ArtifactID; frameReader).
 type outboundFrame struct {
 	Event    model.Event `json:"event"`
 	Delivery any         `json:"delivery"`
