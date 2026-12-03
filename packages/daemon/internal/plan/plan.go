@@ -59,17 +59,6 @@ type Agent struct {
 	Place int
 }
 
-// AgentOf is the agent of step place (from 1) of task, whose step is s.
-func AgentOf(task string, place int, s Step) Agent {
-	if s.Key != "" {
-		return Agent{Key: s.Key}
-	}
-	return Agent{Task: task, Place: place}
-}
-
-// Owner says whether a is the owner of its task.
-func (a Agent) Owner() bool { return a.Key == "owner" }
-
 // AgentID is an agent in one string, the identity a start names it by and a claim records the
 // agent of its session by: `key:<key>` for the agent of a key, and `step:<place>:<task>` for the
 // agent of a step with no key, its place first, so no task id can make two agents one string. Two
@@ -85,6 +74,17 @@ func (a Agent) ID() AgentID {
 	}
 	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
 }
+
+// AgentOf is the agent of step place (from 1) of task, whose step is s.
+func AgentOf(task string, place int, s Step) Agent {
+	if s.Key != "" {
+		return Agent{Key: s.Key}
+	}
+	return Agent{Task: task, Place: place}
+}
+
+// Owner says whether a is the owner of its task.
+func (a Agent) Owner() bool { return a.Key == "owner" }
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose
 // experiment's group takes none, which runs the project's default steps.
