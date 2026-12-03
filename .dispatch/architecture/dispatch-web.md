@@ -44,11 +44,14 @@ With no issue picked, Send makes one `POST /api/v1/agents/{session_id}/messages`
 With an issue picked, Send makes one `POST /api/v1/issues/{key}/comments` that mentions each recipient and refuses more than `MAX_COMMENT_MENTIONS` distinct deliverable parties before writing.
 The Go API enforces the same limit through the generated `contracts.MaxCommentMentions`.
 The dialog stays open until the send settles.
-Each open dialog holds its own one-recipient sends by recipient, so a new dialog cannot act on an earlier one's direct message.
-After **Stop trying**, changing recipients preserves the original request and idempotency key for an unchanged retry at the original address.
-After a reload, the shell's **Pending changes** shows resumed issue comments and broadcasts from the dialog.
-If a resumed send fails, **Pending changes** offers its draft and Retry.
-A resumed direct message stays in the recipient's session thread, which offers Retry and Discard if the send fails.
+The held-sends store names a dialog's one-recipient writes by dialog ID and session ID.
+Compose shows **Stop trying** for an earlier late session write only when it blocks the dialog's direct message.
+Refused writes stay with the dialog across recipient and issue changes; sending at a different address does not move or replace an earlier request.
+An unchanged retry of an unconfirmed request uses its original idempotency key.
+Either **Discard draft?** prompt discards only that dialog's writes.
+On close or reload, the shell's **Pending changes** shows kept one-recipient issue comments and offers their text, Retry and Discard.
+Kept direct messages stay in their recipient's session, not in **Pending changes** or the next dialog.
+After a reload, **Pending changes** also shows resumed broadcasts from the dialog.
 The send's answer shows each recipient's outcome, which the dialog updates from the stored message, broadcast or comment when the delivery changes.
 
 `features/inbox/ApprovalRequestReview.tsx` approves the whole request at the revision the pane drew.

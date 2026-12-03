@@ -348,8 +348,13 @@ recipients. Your message stays as you add or remove recipients, or pick or clear
 If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
 it asks **Discard draft?** first, and **Keep** leaves the message as it was.
 While a message is on its way, you cannot close the dialog or change recipients.
-After **Stop trying** on a one-recipient send, you can change recipients and then return.
-If the recipient, issue and draft are unchanged, **Send** retries the original request.
+If an earlier message to the same session holds up your direct message, you can select
+**Stop trying** for the earlier message without leaving the dialog.
+After a one-recipient send stops or is refused, you can change recipients and come back to it,
+even if you picked a different issue in between.
+Sending to a different issue makes a new request. Sending an unconfirmed message again to
+the same recipient and issue with the original text retries the original request.
+**Discard** drops all the stopped or refused one-recipient sends from the open dialog.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
 If the server refuses the message, **Send** comes back with the error. Once the server answers,
@@ -358,10 +363,11 @@ its error, or left out with its reason. It updates as each delivery settles. **D
 dialog and puts the focus back where you were: the **New message** control, or the row you were
 on.
 
-After a reload, **Pending changes** shows the error if an issue comment or broadcast fails to send.
-You can copy your draft or retry there.
-For a failed direct message, use **Retry** or **Discard** in the recipient's session thread.
-Opening **New message** again does not reopen that draft.
+When you close the dialog without discarding, any stopped or refused one-recipient issue comments
+appear in **Pending changes**. After a reload, it also shows stopped or refused broadcasts.
+You can copy the text, retry or discard there.
+For a direct message that stops or is refused, use **Retry** or **Discard** in the recipient's
+session. Opening **New message** again does not reopen that draft.
 
 ## Answering an ask
 

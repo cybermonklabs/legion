@@ -715,6 +715,8 @@ function OutlineRefusal({
 export interface HostDraft {
   readonly starting: string;
   readonly onChange: (body: string) => void;
+  /** Discards every send the host owns, not just the one in this editor. */
+  readonly onDiscard: () => void;
   /** Prepares the Inbox's issue comment, including its required recipient and send refusal. */
   readonly prepareComment?: (body: string) => {
     body: string;
@@ -1224,8 +1226,13 @@ export function MentionComposer({
    *  nothing said, and it closes at once over an empty field with nothing offered. */
   const closeOrAsk = () => {
     if (hostDraft !== undefined && outgoing.sendingNow()) return;
+    if (confirmingDiscard && hostDraft !== undefined) {
+      hostDraft.onDiscard();
+      return;
+    }
+    const draft = hostDraft === undefined ? body : withoutOpeningSeeds(body, hostSeeds.current);
     if (
-      (!hasUnsavedInput(body, replacement, askOptions) && offered === undefined) ||
+      (!hasUnsavedInput(draft, replacement, askOptions) && offered === undefined) ||
       confirmingDiscard
     ) {
       onClose();
@@ -1445,8 +1452,8 @@ export function MentionComposer({
    *  the refused send it replaces. */
   const sentRequest = (refused: HeldSend | undefined, sentBody: string): SentRequest =>
     requestFor(
-      refused?.request,
-      refused?.status === "refused" ? refused.refusal : undefined,
+      hostDraft === undefined ? refused?.request : undefined,
+      hostDraft === undefined && refused?.status === "refused" ? refused.refusal : undefined,
       composedRequest(sentBody, replacementField.current?.textarea()?.value ?? replacement)
     );
   const prepareComment = (draft: string) => {
@@ -1621,7 +1628,10 @@ export function MentionComposer({
    *  the draft it was about. A host whose `onClose` unmounts the composer draws no commit with the
    *  empty field, so nothing is kept for this address as it goes (`keepNothing`). */
   const discard = () => {
-    if (hostDraft !== undefined && outgoing.sendingNow()) return;
+    if (hostDraft !== undefined) {
+      if (!outgoing.sendingNow()) hostDraft.onDiscard();
+      return;
+    }
     keepNothing();
     clearDraft();
     outgoing.discard();

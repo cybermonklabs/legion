@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { STOPPED_NOTE } from "../../__tests__/draft-matrix-fixture";
+import { movedNote, STOPPED_NOTE } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
@@ -244,15 +244,23 @@ function renderSessionRow(agent: Agent, client: QueryClient): RenderResult {
   );
 }
 
-/** Reloads the page with the one send the old dialog kept in this tab. */
+/** Reloads the page with every write this tab kept. */
 function reloadAfterSend(dialog: RenderedDialog): QueryClient {
-  const [name] = keptWrites();
-  const kept = name === undefined ? null : window.sessionStorage.getItem(name);
-  if (name === undefined || kept === null) throw new Error("the tab did not keep the send");
+  const previous = keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const);
   dialog.restore();
   resetWriteStorage();
-  window.sessionStorage.setItem(name, kept);
+  for (const [name, kept] of previous) {
+    if (kept !== null) window.sessionStorage.setItem(name, kept);
+  }
   return new QueryClient();
+}
+
+function renderRecovery(client: QueryClient): RenderResult {
+  return render(
+    <QueryClientProvider client={client}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
 }
 
 /** Ticks `names` in the Recipients list, in that order, and closes it. */
@@ -266,16 +274,16 @@ async function pickRecipients(user: UserEvent, names: readonly string[]): Promis
 }
 
 function mockIssueList() {
-  return spyOn(api, "listIssues").mockResolvedValue([
-    {
-      ...issue,
+  return spyOn(api, "listIssues").mockResolvedValue(
+    [issue, { ...issue, key: "CORE-2", title: "Follow up" }].map((entry) => ({
+      ...entry,
       open_asks: 0,
       progress: { children: null, tasks: null },
       route_holder: null,
       route_status: null,
       route_status_reason: null,
-    },
-  ]);
+    }))
+  );
 }
 
 async function pickIssue(user: UserEvent, name = "CORE-1 · Review the spec"): Promise<void> {
@@ -1301,7 +1309,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
 
       expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(edited);
-      expect(screen.queryByText(`Couldn't send — ${refusedMessage}`)).not.toBeInTheDocument();
+      expect(screen.getByText(`Couldn't send — ${refusedMessage}`)).toBeVisible();
       const send = screen.getByRole("button", { name: "Send" });
       expect(send).not.toHaveAttribute("aria-disabled");
       await user.click(send);
@@ -1542,5 +1550,341 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(dialog.onClose).toHaveBeenCalledTimes(2);
   } finally {
     dialog.restore();
+  }
+});
+
+async function stopCompose(user: UserEvent): Promise<void> {
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  await user.click(pane.getByRole("button", { name: "Send" }));
+  await tick(0);
+  await failToTheDeadline();
+  await user.click(pane.getByRole("button", { name: "Stop trying" }));
+  await tick(0);
+  expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+}
+
+test.each([
+  "Cancel",
+  "Escape in the field",
+  "Escape outside the field",
+  "backdrop",
+  "Done",
+  "Cancel's Discard",
+  "the editor's Discard",
+  "reload",
+] as const)("a stopped issue comment has the right recovery surface after %s", async (exit) => {
+  const word = "Keep this comment.";
+  const secondWord = "Check a second issue.";
+  const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw down;
+  });
+  const listIssues = mockIssueList();
+  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  const view = renderRecovery(dialog.queryClient);
+  let resumed: RenderResult | undefined;
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  const pending = () => screen.queryByRole("region", { name: "Pending changes" });
+  try {
+    dialog.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    await write(user, "Comment", word);
+    await stopCompose(user);
+    expect(pending()).not.toBeInTheDocument();
+    const first = send.mock.calls[0];
+    if (first === undefined) throw new Error("the comment was not attempted");
+    expect(first[0].path).toBe("/api/v1/issues/CORE-1/comments");
+
+    if (exit === "reload") {
+      const client = reloadAfterSend(dialog);
+      view.unmount();
+      resumed = renderRecovery(client);
+      act(() => writesOf(client).resume("alice"));
+      expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
+    } else if (exit === "Done") {
+      await pickRecipients(user, ["Reviewer"]);
+      await user.click(pane.getByTitle("Remove Planner from this comment"));
+      await pickIssue(user, "CORE-2 · Follow up");
+      await user.clear(pane.getByRole("textbox", { name: "Comment" }));
+      await write(user, "Comment", secondWord);
+      await stopCompose(user);
+      await pickRecipients(user, ["Builder"]);
+      await user.click(pane.getByTitle("Remove Reviewer from this comment"));
+      await pickIssue(user, "No issue");
+      send.mockResolvedValueOnce(message(builder.session_id, secondWord, []));
+      await user.click(pane.getByRole("button", { name: "Send" }));
+      await tick(0);
+      expect(pending()).not.toBeInTheDocument();
+      await user.click(pane.getByRole("button", { name: "Done" }));
+    } else if (exit === "Cancel's Discard" || exit === "the editor's Discard") {
+      const other = renderSessionRow(builder, dialog.queryClient);
+      try {
+        const row = within(other.container);
+        send.mockRejectedValueOnce(
+          new ApiError(400, { code: "SEND_REFUSED", error: "The session refused its own message" })
+        );
+        await user.type(row.getByRole("textbox", { name: "Comment" }), "Not part of the dialog.");
+        await user.click(row.getByRole("button", { name: "Send" }));
+        await tick(0);
+        expect(row.getByText(/The session refused its own message/)).toBeVisible();
+      } finally {
+        other.unmount();
+      }
+      await pickRecipients(user, ["Reviewer"]);
+      await user.click(pane.getByTitle("Remove Planner from this comment"));
+      expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+      expect(pending()).not.toBeInTheDocument();
+      if (exit === "Cancel's Discard") {
+        await user.click(pane.getByRole("button", { name: "Cancel" }));
+      } else {
+        await user.click(pane.getByRole("textbox", { name: "Comment" }));
+        await user.keyboard("{Escape}");
+      }
+      expect(pane.getByText("Discard draft?")).toBeVisible();
+      await user.click(pane.getByRole("button", { name: "Discard" }));
+      expect(dialog.onClose).toHaveBeenCalledTimes(1);
+      expect(pending()).not.toBeInTheDocument();
+      const client = reloadAfterSend(dialog);
+      view.unmount();
+      resumed = renderRecovery(client);
+      act(() => writesOf(client).resume("alice"));
+      expect(pending()).not.toBeInTheDocument();
+      const otherAfterReload = renderSessionRow(builder, client);
+      try {
+        expect(
+          within(otherAfterReload.container).getByText(/The session refused its own message/)
+        ).toBeVisible();
+      } finally {
+        otherAfterReload.unmount();
+      }
+      return;
+    } else {
+      await user.clear(pane.getByRole("textbox", { name: "Comment" }));
+      expect(pending()).not.toBeInTheDocument();
+      if (exit === "Cancel") {
+        await user.click(pane.getByRole("button", { name: "Cancel" }));
+      } else if (exit === "backdrop") {
+        const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
+        if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
+        await user.click(backdrop);
+      } else {
+        if (exit === "Escape outside the field") {
+          act(() => pane.getByRole("button", { name: "Cancel" }).focus());
+        }
+        await user.keyboard("{Escape}");
+      }
+      expect(pane.queryByText("Discard draft?")).not.toBeInTheDocument();
+    }
+
+    if (exit !== "reload") expect(dialog.onClose).toHaveBeenCalledTimes(1);
+    const recovery = within(screen.getByRole("region", { name: "Pending changes" }));
+    expect(recovery.getByText(word, { exact: false })).toBeVisible();
+    expect(recovery.getAllByRole("button", { name: "Discard" })).toHaveLength(
+      exit === "Done" ? 2 : 1
+    );
+    const attempts = send.mock.calls.length;
+    send.mockResolvedValueOnce(comment(planner.session_id, word, "sent"));
+    const retry = recovery.getAllByRole("button", { name: "Retry" })[0];
+    if (retry === undefined) throw new Error("Pending changes did not offer Retry");
+    await user.click(retry);
+    await tick(0);
+    expect(send.mock.calls[attempts]?.[0]).toEqual(first[0]);
+    expect(send.mock.calls[attempts]?.[1].key).toBe(first[1].key);
+    if (exit === "Done") {
+      expect(recovery.getByText(secondWord, { exact: false })).toBeVisible();
+      await user.click(recovery.getByRole("button", { name: "Discard" }));
+    }
+    expect(pending()).not.toBeInTheDocument();
+  } finally {
+    dialog.restore();
+    resumed?.unmount();
+    view.unmount();
+    realClock();
+    listIssues.mockRestore();
+    send.mockRestore();
+    getMessageThread.mockRestore();
+  }
+});
+
+test("a returning recipient can send to another issue and still retry the original request", async () => {
+  const word = "Keep the original request.";
+  const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const refusal = new ApiError(400, { code: "SEND_REFUSED", error: "The new comment was refused" });
+  const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+    bounds.sent?.(request);
+    throw down;
+  });
+  const listIssues = mockIssueList();
+  const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  const view = renderRecovery(dialog.queryClient);
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    await write(user, "Comment", word);
+    await stopCompose(user);
+    const first = send.mock.calls[0];
+    if (first === undefined) throw new Error("the comment was not attempted");
+
+    await pickRecipients(user, ["Reviewer"]);
+    expect(pane.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(word);
+    expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    await pickIssue(user, "CORE-2 · Follow up");
+    await user.click(pane.getByTitle("Remove Reviewer from this comment"));
+    expect((pane.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).value).toContain(
+      word
+    );
+    expect(pane.getByText(/sent to CORE-1/i)).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
+    const changedAt = send.mock.calls.length;
+    send.mockRejectedValueOnce(refusal);
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
+    const changed = send.mock.calls[changedAt];
+    if (changed === undefined) throw new Error("the comment to the new issue was not attempted");
+    expect(changed[0].path).toBe("/api/v1/issues/CORE-2/comments");
+    expect(changed[1].key).not.toBe(first[1].key);
+
+    await pickRecipients(user, ["Reviewer"]);
+    await pickIssue(user);
+    await user.click(pane.getByTitle("Remove Reviewer from this comment"));
+    send.mockResolvedValueOnce(comment(planner.session_id, word, "sent"));
+    const retriedAt = send.mock.calls.length;
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    expect(send.mock.calls[retriedAt]?.[0]).toEqual(first[0]);
+    expect(send.mock.calls[retriedAt]?.[1].key).toBe(first[1].key);
+    await user.click(pane.getByRole("button", { name: "Done" }));
+    const recovery = within(screen.getByRole("region", { name: "Pending changes" }));
+    expect(recovery.getByText(/The new comment was refused/)).toBeVisible();
+    expect(recovery.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+    dialog.restore();
+    realClock();
+    listIssues.mockRestore();
+    send.mockRestore();
+    getComment.mockRestore();
+  }
+});
+
+test.each(["Cancel", "reload"] as const)(
+  "a stopped direct message carried to an issue recovers only in its session after %s",
+  async (exit) => {
+    const word = "Keep this direct message.";
+    const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+    const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw down;
+    });
+    const listIssues = mockIssueList();
+    const dialog = renderDialog();
+    let view = renderRecovery(dialog.queryClient);
+    let session: RenderResult | undefined;
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const pane = within(screen.getByRole("dialog", { name: "New message" }));
+    try {
+      dialog.queryClient.setQueryData(["whoami"], {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
+      await pickRecipients(user, ["Planner"]);
+      await write(user, "Comment", word);
+      await stopCompose(user);
+      const first = send.mock.calls[0];
+      if (first === undefined) throw new Error("the direct message was not attempted");
+      await pickRecipients(user, ["Reviewer"]);
+      await pickIssue(user);
+      await user.click(pane.getByTitle("Remove Reviewer from this comment"));
+      expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+
+      let client = dialog.queryClient;
+      if (exit === "Cancel") {
+        await user.clear(pane.getByRole("textbox", { name: "Comment" }));
+        await user.click(pane.getByRole("button", { name: "Cancel" }));
+        expect(dialog.onClose).toHaveBeenCalledTimes(1);
+        dialog.restore();
+      } else {
+        client = reloadAfterSend(dialog);
+        view.unmount();
+        view = renderRecovery(client);
+        act(() => writesOf(client).resume("alice"));
+      }
+      expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
+      session = renderSessionRow(planner, client);
+      const turn = within(within(session.container).getByTestId("agent-send-held"));
+      expect(turn.getByText(word)).toBeVisible();
+      expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+      const attempts = send.mock.calls.length;
+      send.mockResolvedValueOnce(message(planner.session_id, word, []));
+      await user.click(turn.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(send.mock.calls[attempts]?.[0]).toEqual(first[0]);
+      expect(send.mock.calls[attempts]?.[1].key).toBe(first[1].key);
+      expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
+    } finally {
+      session?.unmount();
+      view.unmount();
+      dialog.restore();
+      realClock();
+      listIssues.mockRestore();
+      send.mockRestore();
+    }
+  }
+);
+
+test("Compose can stop the earlier session write that blocks its direct send", async () => {
+  const older = "From the session row.";
+  const newer = "From the new dialog.";
+  const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
+  const create = spyOn(api, "createAgentMessage").mockImplementation(async (session, input) => {
+    if (input.body === older) throw down;
+    return message(session, input.body, [attempt(session, "sent")]);
+  });
+  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  const client = new QueryClient();
+  const session = renderSessionRow(planner, client);
+  const row = within(session.container);
+  let dialog: RenderedDialog | undefined;
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  try {
+    await user.type(row.getByRole("textbox", { name: "Comment" }), older);
+    await user.click(row.getByRole("button", { name: "Send" }));
+    await tick(0);
+    await failToTheDeadline();
+    expect(row.getByRole("button", { name: "Stop trying" })).toBeVisible();
+    session.unmount();
+    dialog = renderDialog(undefined, client);
+    await pickRecipients(user, ["Planner"]);
+    const pane = within(screen.getByRole("dialog", { name: "New message" }));
+    expect(pane.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
+    await write(user, "Comment", newer);
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(0);
+    expect(create.mock.calls.every(([, input]) => input.body === older)).toBe(true);
+    expect(pane.queryByTestId("agent-send-held")).not.toBeInTheDocument();
+    expect(pane.getByText("Waiting for an earlier message to this agent.")).toBeVisible();
+    await user.click(pane.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+    expect(create.mock.calls.at(-1)?.[1].body).toBe(newer);
+    expect(pane.getByRole("region", { name: "Where your message went" })).toBeVisible();
+  } finally {
+    dialog?.restore();
+    session.unmount();
+    realClock();
+    create.mockRestore();
+    getMessageThread.mockRestore();
   }
 });

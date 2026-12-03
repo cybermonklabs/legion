@@ -1,6 +1,13 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
@@ -58,6 +65,7 @@ import {
   deliveryPlan,
   requestFor,
   type SentRequest,
+  sameAddress,
   sendAttempt,
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
@@ -66,7 +74,6 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { retriesUnderItsKey } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";
@@ -376,8 +383,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const body = composition.draft;
   const [issueKey, setIssueKey] = useState("");
   const [dialogId] = useState(newSendKey);
-  // Stops kept while the dialog shows other recipients, so Discard can drop them too.
-  const parkedRefusals = useRef<Map<string, number> | undefined>(undefined);
   const broadcastBox = useRef<HTMLDivElement>(null);
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
   // The key of the multi-recipient write out, and what refused the last one.
@@ -398,36 +403,33 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const oneHold = useSending(oneSendKey);
   const sending = out !== null || oneHold.sending;
   const sendingNow = () => outNow.current || oneHold.sendingNow();
-  const oneRefusal = () => {
-    const held = one === undefined ? undefined : heldSends.get(oneSendKey);
-    return held?.status === "refused" ? held : undefined;
-  };
+  // Navigation can unmount the Inbox while Compose is still open.
+  useEffect(
+    () => () => heldSends.closeCompose(composeSendKey(dialogId), "close"),
+    [dialogId, heldSends]
+  );
   const closeIfIdle = (action: "close" | "discard") => {
     if (sendingNow()) return;
-    const held = oneRefusal();
-    if (held !== undefined && (action === "discard" || !retriesUnderItsKey(held.refusal))) {
-      writes.discard(held.id);
-    }
-    if (action === "discard") {
-      for (const id of parkedRefusals.current?.values() ?? []) {
-        if (id !== held?.id) writes.discard(id);
-      }
-    }
+    heldSends.closeCompose(composeSendKey(dialogId), action);
     onClose();
   };
   const changeRecipients = (next: string[]) => {
     if (sendingNow()) return;
-    if (one !== undefined && (next.length !== 1 || next[0] !== one)) {
-      const held = oneRefusal();
-      if (held !== undefined) {
-        // A stopped send may have reached Dispatch. Keep its request for Retry at this
-        // recipient, but let the dialog carry just the text to the other recipients.
-        if (retriesUnderItsKey(held.refusal)) {
-          parkedRefusals.current ??= new Map();
-          parkedRefusals.current.set(one, held.id);
-        } else {
-          writes.discard(held.id);
-        }
+    const [recipient] = next;
+    if (recipient !== undefined && next.length === 1 && recipient !== one) {
+      const key = composeSendKey(dialogId, recipient);
+      const held = heldSends.get(key);
+      const address = {
+        anchor: undefined,
+        edit: undefined,
+        owner:
+          issueKey === ""
+            ? { kind: "session" as const, sessionId: recipient }
+            : { issueKey, kind: "issue" as const },
+        replyTo: null,
+      };
+      if (held?.status === "refused" && !sameAddress(held.request, address)) {
+        heldSends.carry(key, held.request, address);
       }
     }
     composition.setSelected(() => new Set(next));
@@ -608,6 +610,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   } else if (one !== undefined && oneAgent !== undefined) {
     const hostDraft: HostDraft = {
       onChange: setBody,
+      onDiscard: () => closeIfIdle("discard"),
       onSend: () => setConfirmingDiscard(false),
       prepareComment:
         commentOwner === undefined
@@ -634,6 +637,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               : { answer, kind: "one", sessionId: one }
           );
         }}
+        queueBlocker
         replyTo={null}
         sendKey={oneSendKey}
       />
@@ -675,13 +679,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           }
           onBody={setBody}
           onDelivery={composition.setDelivery}
-          onDeselect={(sessionId) =>
-            composition.setSelected((current) => {
-              const next = new Set(current);
-              next.delete(sessionId);
-              return next;
-            })
-          }
+          onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
         />
         {outWrite?.status === "late" ? (
@@ -723,7 +721,12 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         >
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
           {sent !== null ? (
-            <SentOutcomes doneRef={doneRef} key="outcomes" onDone={onClose} sent={sent} />
+            <SentOutcomes
+              doneRef={doneRef}
+              key="outcomes"
+              onDone={() => closeIfIdle("close")}
+              sent={sent}
+            />
           ) : (
             <div className="space-y-3" key="form">
               <AgentRecipientList

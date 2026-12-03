@@ -887,6 +887,17 @@ export class Writes {
     this.#supersedeUnsent("unclaimed");
   }
 
+  /** Releases a composer's write to its recovery surface without changing its request or turn. */
+  releaseComposer<D, K>(id: number, kind: WriteKind<D, K>, detail: D): void {
+    const entry = this.#entries.get(id);
+    const write = entry === undefined ? undefined : ofKind(entry.write, kind);
+    if (entry === undefined || write?.presentation !== "composer" || write.status === "made")
+      return;
+    const presentation = kind.recoverInIndicator?.(detail) === true ? "indicator" : "composer";
+    const released: Write<D> = { ...write, detail, presentation };
+    this.#update(entry, released.status === "refused" ? { ...released, claimed: false } : released);
+  }
+
   /** Lets the claimed write `id` go when the surface that showed it no longer needs to report
    *  it. No outcome is told: its refusal was told already. Says whether there was one. */
   settle(id: number): boolean {

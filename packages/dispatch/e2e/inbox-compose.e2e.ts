@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   agentRow,
   type FakeSession,
@@ -24,7 +25,8 @@ import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
-import { answerTo, keyedWrite } from "./keyed-writes";
+import { answerTo, keyedWrite, pendingWrites } from "./keyed-writes";
+import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
 import { expect, type Locator, type Page, type Request, test } from "./test";
@@ -1030,5 +1032,62 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
     await expect(close).toBeFocused();
   } finally {
     await alice.close();
+  }
+});
+
+test("Compose keeps a stopped issue comment through recipient changes until Discard", async ({
+  page,
+}) => {
+  await setLiveSessions([builder, checker]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Hold the comment answer" });
+  await page.clock.install();
+  const held = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
+  try {
+    await page.goto("/");
+    await newMessage(page).click();
+    await pickRecipients(page, [builder.title]);
+    await pickIssue(page, issue);
+    const dialog = composeDialog(page);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    const word = "Check the relay before the release";
+    const note = dialog.getByText(/^Dispatch has not confirmed this message\./);
+    const pending = pendingWrites(page);
+    await field.fill(word);
+    await dialog.getByRole("button", { exact: true, name: "Send" }).click();
+    await expect.poll(held.posts).toBeGreaterThan(0);
+    await expect(pending).toHaveCount(0);
+
+    await page.clock.fastForward(SEND_DEADLINE_MS);
+    await dialog.getByRole("button", { name: "Stop trying" }).click();
+    // Stop trying lets an attempt that may already have reached Dispatch finish or time out.
+    await page.clock.fastForward(KEYED_SEND_ATTEMPT_MS);
+    await expect(note).toBeVisible();
+    await expect(field).toHaveValue(word);
+    await expect(pending).toHaveCount(0);
+    await held.settled();
+    const attempts = held.posts();
+    const keys = held.keys();
+    expect(keys).not.toContain(null);
+    expect(new Set(keys).size).toBe(1);
+
+    await pickRecipients(page, [checker.title]);
+    await expect(dialog.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(word);
+    await expect(note).toHaveCount(0);
+    await expect(pending).toHaveCount(0);
+    await pickRecipients(page, [checker.title]);
+    await expect(field).toHaveValue(new RegExp(word));
+    await expect(note).toBeVisible();
+    await expect(pending).toHaveCount(0);
+
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog.getByText("Discard draft?")).toBeVisible();
+    await dialog.getByRole("button", { exact: true, name: "Discard" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(pending).toHaveCount(0);
+    expect(held.posts()).toBe(attempts);
+    expect(await listComments(issue.key)).toEqual([]);
+  } finally {
+    held.release();
   }
 });

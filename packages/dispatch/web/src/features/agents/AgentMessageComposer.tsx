@@ -22,11 +22,12 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
-import { useHeldSends } from "../conversation/held-sends";
+import { useHeldSends, useHeldSendsTo } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { focusOnDocument } from "../shell/roving";
+import { StopTrying } from "../writes/StopTrying";
 import {
   AGENT_ROW_SELECTOR,
   ISSUE_LIST_MARKS,
@@ -68,6 +69,7 @@ export function AgentMessageComposer({
   onCancelReply,
   onClose,
   onSent,
+  queueBlocker = false,
   replyParent,
   replyTo,
   sendKey,
@@ -97,6 +99,8 @@ export function AgentMessageComposer({
   /** Told that a send landed, with Dispatch's answer: the message to the session, or the comment
    *  on the issue picked that mentions it. */
   onSent?: (answer: unknown) => void;
+  /** In Compose, offer Stop trying for a late session write ahead of this box's direct send. */
+  queueBlocker?: boolean;
   /** The message `replyTo` quotes, as the host's read of the session's exchanges holds it now:
    *  its quote says the message is deleted or edited (`MentionComposer`'s `replyParent`). */
   replyParent?: ReplyParent;
@@ -189,9 +193,11 @@ export function AgentMessageComposer({
           sendingNow={sendingNow}
         />
       ) : null}
-      {keptDraft === undefined ? (
+      {queueBlocker ? (
+        useDirectChannel && <SessionQueueBlocker sendKey={sendKey} sessionId={agent.session_id} />
+      ) : (
         <OtherSessionSends sendKey={sendKey} sessionId={agent.session_id} thread={thread} />
-      ) : null}
+      )}
       <MentionComposer
         box="agents-row-composer"
         // The channel decides which mention the message needs - an issue comment reaches this
@@ -234,8 +240,34 @@ export function AgentMessageComposer({
   );
 }
 
-/** A session row or thread shows other sends to it as pending turns with their own controls.
- *  Inbox Compose does not read them: it writes a new message rather than showing the thread. */
+/** Compose shows the action that can advance its queued send, not the session's conversation. */
+function SessionQueueBlocker({
+  sendKey,
+  sessionId,
+}: {
+  sendKey: MutationKey;
+  sessionId: string;
+}): ReactNode {
+  const store = useHeldSends();
+  const pending = useHeldSendsTo(sessionId);
+  const name = hashKey(sendKey);
+  const waiting = pending.some(
+    (held) => held.status === "waiting" && hashKey(held.mutationKey) === name
+  );
+  if (!waiting) return null;
+  const late = pending.find((held) => held.status === "late");
+  if (late?.status !== "late") return null;
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <p className="text-sm" role="status">
+        Waiting for an earlier message to this agent.
+      </p>
+      <StopTrying onStop={() => store.stop(late.mutationKey)} stopping={late.stopping} />
+    </div>
+  );
+}
+
+/** A session row or thread shows other sends to it as pending turns with their own controls. */
 function OtherSessionSends({
   sendKey,
   sessionId,
