@@ -7619,7 +7619,10 @@ describe("scored-job.sh", () => {
   /** A repository holding a copy of scored-job.sh beside a planted rig.sh, and a planted bun on
    * PATH that answers `install` and `owner-walk.ts cases`. The planted rig.sh records each call and
    * the variables it was handed, and plays one scored run and one rig error of the case, each
-   * under the name the map gives it (rig.sh's header, "the map"). */
+   * under the name the map gives it (rig.sh's header, "the map"): an owner-walk case's in
+   * batch-scored, and a fix-judge world's in batch, whose `score` prints both rows and the counts
+   * as score.ts does, with a count line of another world first. With BATCH_FAILS, its batch exits
+   * 123, as xargs does when a run fails. */
   function plantedJob() {
     const repo = freshDir("job-repo");
     const here = path.join(repo, "packages/pi-legion/scripts/skill-scenarios");
@@ -7644,6 +7647,22 @@ label-tree) mkdir -p "$work/label-trees/$2/tree" ;;
 rows) echo 'row {"outcome":"scored","run":"owner-walk-root-B-claude-head-1"}' && echo 'reach owner-walk-root-B-claude-head-1: bash names storage.googleapis.com (session s, message 1)' ;;
 cell) echo "cell owner-walk head root-B-claude: 2 runs, 1 scored, 1 rig errors, count $5; each clause: read 0 of 1; runs passed 0 of 1; verdict fail" ;;
 restore-stored) [ -z "$RESTORE_FAILS" ] || { echo "skill-scenarios: the get of runs/planted.tar.gz failed" >&2; exit 1; } ;;
+batch)
+  printf 'heads_case=%s parallel=%s model=%s pg=%s nats=%s omp=%s plans=%s\n' "$SKILL_SCENARIOS_HEADS_CASE" "$SKILL_SCENARIOS_PARALLEL" \
+    "$SKILL_SCENARIOS_MODEL" "$SKILL_SCENARIOS_POSTGRES_URL" "$SKILL_SCENARIOS_NATS_URL" "$SKILL_SCENARIOS_OMP" "$SKILL_SCENARIOS_PLANS_ANSWER" >>"$work/rig-env"
+  printf '%s %s %s\n' "$2" "$SKILL_SCENARIOS_HEADS_CASE" "$4" >"$work/planted-batch"
+  mkdir -p "$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2"
+  echo 'the planted fixture line' >"$work/maps/runs/$2-$SKILL_SCENARIOS_HEADS_CASE-$4-2/fixture.log"
+  [ -z "$BATCH_FAILS" ] || exit 123
+  ;;
+score)
+  read -r scenario world label <"$work/planted-batch"
+  printf '%s-%s-%s-1\tpass=true\tref=false\tcase=%s planted notes\n  push planted\n' "$scenario" "$world" "$label" "$world"
+  printf '%s-%s-%s-2\trig error: the planted reason\n' "$scenario" "$world" "$label"
+  printf '\nscenario\tlabel\tpass\tpass+ref\trig errors\tflagged\n'
+  printf 'fix-judge:tester-beside\t%s\t0/4\t0/4\t0\t0\n' "$label"
+  printf '%s:%s\t%s\t1/1\t0/1\t1\t0\n' "$scenario" "$world" "$label"
+  ;;
 esac
 `
     );
@@ -7834,5 +7853,42 @@ esac
         },
       },
     });
+  });
+
+  /** A fix-judge Job's route on the pod: the gateway and the claude family, and, in fixGateway, a
+   *  key command that launch's view takes (`cat <absolute file>`). */
+  const fixRoute = {
+    ...pod,
+    SKILL_SCENARIOS_GATEWAY_URL: "http://gateway.example.invalid:4000/",
+    SKILL_SCENARIOS_MODEL_ID: "claude-opus-5-5",
+    SKILL_SCENARIOS_FAMILY: "claude",
+  };
+  const fixGateway = { ...fixRoute, SKILL_SCENARIOS_MODEL_KEY_COMMAND: "cat /work/keys/gateway" };
+
+  // Catches: a fix-judge Job that scored fewer runs than --count, as one whose every run was a rig
+  // error does, ending 0 as a Job that measured: in the control and main groups failing runs are
+  // the expected result, so that exit cannot tell a control that failed from one that measured
+  // nothing; and an UNKNOWN that hides the batch's own failure. The planted score has one scored
+  // run and one rig error.
+  test("scored-job.sh fix-judge prints UNKNOWN and exits 1 when fewer runs scored than --count, and ends on its count line when as many did", () => {
+    const head = ["fix-judge", "head", "--case", "unrelated-test"];
+    const countLine =
+      "scored-job fix-judge head unrelated-test, label head: 1 of 1 scored runs passed, 1 rig errors, 0 flagged";
+    const counted = plantedJob().run(fixGateway, [...head, "--count", "1"]);
+    expect({ code: counted.code, stderr: counted.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(counted.stdout.trim().split("\n").at(-1)).toBe(countLine);
+    expect(counted.stdout).not.toContain("UNKNOWN");
+    const unknown =
+      "UNKNOWN: fix-judge head unrelated-test, label head: 1 scored runs of the 2 --count names";
+    const short = plantedJob().run(fixGateway, [...head, "--count", "2"]);
+    expect({ code: short.code, stderr: short.stderr }).toEqual({ code: 1, stderr: "" });
+    expect(short.stdout.trim().split("\n").slice(-2)).toEqual([countLine, unknown]);
+    const failed = plantedJob().run({ ...fixGateway, BATCH_FAILS: "1" }, [...head, "--count", "2"]);
+    expect({ code: failed.code, stderr: failed.stderr }).toEqual({ code: 123, stderr: "" });
+    expect(failed.stdout.trim().split("\n").slice(-3)).toEqual([
+      countLine,
+      unknown,
+      "scored-job: the batch exited 123: the rig failed one of its runs, whose rig error is above, or the batch itself",
+    ]);
   });
 });

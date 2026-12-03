@@ -52,8 +52,12 @@
 # notes and the counts per case and label; the last lines of each log of a run that score names a
 # rig error; and the line of the case and its label, the passing runs out of the runs scored:
 #   scored-job fix-judge <group> <case>, label <label>: <p> of <n> scored runs passed, <e> rig errors, <f> flagged
+# A Job that scored fewer runs than --count, as one whose every run was a rig error does, prints
+#   UNKNOWN: fix-judge <group> <case>, label <label>: <n> scored runs of the <count> --count names
+# after that line and exits 1: in the control and main groups failing runs are the result the Job
+# expects, so a zero exit there would not tell a control that failed from one that measured nothing.
 # A batch that exits other than 0, as it does when the rig failed one of its runs, ends the Job
-# with its status after that line. A fix-judge Job runs on the gateway alone, with the family
+# with its status after those lines. A fix-judge Job runs on the gateway alone, with the family
 # SKILL_SCENARIOS_FAMILY names (claude or gpt): only owner-walk's runs start the model stand-in and
 # route their profile to it (rig.sh's scored_session), so a fix-judge run on it would reach no model.
 # Its agents run through rig.sh's launch, whose view runs no key command of its own and takes the
@@ -325,7 +329,7 @@ for label in "${used[@]}"; do
 done
 
 # fix-judge: the world's batch, one run at a time, its score, the last lines of each rig error's
-# logs, and the line of the case and its label.
+# logs, the line of the case and its label, and UNKNOWN where fewer runs scored than --count.
 if [ "$scenario" = fix-judge ]; then
   label=${labels[0]} status=0
   SKILL_SCENARIOS_HEADS_CASE=$one_case SKILL_SCENARIOS_PARALLEL=1 bash "$rig" batch "$scenario" "$count" "$label" || status=$?
@@ -341,10 +345,20 @@ if [ "$scenario" = fix-judge ]; then
   read -r passed errors flagged <<<"$counts"
   printf 'scored-job %s %s %s, label %s: %s of %s scored runs passed, %s rig errors, %s flagged\n' \
     "$scenario" "$group" "$one_case" "$label" "${passed%/*}" "${passed#*/}" "$errors" "$flagged"
+  # A Job that scored fewer runs than its count measured too little to be read: in the control and
+  # main groups failing runs are what the Job expects, so only its exit tells a control that failed
+  # from one that measured nothing.
+  short=false
+  if [ "${passed#*/}" -lt "$count" ]; then
+    short=true
+    printf 'UNKNOWN: %s %s %s, label %s: %s scored runs of the %s --count names\n' \
+      "$scenario" "$group" "$one_case" "$label" "${passed#*/}" "$count"
+  fi
   [ "$status" = 0 ] || {
     say "the batch exited $status: the rig failed one of its runs, whose rig error is above, or the batch itself"
     exit "$status"
   }
+  [ "$short" = false ] || exit 1
   exit 0
 fi
 
