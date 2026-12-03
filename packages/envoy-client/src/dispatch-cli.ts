@@ -166,8 +166,7 @@ function stateWriteFailed(problem: string): string {
   return `${STATE_WRITE_FAILED} could not be written: ${problem}`;
 }
 
-/** How long before its personal token's expiry a run warns of it (spec R7): the token's last 7
- *  days. */
+/** How long before its personal token's expiry a run warns of it: the token's last 7 days. */
 const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
 
 /** How a gated write gets AskGate's marker, as a refusal or a warn-mode warning tells the agent. */
@@ -446,7 +445,7 @@ export async function runDispatchCli(
       const left = at - (io.now ?? Date.now)();
       if (expiryWarned || left <= 0 || left > TOKEN_EXPIRY_WARNING_MS) return;
       expiryWarned = true;
-      // Spec R7's words, a warning, which refuses nothing (`NOT_A_REFUSAL`), naming the expiry as
+      // The line is a warning, which refuses nothing (`NOT_A_REFUSAL`), and names the expiry as
       // Dispatch wrote it.
       io.stderr(
         `dispatch: warning: this personal token expires at ${text}; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.\n`

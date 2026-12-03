@@ -5,12 +5,12 @@ import { fakeDispatchFetch } from "../../test/fake-dispatch";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// The `dispatch` command's warning of a personal token's expiry (spec v6, R7, part 2). Dispatch
-// names the expiry of the personal token a request presents on each answer, as
-// `Dispatch-Token-Expires` (RFC 3339, UTC). A run whose token expires within 7 days, and has not
-// expired, prints one line on standard error, in the spec's words, however many requests the run
-// makes; a run whose token expires later, or whose answers name a past time, no time or no
-// expiry at all, prints none and runs as it did. The line is a warning and never a refusal.
+// The `dispatch` command's warning of a personal token's expiry. Dispatch names the expiry of the
+// personal token a request presents on each answer, as `Dispatch-Token-Expires` (RFC 3339, UTC).
+// A run whose token expires within 7 days, and has not expired, prints one line on standard
+// error, however many requests the run makes; a run whose token expires later, or whose answers
+// name a past time, no time or no expiry at all, prints none and runs as it did. The line is a
+// warning and never a refusal.
 //
 // Each row drives the real CLI through `runDispatchCli` with a fake Dispatch as its fetch and a
 // clock the row names, and runs `dispatch open-asks`, which asks Dispatch twice: whoami, then the

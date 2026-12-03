@@ -30,6 +30,7 @@ import {
   expiryDateRange,
   expiryOf,
   fullDate,
+  readExpiry,
 } from "./agent-token-expiry";
 import {
   heldScopes,
@@ -127,13 +128,17 @@ export function EditTokenDialog({
   // The words of the token's set its boxes stand for, in the contract's order.
   const writing = DISPATCH_SCOPES.filter((scope) => held.includes(scope));
   const [chosen, setChosen] = useState<readonly DispatchScope[]>(writing);
-  const expiry = new Date(token.expires_at);
+  // An expiry this build cannot read (`readExpiry`) is not named: the line under the title holds
+  // the prefix alone.
+  const expiry = readExpiry(token.expires_at);
   const standing =
     token.revoked_at !== null
       ? "revoked"
-      : live
-        ? `expires ${fullDate(expiry)}, ${daysLeftLabel(expiry, now)}`
-        : `expired ${fullDate(expiry)}`;
+      : expiry === undefined
+        ? undefined
+        : live
+          ? `expires ${fullDate(expiry)}, ${daysLeftLabel(expiry, now)}`
+          : `expired ${fullDate(expiry)}`;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     // A held Save is only `aria-disabled`, so its press still submits.
@@ -149,7 +154,8 @@ export function EditTokenDialog({
       title={live ? `Edit ${token.name}` : token.name}
     >
       <p className={`text-xs ${textMutedOnSurface}`}>
-        {tokenPrefix(token)} · {standing}
+        {tokenPrefix(token)}
+        {standing === undefined ? null : ` · ${standing}`}
       </p>
       <fieldset className="space-y-2">
         <legend className={groupLegend}>Scopes</legend>

@@ -379,8 +379,8 @@ async function shownPanel(value: string): Promise<HTMLElement> {
 
 // A made token's value is shown once, so its panel stands at the top of the section, under New
 // token and above the token list, at the table's width and as cards: at the section's end, below
-// the list and the sign-in help, it was out of view once the dialog closed with a few tokens
-// listed.
+// the list and the sign-in help, it would stand out of view once the dialog closed with a few
+// tokens listed.
 test("a new token's value stands under New token and above the token list, as a table and as cards", async () => {
   const user = userEvent.setup();
   const mints = answerMints();
@@ -407,7 +407,7 @@ test("a new token's value stands under New token and above the token list, as a 
 
 // The panel's first line takes the focus once the New token dialog closes, so the page shows the
 // value wherever the reader had scrolled: the dialog gives the focus back to New token as it
-// closes, and that focus scrolled the page back to New token, away from the value.
+// closes, and that focus alone would scroll the page back to New token, away from the value.
 test("a new token's value takes the focus once the New token dialog closes, as a table and as cards", async () => {
   const user = userEvent.setup();
   const mints = answerMints();
@@ -440,8 +440,7 @@ function drawnList(): "table" | "cards" | null {
 
 // The table stands where the column holds the table that the listed tokens need, and a card for
 // each token stands where it does not: at one column, the list whose table fits draws the table,
-// and the list whose table is wider draws the cards. At 7a8dba87 the window's width chose, so
-// both lists drew the table.
+// and the list whose table is wider draws the cards.
 test("at one column the list whose table fits draws the table, and the list whose table is wider draws the cards", async () => {
   for (const [list, need] of [
     ["table", 1072],
@@ -460,8 +459,7 @@ test("at one column the list whose table fits draws the table, and the list whos
 
 // The layout follows the column's width and the token list, and nothing else: a token whose
 // table the column cannot hold turns the list to cards as it is listed, a wider column turns it
-// back to the table, and a resize that leaves the width as it was moves nothing. At 7a8dba87 the
-// window's width chose, so the table stood throughout.
+// back to the table, and a resize that leaves the width as it was moves nothing.
 test("a new token whose table the column cannot hold turns the list to cards, and a column wide enough turns it back", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -493,7 +491,7 @@ test("a new token whose table the column cannot hold turns the list to cards, an
 // The list measures the table it would draw from a copy, drawn in the commit that brings a new
 // token list and gone in the next: a row for every token, live and ended, whatever the ended
 // toggle shows, with each name cut to its first 40 characters, and nothing in it a reader can
-// reach. At 7a8dba87 no copy was drawn.
+// reach.
 test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
   const long = "n".repeat(40).concat(" and the rest of a long name");
   const restore = renderSection([
@@ -527,8 +525,7 @@ test("the table's need is read off a copy that holds every token's row, each nam
 });
 
 // No layout is drawn before the list knows which one fits: the first list the page draws, in
-// the first commit that draws one, is already the one whose table fits or the cards. At
-// 7a8dba87 the window's width drew the table at once, whatever the column held.
+// the first commit that draws one, is already the one whose table fits or the cards.
 test("the first list drawn is already the one that fits the column", async () => {
   for (const [list, need] of [
     ["table", 986],
@@ -573,8 +570,7 @@ test("the first list drawn is already the one that fits the column", async () =>
 
 // A card writes the days left in full ("in 6 days") where it has the room for them, and in the
 // narrow words the ages take ("in 6d") where it does not, by its own width: the cards' box is
-// their container, and from 22.25rem a card draws the long form. At 7a8dba87 a card drew only
-// the narrow words, at every width.
+// their container, and from 22.25rem a card draws the long form.
 test("a card writes the days left in full from 22.25rem of its own width, and in the narrow words below it", async () => {
   const now = new Date(2026, 11, 2, 12, 0, 0);
   setSystemTime(now);
@@ -612,8 +608,7 @@ test("a card writes the days left in full from 22.25rem of its own width, and in
 });
 
 // After Create token the focus is on the value's panel, and the keyboard alone copies the value:
-// one Tab reaches Copy token, and Enter presses it. At 2a58e88 the focus went back to New token,
-// whose next Tab stop was the list's first Edit.
+// one Tab reaches Copy token, and Enter presses it.
 test("after Create token one Tab reaches Copy token, and Enter copies the made token's value", async () => {
   const user = userEvent.setup();
   const mints = answerMints();
@@ -1230,6 +1225,69 @@ test("the token table's box takes tabindex -1 while it lists a token, live or en
 function tokenNamed(name: string, fields: Partial<AgentToken> = {}): AgentToken {
   return { ...token, id: `id-${name}`, name, prefix: `${name.slice(0, 4)}0000`, ...fields };
 }
+
+/** A token labelled `name` as a Dispatch without token expiry lists it: with no `expires_at` at
+ *  all, which this build's type requires. */
+function withoutExpiry(name: string): AgentToken {
+  return Object.fromEntries(
+    Object.entries(tokenNamed(name)).filter(([field]) => field !== "expires_at")
+  ) as unknown as AgentToken;
+}
+
+// A Dispatch without token expiry lists its tokens with no `expires_at`, and a tab holding this
+// build reads such a list during a rolling deploy or after a rollback. Each such token is live,
+// and draws no date, no days left and no warning: its table row's Expires cell is empty, and its
+// card's third line names when it was made and last used and nothing more. The clock is pinned,
+// so the ages read the same whenever the file runs.
+test("a token listed with no expires_at draws as live with no expiry, as a table and as cards", async () => {
+  setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
+  const removeRules = cardRules(true);
+  try {
+    for (const [list, need] of LISTS) {
+      widths.need = need;
+      const restore = renderSection([withoutExpiry("unexpiring")]);
+      try {
+        await screen.findByRole(list, { name: "Agent tokens" });
+        expect(screen.getByRole("button", { name: "Edit unexpiring" }), list).toBeDefined();
+        const section = screen.getByRole("region", { name: "Agent tokens" });
+        expect(section.innerHTML, `${list}: no warning`).not.toContain(inlineWarningText);
+        expect(section.textContent, `${list}: no date`).not.toMatch(/Invalid|Expired|\b20\d\d\b/);
+        if (list === "table") {
+          const row = screen
+            .getAllByRole("row")
+            .find((each) => each.textContent?.includes("unexp"));
+          if (row === undefined) throw new Error("the token's row is not drawn");
+          // Name, Token, Scopes, Created, Last used, then Expires.
+          expect(row.children[5]?.textContent, "the Expires cell").toBe("");
+        } else {
+          const card = screen.getByRole("list", { name: "Agent tokens" }).firstElementChild;
+          expect(card === null ? null : drawnText(card.lastElementChild as Element)).toBe(
+            "Created 3mo ago · Used never"
+          );
+        }
+      } finally {
+        restore();
+      }
+    }
+  } finally {
+    removeRules();
+  }
+});
+
+// The Edit dialog of such a token opens: its line under the title names the prefix and no
+// expiry, and its scopes stand as they do for any token that writes.
+test("the Edit dialog of a token listed with no expires_at opens and names no expiry", async () => {
+  const user = userEvent.setup();
+  const restore = renderSection([withoutExpiry("unexpiring")]);
+  try {
+    const dialog = await openEdit(user, "unexpiring");
+    expect(within(dialog).getByText(/^dsp_unex0000/).textContent).toBe("dsp_unex0000");
+    expect(dialog.textContent).not.toMatch(/Invalid|expire/i);
+    expect(box("Act as you", "unexpiring").checked).toBe(true);
+  } finally {
+    restore();
+  }
+});
 
 /** The names of the table's rows of tokens, top to bottom. */
 function rowNames(): string[] {

@@ -9,7 +9,7 @@ import {
 
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
-import { runDispatch } from "./dispatch-cli";
+import { type CliRun, runDispatch } from "./dispatch-cli";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -474,9 +474,9 @@ async function framesPassed(page: Page): Promise<void> {
 }
 
 /** Sets the Settings column to `width` px, as a main column that wide would give it: Settings
- *  keeps its `max-w-4xl`, 896 px, until dispatch://INFRA-6938 gives it the main column's width,
- *  1,072 px in a 1440 px window, the width the approved desktop picture draws. Answers once the
- *  token section is that wide and the token list has drawn what it chose at that width. */
+ *  keeps its `max-w-4xl`, 896 px, where the main column of a 1440 px window is 1,072 px, the
+ *  width the approved desktop picture draws. Answers once the token section is that wide and the
+ *  token list has drawn what it chose at that width. */
 async function widenSettings(page: Page, width: number): Promise<void> {
   const section = page.getByRole("region", { name: "Agent tokens" });
   await section.locator("xpath=../..").evaluate((column, px) => {
@@ -509,9 +509,9 @@ async function nameDrawn(within: Locator, token: AgentToken) {
   return { ...drawn, lines: await linesOf(name) };
 }
 
-/** The tokens c-c-expiry-notice names, minted for alice: one that expires in 6 days and one in 8,
- *  one whose expiry is `shortLivedMs` ahead, one revoked, one with a name of 100 characters and
- *  one that holds every scope. Answers each by its name. */
+/** The tokens of the two expiry rows below, minted for alice: one that expires in 6 days and one
+ *  in 8, one whose expiry is `shortLivedMs` ahead, one revoked, one with a name of 100 characters
+ *  and one that holds every scope. Answers each by its name. */
 async function mintExpiryNoticeTokens(shortLivedMs: number) {
   const now = Date.now();
   // The short-lived token first, so its time runs out while the others are made.
@@ -541,7 +541,7 @@ async function mintExpiryNoticeTokens(shortLivedMs: number) {
 }
 
 /** Waits until the token `minted`'s expiry is past, by the clock of this process, which the
- *  server's shares: the short-lived token of c-c-expiry-notice is past it when the page reads it. */
+ *  server's shares: the short-lived token of the expiry rows is past it when the page reads it. */
 async function expiryPassed(minted: AgentToken): Promise<void> {
   const expiry = Date.parse(minted.expires_at);
   await expect
@@ -553,28 +553,62 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// c-c-expiry-notice (Verification v8), at 1440 px: in the Settings column main gives, 896 px,
-// each token is a card, since these tokens' table needs 1,044 px in the pod's font (DejaVu Sans,
-// measured on the built page on 2026-12-03); with the column widened to 1,072 px, the approved
-// desktop picture's width, Settings' token table is one line per token, the expiry within 7 days
-// is a warning with the days left, and ended tokens stand below the live ones; the Edit dialog
-// changes a token's scopes, New token with 30 days gives a token that expires 30 days after its
-// making, and the Inbox shows nothing of any token. At the base the table draws each token's
-// scope boxes and their descriptions in its row, many lines tall, so the count of the first token
-// row's lines fails.
-// SLOW(>=2s): the 30-second token of the check's run must expire before the ended rows are read.
+// At 1440 px: in the Settings column main gives, 896 px, each token is a card, since these
+// tokens' table needs 1,044 px in the pod's font (DejaVu Sans, measured on the built page); with
+// the column widened to 1,072 px, the approved desktop picture's width, Settings' token table is
+// one line per token, the expiry within 7 days is a warning with the days left, and ended tokens
+// stand below the live ones; the Edit dialog changes a token's scopes, New token with 30 days
+// gives a token that expires 30 days after its making, and the Inbox shows nothing of any token.
+// SLOW(>=2s): the 30-second token must expire before the ended rows are read.
 test("c-c-expiry-notice: at 1440 px each token is a card in main's column and one line of the table in a 1,072 px one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
   const tokens = await mintExpiryNoticeTokens(30_000);
-  // A read with each of the 6-day and 8-day tokens carries Dispatch-Token-Expires with its
-  // expires_at.
-  for (const [label, minted] of [
-    ["Six days left", tokens.sixDays],
-    ["Eight days left", tokens.eightDays],
+  // A read with each of the 6-day and 8-day tokens, and a run of the dispatch command built from
+  // this tree under each. What they answer is kept beside the run's other output before any of it
+  // is checked, so a failing run keeps it too.
+  const home = testInfo.outputPath("dispatch-home");
+  mkdirSync(home, { recursive: true });
+  const reads: {
+    label: string;
+    minted: CreatedAgentToken;
+    read: Response;
+    run: CliRun;
+    warnings: number;
+  }[] = [];
+  for (const [label, minted, warnings] of [
+    ["Six days left", tokens.sixDays, 1],
+    ["Eight days left", tokens.eightDays, 0],
   ] as const) {
     const read = await whoamiWithToken(minted.token);
+    const run = await runDispatch(["api", "--path", "/api/v1/whoami"], home, {
+      token: minted.token,
+    });
+    reads.push({ label, minted, read, run, warnings });
+  }
+  writeFileSync(
+    testInfo.outputPath("headers-and-stderr.txt"),
+    reads
+      .map(({ label, minted, read, run }) => {
+        const stderr = run.stderr.split("\n").filter((line) => line !== "");
+        return [
+          label,
+          `  expires_at: ${minted.expires_at}`,
+          `  GET /api/v1/whoami: ${read.status}`,
+          `  Dispatch-Token-Expires: ${read.headers.get("Dispatch-Token-Expires") ?? "(none)"}`,
+          `  dispatch api --path /api/v1/whoami: exit code ${run.code}`,
+          ...(stderr.length === 0
+            ? ["  stderr: (none)"]
+            : stderr.map((line) => `  stderr: ${line}`)),
+        ].join("\n");
+      })
+      .join("\n\n")
+      .concat("\n")
+  );
+  // A read with each of the 6-day and 8-day tokens carries Dispatch-Token-Expires with its
+  // expires_at.
+  for (const { label, minted, read } of reads) {
     expect(read.status, `a read with ${label}`).toBe(200);
     // Each time is there before the two are compared: `Date.parse` makes a missing one NaN, and
     // NaN is NaN under `toBe`, so a header and an expires_at both missing would compare equal.
@@ -587,17 +621,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   }
   // The dispatch command built from this tree warns once, on standard error, under the 6-day
   // token, and not at all under the 8-day token.
-  const home = testInfo.outputPath("dispatch-home");
-  mkdirSync(home, { recursive: true });
   const warningLine =
     /^dispatch: warning: this personal token expires at .+; ask its owner for a new token \(Dispatch, Settings, Agent tokens\) before then\.$/;
-  for (const [label, minted, warnings] of [
-    ["Six days left", tokens.sixDays, 1],
-    ["Eight days left", tokens.eightDays, 0],
-  ] as const) {
-    const run = await runDispatch(["api", "--path", "/api/v1/whoami"], home, {
-      token: minted.token,
-    });
+  for (const { label, run, warnings } of reads) {
     expect(run.code, `dispatch api under ${label}: ${run.stdout}${run.stderr}`).toBe(0);
     expect(
       run.stderr.split("\n").filter((line) => warningLine.test(line)),
@@ -610,6 +636,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   // is a card there, and every check of the table reads the column widened to 1,072 px.
   await expect(tokenCard(page, "Six days left")).toHaveCount(1);
   await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("agent-tokens-1440-896.png") });
   await widenSettings(page, 1072);
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(tokenRow(page, "Six days left")).toBeVisible();
@@ -778,12 +807,10 @@ test("c-c-expiry-notice: at 1440 px each token is a card in main's column and on
   await expectOneLineEach(["Short-lived token", "Revoked before the read"]);
 });
 
-// c-c-expiry-notice (Verification v8), at 390 px on the phone project: the page does not scroll
-// sideways, and each token's card, live or ended, is at most three lines, its second line inside
-// the card, and its third line cut nowhere, the longest a card can draw included. At the base the
-// token list is a table at every width, with no cards, so the list of cards is not found. The
-// short-lived token expires 30 seconds after its mint, as the check's run says, and the row waits
-// past that before it reads the cards.
+// At 390 px on the phone project: the page does not scroll sideways, and each token's card, live
+// or ended, is at most three lines, its second line inside the card, and its third line cut
+// nowhere, the longest a card can draw included. The short-lived token expires 30 seconds after
+// its mint, and the row waits past that before it reads the cards.
 // SLOW(>=2s): six tokens minted and a 30-second one waited out before the cards are read.
 test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each token's card is at most three lines @phone @phone-only", async ({
   page,
@@ -841,6 +868,9 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
     expect(await linesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
   }
   await assertPageFits(page);
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("agent-tokens-390.png") });
 
   // The longest third line a card draws: a token made to the latest expiry a mint takes and used
   // at once, read on a page whose clock stands 6.5 days before that expiry, says it was made and
@@ -895,8 +925,8 @@ const NAME_103 =
   "The deploy pipeline of the infra cluster holds this token for its nightly runs, that report its status.";
 const NAME_40 = "spare token for the nightly release jobs";
 
-/** The seven tokens c-c-token-layout names, minted for alice: one named with 103 characters, one
- *  with 40, and five with short names, as the approved pictures draw them. Each holds the two
+/** The seven tokens of the layout rows below, minted for alice: one named with 103 characters,
+ *  one with 40, and five with short names, as the approved pictures draw them. Each holds the two
  *  scopes a mint that names none gets, is made now, is never used and expires in 90 days. */
 async function mintSevenNames(): Promise<CreatedAgentToken[]> {
   expect(NAME_103).toHaveLength(103);
@@ -916,13 +946,11 @@ async function mintSevenNames(): Promise<CreatedAgentToken[]> {
   return minted;
 }
 
-// c-c-token-layout (1) (Verification v12), in a 1440 px window with the Settings column main
-// gives, 896 px: the table of these seven tokens needs 949 px in the pod's font (DejaVu Sans,
-// measured on the built page on 2026-12-03), so each token is a card of at most three lines. Each
-// name stands on one line, whole where it fits - the 40-character and the 103-character names
-// both do - and cut with an ellipsis only where it does not, and each card keeps Edit and Revoke
-// on its first line. At 2a58e88 the window's width drew the table, which left Name four to ten
-// characters, so no card is found.
+// In a 1440 px window with the Settings column main gives, 896 px: the table of these seven
+// tokens needs 949 px in the pod's font (DejaVu Sans, measured on the built page), so each token
+// is a card of at most three lines. Each name stands on one line, whole where it fits - the
+// 40-character and the 103-character names both do - and cut with an ellipsis only where it does
+// not, and each card keeps Edit and Revoke on its first line.
 test("c-c-token-layout (1): at 1440 px in main's 896 px column each token is a card of at most three lines, each name on one line and whole where it fits, with Edit and Revoke on its first line", async ({
   page,
 }, testInfo) => {
@@ -968,12 +996,11 @@ test("c-c-token-layout (1): at 1440 px in main's 896 px column each token is a c
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-1.png") });
 });
 
-// c-c-token-layout (2) (Verification v12): the same seven tokens with the Settings column widened
-// to 1,072 px in the test, the approved desktop picture's width: their table's 949 px fit, so
-// each token is one line of the table, the 40-character name stands whole, the 103-character
-// name is cut with an ellipsis and carries the whole name as its title, which a hover shows, and
-// Edit and Revoke stand in view at the row's end. At the base the row draws its scope boxes and
-// their descriptions, so it is many lines tall, and its name wraps rather than being cut.
+// The same seven tokens with the Settings column widened to 1,072 px in the test, the approved
+// desktop picture's width: their table's 949 px fit, so each token is one line of the table, the
+// 40-character name stands whole, the 103-character name is cut with an ellipsis and carries the
+// whole name as its title, which a hover shows, and Edit and Revoke stand in view at the row's
+// end.
 test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
   page,
 }, testInfo) => {
@@ -1027,14 +1054,13 @@ test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line
     .screenshot({ path: testInfo.outputPath("c-c-token-layout-2.png") });
 });
 
-// c-c-token-layout (2b) (Verification v12): the Settings column at 1,072 px, as in (2), with
-// tokens whose table is wider than that: three hold every scope, two of them named with 40
-// characters, a fourth expires in 6 days, and the page's clock stands 10 minutes after their
-// making and their use, so Created and Last used read "10 minutes ago". Their table needs
-// 1,124 px in the pod's font (DejaVu Sans, measured on the built page on 2026-12-03), so each
-// token is a card, and each 40-character name stands whole on its card. A switch at a fixed
-// width below that need, 1,060 px, draws the table here, whose Name column cuts both names, so
-// the names' check fails; at 2a58e88 the window's width drew the table too.
+// The Settings column at 1,072 px, as in (2), with tokens whose table is wider than that: three
+// hold every scope, two of them named with 40 characters, a fourth expires in 6 days, and the
+// page's clock stands 10 minutes after their making and their use, so Created and Last used read
+// "10 minutes ago". Their table needs 1,124 px in the pod's font (DejaVu Sans, measured on the
+// built page), so each token is a card, and each 40-character name stands whole on its card. A
+// switch at a fixed width below that need, 1,060 px, draws the table here, whose Name column cuts
+// both names, so the names' check fails.
 test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
   page,
 }, testInfo) => {
@@ -1076,11 +1102,10 @@ test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold thes
   await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-2b.png") });
 });
 
-// c-c-token-layout (Verification v8), at 390 px on the phone project, a touch device with no
-// pointer hover: the card of the 103-character token keeps Edit and Revoke on its first line,
-// each at least 44 px high and wide, and a tap on its name opens the Edit dialog, whose title
-// holds all 103 characters, wrapped rather than cut. At the base there are no cards: the token
-// list is a table at every width.
+// At 390 px on the phone project, a touch device with no pointer hover: the card of the
+// 103-character token keeps Edit and Revoke on its first line, each at least 44 px high and wide,
+// and a tap on its name opens the Edit dialog, whose title holds all 103 characters, wrapped
+// rather than cut.
 test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps Edit and Revoke on its first line, and a tap on its name shows the whole name @phone @phone-only", async ({
   page,
 }, testInfo) => {
@@ -1178,10 +1203,9 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   );
 }
 
-// c-c-token-layout (4) (Verification v12), at 1440 px with main's 896 px column and the seven
-// tokens: once Create token closes the New token dialog, the panel with the made token's one-time
-// value stands in the viewport, above the token list, and its first line holds the focus. At
-// 2a58e88 the panel stood at the section's end and the focus went back to New token.
+// At 1440 px with main's 896 px column and the seven tokens: once Create token closes the New
+// token dialog, the panel with the made token's one-time value stands in the viewport, above the
+// token list, and its first line holds the focus.
 test("c-c-token-layout (4): at 1440 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
@@ -1209,10 +1233,9 @@ test("c-c-token-layout (4): at 390 px, once Create token closes the dialog, the 
   await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-390.png") });
 });
 
-// c-c-token-layout (5) (Verification v12): from there, with the keyboard alone, one Tab from the
-// panel's first line reaches Copy token and Enter presses it: the clipboard then holds the made
-// token's value, and a read with that value answers 200. At 2a58e88 the focus went back to New
-// token, so the Tab reached the first token's Edit.
+// Once Create token has closed the dialog, with the keyboard alone, one Tab from the panel's
+// first line reaches Copy token and Enter presses it: the clipboard then holds the made token's
+// value, and a read with that value answers 200.
 test("c-c-token-layout (5): after Create token, Tab and Enter alone copy the made token's value, and a read with the copied value answers 200", async ({
   page,
 }, testInfo) => {
@@ -1239,10 +1262,9 @@ test("c-c-token-layout (5): after Create token, Tab and Enter alone copy the mad
   await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5.png") });
 });
 
-// c-c-token-layout (6) (Verification v12): a card with the room writes the days left in full. At
-// main's 896 px column a 6-day token's card reads "Expires in 6 days", in the warning colour, and
-// not the narrow "in 6d" that a 390 px card takes. At 2a58e88 the 896 px column drew the table,
-// so no card is found, and a card wrote only "in 6d".
+// A card with the room writes the days left in full. At main's 896 px column a 6-day token's card
+// reads "Expires in 6 days", in the warning colour, and not the narrow "in 6d" that a 390 px card
+// takes.
 test("c-c-token-layout (6): at main's 896 px column a 6-day token's card writes its days left in full", async ({
   page,
 }, testInfo) => {
@@ -1278,10 +1300,7 @@ function shownOnce(page: Page): Locator {
 
 // A made token's value is shown once, in the "Copy this token now" panel, so that panel must stand
 // in view when the New token dialog closes: a person who sees no change but the new row leaves
-// Settings without the token, and must revoke it and make another. New token stands at the top of
-// the section and the panel at its end, below the token list and the sign-in help, so with seven
-// tokens listed the panel opens below the window's first screen, and nothing moves the page or the
-// focus to it.
+// Settings without the token, and must revoke it and make another.
 test("the new token's one-time value stands in view once the New token dialog closes, with seven tokens listed", async ({
   page,
 }) => {

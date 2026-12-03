@@ -1,9 +1,9 @@
 import type { RelativeTimeForm } from "../refs/relative-time";
 
 /**
- * A personal token's expiry as Settings, "Agent tokens", says it (spec R7 of INFRA-7327): a date,
- * in the warning colour with the days left from 7 days before it, and "Expired" past it; and the
- * expiries the New token dialog offers.
+ * A personal token's expiry as Settings, "Agent tokens", says it: a date, in the warning colour
+ * with the days left from 7 days before it, and "Expired" past it; and the expiries the New token
+ * dialog offers.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,12 +27,27 @@ function latestExpiry(now: number): number {
   return now + LONGEST_DAYS * DAY_MS - LATEST_MARGIN_MS;
 }
 
+/**
+ * A token's `expires_at` as a time, or undefined where it does not read as a finite one. A
+ * Dispatch without token expiry lists its tokens with no `expires_at`, and a tab holding this
+ * build reads such a list during a rolling deploy or after a rollback. Every reader of a token's
+ * expiry goes through this, so none of them draws a date, the days left or a warning for an
+ * expiry it cannot read: the date formats throw on an invalid date.
+ */
+export function readExpiry(expiresAt: string | undefined): Date | undefined {
+  if (typeof expiresAt !== "string") return undefined;
+  const at = new Date(expiresAt);
+  return Number.isFinite(at.getTime()) ? at : undefined;
+}
+
 /** Where a token stands against its expiry at `now`: past it, within the warning window, or
- *  before that. An expiry this build cannot read is read as one still far off. */
+ *  before that. An expiry this build cannot read (`readExpiry`) is read as one still far off. */
 type ExpiryState = "expired" | "soon" | "later";
 
-export function expiryState(expiresAt: string, now: number): ExpiryState {
-  const left = new Date(expiresAt).getTime() - now;
+export function expiryState(expiresAt: string | undefined, now: number): ExpiryState {
+  const at = readExpiry(expiresAt);
+  if (at === undefined) return "later";
+  const left = at.getTime() - now;
   if (left <= 0) return "expired";
   return left <= WARNING_MS ? "soon" : "later";
 }

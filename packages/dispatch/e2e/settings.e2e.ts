@@ -845,14 +845,11 @@ test("a default assignee the page has not read yet is never shown as Unassigned"
   }
 });
 
-// INFRA-6244, the tester's: while a scope change of an agent token is out, the scope boxes of its
-// Edit dialog are held rather than disabled (`TokenScopeChoices`), so a press of one writes
-// nothing. The base drew them disabled, which the browser paints as boxes that cannot be pressed,
-// and a held control is painted as a disabled one is (`components/held-press.ts`, `heldPress`).
-// Builds Job infra-6244-tester2-tqsh9 read the other box of the token's row while the first
-// change was out: on the base its picture differs from its picture at rest, and at 26160f4c it is
-// the same picture. The boxes stand in the Edit dialog now, which the change's answer closes, so
-// the picture after the answer is read in the dialog opened again.
+// While a scope change of an agent token is out, the scope boxes of its Edit dialog are held
+// rather than disabled (`TokenScopeChoices`), so a press of one writes nothing, and a held control
+// is painted as a disabled one is (`components/held-press.ts`, `heldPress`): the token's other
+// box looks as a box that cannot be pressed while the change is out. The change's answer closes
+// the dialog, so the picture after the answer is read in the dialog opened again.
 test("while a token's scope change is out, its other scope boxes look as boxes that cannot be pressed", async ({
   page,
 }) => {

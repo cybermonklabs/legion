@@ -478,7 +478,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // the review seed mints no personal token, so that is the empty list's line, drawn in the
     // table and in the cards alike. The page's heading is drawn while that read is still out, so
     // without this a run can shoot the page before the list and another after it, against the
-    // same baseline. The ready list no longer waits on `GET /api/v1/whoami`: the one thing that
+    // same baseline. The ready list does not wait on `GET /api/v1/whoami`: the one thing that
     // read decides in this section, the Set P0 box, stands in the New token and Edit dialogs,
     // which no shot opens.
     ready: (page) => [
