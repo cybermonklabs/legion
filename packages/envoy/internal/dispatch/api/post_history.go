@@ -37,10 +37,11 @@ import (
 // /api/v2 answers beside edited_at as the position of a post's corrections (postCorrectionV2):
 // edited_at is clock_timestamp(), unique per post in no constraint, and the id breaks a tie.
 //
-// BodyTree is the ProseMirror tree Body is shown as, present only for a caller that sent
-// `Dispatch-Trees: 1` and only for a body that is not empty. It stands on this entry rather than
-// on a read shape of its own because no event payload carries a kept body: this entry is the
-// history reads' alone.
+// BodyTree is the ProseMirror tree Body is shown as, read in the body mode a comment's and a
+// message's body is read in (pmdoc.DisplayBody, displayTreeReader.body), present only for a
+// caller that sent `Dispatch-Trees: 1` and only for a body that is not empty. It stands on this
+// entry rather than on a read shape of its own because no event payload carries a kept body:
+// this entry is the history reads' alone.
 type postHistoryEntry struct {
 	Body     string            `json:"body"`
 	BodyTree model.DisplayTree `json:"body_tree,omitempty"`
@@ -351,7 +352,9 @@ func (s *server) getMessageHistory(w http.ResponseWriter, r *http.Request) {
 
 // writePostHistory answers the /api/v1 history read of the post the path's {id} names: one page of
 // contracts.PostHistoryPageLimit kept bodies, newest first, below ?before= where it names one.
-// Each kept body carries its display tree for a caller that sent the header and for no other.
+// Each kept body carries its display tree for a caller that sent the header and for no other,
+// read in the body mode every body is read in (displayTreeReader.body): a kept body is the body
+// the post showed before the write that replaced it, so it draws as that post drew it.
 func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	before, err := parseOptionalRFC3339(r.URL.Query(), "before", time.Time{})
 	if err != nil {
@@ -369,7 +372,7 @@ func (s *server) writePostHistory(w http.ResponseWriter, r *http.Request, kind r
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	for index := range read.Entries {
-		reader.text(&read.Entries[index].BodyTree, read.Entries[index].Body)
+		reader.body(&read.Entries[index].BodyTree, read.Entries[index].Body)
 	}
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, read)

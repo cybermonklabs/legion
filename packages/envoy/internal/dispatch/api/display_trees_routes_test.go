@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -68,14 +69,100 @@ const (
 )
 
 // storedTextField is one entry of the registry: the Go struct a stored text stands on, the field
-// that holds it, where that text's tree stands, and the reads that answer it. only, where it is
-// set, is the condition under which the field holds a stored text at all.
+// that holds it, where that text's tree stands, the display mode that text is read in, and the
+// reads that answer it. only, where it is set, is the condition under which the field holds a
+// stored text at all.
 type storedTextField struct {
 	row   any
 	field string
 	form  treeForm
+	mode  textMode
 	reads string
 	only  func(holder map[string]any) bool
+}
+
+// textMode is the display mode the text at one place of an answer is read in, read off that
+// answer: the object that holds the text and the object that holds that one, as eachPlace hands
+// them over. An entry with none names a text read in the latest mode, which is every stored text
+// but a comment's, a message's, a broadcast's or a reply's body and the cuts and pieces of one
+// (texttrees.ModeOfKind).
+type textMode func(above, holder map[string]any) pmdoc.DisplayMode
+
+// bodyMode is the mode of a body and of a block of one: the body mode, which draws the
+// `<!-- legion: … -->` footer an agent appends as nothing where the latest mode keeps it
+// (pmdoc.DisplayBody, displayTreeReader.body).
+func bodyMode(_, _ map[string]any) pmdoc.DisplayMode { return pmdoc.DisplayBody }
+
+// kindMode is the mode of a cut of the text of the item the row itself names: the mode of that
+// row's own kind (texttrees.ModeOfKind), as a person's node row, a backlink, a search hit and a
+// related item each name theirs.
+func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
+	return texttrees.ModeOfKind(memberString(holder, "kind"))
+}
+
+// replyBlockMode is the mode of the excerpt of the block a reply answers: the mode of the item
+// holding that block, read off the block's node id (replyBlockOwner, newReplyBlockRead).
+func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
+	return texttrees.ModeOfKind(string(replyBlockOwner(memberString(holder, "node"))))
+}
+
+// replyRowMode and replyLineMode are the modes of the subject of one row of the caller's replies
+// read and of the first line of the reply under it: the mode of the row's own kind, an Agent
+// row's texts being an agent's comments (readMyReplies). The line stands inside the reply, so its
+// row is the object above it.
+func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
+
+func replyLineMode(above, _ map[string]any) pmdoc.DisplayMode { return rowKindMode(above) }
+
+// rowKindMode is the mode readMyReplies reads one row's texts in: the mode of its kind, with an
+// Agent row's kind read as the comment kind its texts are.
+func rowKindMode(row map[string]any) pmdoc.DisplayMode {
+	kind := memberString(row, "kind")
+	if kind == myReplyKindAgent {
+		kind = "comment"
+	}
+	return texttrees.ModeOfKind(kind)
+}
+
+// ownNodeMode, pinnedNodeMode, edgeExcerptMode and rowNodeMode are the modes of the four texts a
+// read of the reference graph draws for one node: the node's own text, the text its pin recorded,
+// the excerpt of the edge that names it and the name an issue's references row gives it. A pin
+// stands inside its node and an excerpt inside its edge, so each reads the node from the object
+// above it, and a references row carries its node in a member of its own.
+func ownNodeMode(_, holder map[string]any) pmdoc.DisplayMode { return nodeMode(holder) }
+
+func pinnedNodeMode(above, _ map[string]any) pmdoc.DisplayMode { return nodeMode(above) }
+
+func edgeExcerptMode(above, _ map[string]any) pmdoc.DisplayMode {
+	return nodeMode(memberObject(above, "node"))
+}
+
+func rowNodeMode(_, holder map[string]any) pmdoc.DisplayMode {
+	return nodeMode(memberObject(holder, "node"))
+}
+
+// nodeMode is the mode the texts of one reference-graph node are read in: the mode of the node's
+// kind, and for a block the mode of the node holding it, its parent (graphTextMode).
+func nodeMode(node map[string]any) pmdoc.DisplayMode {
+	kind := memberString(node, "kind")
+	if kind == "block" {
+		if parent := memberObject(node, "parent"); parent != nil {
+			kind = memberString(parent, "kind")
+		}
+	}
+	return texttrees.ModeOfKind(kind)
+}
+
+// memberString and memberObject are the string and the object one member of a decoded answer
+// holds, and the zero of each where it holds neither.
+func memberString(holder map[string]any, member string) string {
+	text, _ := holder[member].(string)
+	return text
+}
+
+func memberObject(holder map[string]any, member string) map[string]any {
+	object, _ := holder[member].(map[string]any)
+	return object
 }
 
 // descriptionAct is the act of a priority's history that states a description, the one act whose
@@ -92,76 +179,79 @@ func descriptionAct(holder map[string]any) bool {
 // reference row's name and a batched reference read's text, each of which already carries a
 // `_tree` sibling on a route's response type.
 var storedTextRegistry = []storedTextField{
-	// A comment's body and a reply's, and the bodies a correction kept.
-	{model.Comment{}, "Body", treeSibling, "the comment lists and threads, one comment, the inbox, the event logs", nil},
-	{postHistoryEntry{}, "Body", treeSibling, "a comment's and a message's history and corrections entries", nil},
-	{model.MyAnswerReply{}, "Body", treeSibling, "the reply of a row of the caller's answer history", nil},
+	// A comment's body and a reply's, and the bodies a correction kept, each read in the body
+	// mode its writer stored (storeBodyDisplayTrees).
+	{model.Comment{}, "Body", treeSibling, bodyMode, "the comment lists and threads, one comment, the inbox, the event logs", nil},
+	{postHistoryEntry{}, "Body", treeSibling, bodyMode, "a comment's and a message's history and corrections entries", nil},
+	{model.MyAnswerReply{}, "Body", treeSibling, bodyMode, "the reply of a row of the caller's answer history", nil},
 	// A message's body.
-	{model.Message{}, "Body", treeSibling, "the message lists and threads, one message, the agent's messages, the event logs", nil},
-	// An item block's text, and the text of the block a reply answers.
-	{model.ItemBlock{}, "Text", treeSibling, "the comment and message block reads, and include=blocks of /api/v2's reads of one", nil},
-	{model.ReplyBlock{}, "Text", treeSibling, "the block a reply answers, on every read that carries a reply", nil},
+	{model.Message{}, "Body", treeSibling, bodyMode, "the message lists and threads, one message, the agent's messages, the event logs", nil},
+	// An item block's text, which is a block of a comment's or a message's body, and the text of
+	// the block a reply answers, which is a cut of the item holding it.
+	{model.ItemBlock{}, "Text", treeSibling, bodyMode, "the comment and message block reads, and include=blocks of /api/v2's reads of one", nil},
+	{model.ReplyBlock{}, "Text", treeSibling, replyBlockMode, "the block a reply answers, on every read that carries a reply", nil},
 	// A broadcast's body.
-	{broadcast{}, "Body", treeSibling, "the broadcast list and one broadcast", nil},
+	{broadcast{}, "Body", treeSibling, bodyMode, "the broadcast list and one broadcast", nil},
 	// An ask: its question, each option, the answer and the labels it chose, the resolution's
-	// reason and the texts an edit replaced.
-	{model.Ask{}, "Question", treeSibling, "every ask read", nil},
-	{model.AskOption{}, "Label", treeSibling, "every ask read", nil},
-	{model.AskOption{}, "Description", treeSibling, "every ask read", nil},
-	{model.AskAnswer{}, "Text", treeSibling, "every read that answers an ask's answer", nil},
-	{model.AskAnswer{}, "Selected", treeSiblingList, "every read that answers an ask's answer", nil},
-	{model.AskResolution{}, "Reason", treeSibling, "every read that answers an ask's resolution", nil},
-	{model.AskEditPrevious{}, "Question", treeSibling, "an ask's recorded rewordings", nil},
-	{openAsk{}, "Question", treeSibling, "GET /api/v1/asks/open", nil},
-	{model.MyAnswerRow{}, "Question", treeSibling, "the caller's answer history", nil},
-	{model.SessionAnswer{}, "Text", treeSibling, "the session answers reads", nil},
-	{model.SessionAnswer{}, "Selected", treeSiblingList, "the session answers reads", nil},
-	{model.SessionAnswerAsk{}, "Question", treeSibling, "the session answers reads", nil},
-	{model.TextAsk{}, "Answer", treeSibling, "the text reads' asks", nil},
-	{model.TextAsk{}, "Selected", treeSiblingList, "the text reads' asks", nil},
+	// reason and the texts an edit replaced. None is a body, so each is read in the latest mode.
+	{model.Ask{}, "Question", treeSibling, nil, "every ask read", nil},
+	{model.AskOption{}, "Label", treeSibling, nil, "every ask read", nil},
+	{model.AskOption{}, "Description", treeSibling, nil, "every ask read", nil},
+	{model.AskAnswer{}, "Text", treeSibling, nil, "every read that answers an ask's answer", nil},
+	{model.AskAnswer{}, "Selected", treeSiblingList, nil, "every read that answers an ask's answer", nil},
+	{model.AskResolution{}, "Reason", treeSibling, nil, "every read that answers an ask's resolution", nil},
+	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
+	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
+	{model.MyAnswerRow{}, "Question", treeSibling, nil, "the caller's answer history", nil},
+	{model.SessionAnswer{}, "Text", treeSibling, nil, "the session answers reads", nil},
+	{model.SessionAnswer{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
+	{model.SessionAnswerAsk{}, "Question", treeSibling, nil, "the session answers reads", nil},
+	{model.TextAsk{}, "Answer", treeSibling, nil, "the text reads' asks", nil},
+	{model.TextAsk{}, "Selected", treeSiblingList, nil, "the text reads' asks", nil},
 	// A document: a version's markdown, and the reasons a review and an approval give.
-	{artifactText{}, "Markdown", treeSibling, "the document text reads", nil},
-	{artifactVersionText{}, "Markdown", treeSibling, "the version reads", nil},
-	{artifactV2{}, "Markdown", treeSibling, "include=text of /api/v2's document reads", nil},
-	{model.ArtifactApproval{}, "Reason", treeSibling, "every document read and the references reads", nil},
-	{model.ArtifactReview{}, "Reason", treeSibling, "the reviews reads", nil},
+	{artifactText{}, "Markdown", treeSibling, nil, "the document text reads", nil},
+	{artifactVersionText{}, "Markdown", treeSibling, nil, "the version reads", nil},
+	{artifactV2{}, "Markdown", treeSibling, nil, "include=text of /api/v2's document reads", nil},
+	{model.ArtifactApproval{}, "Reason", treeSibling, nil, "every document read and the references reads", nil},
+	{model.ArtifactReview{}, "Reason", treeSibling, nil, "the reviews reads", nil},
 	// A handoff's body strings.
-	{model.Handoff{}, "Body", treeHandoffFields, "one handoff and the latest of a phase", nil},
-	{handoffBody{}, "Body", treeHandoffFields, "the bodies of an issue's handoffs", nil},
-	{handoffV2{}, "Body", treeHandoffFields, "include=body of GET /api/v2/issues/{key}/handoffs", nil},
+	{model.Handoff{}, "Body", treeHandoffFields, nil, "one handoff and the latest of a phase", nil},
+	{handoffBody{}, "Body", treeHandoffFields, nil, "the bodies of an issue's handoffs", nil},
+	{handoffV2{}, "Body", treeHandoffFields, nil, "include=body of GET /api/v2/issues/{key}/handoffs", nil},
 	// The reason an issue's components give for touching none.
-	{model.IssueComponents{}, "Reason", treeUpSibling, "the issue reads and the issue lists", nil},
+	{model.IssueComponents{}, "Reason", treeUpSibling, nil, "the issue reads and the issue lists", nil},
 	// A priority's description, and the description an act of its history states.
-	{model.Priority{}, "Description", treeSibling, "the priority lists", nil},
-	{model.PriorityAct{}, "Value", treeSibling, "the priority history and acts", descriptionAct},
+	{model.Priority{}, "Description", treeSibling, nil, "the priority lists", nil},
+	{model.PriorityAct{}, "Value", treeSibling, nil, "the priority history and acts", descriptionAct},
 	// The architecture model, the coverage, the decisions and the check results.
-	{model.ArchitectureTreeComponent{}, "Prose", treeSibling, "the architecture reads", nil},
-	{model.ArchitectureTreeNone{}, "Reason", treeSibling, "the architecture reads", nil},
-	{model.RequirementCoverage{}, "Text", treeSibling, "the coverage reads", nil},
-	{model.Decision{}, "Text", treeSibling, "the decisions reads", nil},
-	{model.CheckBlock{}, "Text", treeSibling, "the results reads", nil},
-	{model.CheckResult{}, "Observed", treeSibling, "the results reads", nil},
+	{model.ArchitectureTreeComponent{}, "Prose", treeSibling, nil, "the architecture reads", nil},
+	{model.ArchitectureTreeNone{}, "Reason", treeSibling, nil, "the architecture reads", nil},
+	{model.RequirementCoverage{}, "Text", treeSibling, nil, "the coverage reads", nil},
+	{model.Decision{}, "Text", treeSibling, nil, "the decisions reads", nil},
+	{model.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
+	{model.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
 	// The reference graph: a node's text, the text a reference pinned, an edge's excerpt and a
-	// backlink's.
-	{model.GraphNode{}, "Text", treeSibling, "the references reads", nil},
-	{model.BlockPin{}, "Text", treeSibling, "the references reads", nil},
-	{model.GraphExcerpt{}, "Text", treeSibling, "the references reads", nil},
-	{model.ReferencedBy{}, "Excerpt", treeSibling, "the artifact references reads", nil},
+	// backlink's, each read in the mode of the node it is the text of or was cut from.
+	{model.GraphNode{}, "Text", treeSibling, ownNodeMode, "the references reads", nil},
+	{model.BlockPin{}, "Text", treeSibling, pinnedNodeMode, "the references reads", nil},
+	{model.GraphExcerpt{}, "Text", treeSibling, edgeExcerptMode, "the references reads", nil},
+	{model.ReferencedBy{}, "Excerpt", treeSibling, kindMode, "the artifact references reads", nil},
 	// The two the registry's own check adds: a reference row's name already carries a `_tree`
 	// sibling, on the row of the issue references read (model.ReferenceLink, which /api/v2's row
 	// embeds) and on /api/v1's own shaped row, which declares the row's members itself.
-	{model.ReferenceLink{}, "Name", treeSibling, "the issue references reads", nil},
-	{referenceLinkRead{}, "Name", treeSibling, "GET /api/v1/issues/{key}/references", nil},
+	{model.ReferenceLink{}, "Name", treeSibling, rowNodeMode, "the issue references reads", nil},
+	{referenceLinkRead{}, "Name", treeSibling, rowNodeMode, "GET /api/v1/issues/{key}/references", nil},
 	// A reply row's subject and the first line of the reply under it.
-	{model.MyReplyRow{}, "Subject", treeSibling, "the caller's replies read", nil},
-	{model.MyReplyReply{}, "FirstLine", treeSibling, "the caller's replies read", nil},
+	{model.MyReplyRow{}, "Subject", treeSibling, replyRowMode, "the caller's replies read", nil},
+	{model.MyReplyReply{}, "FirstLine", treeSibling, replyLineMode, "the caller's replies read", nil},
 	// A person's node title: the first line of a stored body.
-	{personNode{}, "Title", treeSibling, "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", nil},
+	{personNode{}, "Title", treeSibling, kindMode, "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", nil},
 	// A search hit's snippet and a related read's.
-	{model.SearchResult{}, "Snippet", treeSibling, "the search reads", nil},
-	{model.WriteSuggestion{}, "Snippet", treeSibling, "the related reads", nil},
-	// Each stored text an event's payload carries, whose trees ride in the envelope.
-	{model.Event{}, "Payload", treeEventEnvelope, "the event logs", nil},
+	{model.SearchResult{}, "Snippet", treeSibling, kindMode, "the search reads", nil},
+	{model.WriteSuggestion{}, "Snippet", treeSibling, kindMode, "the related reads", nil},
+	// Each stored text an event's payload carries, whose trees ride in the envelope, each read in
+	// the mode that payload's reader names for it (eventPayloadTexts).
+	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
 }
 
 // storedTextIndex is the registry keyed by the Go struct and field each entry names. It fails for
@@ -442,9 +532,19 @@ var storedTextReads = map[string]storedTextRead{
 	// reads of a message by its id alone are not here: each answers the thread's root whatever
 	// message its path names (readableThreadAs), so no target of them answers a reply.
 	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply"}, why: "the drive names a thread root, which answers no reply_block"},
-	"GET /api/v2/comments/{id}": {also: []string{"/api/v2/comments/$blockReply?include=blocks"}, why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v2/comments/{id}": {also: []string{"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks"},
+		why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
+	// The blocks and the kept bodies of the comment whose body ends with an agent's footer
+	// (agentFooter), which a body draws as nothing and a document keeps: the drive names a
+	// comment holding none, whose every block and kept body reads the same in either mode.
+	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks"},
+		why: "the drive names a comment whose body holds no HTML, which reads alike in both modes"},
+	"GET /api/v1/comments/{id}/history": {also: []string{"/api/v1/comments/$footerComment/history"},
+		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
+		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	// An ask is answered or resolved and never both, so the read of one ask reads each.
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
@@ -711,10 +811,12 @@ func (w *driveWorld) storedTextAnswer(t *testing.T, route apiRoute, target strin
 	return w.rig.serve(request)
 }
 
-// storedTextPlace is one stored text an answer holds, with the tree the answer carries beside it.
+// storedTextPlace is one stored text an answer holds, with the tree the answer carries beside it
+// and the display mode that text is read in (storedTextField.mode).
 type storedTextPlace struct {
 	text string
 	tree json.RawMessage
+	mode pmdoc.DisplayMode
 	// trees, on a handoff's body and on an event, is every tree the answer carries for the texts
 	// that body or that payload holds, keyed as the answer keys them, and want what those keys
 	// and trees must be.
@@ -919,9 +1021,10 @@ func snippetMarkdown(snippet string) string {
 }
 
 // check holds one place to the rule: the tree beside the text is the tree pmdoc.DisplayJSON makes
-// of exactly that text, in the display mode of the read - or, beside a snippet, the tree that
-// snippet's own rule makes (snippetFields) - and the keyed trees of a handoff's body and of an
-// event's payload are the trees of exactly the texts they hold.
+// of exactly that text, in the mode that place's text is read in (storedTextField.mode) - or,
+// beside a snippet, the tree that snippet's own rule makes in that mode (snippetFields) - and the
+// keyed trees of a handoff's body and of an event's payload are the trees of exactly the texts
+// they hold.
 func (place storedTextPlace) check(t *testing.T, read string, path storedTextPath) {
 	t.Helper()
 	switch path.entry.form {
@@ -932,16 +1035,17 @@ func (place storedTextPlace) check(t *testing.T, read string, path storedTextPat
 		}
 		return
 	}
-	want := sameShape(t, pmdoc.DisplayJSON(place.text, pmdoc.DisplayLatest))
+	want := sameShape(t, pmdoc.DisplayJSON(place.text, place.mode))
 	if snippetFields[reflect.TypeOf(path.entry.row)] == path.entry.field {
-		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd, pmdoc.DisplayLatest))
+		want = sameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.text), markStart, markEnd, place.mode))
 	}
 	if place.tree == nil {
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.where, path.treeMember())
 		return
 	}
 	if !bytes.Equal(place.tree, want) {
-		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q\n\t%s", read, place.where, path.treeMember(), place.tree, place.text, want)
+		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q read in %v\n\t%s",
+			read, place.where, path.treeMember(), place.tree, place.text, place.mode, want)
 	}
 }
 
@@ -966,6 +1070,10 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 		if path.entry.only != nil && !path.entry.only(holder) {
 			return
 		}
+		mode := pmdoc.DisplayLatest
+		if path.entry.mode != nil {
+			mode = path.entry.mode(above, holder)
+		}
 		switch path.entry.form {
 		case treeSiblingList:
 			labels, _ := value.([]any)
@@ -980,7 +1088,7 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 					beside = sameShape(t, mustEncode(t, trees[index]))
 				}
 				places = append(places, storedTextPlace{
-					text: text, tree: beside, where: path.at() + "." + strconv.Itoa(index),
+					text: text, tree: beside, mode: mode, where: path.at() + "." + strconv.Itoa(index),
 				})
 			}
 		case treeUpSibling:
@@ -988,14 +1096,16 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 			if text == "" {
 				return
 			}
-			places = append(places, storedTextPlace{text: text, tree: tree(above, path.treeMember()), where: path.at()})
+			places = append(places, storedTextPlace{
+				text: text, tree: tree(above, path.treeMember()), mode: mode, where: path.at(),
+			})
 		case treeHandoffFields:
 			body, _ := value.(string)
 			if body == "" {
 				return
 			}
 			places = append(places, storedTextPlace{
-				trees: treesIn(t, holder[path.treeMember()]), want: handoffBodyTrees(t, body), where: path.at(),
+				trees: treesIn(t, holder[path.treeMember()]), want: handoffBodyTrees(t, body, mode), where: path.at(),
 			})
 		case treeEventEnvelope:
 			var event model.Event
@@ -1017,7 +1127,9 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 			if text == "" {
 				return
 			}
-			places = append(places, storedTextPlace{text: text, tree: tree(holder, path.treeMember()), where: path.at()})
+			places = append(places, storedTextPlace{
+				text: text, tree: tree(holder, path.treeMember()), mode: mode, where: path.at(),
+			})
 		}
 	})
 	return places
@@ -1046,13 +1158,13 @@ func mustEncode(t *testing.T, value any) json.RawMessage {
 	return encoded
 }
 
-// handoffBodyTrees is the tree of each string a handoff's card draws from body, keyed by that
-// string's JSON Pointer into it (handoffRead.FieldTrees): every top-level field that holds a
-// string, each entry of a `proof` list that is one, and the root for a body that is no JSON
-// object.
-func handoffBodyTrees(t *testing.T, body string) map[string]json.RawMessage {
+// handoffBodyTrees is the tree of each string a handoff's card draws from body, read in mode and
+// keyed by that string's JSON Pointer into the body (handoffRead.FieldTrees): every top-level
+// field that holds a string, each entry of a `proof` list that is one, and the root for a body
+// that is no JSON object.
+func handoffBodyTrees(t *testing.T, body string, mode pmdoc.DisplayMode) map[string]json.RawMessage {
 	t.Helper()
-	tree := func(text string) json.RawMessage { return sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)) }
+	tree := func(text string) json.RawMessage { return sameShape(t, pmdoc.DisplayJSON(text, mode)) }
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &fields); err != nil || fields == nil {
 		return map[string]json.RawMessage{"": tree(body)}
@@ -1593,8 +1705,53 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 			"in_reply_to": sent.Recipients[0].Message.ID, "in_reply_to_block": "b1",
 		}, http.StatusCreated)
 
+	w.seedFooterBodies(t, write)
+
 	w.seedRelatedQuestions(t, write)
 	w.publishPersonWords(t)
+}
+
+// agentFooter is the footer an agent appends to what it writes: an HTML comment, which a body
+// draws as nothing (pmdoc.DisplayBody, bodyRawHTML) and which the latest mode keeps as the node
+// it is. It closes the one line of each body below, so every cut of such a body that a read
+// answers - a block of it, its first line, an excerpt of it - holds the footer too, and each of
+// them is a different tree in the two modes.
+const agentFooter = ` <!-- legion: {"session":"s","phase":"p"} -->`
+
+// seedFooterBodies writes a comment, a message, a broadcast, a reply and a kept body that end
+// with that footer. Every other text this seed writes reads alike in both modes, so these are
+// what hold the reads to the mode: a field read in the mode its text is not read in answers a
+// tree the rule above does not match, and fails naming itself.
+//
+// The comment is P's, so her page's rows carry a title that holds the footer (personNode), and it
+// is corrected, so the kept body its history and corrections reads answer holds one as well. The
+// reply answers the remark's block, the message and the broadcast are read by the lists of each,
+// and the last comment names the spec whole, so the spec's backlinks answer an excerpt holding
+// the footer (model.ReferencedBy).
+func (w *driveWorld) seedFooterBodies(
+	t *testing.T,
+	write func(what, method, target string, body any, want int) *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	issue := w.values["issue"]
+	signed := decodeBody[model.Comment](t, w.as(t, drivePerson, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "P signs a note on the drive." + agentFooter}, http.StatusCreated))
+	w.values["footerComment"] = signed.ID
+	w.as(t, drivePerson, http.MethodPatch, "/api/v1/comments/"+signed.ID,
+		map[string]any{"body": "P signs a corrected note on the drive." + agentFooter}, http.StatusOK)
+	write("a reply ending with the agent's footer", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{
+			"body":     "Answering the remark's block, signed." + agentFooter,
+			"reply_to": w.values["comment"], "reply_to_block": "b1",
+		}, http.StatusCreated)
+	write("a message ending with the agent's footer", http.MethodPost, "/api/v1/issues/"+issue+"/messages",
+		map[string]any{"body": "A message the agent signs." + agentFooter}, http.StatusCreated)
+	w.as(t, drivePerson, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+		"body": "Report your state, signed." + agentFooter, "delivery": "btw", "session_ids": []string{driveSession},
+	}, http.StatusCreated)
+	write("a comment naming the spec whole and ending with the agent's footer", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "The spec at dispatch://" + issue + "/spec, signed." + agentFooter}, http.StatusCreated)
 }
 
 // The three ask blocks this seed writes, each a question with two options carrying descriptions

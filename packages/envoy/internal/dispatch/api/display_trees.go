@@ -610,11 +610,16 @@ type itemBlocksRead struct {
 // registered with the request's reader. A block of an item is no document's block, so it
 // carries no container prefix and calls no footnote its document defines outside it. The caller
 // hands over the address its answer carries, for shapeNodeRead's reason.
+//
+// Each block's text is a piece of a comment's or a message's body, so it is read in that item's
+// own mode (graphTextMode), the body mode: a block holding the `<!-- legion: … -->` footer an
+// agent appends draws as the body it was cut from draws it, which is as nothing.
 func shapeItemBlocks(read *itemBlocksRead, blocks model.ItemBlocks, reader *displayTreeReader) {
 	read.Revision, read.Indexed, read.Blocks = blocks.Revision, blocks.Indexed, blocks.Blocks
 	shapeNodeRead(&read.Item, blocks.Item, reader)
+	mode := graphTextMode(blocks.Item)
 	for index := range read.Blocks {
-		reader.text(&read.Blocks[index].TextTree, read.Blocks[index].Text)
+		reader.textIn(mode, &read.Blocks[index].TextTree, read.Blocks[index].Text)
 	}
 }
 
@@ -750,11 +755,13 @@ func outgoingReferenceReads(outgoing []model.OutgoingReference, reader *displayT
 // registerBacklinkExcerpts registers each backlink's excerpt with reader. An excerpt is a cut of
 // a stored text - the head of the citing item's text or of the block holding the mention
 // (refs.ReferencedBy) - which no writer stores a tree of, so it is read where it stands
-// (shapeBuilt) and stored nowhere, as an edge's excerpt is (graphEdgeReads).
+// (shapeBuilt) and stored nowhere, as an edge's excerpt is (graphEdgeReads). Each is read in the
+// mode of the item it was cut from, the kind the row itself names (texttrees.ModeOfKind), so the
+// head of a comment that ends in an agent's footer draws as that comment draws it.
 func registerBacklinkExcerpts(rows []model.ReferencedBy, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.text(&rows[index].ExcerptTree, rows[index].Excerpt)
+			reader.textIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].ExcerptTree, rows[index].Excerpt)
 		}
 	})
 }

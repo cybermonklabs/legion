@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
@@ -229,11 +230,13 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 // leaves every row as it stood where it did not. A title is a cut of a stored text - the first
 // line of a comment's, a message's or an ask's text (personNodeTitleRunes) - which no writer
 // stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the table nor
-// stored in it.
+// stored in it, and in the mode of the node it was cut from, the row's own kind
+// (texttrees.ModeOfKind): a comment's first line draws as that comment draws it, an agent's
+// `<!-- legion: … -->` footer in it as nothing.
 func shapePersonNodeTitles(rows []personNode, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			reader.text(&rows[index].TitleTree, rows[index].Title)
+			reader.textIn(texttrees.ModeOfKind(rows[index].Kind), &rows[index].TitleTree, rows[index].Title)
 		}
 	})
 }
