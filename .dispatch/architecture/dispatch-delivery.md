@@ -16,7 +16,8 @@ Locked or archived pull requests are deferred, and a new fork entry is marked dr
 Before retrying a write, the step reads the pull request, recovers a missing comment ID from the App's marker, and repairs any completed close before checking eligibility again.
 The marker search starts one minute before the attempt.
 `pull_request_closes` holds one attempt per pull request, issue, rule and entry, with the issue's status when the attempt was recorded.
-Dispatch records a repaired close on the original issue only if it has a comment and Dispatch marked the close request as sent without a later non-limit refusal.
+Dispatch records a repaired close on the original issue only if it has a comment and Dispatch still has the record that it sent the close request.
+A GitHub 4xx response other than a rate limit clears that record; a 5xx leaves it in place because GitHub may have applied the close.
 It drops merged or otherwise closed attempts that it cannot record as its own, and ends an open attempt that is no longer eligible by dropping it if it has a comment or deleting it if it has none.
 Closed and dropped entries are not retried.
 The comment explains the reason and how to keep the pull request; Dispatch posts it before closing and records the close and the issue's `issue.pull_request_closed` event in one transaction.

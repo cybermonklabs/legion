@@ -789,7 +789,8 @@ It records the attempt in `pull_request_closes` before writing.
 It posts one comment before the close, naming the Dispatch issue, the rule and how to keep the pull request.
 A retry first reads the pull request and recovers a missing comment ID from the App's marker, starting one minute before the attempt to allow for differences between clocks.
 Before checking whether it can write again, the step repairs an unrecorded close on the original issue, even if attribution or eligibility has changed.
-It repairs a close only if it has a comment and it marked the close request as sent without a later non-limit refusal.
+It repairs a close only if it has a comment and Dispatch still has the record that it sent the close request.
+A GitHub 4xx response other than a rate limit clears that record; a 5xx leaves it in place because GitHub may have applied the close.
 Dispatch records the close and the issue's `issue.pull_request_closed` event in one transaction, using the status saved on the attempt.
 It drops an attempt if the pull request was merged or was closed without that evidence.
 If an open pull request is no longer eligible, the step drops an attempt with a posted comment and deletes one without a comment.

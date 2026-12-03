@@ -116,6 +116,8 @@ func (c *Closer) markCloseSent(ctx context.Context, id int64) error {
 	return err
 }
 
+// markRefused defers the attempt behind new work. It clears close_sent_at only
+// when GitHub's non-rate-limit 4xx response refused the close request.
 func (c *Closer) markRefused(ctx context.Context, id int64, closeRefused bool) error {
 	_, err := c.pool.Exec(ctx, `
 		update pull_request_closes set refused_at = now(), close_sent_at = case when $2 then null else close_sent_at end

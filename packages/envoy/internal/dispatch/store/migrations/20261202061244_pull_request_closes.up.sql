@@ -11,7 +11,7 @@
 -- entries are not retried. Refused writes and temporarily unwritable pull
 -- requests are retried after new work, oldest refusal first.
 -- close_sent_at marks a close request about to be sent and is cleared if
--- GitHub refuses that request with a status other than a rate limit.
+-- GitHub refuses that request with a 4xx status other than a rate limit.
 -- The boot's repository rename pass rewrites repo so attempts follow the pull
 -- request under its new name.
 --

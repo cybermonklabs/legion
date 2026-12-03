@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -339,8 +340,9 @@ func (p *pass) githubRefusal(ctx context.Context, row candidate, operation strin
 	return nil
 }
 
-// githubWriteRefusal defers a retry only when GitHub refused a write with a non-limit status.
-func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation string, err error, closeRefused bool) error {
+// githubWriteRefusal defers a retry on a non-limit HTTP error. A 5xx does not
+// prove the close failed, so keep the sent marker for the next fresh read.
+func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation string, err error, closeWrite bool) error {
 	if limit := p.githubRefusal(ctx, row, operation, err); limit != nil {
 		return limit
 	}
@@ -348,7 +350,7 @@ func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation 
 	if !errors.As(err, &status) {
 		return nil
 	}
-	return p.markRefused(ctx, row.attempt.id, closeRefused)
+	return p.markRefused(ctx, row.attempt.id, closeWrite && status.Status < http.StatusInternalServerError)
 }
 
 func (p *pass) finish(ctx context.Context, row candidate, commentURL string) error {
