@@ -27,3 +27,5 @@ done
 ```
 
 `gcs-delete-<status>.http` is `headers<n>.txt` followed by `body<n>.txt`, after the replacements above.
+`curl -D` ends each header line in CRLF, and the committed captures use LF line ends: the CR of each line of `headers<n>.txt` is taken out (`tr -d '\r' < "headers$n.txt"`), and the body is kept as Cloud Storage sent it.
+The fake reads a capture whose header lines end in CRLF too (`readCapture`), so a capture made again without that step still loads.

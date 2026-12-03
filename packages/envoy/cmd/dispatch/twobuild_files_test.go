@@ -25,15 +25,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -207,43 +204,6 @@ func fileIssue(t *testing.T, p *dispatchProcess, prefix, title string) string {
 	p.createProject(t, project, title)
 	issue, _ := createDocument(t, p, project, title, "The spec.\n")
 	return issue
-}
-
-// uploadTwoBuildFile uploads content as the text file name of issue through p, as the test's
-// login, in the multipart form the dashboard's file picker posts: a new file, or the next version
-// of the file the name finds. It answers the file's id, its slug and the number of the version the
-// upload wrote.
-func uploadTwoBuildFile(t *testing.T, p *dispatchProcess, issue, name string, content []byte) (id, slug string, version int) {
-	t.Helper()
-	body, contentType, err := apitest.MultipartUpload(map[string]string{"name": name}, name, "text/plain", content)
-	if err != nil {
-		t.Fatal(err)
-	}
-	header := asUser(dispatchTestLogin)
-	header.Set("Content-Type", contentType)
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body.String(), header)
-	var uploaded struct {
-		Artifact struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"artifact"`
-		Version struct {
-			Number int `json:"number"`
-		} `json:"version"`
-	}
-	if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &uploaded) != nil || uploaded.Artifact.ID == "" {
-		t.Fatalf("upload %s to %s through %s: %s\n%s", name, issue, p.url(""), answer, p.Output)
-	}
-	return uploaded.Artifact.ID, uploaded.Artifact.Slug, uploaded.Version.Number
-}
-
-// requireObjectHeld fails the test unless the bucket holds content under its key, when.
-func requireObjectHeld(t *testing.T, bucket *filestest.S3, content []byte, when string) {
-	t.Helper()
-	if _, stored, held := bucket.Object(files.Key(files.SHA256(content))); !held || !bytes.Equal(stored, content) {
-		t.Fatalf("%s the bucket holds %d bytes under %s (held %t), want the %d bytes of %q",
-			when, len(stored), files.Key(files.SHA256(content)), held, len(content), content)
-	}
 }
 
 // requireNoByte fails the test where p answers GET path 200, or with a body that holds any of

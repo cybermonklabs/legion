@@ -1372,8 +1372,9 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 // document its delete marked is read with its mark (DeletedAt, DeletedBy), as its graph node
 // carries it: the reference to it stands, and the mark says why its text is not shown. So is a
 // file or an image whose delete took its newest version, with that version's mark: the mark is
-// read as every read of an artifact row reads it (model.ArtifactMarkOf), and each version carries
-// its own (versionColumns).
+// read as every read of an artifact row reads it (model.ArtifactMarkFrom, over the newest version
+// a file's row joins once, not once per version row), and each version carries its own
+// (versionColumns).
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
 	artifacts := make(map[string]*model.Artifact, len(refKeys))
 	if len(refKeys) == 0 {
@@ -1387,9 +1388,12 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, `+model.ArtifactMarkOf("a", "deleted_at")+`, `+model.ArtifactMarkOf("a", "deleted_by")+`,
+		       a.created_by, a.created_at, `+model.ArtifactMarkFrom("a", "newest", "deleted_at")+`, `+model.ArtifactMarkFrom("a", "newest", "deleted_by")+`,
 		       `+versionColumns+`
 		from artifacts a
+		left join lateral (
+			select n.deleted_at, n.deleted_by from artifact_versions n where n.artifact_id = a.id order by n.number desc limit 1
+		) newest on a.kind <> 'doc'
 		`+versions+`
 		where a.ref_key = any($1)
 		order by a.ref_key, v.number

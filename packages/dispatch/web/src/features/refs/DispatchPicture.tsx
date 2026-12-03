@@ -114,7 +114,11 @@ export function DispatchPicture({
   // Both pinned (`@vN`) and unpinned pictures read their target state before setting `src`, so
   // a browser cache cannot draw a deleted version or image (D10): `useReferenceTarget` checks
   // reference-targets for pinned file versions and withholds `picture` while unread or deleted.
-  const target = useReferenceTarget(named !== undefined ? route : undefined, { text: false });
+  // As a picture, it starts that check beside the summary rather than after it (`picture`).
+  const target = useReferenceTarget(named !== undefined ? route : undefined, {
+    picture: true,
+    text: false,
+  });
   const src = named === undefined || target.deleted !== null ? undefined : target.picture;
   if (src === undefined || src === failedSrc) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words

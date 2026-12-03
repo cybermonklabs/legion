@@ -864,8 +864,9 @@ same_after() {
 references_listed() {
   get "/api/v1/artifacts/$image_id/references"
   [[ "$status" == 200 ]] || return 1
-  jq -e --arg c "$comment" --arg m "$message" --arg r "$result" \
-    '([.referenced_by[]?.id] | index($c) != null and index($m) != null) and any(.screenshots[]?; .result_id == $r)' \
+  jq -e --arg c "$comment" --arg a "$ask" --arg m "$message" --arg d "$doc" --arg r "$result" \
+    '([.referenced_by[]?.id] | index($c) != null and index($a) != null and index($m) != null and index($d) != null)
+      and any(.screenshots[]?; .result_id == $r)' \
     "$work/body" >/dev/null
 }
 
@@ -893,7 +894,8 @@ row_links_stay() {
 
 The broken layout is $image_ref.
 "
-  local doc="$doc_id" approved="$doc_version"
+  local doc="$doc_id" approved="$doc_version" doc_slug
+  doc_slug="$(jq -er '.artifact.slug' "$work/body")" || fail "$row" "read the slug of layout.md" "$(body)"
   request person POST "/api/v1/artifacts/$doc/reviews" '{"state": "approved", "reason": "It shows the break."}'
   want_status 201 "$row" "$person approves layout.md"
   pass "$row" "$person approved version $approved of layout.md"
@@ -906,7 +908,7 @@ The layout holds.
   want_status 201 "$row" "record a result whose screenshot is the image"
   result="$(jq -er '.result.id' "$work/body")" || fail "$row" "record a result whose screenshot is the image" "$(body)"
   pass "$row" "recorded the result $result"
-  wait_until "the image's references list the comment, the message and the result" 60 references_listed
+  wait_until "the image's references list the comment, the ask, the message, the document and the result" 60 references_listed
   local shot_ref
   shot_ref="$(jq -er --arg r "$result" 'first(.screenshots[] | select(.result_id == $r) | .ref)' "$work/body")" ||
     fail "$row" "read the result's reference" "$(body)"
@@ -923,7 +925,9 @@ The layout holds.
     fail "$row" "the command counts the items that link to the image" "$(<"$work/out")"
   pass "$row" "the command counts the items that link to the image"
   printed "the command lists the comment" "comment/$comment"
+  printed "the command lists the ask" "ask/$ask"
   printed "the command lists the message" "message/$message"
+  printed "the command lists the document" "dispatch://$key/artifact/$doc_slug"
   printed_line "the command lists the check result whose screenshot is the image" "$shot_ref"
   gone "/api/v1/artifacts/$image_id" "the deleted image"
   same_after comment "/api/v1/comments/$comment" '.comment.body'

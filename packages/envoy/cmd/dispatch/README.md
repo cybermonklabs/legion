@@ -9040,6 +9040,10 @@ Each item below names a status and code, then its meaning.
   A refusal of a deleted file or image, or of a deleted version of one (`DELETE /api/v1/artifacts/{id}` and `DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above), carries the same body, with `version` beside it where the refusal is of one version.
   Its message is `<name> was deleted by <actor> at <time>.`, or for a version `Version <N> of <name> was deleted by <actor> at <time>.`, the actor its kind and id and the time RFC 3339 in UTC, and names no way back: the delete of a file or a version cannot be undone.
 
+  Once the restore has committed, the document websocket (`/ws/doc/{room}`) closes a connection whose page read the document before a delete with code `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, as it closes a room outside the Proof schema with `4409`, and one that joined a stale room once its token arrives.
+  While the document is still deleted its socket is answered `404`, which the page reads as a document that is gone.
+  The dashboard reads `4410` as "this document was deleted since you opened it": it drops its copy of the document and reads the document again, and the connection that follows drops the edits its browser kept at a lower count (Running more than one process, above).
+
 - `409 ARTIFACT_VERSION_LATEST`
 
   The delete of one version (`DELETE /api/v1/artifacts/{id}/versions/{number}`, Routes above) named the file's latest live version, which only the delete of the whole file takes, so a file always shows a live latest version or reads as deleted.
@@ -9050,10 +9054,6 @@ Each item below names a status and code, then its meaning.
 
   The delete of one version named a version of a document, live or deleted, decided by the artifact's kind: a document's versions are its history, and only a file's or an image's version is deleted alone.
   Nothing was written.
-
-  Once the restore has committed, the document websocket (`/ws/doc/{room}`) closes a connection whose page read the document before a delete with code `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, as it closes a room outside the Proof schema with `4409`, and one that joined a stale room once its token arrives.
-  While the document is still deleted its socket is answered `404`, which the page reads as a document that is gone.
-  The dashboard reads `4410` as "this document was deleted since you opened it": it drops its copy of the document and reads the document again, and the connection that follows drops the edits its browser kept at a lower count (Running more than one process, above).
 
 ## Comment errors
 

@@ -9,6 +9,7 @@ import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dropPendingEdits } from "../doc/connection";
 import { AgentName } from "../refs/AgentName";
+import { DeletedSubjectLine } from "../refs/PostMarks";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
 import { exactTimeLabel } from "../refs/Timestamp";
 import { RestoreDocument } from "./DocumentWayBack";
@@ -67,16 +68,7 @@ export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): 
               at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
             </p>
           ) : (
-            <p className={`text-sm ${textSecondaryOnSurface}`}>
-              {artifact.name} was deleted
-              {deleted.by === null ? null : (
-                <>
-                  {" "}
-                  by <AgentName actor={deleted.by} inline />
-                </>
-              )}{" "}
-              at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
-            </p>
+            <DeletedSubjectLine deleted={deleted} subject={artifact.name} />
           )}
         </div>
         {/* Keyed by the document: the control holds its restore and what became of it, that

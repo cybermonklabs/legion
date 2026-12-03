@@ -581,10 +581,7 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
-	if err == nil {
-		err = fileDeletedError(artifact)
-	}
+	artifact, err := liveFile(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -969,10 +966,7 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err == nil {
-		err = fileDeletedError(artifact)
-	}
+	artifact, err := liveFile(loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id")))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1059,10 +1053,7 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, pool := r.Context(), s.deps.Store.Pool
-	artifact, err := loadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
-	if err == nil {
-		err = fileDeletedError(artifact)
-	}
+	artifact, err := liveFile(loadLiveArtifactRowByID(ctx, pool, r.PathValue("id")))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

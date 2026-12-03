@@ -46,13 +46,14 @@ function artifactOwner(artifact: Artifact): ArtifactOwner {
  * page's header draws from; the document's own read; and the project document page, which reads
  * it by `project/slug`. The slug does not move with any of the three, so the same keys name the
  * document after it. Answers when the owner's document list has been read again, or has failed to
- * be (`refreshOwnerArtifacts`).
+ * be (`refreshOwnerArtifacts`). The delete of a file or an image, whole or one earlier version of
+ * it (`RemoveFile`), refreshes the same reads, which show the file and its versions.
  *
  * The live stream refreshes the same reads from the event the write appends
  * (`api/event-refresh.ts`), which is how one reader's correction reaches another's page; this is
  * what makes the writer's own page move whether or not that stream is up.
  */
-function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<void> {
+export function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<void> {
   const list = refreshOwnerArtifacts(queryClient, artifactOwner(artifact));
   void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
   void queryClient.invalidateQueries({

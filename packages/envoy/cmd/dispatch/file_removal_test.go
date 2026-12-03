@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -125,35 +124,10 @@ func TestADeletedFilesObjectLeavesTheBucketOfARunningProcess(t *testing.T) {
 
 	content := []byte("Bytes the pass of a running process removes.\n")
 	sha := files.SHA256(content)
-	body, contentType, err := apitest.MultipartUpload(map[string]string{"name": "report.txt"}, "report.txt", "text/plain", content)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequest(http.MethodPost, process.url("/api/v1/issues/"+issue+"/artifacts"), body)
-	if err != nil {
-		t.Fatalf("build the upload: %v", err)
-	}
-	request.Header.Set("Content-Type", contentType)
-	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("upload the file: %v\n%s", err, process.Output)
-	}
-	answer, err := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	var uploaded struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-	if err != nil || response.StatusCode != http.StatusCreated || json.Unmarshal(answer, &uploaded) != nil || uploaded.Artifact.ID == "" {
-		t.Fatalf("upload the file: status %d, %v: %s\n%s", response.StatusCode, err, answer, process.Output)
-	}
-	if _, stored, held := fake.Object(files.Key(sha)); !held || !bytes.Equal(stored, content) {
-		t.Fatalf("the bucket holds %d bytes of the upload under %s (held %t), want the file", len(stored), files.Key(sha), held)
-	}
+	id, _, _ := uploadTwoBuildFile(t, process, issue, "report.txt", content)
+	requireObjectHeld(t, fake, content, "after the upload")
 
-	process.call(t, http.MethodDelete, "/api/v1/artifacts/"+uploaded.Artifact.ID, "", http.StatusNoContent)
+	process.call(t, http.MethodDelete, "/api/v1/artifacts/"+id, "", http.StatusNoContent)
 	testwait.Until(t, "the object of the deleted file to leave the bucket (whether the bucket holds it, and the process's output)", func() (withOutput[bool], bool) {
 		_, _, held := fake.Object(files.Key(sha))
 		return readWith(held, process.Output), !held
@@ -194,4 +168,41 @@ func servedFileStore(t *testing.T) (*filestest.S3, map[string]string) {
 		env[name] = os.Getenv(name)
 	}
 	return fake, env
+}
+
+// uploadTwoBuildFile uploads content as the text file name of issue through p, as the test's
+// login, in the multipart form the dashboard's file picker posts: a new file, or the next version
+// of the file the name finds. It answers the file's id, its slug and the number of the version the
+// upload wrote.
+func uploadTwoBuildFile(t *testing.T, p *dispatchProcess, issue, name string, content []byte) (id, slug string, version int) {
+	t.Helper()
+	body, contentType, err := apitest.MultipartUpload(map[string]string{"name": name}, name, "text/plain", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := asUser(dispatchTestLogin)
+	header.Set("Content-Type", contentType)
+	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body.String(), header)
+	var uploaded struct {
+		Artifact struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &uploaded) != nil || uploaded.Artifact.ID == "" {
+		t.Fatalf("upload %s to %s through %s: %s\n%s", name, issue, p.url(""), answer, p.Output)
+	}
+	return uploaded.Artifact.ID, uploaded.Artifact.Slug, uploaded.Version.Number
+}
+
+// requireObjectHeld fails the test unless the bucket holds content under its key, when.
+func requireObjectHeld(t *testing.T, bucket *filestest.S3, content []byte, when string) {
+	t.Helper()
+	if _, stored, held := bucket.Object(files.Key(files.SHA256(content))); !held || !bytes.Equal(stored, content) {
+		t.Fatalf("%s the bucket holds %d bytes under %s (held %t), want the %d bytes of %q",
+			when, len(stored), files.Key(files.SHA256(content)), held, len(content), content)
+	}
 }

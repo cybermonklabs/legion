@@ -270,7 +270,7 @@ func (r *removalRig) remove(t *testing.T, file model.Artifact) {
 // file and the content's hash: the removal of the hash is owed, and its object still stands.
 func (r *removalRig) owes(t *testing.T, name string, content []byte) (model.Artifact, string) {
 	t.Helper()
-	file := uploadFileVersions(t, r.handler, r.owner, name, "text/plain", content)
+	file := uploadVersions(t, r.handler, r.owner, name, "text/plain", content)
 	r.remove(t, file)
 	sha := files.SHA256(content)
 	if state := removalOf(t, r.database, sha); !state.stands || state.removed {
@@ -840,8 +840,8 @@ func TestFileDeletePasses(t *testing.T) {
 	t.Run("a hash another file's live version holds", func(t *testing.T) {
 		content := []byte("Bytes two files hold.\n")
 		sha := files.SHA256(content)
-		first := uploadFileVersions(t, rig.handler, rig.owner, "one-of-two.txt", "text/plain", content)
-		second := uploadFileVersions(t, rig.handler, rig.owner, "two-of-two.txt", "text/plain", content)
+		first := uploadVersions(t, rig.handler, rig.owner, "one-of-two.txt", "text/plain", content)
+		second := uploadVersions(t, rig.handler, rig.owner, "two-of-two.txt", "text/plain", content)
 		rig.remove(t, first)
 		rig.store.forget(sha)
 		pass := rig.pass()
@@ -873,8 +873,8 @@ func TestFileDeletePasses(t *testing.T) {
 	t.Run("the pass runs after a delete's commit, and 5 minutes on with no wake", func(t *testing.T) {
 		woken, refused := []byte("Bytes a delete's commit removes.\n"), []byte("Bytes only the timer removes.\n")
 		wokenSHA, refusedSHA := files.SHA256(woken), files.SHA256(refused)
-		wokenFile := uploadFileVersions(t, rig.handler, rig.owner, "woken.txt", "text/plain", woken)
-		refusedFile := uploadFileVersions(t, rig.handler, rig.owner, "timed.txt", "text/plain", refused)
+		wokenFile := uploadVersions(t, rig.handler, rig.owner, "woken.txt", "text/plain", woken)
+		refusedFile := uploadVersions(t, rig.handler, rig.owner, "timed.txt", "text/plain", refused)
 
 		// The process's shared listener, as cmd/dispatch runs it, with the pass's channel on it.
 		hub := &pglisten.Hub{Owner: "file removals test", Dial: rig.database.Pool.Listener}
@@ -1040,7 +1040,7 @@ func TestFileDeleteBackfill(t *testing.T) {
 	// backfill that met no delete does.
 	moved := func(t *testing.T, name string, content []byte) model.Artifact {
 		t.Helper()
-		file := uploadFileVersions(t, handler, owner, name, "text/plain", content)
+		file := uploadVersions(t, handler, owner, name, "text/plain", content)
 		var out strings.Builder
 		report, err := files.BackfillRows(ctx, database.Pool, bucket, &out, files.PassOptions{})
 		if err != nil || report.Done != 1 || len(report.Failed) != 0 {
@@ -1109,7 +1109,7 @@ func TestFileDeleteBackfill(t *testing.T) {
 	t.Run("a backfill whose Put comes after a pass deleted the object", func(t *testing.T) {
 		content := []byte("Bytes a backfill read before their file was deleted.\n")
 		sha := files.SHA256(content)
-		file := uploadFileVersions(t, handler, owner, "moved.txt", "text/plain", content)
+		file := uploadVersions(t, handler, owner, "moved.txt", "text/plain", content)
 		id := versionID(t, file)
 		var between []string
 		var out strings.Builder
@@ -1239,7 +1239,7 @@ func TestFileDeleteUploadMakesItLive(t *testing.T) {
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			first, second, third := []byte(row.what+": the first version.\n"), []byte(row.what+": the second version.\n"), []byte(row.what+": the third version.\n")
-			file := uploadFileVersions(t, handler, row.owner, row.name, "text/plain", first, second)
+			file := uploadVersions(t, handler, row.owner, row.name, "text/plain", first, second)
 			read := "/api/v1/artifacts/" + file.ID
 			requireDeleteAnswered(t, "delete "+row.what, dispatchRequest(t, handler, http.MethodDelete, read, nil, "alice"))
 			deleted := fileVersionRows(t, database, file.ID)
@@ -1401,7 +1401,7 @@ func TestFileDeleteAtACut(t *testing.T) {
 		{"a project's file", "/api/v1/projects/" + project, "project", false},
 	} {
 		upload := func(name string) model.Artifact {
-			return uploadFileVersions(t, handler, owner.path, name, "text/plain",
+			return uploadVersions(t, handler, owner.path, name, "text/plain",
 				[]byte("The first version of "+name+"\n"), []byte("The second version of "+name+"\n"))
 		}
 		subjects = append(subjects, &cutSubject{

@@ -362,10 +362,7 @@ func (s *server) listArtifactReviews(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err == nil {
-		err = fileDeletedError(artifact)
-	}
+	artifact, err := liveFile(s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id")))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

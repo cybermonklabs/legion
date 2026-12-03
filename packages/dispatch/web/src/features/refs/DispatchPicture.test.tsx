@@ -57,24 +57,25 @@ function emptySummary(): IssueReferenceSummary {
   };
 }
 
-function liveTarget(ref: string): ReferenceTargets {
+/** The names read's answer for `refs`, each live: one member per address, as Dispatch answers a
+ *  request naming several (the reads that start in one tick go out as one request). */
+function liveTarget(...refs: string[]): ReferenceTargets {
   return {
-    targets: [{ gone: false, kind: "artifact", name: "shot.png", ref }],
+    targets: refs.map((ref) => ({ gone: false, kind: "artifact", name: "shot.png", ref })),
   };
 }
 
-function deletedTarget(ref: string): ReferenceTargets {
+/** The names read's answer for `refs`, each deleted by alice: one member per address. */
+function deletedTarget(...refs: string[]): ReferenceTargets {
   return {
-    targets: [
-      {
-        deleted_at: "2026-12-01T10:00:00Z",
-        deleted_by: { id: "alice", kind: "user" },
-        gone: true,
-        kind: "artifact",
-        name: "shot.png",
-        ref,
-      },
-    ],
+    targets: refs.map((ref) => ({
+      deleted_at: "2026-12-01T10:00:00Z",
+      deleted_by: { id: "alice", kind: "user" },
+      gone: true,
+      kind: "artifact",
+      name: "shot.png",
+      ref,
+    })),
   };
 }
 
@@ -170,7 +171,7 @@ test("row 5: a drawn picture switches to the Deleted link with no reload when ar
     Promise.resolve(deleted ? emptySummary() : liveSummary(2))
   );
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
-    Promise.resolve(deleted ? deletedTarget(refs[0] ?? "") : liveTarget(refs[0] ?? ""))
+    Promise.resolve(deleted ? deletedTarget(...refs) : liveTarget(...refs))
   );
   const view = renderPicture(PINNED_ROUTE);
 
@@ -226,7 +227,7 @@ test("row 6: a pinned picture drawn before deletion and opened again checks refe
     Promise.resolve(deleted ? emptySummary() : liveSummary(2))
   );
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
-    Promise.resolve(deleted ? deletedTarget(refs[0] ?? "") : liveTarget(refs[0] ?? ""))
+    Promise.resolve(deleted ? deletedTarget(...refs) : liveTarget(...refs))
   );
 
   // First visit: the image draws and the browser caches its immutable version bytes.
@@ -257,7 +258,7 @@ test("row 7: when the image bytes request fails (410), the picture falls back to
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(liveSummary(2));
   let targetDeleted = false;
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>
-    Promise.resolve(targetDeleted ? deletedTarget(refs[0] ?? "") : liveTarget(refs[0] ?? ""))
+    Promise.resolve(targetDeleted ? deletedTarget(...refs) : liveTarget(...refs))
   );
   const view = renderPicture(PINNED_ROUTE);
 

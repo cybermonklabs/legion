@@ -222,13 +222,23 @@ type capturedAnswer struct {
 
 // readCapture reads raw, the capture testdata/<name> holds: the status line and the headers as
 // curl -D wrote them, a blank line, then the body, which must hold names where names is not
-// empty. Its Content-Length is left out, since a body whose names are replaced is another length.
-// A capture that does not read so panics: every test of a delete would be answered from it.
+// empty. The status line and the headers may end in LF, as the committed captures' do, or in
+// CRLF, as curl -D writes them, so the blank line is the first "\n\n" or "\r\n\r\n" and each line
+// of the headers is read without its CR; the body is read as it stands. Its Content-Length is
+// left out, since a body whose names are replaced is another length. A capture that does not read
+// so panics: every test of a delete would be answered from it.
 func readCapture(name string, raw []byte, names string) capturedAnswer {
-	head, body, ok := bytes.Cut(raw, []byte("\n\n"))
-	lines := strings.Split(string(head), "\n")
+	end, blank := bytes.Index(raw, []byte("\n\n")), len("\n\n")
+	if crlf := bytes.Index(raw, []byte("\r\n\r\n")); crlf >= 0 && (end < 0 || crlf < end) {
+		end, blank = crlf, len("\r\n\r\n")
+	}
+	var head, body []byte
+	if end >= 0 {
+		head, body = raw[:end], raw[end+blank:]
+	}
+	lines := strings.Split(strings.ReplaceAll(string(head), "\r\n", "\n"), "\n")
 	status := strings.Fields(lines[0])
-	if !ok || len(status) < 2 {
+	if end < 0 || len(status) < 2 {
 		panic(fmt.Sprintf("filestest: testdata/%s holds no status line and headers before a blank line", name))
 	}
 	answer := capturedAnswer{header: http.Header{}, body: string(body)}

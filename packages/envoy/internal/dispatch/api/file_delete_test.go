@@ -25,22 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// uploadFileVersions uploads contents, each in turn, under name to owner (an issue's or a
-// project's /api/v1 path) as alice, one version each, and answers the artifact the last upload
-// answered.
-func uploadFileVersions(t *testing.T, handler http.Handler, owner, name, contentType string, contents ...[]byte) model.Artifact {
-	t.Helper()
-	var artifact model.Artifact
-	for index, content := range contents {
-		response := multipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": name}, name, contentType, content, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("upload version %d of %s to %s: status=%d body=%s", index+1, name, owner, response.Code, response.Body.String())
-		}
-		artifact = decodeBody[uploadedArtifact](t, response).Artifact
-	}
-	return artifact
-}
-
 // fileVersionRow is one row of artifact_versions as a file's delete leaves it: its number, size
 // and type, whether it holds bytes, its hash, and its deleted mark.
 type fileVersionRow struct {
@@ -188,7 +172,7 @@ func TestFileDeleteWholeFile(t *testing.T) {
 			[][]byte{pngBytes("first pixels"), pngBytes("second pixels")}},
 	} {
 		t.Run(row.what, func(t *testing.T) {
-			file := uploadFileVersions(t, handler, row.owner, row.name, row.contentType, row.contents...)
+			file := uploadVersions(t, handler, row.owner, row.name, row.contentType, row.contents...)
 			before := fileVersionRows(t, database, file.ID)
 			if len(before) != 2 || before[0].SHA256 == nil || before[1].SHA256 == nil || before[0].DeletedAt != nil {
 				t.Fatalf("the file's versions before the delete are %+v, want two live ones holding their hashes", before)
@@ -292,7 +276,7 @@ func TestFileDeleteOneVersion(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "ONEV", "A file's earlier version deleted", "The spec.\n").Key
 	owner := "/api/v1/issues/" + issue
 	contents := [][]byte{[]byte("The words that must go.\n"), []byte("The words that replaced them.\n")}
-	file := uploadFileVersions(t, handler, owner, "rubric.txt", "text/plain", contents...)
+	file := uploadVersions(t, handler, owner, "rubric.txt", "text/plain", contents...)
 	document := uploadDocument(t, handler, owner, "notes.md", "# Notes\n\nOne.\n").Artifact
 	deletedDocument := uploadDocument(t, handler, owner, "gone.md", "# Gone\n\nOne.\n").Artifact
 	removedDocument(t, handler, deletedDocument.ID)
@@ -463,7 +447,7 @@ func TestFileDeleteCallers(t *testing.T) {
 	for index := range credentials {
 		for _, file := range cases {
 			name := fmt.Sprintf("%s %d.txt", strings.ReplaceAll(file.what, " ", "-"), index)
-			uploaded[index] = append(uploaded[index], uploadFileVersions(t, rig.handler, file.owner, name, "text/plain",
+			uploaded[index] = append(uploaded[index], uploadVersions(t, rig.handler, file.owner, name, "text/plain",
 				[]byte("The first words of "+name+".\n"), []byte("The second words of "+name+".\n")))
 		}
 	}
@@ -515,7 +499,7 @@ func TestFileDeleteCallers(t *testing.T) {
 		reader := newBrokerCaller(t)
 		const readOnly = "a-read-only-token"
 		rig.broker.Says(readOnly, readOnlyToken(reader.jkt))
-		file := uploadFileVersions(t, rig.handler, "/api/v1/issues/"+open, "read-only.txt", "text/plain",
+		file := uploadVersions(t, rig.handler, "/api/v1/issues/"+open, "read-only.txt", "text/plain",
 			[]byte("Kept.\n"), []byte("Kept again.\n"))
 		before := fileVersionRows(t, rig.database, file.ID)
 		for _, request := range deletes(file.ID) {
@@ -528,7 +512,7 @@ func TestFileDeleteCallers(t *testing.T) {
 
 	t.Run("a token held to another project", func(t *testing.T) {
 		private := createInteractionIssue(t, rig.handler, "PRV", "A private project's issue", "The spec.\n").Key
-		file := uploadFileVersions(t, rig.handler, "/api/v1/issues/"+private, "private.txt", "text/plain",
+		file := uploadVersions(t, rig.handler, "/api/v1/issues/"+private, "private.txt", "text/plain",
 			[]byte("Private.\n"), []byte("Private again.\n"))
 		seedExec(t, rig.database, "the other project made private", `
 			update projects set owner = 'alice', visibility = 'private' where key = 'PRV'
@@ -543,7 +527,7 @@ func TestFileDeleteCallers(t *testing.T) {
 	})
 
 	t.Run("a file of an agent's conversation", func(t *testing.T) {
-		file := uploadFileVersions(t, rig.handler, "/api/v1/agents/session-file-deletes", "report.txt", "text/plain",
+		file := uploadVersions(t, rig.handler, "/api/v1/agents/session-file-deletes", "report.txt", "text/plain",
 			[]byte("A report.\n"), []byte("A report, again.\n"))
 		before := fileVersionRows(t, rig.database, file.ID)
 		for _, request := range deletes(file.ID) {
@@ -568,8 +552,8 @@ func TestFileDeleteOwesWithNoBucket(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "NOBKT", "A file deleted with no bucket", "The spec.\n").Key
 	owner := "/api/v1/issues/" + issue
 	alone, shared := []byte("Bytes no other file holds.\n"), []byte("Bytes another file holds too.\n")
-	file := uploadFileVersions(t, handler, owner, "log.txt", "text/plain", alone, shared)
-	uploadFileVersions(t, handler, owner, "copy.txt", "text/plain", shared)
+	file := uploadVersions(t, handler, owner, "log.txt", "text/plain", alone, shared)
+	uploadVersions(t, handler, owner, "copy.txt", "text/plain", shared)
 	for _, version := range fileVersionRows(t, database, file.ID) {
 		if !version.Bytes {
 			t.Fatalf("version %d of a file uploaded with no store holds no bytes in its row", version.Number)

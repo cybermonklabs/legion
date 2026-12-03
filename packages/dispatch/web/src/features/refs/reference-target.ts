@@ -18,7 +18,7 @@ import {
   issueCollaboratorsQuery,
   issueQuery,
   type ReferenceTargetsAnswer,
-  referenceTargetsQuery,
+  referenceTargetQuery,
   usersQuery,
 } from "../../api/queries";
 import type {
@@ -544,6 +544,11 @@ export interface ReferenceReadOptions {
   /** Whether to read the named document's text into `markdown`. The Unfurl card and the hover
    *  card show it; an inline link shows only a title and reads none. */
   readonly text: boolean;
+  /** Whether the reference draws a picture (`DispatchPicture`), whose bytes wait on the names
+   *  read of the version a pinned reference names (`pinnedVersionChecked`). That read then starts
+   *  beside the summary rather than after it, as the editor's picture starts it
+   *  (`watchPicturePath`). Absent for every other surface. */
+  readonly picture?: boolean;
 }
 
 /** Warms every query the hover card will read for route, so a card mounted after the hover
@@ -803,32 +808,45 @@ export function useReferenceData(
   // A whole document or file its issue's summary leaves out, or whose project summary answers
   // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
   // it: neither summary carries a deleted artifact, and the names read answers its mark
-  // (`ReferenceTarget.deleted_at`, `deleted_by`). A reference pinned to a version of a live file
-  // or image (`@vN`) may also name a deleted version while the file itself is live; the names read
-  // answers that version's mark (`gone: true` with `deleted_at` and `deleted_by`) when asked with
-  // the version kept. Kept fresh by events as the summaries are (`EVENT_FRESH`): `artifact.removed`
-  // and `artifact.restored` refresh it.
+  // (`ReferenceTarget.deleted_at`, `deleted_by`). That read is of the address unpinned, since the
+  // mark is the artifact's whatever version a link pins. A reference pinned to a version of a live
+  // file or image (`@vN`) may also name a deleted version while the file itself is live; the names
+  // read answers that version's mark (`gone: true` with `deleted_at` and `deleted_by`) when asked
+  // with the version kept. It is read once the summary names a live file or image, or, for a
+  // picture (`options.picture`), from the start, beside the summary rather than after it, so its
+  // bytes wait on one read and not on two in a row: an answer for a document draws nothing
+  // (`picturePath` draws an image alone), and an artifact the summary then leaves out is read
+  // unpinned as above.
+  // Kept fresh by events as the summaries are (`EVENT_FRESH`): `artifact.removed` and
+  // `artifact.restored` refresh it.
   const absentArtifact =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
       : document !== undefined && isArtifactDeleted(projectDocument?.error)
         ? document
         : undefined;
-  const pinnedLiveFile =
-    version !== undefined &&
-    artifact !== undefined &&
-    artifact.kind !== "doc" &&
-    (route?.kind === "artifact" || document !== undefined)
+  const pinnedRoute =
+    version !== undefined && (route?.kind === "artifact" || document !== undefined)
       ? (document ?? route)
       : undefined;
-  const markTarget = absentArtifact ?? pinnedLiveFile;
+  const pinnedLiveFile =
+    artifact === undefined
+      ? options.picture === true && absentArtifact === undefined
+        ? pinnedRoute
+        : undefined
+      : artifact.kind === "doc"
+        ? undefined
+        : pinnedRoute;
+  const markReference =
+    absentArtifact !== undefined
+      ? buildDispatchReference({ ...absentArtifact, version: undefined })
+      : pinnedLiveFile === undefined
+        ? undefined
+        : buildDispatchReference(pinnedLiveFile);
   const names = useReferenceQuery(
-    markTarget === undefined
+    markReference === undefined
       ? undefined
-      : {
-          ...referenceTargetsQuery([buildDispatchReference(markTarget)]),
-          ...EVENT_FRESH,
-        }
+      : { ...referenceTargetQuery(markReference), ...EVENT_FRESH }
   );
   const namedDocument = names?.data?.targets[0];
   // A deleted document is not gone (`!namedDocument.gone`) and carries `deleted_at`; a deleted
@@ -1394,7 +1412,7 @@ function observePictureState<TData, TKey extends QueryKey>(
   const ensureTargetObserver = () => {
     if (targetObserver !== null) return targetObserver;
     const observer = new QueryObserver(queryClient, {
-      ...referenceTargetsQuery([reference]),
+      ...referenceTargetQuery(reference),
       ...EVENT_FRESH,
       ...REFERENCE_READ,
     });

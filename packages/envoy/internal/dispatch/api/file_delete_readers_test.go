@@ -362,8 +362,8 @@ func TestFileDeleteLinkedItems(t *testing.T) {
 	verification := uploadDocument(t, handler, owner, "verification.md", twoChecks).Artifact
 	image := uploadImage(t, handler, issue, "diagram.png", "pixels").Artifact
 	other := uploadImage(t, handler, issue, "other.png", "other pixels").Artifact
-	file := uploadFileVersions(t, handler, owner, "log.txt", "text/plain", []byte("A log.\n"))
-	projectImage := uploadFileVersions(t, handler, "/api/v1/projects/FDLI", "logo.png", "image/png", pngBytes("logo"))
+	file := uploadVersions(t, handler, owner, "log.txt", "text/plain", []byte("A log.\n"))
+	projectImage := uploadVersions(t, handler, "/api/v1/projects/FDLI", "logo.png", "image/png", pngBytes("logo"))
 	child := decodeBody[model.Issue](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "FDLI", "title": "A child that records against its parent's check", "parent": issue, "force": true}, "alice")).Key
 	ref := "dispatch://" + issue + "/artifact/" + image.Slug
@@ -560,7 +560,7 @@ func TestFileDeleteProjectFile(t *testing.T) {
 	const project = "FDPF"
 	createInteractionIssue(t, handler, project, "A project whose file is deleted", "The spec.\n")
 	upload := func(name string) model.Artifact {
-		return uploadFileVersions(t, handler, "/api/v1/projects/"+project, name, "text/plain", []byte("The words of "+name+".\n"))
+		return uploadVersions(t, handler, "/api/v1/projects/"+project, name, "text/plain", []byte("The words of "+name+".\n"))
 	}
 	file, kept := upload("runbook.txt"), upload("kept.txt")
 	askBody := func(question string) map[string]any {

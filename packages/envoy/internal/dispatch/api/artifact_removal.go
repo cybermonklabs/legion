@@ -551,6 +551,22 @@ func liveArtifact(artifact model.Artifact, err error) (model.Artifact, error) {
 	return artifact, nil
 }
 
+// liveFile is a read of artifact that answered err, held to a live file: err where the read
+// failed, the refusal of a file or an image whose delete took every version (fileDeletedError)
+// where it found one, and the artifact otherwise, a document among them. A route on which a live
+// file gets a success wraps its read here after the read's own refusals, a deleted document's
+// among them (getArtifact, getDocumentRead, putDocumentRead, listArtifactReviews, getArtifactV2,
+// listArtifactReviewsV2, listArtifactVersionsV2, requireMarkTarget).
+func liveFile(artifact model.Artifact, err error) (model.Artifact, error) {
+	if err == nil {
+		err = fileDeletedError(artifact)
+	}
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	return artifact, nil
+}
+
 // artifactDeletedRefusal is a request refused for a deleted artifact or a deleted version of one:
 // a document its delete marked (artifactDeletedError) or a file or an image whose delete took
 // every version (fileDeletedError), whose mark (DeletedAt, DeletedBy) each holds to be set, or one

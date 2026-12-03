@@ -1240,10 +1240,7 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
-	if err == nil {
-		err = fileDeletedError(artifact)
-	}
+	artifact, err := liveFile(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

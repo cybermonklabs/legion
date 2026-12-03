@@ -2650,11 +2650,24 @@ const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 //
 // It is the one spelling of that read: the artifact column list selects both columns through it
 // (docs.ArtifactColumnsOf), and each statement that filters on the mark (ArtifactLiveOf) or reads
-// it outside that list reads it here too, so no reader of a file's mark reads its own row's.
+// it outside that list reads it here too, or through ArtifactMarkFrom where the statement already
+// joins the newest version, so no reader of a file's mark reads its own row's.
 func ArtifactMarkOf(alias, column string) string {
 	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column +
 		` else (select newest.` + column + ` from artifact_versions newest where newest.artifact_id = ` + alias +
 		`.id order by newest.number desc limit 1) end`
+}
+
+// ArtifactMarkFrom is ArtifactMarkOf over a statement that already joins the newest version of
+// the artifacts row it names alias, under the alias it names newest: a lateral join of
+// artifact_versions on alias.id, ordered by number descending and limited to one row, which the
+// statement may join for a row that is no document alone. It reads the same mark, a document's
+// from its own row and a file's or an image's from that newest version, through the join in place
+// of a subquery of its own for each column, so a statement that reads both columns, or reads them
+// on every version row, reads the newest version once per artifact (api's loadArtifactsByRefKey,
+// refs' loadArtifactNodes).
+func ArtifactMarkFrom(alias, newest, column string) string {
+	return `case when ` + alias + `.kind = 'doc' then ` + alias + `.` + column + ` else ` + newest + `.` + column + ` end`
 }
 
 // ArtifactLiveOf is the SQL condition that holds for a live artifact, over the artifacts row a

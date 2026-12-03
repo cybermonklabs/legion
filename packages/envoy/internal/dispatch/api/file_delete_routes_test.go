@@ -399,7 +399,7 @@ func newFileDeleteFixture(t *testing.T, project string, listen bool) *fileDelete
 		{"a project's image", "/api/v1/projects/" + project, "project", ".png", "image/png", pngBytes},
 	} {
 		upload := func(name string) model.Artifact {
-			return uploadFileVersions(t, f.handler, subject.owner, name, subject.contentType,
+			return uploadVersions(t, f.handler, subject.owner, name, subject.contentType,
 				subject.content("The first version of "+name), subject.content("The second version of "+name))
 		}
 		f.subjects = append(f.subjects, fileSubject{

@@ -459,11 +459,7 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, id)
-		if err == nil {
-			err = fileDeletedError(artifact)
-		}
-		if err != nil {
+		if _, err := liveFile(loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, id)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return false
 		}

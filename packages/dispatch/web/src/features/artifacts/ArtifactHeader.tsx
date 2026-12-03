@@ -25,10 +25,11 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { DeletedSubjectLine } from "../refs/PostMarks";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { exactTimeLabel, Timestamp } from "../refs/Timestamp";
+import { Timestamp } from "../refs/Timestamp";
 import {
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
@@ -372,16 +373,10 @@ export function ArtifactBlobView({
         className="space-y-3"
         data-testid="deleted-version"
       >
-        <p className={`text-sm ${textSecondaryOnSurface}`}>
-          Version {selected.number} of {artifact.name} was deleted
-          {deleted.by === null ? null : (
-            <>
-              {" "}
-              by <AgentName actor={deleted.by} inline />
-            </>
-          )}{" "}
-          at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
-        </p>
+        <DeletedSubjectLine
+          deleted={deleted}
+          subject={`Version ${selected.number} of ${artifact.name}`}
+        />
         <dl className="grid grid-cols-2 gap-3 text-sm">
           <div>
             <dt className={textMutedOnCanvas}>Version</dt>

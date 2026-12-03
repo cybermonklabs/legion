@@ -17,7 +17,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { whoAmIQuery } from "../../api/queries";
+import { type ReferenceTargetsAnswer, whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -1166,5 +1166,100 @@ test("a deleted file, a pinned deleted version, and a pinned live version read t
   } finally {
     pinnedLive.unmount();
     void reads;
+  }
+});
+
+// Each pinned file or picture a page draws asks the names read of its own address, under that
+// address's own key, and the reads that start in one tick go out as one request
+// (`referenceTargetQuery`), each reference given the member whose `ref` is its address.
+test("the names reads of two pinned references drawn in one commit are one request, each answered its own member", async () => {
+  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
+    async (refs) => ({
+      targets: refs.map((ref) =>
+        ref.endsWith("@v1")
+          ? {
+              deleted_at: "2026-12-01T11:00:00Z",
+              deleted_by: { id: "bob", kind: "user" },
+              gone: true,
+              kind: "artifact",
+              name: "shot.png",
+              ref,
+            }
+          : { gone: false, kind: "artifact", name: "shot.png", ref }
+      ),
+    })
+  );
+  restore = () => {
+    getReferenceTargets.mockRestore();
+  };
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
+    documents: [
+      {
+        id: "shot",
+        kind: "image",
+        latest_version: 2,
+        name: "shot.png",
+        primary: false,
+        slug: "shot-png",
+      },
+    ],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Core one",
+  } satisfies IssueReferenceSummary);
+  const hook = renderHook(
+    () => [
+      useReferenceTarget(
+        { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 },
+        { text: false }
+      ),
+      useReferenceTarget(
+        { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 2 },
+        { text: false }
+      ),
+    ],
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    }
+  );
+  try {
+    await waitFor(() =>
+      expect(hook.result.current[1]?.picture).toBe(
+        "/api/v1/issues/CORE-1/artifacts/shot-png/versions/2"
+      )
+    );
+    expect(hook.result.current[0]?.deleted).toEqual({
+      at: "2026-12-01T11:00:00Z",
+      by: { id: "bob", kind: "user" },
+    });
+    expect(hook.result.current[0]?.picture).toBeUndefined();
+    expect(hook.result.current[1]?.deleted).toBeNull();
+    expect(getReferenceTargets).toHaveBeenCalledTimes(1);
+    expect([...(getReferenceTargets.mock.calls[0]?.[0] ?? [])].sort()).toEqual([
+      "dispatch://CORE-1/artifact/shot-png@v1",
+      "dispatch://CORE-1/artifact/shot-png@v2",
+    ]);
+    // Each address keeps the key a set read of it alone has, which the event refresh's rules name.
+    expect(
+      queryClient.getQueryData<ReferenceTargetsAnswer>([
+        "reference-targets",
+        ["dispatch://CORE-1/artifact/shot-png@v2"],
+      ])
+    ).toEqual({
+      targets: [
+        {
+          gone: false,
+          kind: "artifact",
+          name: "shot.png",
+          ref: "dispatch://CORE-1/artifact/shot-png@v2",
+        },
+      ],
+    });
+  } finally {
+    hook.unmount();
+    queryClient.clear();
   }
 });

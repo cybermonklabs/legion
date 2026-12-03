@@ -866,10 +866,7 @@ func (s *server) getDocumentRead(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
-	if err == nil {
-		err = fileDeletedError(document)
-	}
+	document, err := liveFile(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -913,10 +910,7 @@ func (s *server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidState, fmt.Sprintf("version must be a whole number from 0 to %d", maxIntegerColumn))
 		return
 	}
-	document, err := s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r)
-	if err == nil {
-		err = fileDeletedError(document)
-	}
+	document, err := liveFile(s.loadArtifactForRequest(r.Context(), s.deps.Store.Pool, r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

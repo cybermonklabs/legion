@@ -10,10 +10,14 @@
 // first by the target's mark before the delete (`resolved.artifact.deleted_at` for a whole
 // artifact, and the matching version's `deleted_at` for `--version`).
 
-import type { ArtifactReferences, ReferencedBy } from "@legion/contracts";
+import {
+  type ArtifactReferences,
+  linkedItemsCountLine,
+  referencedByReference,
+} from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { commandLine } from "../dispatch-command";
-import { dispatchChildRef, dispatchDocumentRef, documentLabel } from "../dispatch-owner";
+import { dispatchDocumentRef, documentLabel } from "../dispatch-owner";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -42,57 +46,12 @@ function documentNames(resolved: ResolvedArtifact): {
     : { args: { issue: owner.issue, artifact: artifact.slug }, text: `${named} ${owner.issue}` };
 }
 
-/** One incoming reference edge from `GET /api/v1/artifacts/{id}/references` formatted as its
- *  `dispatch://` reference, or `<kind> <id>` when the edge has no issue or ref_key. */
-function referencedByReference(item: ReferencedBy): string {
-  if (item.kind === "artifact") {
-    if (item.ref_key !== undefined && item.ref_key !== "") {
-      if (item.ref_key.startsWith("agent/")) {
-        const [, session, slug] = item.ref_key.split("/");
-        if (session !== undefined && slug !== undefined) {
-          return `dispatch://agent/${session}/artifact/${slug}`;
-        }
-      }
-      const slash = item.ref_key.indexOf("/");
-      if (slash > 0) {
-        const owner = item.ref_key.slice(0, slash);
-        const slug = item.ref_key.slice(slash + 1);
-        if (item.issue_key !== null && item.issue_key !== "" && slug === "spec") {
-          return `dispatch://${item.issue_key}/spec`;
-        }
-        return dispatchDocumentRef(owner, slug);
-      }
-    }
-    return `artifact ${item.id}`;
-  }
-  if (item.kind === "issue") return `dispatch://${item.id}`;
-  if (
-    (item.kind === "comment" || item.kind === "ask" || item.kind === "message") &&
-    item.issue_key !== null &&
-    item.issue_key !== ""
-  ) {
-    return dispatchChildRef(`dispatch://${item.issue_key}`, item.kind, item.id);
-  }
-  return `${item.kind} ${item.id}`;
-}
-
 /** The references of every item that links to a file or an image: each incoming edge in
  *  `referenced_by` and each check result in `screenshots` (its check block's reference). */
 function linkedItemReferences(references: ArtifactReferences): string[] {
   return [
     ...(references.referenced_by ?? []).map(referencedByReference),
     ...(references.screenshots ?? []).map((shot) => shot.ref),
-  ];
-}
-
-/** The lines naming the items that link to a file or an image, in the spec's words. */
-function linkedItemsLines(linked: readonly string[]): string[] {
-  if (linked.length === 0) return ["Nothing links to this file."];
-  return [
-    linked.length === 1
-      ? "1 item links to this file:"
-      : `${linked.length} items link to this file:`,
-    ...linked,
   ];
 }
 
@@ -165,7 +124,7 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
       ? `Deleted ${resolved.artifact.name} (${reference}).`
       : `Deleted version ${version} of ${resolved.artifact.name} (${reference}).`;
   return {
-    text: [head, ...linkedItemsLines(linked)].join("\n"),
+    text: [head, linkedItemsCountLine(linked.length), ...linked].join("\n"),
     details: writeResultDetails(resolved, {
       artifact: resolved.artifact.id,
       ...(version === undefined ? {} : { version }),

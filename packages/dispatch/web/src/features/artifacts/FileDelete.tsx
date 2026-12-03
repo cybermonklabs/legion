@@ -1,22 +1,12 @@
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { linkedItemsCountLine, referencedByReference } from "@legion/contracts";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import {
-  type ArtifactOwner,
-  api,
-  apiErrorMessage,
-  isArtifactNotFound,
-  removedEvenIfGone,
-} from "../../api/client";
+import { api, apiErrorMessage, isArtifactNotFound, removedEvenIfGone } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  ArtifactReferences,
-  ArtifactScreenshot,
-  ReferencedBy,
-} from "../../api/types";
+import type { Artifact, ArtifactReferences, ArtifactScreenshot } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -31,31 +21,7 @@ import { ConfirmDialog } from "../project/ConfirmDialog";
 import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
-import { refreshOwnerArtifacts } from "./ArtifactUpload";
-import { ARTIFACTS_NOT_LOADED } from "./DocumentWayBack";
-
-/** Who holds `artifact`: its issue or its project. Conversation files are not deletable. */
-function fileOwner(artifact: Artifact): ArtifactOwner {
-  if (artifact.session_id !== null) {
-    return { session: artifact.session_id };
-  }
-  return artifact.issue_key === null
-    ? { project: artifact.project }
-    : { issue: artifact.issue_key };
-}
-
-/**
- * Refreshes every read that shows the file or its versions, so a delete of the whole file or of
- * one earlier version lands on the open page with no reload.
- */
-function refreshFile(queryClient: QueryClient, artifact: Artifact): Promise<void> {
-  const list = refreshOwnerArtifacts(queryClient, fileOwner(artifact));
-  void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-  void queryClient.invalidateQueries({
-    queryKey: ["artifact-ref", `${artifact.project}/${artifact.slug}`],
-  });
-  return list;
-}
+import { ARTIFACTS_NOT_LOADED, refreshArtifact } from "./DocumentWayBack";
 
 /**
  * Whether a whole-file delete control is offered on `artifact`'s own page: any file or image of
@@ -92,40 +58,6 @@ interface LinkedItem {
   readonly href: string | undefined;
 }
 
-/** Formats one incoming reference edge from `GET /api/v1/artifacts/{id}/references` into its
- *  `dispatch://` reference, or `<kind> <id>` when no owner or ref_key is present. */
-function referencedByReference(item: ReferencedBy): string {
-  if (item.kind === "artifact") {
-    if (item.ref_key !== undefined && item.ref_key !== "") {
-      if (item.ref_key.startsWith("agent/")) {
-        const [, session, slug] = item.ref_key.split("/");
-        if (session !== undefined && slug !== undefined) {
-          return `dispatch://agent/${session}/artifact/${slug}`;
-        }
-      }
-      const slash = item.ref_key.indexOf("/");
-      if (slash > 0) {
-        const owner = item.ref_key.slice(0, slash);
-        const slug = item.ref_key.slice(slash + 1);
-        if (item.issue_key !== null && item.issue_key !== "" && slug === "spec") {
-          return `dispatch://${item.issue_key}/spec`;
-        }
-        return `dispatch://${owner}/artifact/${slug}`;
-      }
-    }
-    return `artifact ${item.id}`;
-  }
-  if (item.kind === "issue") return `dispatch://${item.id}`;
-  if (
-    (item.kind === "comment" || item.kind === "ask" || item.kind === "message") &&
-    item.issue_key !== null &&
-    item.issue_key !== ""
-  ) {
-    return `dispatch://${item.issue_key}/${item.kind}/${item.id}`;
-  }
-  return `${item.kind} ${item.id}`;
-}
-
 /** Builds a linkable entry from a `dispatch://` reference string or plain fallback label. */
 function linkedItemFromReference(key: string, reference: string): LinkedItem {
   const route = parseNodeReference(reference);
@@ -146,20 +78,17 @@ export function linkedItemsOf(references: ArtifactReferences): LinkedItem[] {
   return [...edges, ...screenshots];
 }
 
-/** The count line above the list of items that link to a file, matching `dispatch artifact-delete`. */
-function linkedCountLine(count: number): string {
-  return count === 1 ? "1 item links to this file:" : `${count} items link to this file:`;
-}
-
 /**
  * The list of items linking to `artifact`, read when the file delete confirmation dialog opens.
  * While the read is in flight it says so; when it fails it shows the error without blocking
  * Delete; when it answers empty it says "Nothing links to this file."; otherwise it shows the
- * count line and one link per item.
+ * count line and one link per item. The read is keyed outside `["artifact", <id>]`, which the
+ * delete's own refresh (`refreshArtifact`) and the live stream's (`api/event-refresh.ts`) mark
+ * stale, so the delete does not read the list again while the dialog closes.
  */
 function LinkedItemsList({ artifactId }: { readonly artifactId: string }): ReactNode {
   const query = useQuery({
-    queryKey: ["artifact", artifactId, "references"],
+    queryKey: ["artifact-references", artifactId],
     queryFn: () => api.getArtifactReferences(artifactId),
     retry: false,
   });
@@ -176,12 +105,14 @@ function LinkedItemsList({ artifactId }: { readonly artifactId: string }): React
   }
   const items = linkedItemsOf(query.data);
   if (items.length === 0) {
-    return <p className={`text-sm ${textSecondaryOnSurface}`}>Nothing links to this file.</p>;
+    return (
+      <p className={`text-sm ${textSecondaryOnSurface}`}>{linkedItemsCountLine(items.length)}</p>
+    );
   }
   return (
     <div className="space-y-1">
       <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>
-        {linkedCountLine(items.length)}
+        {linkedItemsCountLine(items.length)}
       </p>
       <ul
         aria-label="Linked items"
@@ -251,7 +182,7 @@ export function RemoveFile({
     onSettled: () => submitGuard.release(),
     onMutate: pressOfWrite,
     onSuccess: (_result, { artifact: removed, version: deletedVersion }, press: WritePress) => {
-      const list = waitingForPausedReads(queryClient, () => refreshFile(queryClient, removed));
+      const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
       onRemoved?.(removed, deletedVersion);
       return holdThrough(removed.id, list, press).finally(() => setConfirming(false));
     },

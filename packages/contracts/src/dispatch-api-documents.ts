@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ReferencedBy } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import { ActorSchema, InboundWriterSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
@@ -194,6 +195,54 @@ export const ArtifactRestoredEventPayloadSchema = z
   .readonly();
 
 export type ArtifactRestoredEventPayload = z.output<typeof ArtifactRestoredEventPayloadSchema>;
+
+/** One edge of an artifact's `referenced_by` (`GET /api/v1/artifacts/{id}/references`) as its
+ *  `dispatch://` reference: a document by its owner and slug, a document of an agent's
+ *  conversation as `dispatch://agent/<session>/artifact/<slug>` and an issue's spec as
+ *  `dispatch://<KEY>/spec`; an issue by its key; an ask, a comment or a message under its issue.
+ *  An edge that names no issue or reference key to build one from reads `<kind> <id>`. The
+ *  dashboard's file delete dialog and `dispatch artifact-delete` list each item that links to a
+ *  file by it, so the two name an item alike. */
+export function referencedByReference(item: ReferencedBy): string {
+  if (item.kind === "artifact") {
+    if (item.ref_key !== undefined && item.ref_key !== "") {
+      if (item.ref_key.startsWith("agent/")) {
+        const [, session, slug] = item.ref_key.split("/");
+        if (session !== undefined && slug !== undefined) {
+          return `dispatch://agent/${session}/artifact/${slug}`;
+        }
+      }
+      const slash = item.ref_key.indexOf("/");
+      if (slash > 0) {
+        const owner = item.ref_key.slice(0, slash);
+        const slug = item.ref_key.slice(slash + 1);
+        if (item.issue_key !== null && item.issue_key !== "" && slug === "spec") {
+          return `dispatch://${item.issue_key}/spec`;
+        }
+        return `dispatch://${owner}/artifact/${slug}`;
+      }
+    }
+    return `artifact ${item.id}`;
+  }
+  if (item.kind === "issue") return `dispatch://${item.id}`;
+  if (
+    (item.kind === "comment" || item.kind === "ask" || item.kind === "message") &&
+    item.issue_key !== null &&
+    item.issue_key !== ""
+  ) {
+    return `dispatch://${item.issue_key}/${item.kind}/${item.id}`;
+  }
+  return `${item.kind} ${item.id}`;
+}
+
+/** The line that heads the list of the items that link to a file or an image, `count` of them,
+ *  in the spec's words: `Nothing links to this file.` where none does, else
+ *  `1 item links to this file:` or `<count> items link to this file:`. The dashboard's file
+ *  delete dialog and `dispatch artifact-delete` both print it. */
+export function linkedItemsCountLine(count: number): string {
+  if (count === 0) return "Nothing links to this file.";
+  return count === 1 ? "1 item links to this file:" : `${count} items link to this file:`;
+}
 
 export const artifactVersionEventPayloadFields = {
   artifact_id: z.string(),
