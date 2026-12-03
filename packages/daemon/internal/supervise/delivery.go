@@ -845,7 +845,7 @@ func (m *Machine) offerOrSend(ctx context.Context) error {
 		if p.Number != 0 {
 			return m.offer(ctx, false)
 		}
-		if p.ConfirmedAt.IsZero() && m.send == nil && !m.awaitsResult() && m.takeClaim() {
+		if p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() && m.send == nil && !m.awaitsResult() && m.takeClaim() {
 			return m.numberAtOffer(ctx, p)
 		}
 	}

@@ -3,6 +3,8 @@ package supervise
 import (
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestRestoredConfirmedPushRowStaysOnPushPath(t *testing.T) {
@@ -53,6 +55,63 @@ func TestRestoredConfirmedPushRowStaysOnPushPath(t *testing.T) {
 			h.advance(turnStartBound)
 			h.wantBudgets(Budgets{})
 			h.wantCharges()
+		})
+	}
+}
+
+func TestRestoredAcknowledgedPushRowStaysOnPushPath(t *testing.T) {
+	t.Parallel()
+	for _, offer := range []struct {
+		name string
+		run  func(*takeHarness)
+	}{
+		{"hello", func(h *takeHarness) { h.connect() }},
+		{"sweep", func(h *takeHarness) {
+			h.conns.Register(h.token, h.conn)
+			h.observe(runtime.Alive)
+		}},
+	} {
+		t.Run(offer.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name     string
+				contract int
+			}{
+				{"switch off", 0},
+				{"switch on", testTakeContract},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h := newBareTakeHarness(t)
+					h.deps.TaskTakeContract = tc.contract
+					h.manualTakes()
+					c := fixture(StateIdle)
+					c.PluginContract = testTakeContract
+					c.Pending.DeliveredAt, c.Pending.MarkedBy, c.Pending.Prompted = epoch, c.Pending.ID, true
+					c.Pending.News, c.Pending.Carried = []byte(newsOnlyNews), []byte(newsOnlyNews)
+					h.restore(c)
+
+					// The worker is already in the acknowledged prompt's turn; the new daemon
+					// has not seen its start frame.
+					h.conn.SetStreaming(true)
+					offer.run(h)
+					if p := h.pending(); p.ID != c.Pending.ID || p.Number != 0 || p.ConfirmedAt.IsZero() {
+						t.Errorf("after first offer: row %q number=%d confirmed=%t; want confirmed push row %q", p.ID, p.Number, !p.ConfirmedAt.IsZero(), c.Pending.ID)
+					}
+					if writes := h.taskValues().written(); len(writes) != 0 {
+						t.Errorf("after first offer: task value writes = %+v; want none", writes)
+					}
+
+					h.must(StreamTurnStart{Claim: h.token})
+					h.conn.SetStreaming(false)
+					h.must(StreamTurnEnd{Claim: h.token})
+					h.wantState(StateIdle)
+					if p := h.claim().Pending; p != nil {
+						t.Errorf("after turn end: pending row %q number=%d; want no pending row", p.ID, p.Number)
+					}
+					if v, ok := h.taskValues().value(h.token); ok {
+						t.Errorf("after turn end: task value = %+v; want none", v)
+					}
+				})
+			}
 		})
 	}
 }
