@@ -1269,11 +1269,11 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
-		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
+		pattern := documentSocketPath.Pattern()
+		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
 			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
 	}
-	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
+	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
 }
 

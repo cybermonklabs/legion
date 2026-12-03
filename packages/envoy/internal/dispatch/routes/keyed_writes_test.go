@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // browserWrites is every route the server mounts beside the API's table that serves a write, and
@@ -22,29 +23,34 @@ var browserWrites = map[string]string{
 	"/":                 "the dashboard's files are read and never written",
 }
 
-// recordingMux is the ServeMux the census hands the real mounting code (mount), keeping the
-// pattern of each route mounted on it.
+// recordingMux keeps each pattern and the row and package, if any, that mounted it.
 type recordingMux struct {
 	http.ServeMux
-	patterns []string
+	mounts []routing.RecordedMount
 }
 
 var _ api.RouteMux = (*recordingMux)(nil)
+var _ routing.MountRecorder = (*recordingMux)(nil)
 
 func (m *recordingMux) Handle(pattern string, handler http.Handler) {
 	m.ServeMux.Handle(pattern, handler)
-	m.patterns = append(m.patterns, pattern)
+	m.mounts = append(m.mounts, routing.RecordedMount{Pattern: pattern})
 }
 
 func (m *recordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
 	m.Handle(pattern, http.HandlerFunc(handler))
 }
 
+func (m *recordingMux) RecordMount(row routing.Row, mounterPackage string) {
+	last := &m.mounts[len(m.mounts)-1]
+	last.Row, last.MounterPackage = row, mounterPackage
+}
+
 // mounted is a recordingMux the server's own mounting code (mount) filled.
-func mounted(t *testing.T) *recordingMux {
+func mounted(t *testing.T, devSignIn bool) *recordingMux {
 	t.Helper()
 	mux := &recordingMux{}
-	_, background := mount(newKeyedCensusContext(t), mux)
+	_, background := mount(newKeyedCensusContext(t, devSignIn), mux)
 	cleanupRouterBackground(t, background)
 	return mux
 }
@@ -60,7 +66,7 @@ func mounted(t *testing.T) *recordingMux {
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("control", func(t *testing.T) {
-		mux := mounted(t)
+		mux := mounted(t, false)
 		const planted = "POST /api/v1/planted-outside-the-table"
 		mux.HandleFunc(planted, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 		want := append(slices.Collect(maps.Keys(browserWrites)), planted)
@@ -70,7 +76,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		}
 	})
 
-	mux := mounted(t)
+	mux := mounted(t, false)
 	if outside, want := writesBesideTheTable(t, mux), slices.Sorted(maps.Keys(browserWrites)); !slices.Equal(outside, want) {
 		t.Fatalf("the server mounts these writes beside the API's table: %q, want exactly the browser's %q", outside, want)
 	}
@@ -83,19 +89,23 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	}
 }
 
-// newKeyedCensusContext is a router's context with header identity, no sign-in and the test hooks
-// on, as newTestRouter builds one: the hooks mount nine more write rows, so the census covers
-// every row any server mounts.
-func newKeyedCensusContext(t *testing.T) *AppContext {
+// newKeyedCensusContext enables test hooks so the census covers their routes too.
+func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+	options := AppContextOptions{
 		SigningKey:       testSigningKey,
 		People:           people,
 		Identity:         identity.HeaderIdentity{People: people},
 		Lifetime:         t.Context(),
 		TestHooksEnabled: true,
-	}))
+	}
+	if devSignIn {
+		options.Sessions = &memorySessionStore{}
+		options.ServerURL = devSignInOrigin
+		options.DevSignIn = true
+	}
+	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -103,9 +113,8 @@ func newKeyedCensusContext(t *testing.T) *AppContext {
 	return ctx
 }
 
-// writesBesideTheTable is every pattern of mux that serves a write and is no row of the API's
-// table, which GET /api/v1 and GET /api/v2 list between them, sorted.
-func writesBesideTheTable(t *testing.T, mux *recordingMux) []string {
+// servedRoutePatterns reads the route table's patterns from the two served indexes.
+func servedRoutePatterns(t *testing.T, mux *recordingMux) map[string]bool {
 	t.Helper()
 	type indexEntry struct {
 		Method string `json:"method"`
@@ -141,8 +150,16 @@ func writesBesideTheTable(t *testing.T, mux *recordingMux) []string {
 			table[route.Method+" "+route.Path] = true
 		}
 	}
+	return table
+}
+
+// writesBesideTheTable returns the sorted patterns that can serve a write and have no API row.
+func writesBesideTheTable(t *testing.T, mux *recordingMux) []string {
+	t.Helper()
+	table := servedRoutePatterns(t, mux)
 	var outside []string
-	for _, pattern := range mux.patterns {
+	for _, mount := range mux.mounts {
+		pattern := mount.Pattern
 		method, path, named := strings.Cut(pattern, " ")
 		write := method == http.MethodPost || method == http.MethodPatch ||
 			((method == http.MethodPut || method == http.MethodDelete) && strings.HasPrefix(path, "/api/v2/"))

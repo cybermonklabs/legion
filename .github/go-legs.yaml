@@ -337,6 +337,7 @@ packages/envoy:
       - internal/dispatch/graphstore            # 37 s
       - internal/dispatch/routes                # 25 s
       - internal/dispatch/routefile
+      - internal/dispatch/platform/routing
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
