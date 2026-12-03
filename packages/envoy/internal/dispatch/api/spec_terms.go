@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The list of terms of The Spec (R50): what the approved covered documents under a root define,
@@ -125,6 +126,31 @@ func listedWhere(document string, version int, issue string) string {
 	return fmt.Sprintf("%s version %d of %s", document, version, issue)
 }
 
+// approvedSpecTextsQuery is approvedSpecTexts' one statement: each covered document of the issues
+// $1 holds, and the terms.md ($3) of issue $2, with its latest approval's version and that
+// version's number and text (versions.TextOf, the empty text for a file version), the number null
+// where the document has no such version.
+var approvedSpecTextsQuery = `
+		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
+			approved.version, approved.number, approved.markdown
+		from artifacts covered
+		cross join lateral (
+			select latest.version, stored.number, coalesce(` + versions.TextOf("stored") + `, '') as markdown
+			from (
+				select artifact_reviews.version from artifact_reviews
+				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
+				order by ` + docs.ReviewOrder + `
+				limit 1
+			) latest
+			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = latest.version
+		) approved
+		where covered.kind = 'doc' and (
+			(covered.issue_key = any($1::text[]) and (covered.is_primary or ` + documentRolePredicate("covered", model.ArtifactRoleVerification) + `))
+			or (covered.issue_key = $2 and covered.slug = $3)
+		)
+		order by covered.issue_key, covered.id
+	`
+
 // approvedSpecTexts reads the latest approved version of each covered document under root: the
 // root's terms.md, and the spec and the Verification document of each issue whose nearest named
 // root is root (refs.IssueDescendants, less each named root below root and its own subtree). One
@@ -173,26 +199,7 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 		}
 		issues = slices.DeleteFunc(issues, func(issue string) bool { return issue == inner || slices.Contains(below, issue) })
 	}
-	rows, err := q.Query(ctx, `
-		select covered.id::text, covered.name, covered.issue_key, covered.slug, covered.created_at,
-			approved.version, approved.number, approved.markdown
-		from artifacts covered
-		cross join lateral (
-			select latest.version, stored.number, coalesce(stored.markdown, '') as markdown
-			from (
-				select artifact_reviews.version from artifact_reviews
-				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
-				order by `+docs.ReviewOrder+`
-				limit 1
-			) latest
-			left join artifact_versions stored on stored.artifact_id = covered.id and stored.number = latest.version
-		) approved
-		where covered.kind = 'doc' and (
-			(covered.issue_key = any($1::text[]) and (covered.is_primary or `+documentRolePredicate("covered", model.ArtifactRoleVerification)+`))
-			or (covered.issue_key = $2 and covered.slug = $3)
-		)
-		order by covered.issue_key, covered.id
-	`, issues, root, termsSlug)
+	rows, err := q.Query(ctx, approvedSpecTextsQuery, issues, root, termsSlug)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the approved documents under %s: %w", root, err)
 	}
@@ -398,9 +405,10 @@ type definitionOf struct {
 // order the approvals' events committed (docs.ReviewOrder): its version, its event (events.id, 0
 // for an approval from before reviews kept their event, migration 0120) and its time. The newest
 // approval of each version other than the one $2 names for its document also carries that
-// version's markdown, so one query reads every older approved version. The approvals are read from
-// artifact_reviews alone, under that name, since docs.ReviewOrder names its columns so.
-const definitionJoinsQuery = `
+// version's text (versions.TextOf, the empty text for a file version), so one query reads every
+// older approved version. The approvals are read from artifact_reviews alone, under that name,
+// since docs.ReviewOrder names its columns so.
+var definitionJoinsQuery = `
 	with approved as (
 		select artifact_id, version, event_seq, created_at,
 			row_number() over (partition by artifact_id order by ` + docs.ReviewOrder + `) as newest,
@@ -409,7 +417,7 @@ const definitionJoinsQuery = `
 		where artifact_id = any($1::uuid[]) and state = 'approved'
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
-		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(v.markdown, '') end
+		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(` + versions.TextOf("v") + `, '') end
 	from approved ap
 	join unnest($1::uuid[], $2::int[]) as latest(id, version) on latest.id = ap.artifact_id
 	join artifacts a on a.id = ap.artifact_id

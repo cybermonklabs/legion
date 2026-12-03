@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A search at a past time, the cut (decision 8 of INFRA-4620's plan), runs statements of its own.
@@ -367,9 +368,9 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 // split the documents on it:
 //
 //   - At or before the cut: the row's own version, matched through document_search's GIN index.
-//   - After the cut: the newest version at the cut, read through
-//     artifact_versions_artifact_id_number_key, its own search column tested, which no index
-//     holds.
+//   - After the cut: the newest version at the cut that holds document text (versions.IsDocument),
+//     read through artifact_versions_artifact_id_number_key, its own search vector tested
+//     (versions.SearchOf), which no index holds.
 //
 // Each arm compares the row's created_at with the cut in place of reading the document's newest
 // version at the cut to compare numbers: the second arm read it for every document, 43,910 probes
@@ -394,8 +395,8 @@ func searchAsOfDocumentLegs(cut string) string {
 ` + columns + `
     from document_search d
     join artifacts a on a.id = d.artifact_id
-    cross join lateral (select n.number, n.created_at, n.search from artifact_versions n
-                         where n.artifact_id = a.id and n.markdown is not null
+    cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
+                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
@@ -404,20 +405,20 @@ func searchAsOfDocumentLegs(cut string) string {
 }
 
 // searchAsOfTexts is the page's texts at a cut (searchPageAndTailReading): a document hit's
-// newest version at the cut (the artifact_versions shadow); an ask hit's text as the present
-// reads it (askSearchTextOf), over the ask as the asks shadow gives it at the cut, whose answer is
-// the one its newest state event at the cut carries, so an ask resolved at the cut shows no answer,
-// as the present shows none for an ask resolved now; and every other hit's version in the keyword
-// table at the cut, the text its arm matched. The keyword table's version of an ask holds the
-// answer of the event that wrote it, and a resolution writes no version, so that version shows the
-// answer of an ask resolved after it was answered. It is a var, not a const, because
-// askSearchTextOf builds it, as it builds searchPresentTexts.
+// newest version at the cut (the artifact_versions shadow, its text read through versions.TextOf);
+// an ask hit's text as the present reads it (askSearchTextOf), over the ask as the asks shadow
+// gives it at the cut, whose answer is the one its newest state event at the cut carries, so an
+// ask resolved at the cut shows no answer, as the present shows none for an ask resolved now; and
+// every other hit's version in the keyword table at the cut, the text its arm matched. The
+// keyword table's version of an ask holds the answer of the event that wrote it, and a resolution
+// writes no version, so that version shows the answer of an ask resolved after it was answered. It
+// is a var, not a const, because askSearchTextOf builds it, as it builds searchPresentTexts.
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
   -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text

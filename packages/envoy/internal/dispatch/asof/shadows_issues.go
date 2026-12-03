@@ -1,6 +1,10 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
 
 // The shadows of an issue and of the tables its own write keeps beside it: issue_links
 // (blocked_by), issue_external_links and issue_components (its own attachment). Each reads the
@@ -35,6 +39,10 @@ var (
 	issueStateList = sqlList(issueStateTypes)
 	issueClaimList = sqlList(issueClaimTypes)
 )
+
+// issuesShadowVersionText is the text of a version of artifact_versions aliased v
+// (versions.TextOf), which issuesShadow's search reads of the primary document, built once.
+var issuesShadowVersionText = versions.TextOf("v")
 
 // issueStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq:
 // its seq, its created_at and its payload. One owner's seq is its events' commit order, which
@@ -122,8 +130,8 @@ func issueActivityAt(aggregate, cut string) string {
 //     collation, which orders the ranks U, Z and a as a, U, Z.
 //
 //   - search and title_lexemes: what the issues_search trigger computes, from the title at the
-//     cut and the primary document's newest version at the cut (issue_search_vector, title_lexemes),
-//     never the present text.
+//     cut and the text of the primary document's newest version at the cut (issue_search_vector,
+//     versions.TextOf, title_lexemes), never the present text.
 //
 //   - tasks_done, tasks_total and tasks_version: the row's present values. Progress at a cut is
 //     counted in Go from the primary document's version at the cut (decision 9).
@@ -154,7 +162,7 @@ func issuesShadow(cut string) string {
 		(s.payload->>'closed_at')::timestamptz as closed_at,
 		greatest(s.seq, ` + issueActivityAt("max(e.seq)", cut) + `) as last_seq,
 		public.issue_search_vector(i.key, ` + title + `, (
-			select v.markdown from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
+			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
 			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
 			order by v.number desc limit 1)) as search,
 		(coalesce(s.payload->>'rank', '') collate "C") as rank,

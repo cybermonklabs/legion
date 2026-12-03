@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -614,8 +615,9 @@ func main() {
 	// document_search alone, so a process that served with the table unfilled would answer a
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
+	// serving. The migrations have run, so the database holds the head's schema
+	// (versions.HeadForm).
+	if filled, err := database.FillDocumentSearch(ctx, dispatchversions.HeadForm); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {

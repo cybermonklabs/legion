@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // blockStand is the row of document_block_versions that says what a document's blocks stand at,
@@ -280,7 +281,7 @@ func owedColumn(row, column string) string {
 // one `envoy-dispatch census --store --sizing` prints for somebody holding the database and not
 // the log (graphcensus's blockIndexBacklogQuery). Each wraps it in its own aggregate and binds
 // its build's marking rule as $1.
-var OwedBlockIndexDebts = owedBlockIndexDebtsFrom + `
+var OwedBlockIndexDebts = owedBlockIndexDebtsFrom(versions.HeadForm) + `
 		where b.version is null or ` + OwedMarkListed("b", "$1::integer")
 
 // OwedBlockIndexDebtsBeforeTheMark is OwedBlockIndexDebts over a database migration
@@ -288,19 +289,24 @@ var OwedBlockIndexDebts = owedBlockIndexDebtsFrom + `
 // is read as owed there. `census --store --sizing` takes its readings on such a database, before
 // this branch's migrations run (R4), where migration 20261116221539 has not added store_owed_at
 // either and the backfill has marked nothing, and reads this one there; the tick only ever runs
-// on a migrated database and reads the full text. It binds nothing.
-const OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom + `
+// on a migrated database and reads the full text. It binds nothing. Such a database is older than
+// the version form's columns too, so it reads a document version in the base's form
+// (versions.BaseForm), where every document version holds its markdown.
+var OwedBlockIndexDebtsBeforeTheMark = owedBlockIndexDebtsFrom(versions.BaseForm) + `
 		where b.version is null`
 
-// owedBlockIndexDebtsFrom is the select both owed-debt texts share, so the two date a debt alike.
-const owedBlockIndexDebtsFrom = `
+// owedBlockIndexDebtsFrom is the select both owed-debt texts share, so the two date a debt alike,
+// over a database of form: the latest version that holds document text (Form.IsDocument).
+func owedBlockIndexDebtsFrom(form versions.Form) string {
+	return `
 		select coalesce(
 		         (select v.created_at from artifact_versions v
-		          where v.artifact_id = b.artifact_id and v.markdown is not null
+		          where v.artifact_id = b.artifact_id and ` + form.IsDocument("v") + `
 		          order by v.number desc limit 1),
 		         a.created_at) as owed_at
 		from document_block_versions b
 		left join artifacts a on a.id = b.artifact_id`
+}
 
 // OwedTimeText writes a time the block-index backlog is dated by as both of its readers print
 // it - the tick's log line (docs.ReconcileBlockIndex) and the sizing's backlog lines

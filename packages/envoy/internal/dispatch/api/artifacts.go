@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -1646,30 +1647,19 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
 }
 
-// versionsMarkdown is the stored markdown of each of numbers that the document has, by number, in
-// one read; a number the document has no version of has no entry. The change set reads named
-// versions' own text here (twoVersionsMarkdown); the decisions of each named version read it with
-// its renderer version (storedDecisionsQuery).
+// versionsMarkdown is the stored text of each of numbers that the document has, by number, in
+// one read (versions.Texts), the empty text for a file version; a number the document has no
+// version of has no entry. The change set reads named versions' own text here
+// (twoVersionsMarkdown); the decisions of each named version read it with its renderer version
+// (storedDecisionsQuery).
 func (s *server) versionsMarkdown(ctx context.Context, artifactID string, numbers []int) (map[int]string, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions
-		where artifact_id = $1::uuid and number = any($2::int[])
-	`, artifactID, numbers)
+	stored, err := versions.Texts(ctx, s.deps.Store.Pool, artifactID, numbers)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	markdown := make(map[int]string, len(numbers))
-	for rows.Next() {
-		var number int
-		var text string
-		if err := rows.Scan(&number, &text); err != nil {
-			return nil, err
-		}
-		markdown[number] = text
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	markdown := make(map[int]string, len(stored))
+	for number, version := range stored {
+		markdown[number] = version.Text
 	}
 	return markdown, nil
 }
@@ -2643,14 +2633,14 @@ func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactT
 
 // versionColumns is the column list a version read selects over artifact_versions aliased v, in
 // the order scanned into model.Version: number, named, summary, authors, created_at, size, mime,
-// sha256. The size never reads a document's markdown (model.VersionSize).
-const versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + model.VersionSize + `, v.mime, v.sha256`
+// sha256. The size never reads a document's text (versions.SizeOf).
+var versionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
 // artifactVersionsStatement reads the versions of every artifact in $1 at once, so a list of
 // artifacts costs one statement rather than one per artifact. Ordering by the artifact first
 // leaves each artifact's own versions in `order by v.number`, the order one artifact's read
 // answers; scanVersionsByArtifact keys them by the artifact id the columns end on.
-const artifactVersionsStatement = `
+var artifactVersionsStatement = `
 		select ` + versionColumns + `, v.artifact_id::text
 		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
 	`
@@ -2723,32 +2713,37 @@ func (s *server) loadVersions(ctx context.Context, q queryer, artifactID string)
 	return versions, rows.Err()
 }
 
-// loadVersion reads one version of a document with its markdown, which the content route answers,
-// so its size is that markdown's length rather than a second read of the column. The markdown is
-// nil for a version that stores a file's bytes instead, one a document holds from before an upload
-// made it a document (storeArtifact), and the version is then read for no more than that.
+// loadVersion reads one version of a document with its text (versions.Text), which the content
+// route answers, so its size is that text's length rather than a second read of the column. The
+// text is nil for a version that stores a file's bytes instead (versions.Stored.File), one a
+// document holds from before an upload made it a document (storeArtifact), and nothing more of
+// the version is read. The text is read first, so a file version costs one statement; a document
+// version's metadata is read after it.
 func (s *server) loadVersion(ctx context.Context, q queryer, artifactID string, number int) (model.Version, *string, error) {
+	stored, err := versions.Text(ctx, q, artifactID, number)
+	if err != nil {
+		return model.Version{}, nil, err
+	}
+	if stored.File {
+		return model.Version{}, nil, nil
+	}
 	var version model.Version
 	var authors []byte
-	var markdown *string
 	if err := q.QueryRow(ctx, `
-		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256, v.markdown
+		select v.number, v.named, v.summary, v.authors, v.created_at, v.mime, v.sha256
 		from artifact_versions v where v.artifact_id = $1 and v.number = $2
 	`, artifactID, number).Scan(
 		&version.Number, &version.Named, &version.Summary, &authors, &version.CreatedAt,
-		&version.MIME, &version.SHA256, &markdown,
+		&version.MIME, &version.SHA256,
 	); err != nil {
 		return model.Version{}, nil, err
-	}
-	if markdown == nil {
-		return version, nil, nil
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
 		return model.Version{}, nil, fmt.Errorf("decode version authors: %w", err)
 	}
-	size := len(*markdown)
+	size := len(stored.Text)
 	version.Size = &size
-	return version, markdown, nil
+	return version, &stored.Text, nil
 }
 
 // artifactKind is what an upload is stored as - doc, image or file - and the type a file or an

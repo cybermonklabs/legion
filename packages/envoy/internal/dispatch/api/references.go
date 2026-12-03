@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // queueAskParts is docs.Ledger.QueueAskParts bound to this server's URL: the parts of the ask
@@ -1260,6 +1261,35 @@ func (s *server) referencesETag(answer []byte, latestOnly, trees bool) string {
 	return s.listETag(hash, trees)
 }
 
+// artifactsByRefKeyStatement is loadArtifactsByRefKey's read of the documents $1 names, each
+// with the version rows join gives it as v, whose columns are selected by columns, in
+// versionColumns' order.
+func artifactsByRefKeyStatement(columns, join string) string {
+	return `
+		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
+		       a.created_by, a.created_at,
+		       ` + columns + `
+		from artifacts a
+		` + join + `
+		where a.ref_key = any($1)
+		order by a.ref_key, v.number
+	`
+}
+
+// The two reads of loadArtifactsByRefKey, built once: every version of each document, and its
+// latest version alone. The latest is a lateral over artifact_versions that names each column
+// versionColumns reads, its size as versionColumns computes it (versions.SizeOf), so the select
+// over it reads those columns by name.
+var (
+	artifactsByRefKeyQuery       = artifactsByRefKeyStatement(versionColumns, `join artifact_versions v on v.artifact_id = a.id`)
+	latestArtifactsByRefKeyQuery = artifactsByRefKeyStatement(
+		`v.number, v.named, v.summary, v.authors, v.created_at, v.size, v.mime, v.sha256`,
+		`join lateral (
+			select v.number, v.named, v.summary, v.authors, v.created_at, `+versions.SizeOf("v")+` as size, v.mime, v.sha256
+			from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
+		) v on true`)
+)
+
 // loadArtifactsByRefKey reads the documents refKeys name, each with every version in number
 // order, or with latestOnly only its latest version. A document with no version is absent.
 func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys []string, latestOnly bool) (map[string]*model.Artifact, error) {
@@ -1267,21 +1297,11 @@ func (s *server) loadArtifactsByRefKey(ctx context.Context, q queryer, refKeys [
 	if len(refKeys) == 0 {
 		return artifacts, nil
 	}
-	versions := `join artifact_versions v on v.artifact_id = a.id`
+	query := artifactsByRefKeyQuery
 	if latestOnly {
-		versions = `join lateral (
-			select * from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1
-		) v on true`
+		query = latestArtifactsByRefKeyQuery
 	}
-	rows, err := q.Query(ctx, `
-		select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.ref_key, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at,
-		       `+versionColumns+`
-		from artifacts a
-		`+versions+`
-		where a.ref_key = any($1)
-		order by a.ref_key, v.number
-	`, refKeys)
+	rows, err := q.Query(ctx, query, refKeys)
 	if err != nil {
 		return nil, err
 	}

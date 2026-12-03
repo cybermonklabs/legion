@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Documents at a cut. The document routes run their present statements under the cut, and the
@@ -22,10 +23,11 @@ import (
 // do not give (leaveOut).
 
 // versionAtTheCutStatement reads the newest version of document $1 that the artifact_versions
-// shadow gives at the cut: its markdown and the document token that its writer stored with it,
-// null for a version stored with no token. A document with no version then reads no row.
-const versionAtTheCutStatement = `
-		select coalesce(v.markdown, ''), v.document_token
+// shadow gives at the cut: its text (versions.TextOf, the empty text for a file version) and the
+// document token that its writer stored with it, null for a version stored with no token. A
+// document with no version then reads no row.
+var versionAtTheCutStatement = `
+		select coalesce(` + versions.TextOf("v") + `, ''), v.document_token
 		from artifact_versions v where v.artifact_id = $1
 		order by v.number desc limit 1`
 

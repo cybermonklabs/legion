@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The form of The Spec (R49) and its list of terms (R50) as the server holds them. A setting names
@@ -713,23 +714,22 @@ func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, erro
 // whose writes a ledger queues and version is the one it queued and has not written yet - the
 // version a carry judges inside the version write that makes it (docs.FormGate) - that is the
 // queued markdown (docs.QueuedVersionMarkdown), which no read of artifact_versions sees until the
-// write phase has run; otherwise it is the stored row's. A version the document does not have is
-// 404 VERSION_NOT_FOUND.
+// write phase has run; otherwise it is the stored row's text (versions.Text), the empty text for
+// a file version. A version the document does not have is 404 VERSION_NOT_FOUND.
 func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, error) {
 	if tx, ok := q.(pgx.Tx); ok {
 		if markdown, queued := docs.QueuedVersionMarkdown(ctx, tx, artifact.ID, version); queued {
 			return markdown, nil
 		}
 	}
-	var markdown string
-	err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2`, artifact.ID, version).Scan(&markdown)
+	stored, err := versions.Text(ctx, q, artifact.ID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
 		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
 	}
-	return markdown, nil
+	return stored.Text, nil
 }
 
 // specFormStrings is the one text column query selects, row by row.

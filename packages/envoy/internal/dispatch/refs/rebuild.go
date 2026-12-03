@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Pool is the part of the Dispatch connection pool a rebuild uses.
@@ -92,10 +93,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		query string
 		count *int
 	}{
-		{"artifact", `
-			select a.id::text from artifacts a
-			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
-			order by a.id`, &report.Documents},
+		{"artifact", rebuildArtifactSources, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
 		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
@@ -267,6 +265,19 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	return true, tx.Commit(ctx)
 }
 
+// rebuildArtifactSources is RebuildAll's read of the documents it re-indexes: each one that holds
+// a version of document text (versions.IsDocument).
+var rebuildArtifactSources = `
+			select a.id::text from artifacts a
+			where exists (select 1 from artifact_versions v where v.artifact_id = a.id and ` + versions.IsDocument("v") + `)
+			order by a.id`
+
+// artifactSourceRead is sourceRead's statement for a document: its latest version that holds
+// document text (versions.IsDocument), that text (versions.TextOf), the first of the version's
+// authors and its created_at.
+var artifactSourceRead = `select ` + versions.TextOf("v") + `, v.authors->0, v.created_at from artifact_versions v
+			where v.artifact_id = $1::uuid and ` + versions.IsDocument("v") + ` order by v.number desc limit 1`
+
 // sourceRead is the statement that reads the text one reference source writes, with the author it
 // records and the time that text was written: a document's latest version's markdown (id its
 // uuid), the first of that version's authors, which is null where it records none; an ask's
@@ -280,8 +291,7 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 func sourceRead(kind, id string) (string, error) {
 	switch kind {
 	case "artifact":
-		return `select markdown, authors->0, created_at from artifact_versions
-			where artifact_id = $1::uuid and markdown is not null order by number desc limit 1`, nil
+		return artifactSourceRead, nil
 	case "ask":
 		return `select question, author, coalesce(edited_at, created_at) from asks where id = $1::uuid`, nil
 	case "comment":

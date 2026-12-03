@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // settleOwedWork leaves the database in the state a settled system is in: nothing a Dispatch
@@ -38,8 +39,15 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// truncate added here would only duplicate that drain.
 	//
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
-	// its document in search_items_queue, which the drain empties.
-	if err := r.settleDocumentSearchFill(ctx); err != nil {
+	// its document in search_items_queue, which the drain empties. Both are the server's own store
+	// passes, run over the database's form, read from its catalogue (versions.ReadForm): a
+	// database seeded with --no-migrate holds the previous release's schema, which has none of the
+	// version form's columns.
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	if err := r.settleDocumentSearchFill(ctx, form); err != nil {
 		return err
 	}
 	searchItems, err := r.schemaCarriesSearchItems(ctx)
@@ -47,7 +55,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 		return err
 	}
 	if searchItems {
-		if err := r.settleSearchItems(ctx); err != nil {
+		if err := r.settleSearchItems(ctx, form); err != nil {
 			return err
 		}
 	}
@@ -66,10 +74,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 // an equal number. Each of those writes fires 20261201082432's trigger, which queues the document
 // for the search table (settleSearchItems drains it), and 20261101182522's, which queues its
 // terms for the related-terms refresh (buildTermStatistics empties it). A server whose boot found
-// the record not done would make those writes, and fill those queues, itself.
-func (r *seedRun) settleDocumentSearchFill(ctx context.Context) error {
+// the record not done would make those writes, and fill those queues, itself. form is the
+// database's (versions.ReadForm).
+func (r *seedRun) settleDocumentSearchFill(ctx context.Context, form versions.Form) error {
 	started := time.Now()
-	written, err := r.database.FillDocumentSearch(ctx)
+	written, err := r.database.FillDocumentSearch(ctx, form)
 	if err != nil {
 		return fmt.Errorf("run the document_search fill: %w", err)
 	}
@@ -99,15 +108,15 @@ func (r *seedRun) schemaCarriesSearchItems(ctx context.Context) (bool, error) {
 // row of every searchable item, as the server's batch reads and writes it, and a server started
 // on the seeded database finds the queue empty. Its fill finds nothing either: the migration that
 // made the fill's record ran on the empty database, which holds no searchable item, and recorded
-// the fill done (20261201082431).
-func (r *seedRun) settleSearchItems(ctx context.Context) error {
+// the fill done (20261201082431). form is the database's (versions.ReadForm).
+func (r *seedRun) settleSearchItems(ctx context.Context, form versions.Form) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
 		return fmt.Errorf("count the items owed a search table row: %w", err)
 	}
 	started := time.Now()
 	for done := 0; ; {
-		taken, err := r.database.DrainSearchItemsQueue(ctx)
+		taken, err := r.database.DrainSearchItemsQueue(ctx, form)
 		if err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
 		}

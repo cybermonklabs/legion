@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // removeArtifact removes a document of an issue that is still untouched: one made by typing a
@@ -220,6 +221,20 @@ func artifactRowIsUntouched(artifact model.Artifact) error {
 	return nil
 }
 
+// artifactVersionsUntouchedQuery reads the versions of document $1 in one row for
+// artifactIsUntouched: how many there are, whether version 1 holds text, whether any later
+// version does, and the doc_update_version the newest one was settled through. A version holds
+// text where its document text has a byte (versions.DocumentSizeOf, null for a file version), so
+// the read reads no version's body.
+var artifactVersionsUntouchedQuery = `
+		select count(*)::int,
+		       coalesce(bool_or(v.number = 1 and coalesce(` + versions.DocumentSizeOf("v") + `, 0) > 0), false),
+		       coalesce(bool_or(v.number <> 1 and coalesce(` + versions.DocumentSizeOf("v") + `, 0) > 0), false),
+		       coalesce((select latest.doc_update_version from artifact_versions latest
+		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
+		from artifact_versions v where v.artifact_id = $1
+	`
+
 // artifactIsUntouched answers the refusal what the document holds reads, or nil when it holds
 // nothing and nothing names it. These are the rest of the tests R10 names, in its order: the
 // versions, the unsettled edits, what points at the document and what links to it. The four
@@ -240,14 +255,7 @@ func artifactIsUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact
 	var versions int
 	var madeWithContent, writtenSince bool
 	var settledThrough int64
-	if err := tx.QueryRow(ctx, `
-		select count(*)::int,
-		       coalesce(bool_or(v.number = 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
-		       coalesce(bool_or(v.number <> 1 and coalesce(octet_length(v.markdown), 0) > 0), false),
-		       coalesce((select latest.doc_update_version from artifact_versions latest
-		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
-		from artifact_versions v where v.artifact_id = $1
-	`, artifact.ID).Scan(&versions, &madeWithContent, &writtenSince, &settledThrough); err != nil {
+	if err := tx.QueryRow(ctx, artifactVersionsUntouchedQuery, artifact.ID).Scan(&versions, &madeWithContent, &writtenSince, &settledThrough); err != nil {
 		return fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
 	}
 	// The count is read for every value that is not one, because R10 passes only a document

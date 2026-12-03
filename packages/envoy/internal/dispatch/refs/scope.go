@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // askScope is the document an ask (aliased k) belongs to: the one its block is on, the one it is
@@ -457,6 +458,11 @@ func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (m
 	return questionMap(ctx, q, &who, doc)
 }
 
+// questionMapStoredText is questionMap's read of document d's stored text: its latest version that
+// holds document text (versions.IsDocument), that text (versions.TextOf).
+var questionMapStoredText = `(select ` + versions.TextOf("v") + ` from artifact_versions v
+			where v.artifact_id = d.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
+
 // questionMap is QuestionMap for who, or for no person at all where who is nil: the index-time
 // resolver's read (Reader.Questions), which answers no reader. Its order:
 //
@@ -495,8 +501,7 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	key := args.param(doc)
 	latest := `null::text`
 	if !queued {
-		latest = `(select v.markdown from artifact_versions v
-			where v.artifact_id = d.id and v.markdown is not null order by v.number desc limit 1)`
+		latest = questionMapStoredText
 	}
 	query := `
 		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''), ` + latest + `,

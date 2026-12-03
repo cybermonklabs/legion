@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // respellCandidate is a block the document's index holds whose text's sum a version moved, and
@@ -69,16 +70,16 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 		return nil, nil
 	}
 	ids := make([]string, len(candidates))
-	versions := make([]int, len(candidates))
+	recordedAt := make([]int, len(candidates))
 	for index, candidate := range candidates {
-		ids[index], versions[index] = candidate.block.ID, candidate.storedAt
+		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
 	rows, err := q.Query(ctx, `
 		select t.block_id, t.text
 		from unnest($2::text[], $3::integer[]) as c (id, version)
 		join document_block_texts t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
 		where t.text is not null
-	`, artifactID, ids, versions)
+	`, artifactID, ids, recordedAt)
 	if err != nil {
 		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
 	}
@@ -110,26 +111,15 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 	if len(readsAlone) == 0 {
 		return nil, nil
 	}
-	rows, err = q.Query(ctx, `
-		select number, markdown from artifact_versions
-		where artifact_id = $1 and number = any($2::integer[]) and markdown is not null
-	`, artifactID, numbers)
+	stored, err := versions.Texts(ctx, q, artifactID, numbers)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored markdown of the versions of %s its blocks were recorded at: %w", artifactID, err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var number int
-		var markdown string
-		if err := rows.Scan(&number, &markdown); err != nil {
-			return nil, fmt.Errorf("scan a stored version of %s: %w", artifactID, err)
+	for number, version := range stored {
+		if !version.File {
+			markdowns[number] = version.Text
 		}
-		markdowns[number] = markdown
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the stored markdown of the versions of %s its blocks were recorded at: %w", artifactID, err)
-	}
-	rows.Close()
 	kept := readsAlone[:0]
 	for _, candidate := range readsAlone {
 		if startsLinesOnly(markdowns[candidate.storedAt], recorded[candidate.block.ID]) {

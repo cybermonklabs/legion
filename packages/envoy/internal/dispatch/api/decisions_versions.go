@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // markKeptAcrossRenderers decides waiting_review for each agent decision whose keep holds another
@@ -97,10 +98,11 @@ func (v storedDecisions) holds(key sectionKey, now decisionCut) bool {
 	return ok && (stored.sum == now.sum || v.otherRenderer && stored.alone && now.alone && pmdoc.FragmentReadsAs(stored.text, now.text))
 }
 
-// storedDecisionsQuery reads the number, renderer version and markdown of the named versions of a
-// document, the columns scanStoredDecisions scans in that order.
-const storedDecisionsQuery = `
-	select number, renderer_version, coalesce(markdown, '') from artifact_versions
+// storedDecisionsQuery reads the number, renderer version and text (versions.TextOf, the empty
+// text for a file version) of the named versions of a document, the columns scanStoredDecisions
+// scans in that order.
+var storedDecisionsQuery = `
+	select number, renderer_version, coalesce(` + versions.TextOf("") + `, '') from artifact_versions
 	where artifact_id = $1::uuid and number = any($2::int[])`
 
 // storedDecisionsAt is each named version's decisions, each one's text and its sum: the version's

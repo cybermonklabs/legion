@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Document approval: a human review pinned to a document version. Approve, or
@@ -68,28 +69,32 @@ func settledVersionNumber(ctx context.Context, q queryer, artifactID string) (in
 }
 
 // versionOfText is the version a read of a document's text names beside markdown, the text it
-// answers: the newest version whose stored markdown is markdown, with unsettled false, so a review
-// naming it approves the text the reader got. The read renders its text first and asks this after,
-// and a version another session writes in between stores other text, so it is not named over the
-// text read before it, however late this runs. Where no version stores markdown - a room holding
-// edits no version holds yet - it is the newest version, with unsettled true: the text holds edits
-// after it; nil, unsettled true, for a document with no version. The match is the markdown alone:
-// the document token is no part of it, since the token covers inline marks the markdown leaves
-// out, and a comment anchored after a version changes the document's token and writes no version,
-// which would leave that version's own text matching no version. Postgres compares two texts'
-// lengths before it reads them, so a version of another length costs the match no read of its
-// markdown. One statement, so the newest version and the match are of one snapshot.
+// answers: the newest version whose stored text is markdown (versions.Match), with unsettled false,
+// so a review naming it approves the text the reader got. The read renders its text first and asks
+// this after, and a version another session writes in between stores other text, so it is not
+// named over the text read before it, however late this runs. Where no version stores markdown - a
+// room holding edits no version holds yet - it is the newest version, with unsettled true: the text
+// holds edits after it; nil, unsettled true, for a document with no version. The match is the
+// markdown alone: the document token is no part of it, since the token covers inline marks the
+// markdown leaves out, and a comment anchored after a version changes the document's token and
+// writes no version, which would leave that version's own text matching no version. A version of
+// another length costs the match no read of its text.
+//
+// The newest version is read first and the match after it, two statements that answer as one
+// snapshot would at the first: a version's text never changes, so a match the second finds that
+// the first's snapshot did not hold is a version written in between that stores markdown, which
+// is the version to name, and a match it does not find was not there at the first either.
 func versionOfText(ctx context.Context, q queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	var matched, latest *int
-	if err := q.QueryRow(ctx, `
-		select
-			(select number from artifact_versions where artifact_id = $1 and markdown = $2 order by number desc limit 1),
-			(select max(number) from artifact_versions where artifact_id = $1)
-	`, artifactID, markdown).Scan(&matched, &latest); err != nil {
+	latest, err := latestVersionNumber(ctx, q, artifactID)
+	if err != nil {
 		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
 	}
-	if matched != nil {
-		return matched, false, nil
+	matched, found, err := versions.Match(ctx, q, artifactID, markdown)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
+	}
+	if found {
+		return &matched, false, nil
 	}
 	return latest, true, nil
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -428,15 +429,15 @@ type referenceRowV2 struct {
 }
 
 // referenceRowsV2Statement reads the documents whose id is in $1 as rows, each with its newest
-// version's number, time and size and the count of its versions, in one statement that answers no
-// version but the newest: each document's newest version and its count are read over the
-// (artifact_id, number) index of artifact_versions. A document with no version is absent, as it is
-// from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
-const referenceRowsV2Statement = `
+// version's number, time and size (versions.SizeOf) and the count of its versions, in one
+// statement that answers no version but the newest: each document's newest version and its count
+// are read over the (artifact_id, number) index of artifact_versions. A document with no version
+// is absent, as it is from GET /api/v1/issues/{key}/references (loadArtifactsByRefKey).
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, counted.versions
 	from artifacts
 	join lateral (
-		select v.number, v.created_at as written_at, ` + model.VersionSize + ` as size
+		select v.number, v.created_at as written_at, ` + versions.SizeOf("v") + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
 	cross join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = artifacts.id) counted

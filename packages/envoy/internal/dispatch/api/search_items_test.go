@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -451,7 +452,7 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	}
 	// One batch of the worker's own: it takes the lock every batch takes, so it returns only once
 	// any batch in flight has committed, and it would take and write a row the write had queued.
-	if _, err := database.DrainSearchItemsQueue(context.Background()); err != nil {
+	if _, err := database.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
 		t.Fatalf("drain the search items queue after reserving %s %s's node: %v", key.kind, key.id, err)
 	}
 	after, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]

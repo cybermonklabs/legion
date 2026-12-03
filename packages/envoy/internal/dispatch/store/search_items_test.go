@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -191,7 +192,7 @@ func searchItemsFillRecord(t *testing.T, store *Store) (kind, id string, done, c
 func drainSearchItems(t *testing.T, store *Store) {
 	t.Helper()
 	for range 100 {
-		taken, err := store.DrainSearchItemsQueue(context.Background())
+		taken, err := store.DrainSearchItemsQueue(context.Background(), versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
