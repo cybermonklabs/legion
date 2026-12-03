@@ -175,10 +175,11 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 // schema of the release before: each column, constraint, function, index and version recorded of a
 // database migrated through every version below this one (schemaShape), so the kind check it writes
 // again is the list of 20261201223438_merged_new_work. The store here is migrated through this
-// version and never applied the three above it, 20261202072700_pull_requests_by_task,
-// 20261202160500_branch_refusals and the outbox kinds' 20261203030347. On a database at this
-// version that holds a queued task_branch row and an issue_branch row, a task with its branch and
-// the needs whose join conflicted, and the names its generation gave, the way back deletes the
+// version and never applied the four above it, 20261202072700_pull_requests_by_task,
+// 20261202160500_branch_refusals, 20261203030000_merged_into_issue_base and the outbox kinds'
+// 20261203030347. On a database at this version that holds a queued task_branch row and an
+// issue_branch row, a task with its branch and the needs whose join conflicted, and the names its
+// generation gave, the way back deletes the
 // task_branch row and keeps the other, writes the kind check again so that it refuses task_branch
 // and admits every other kind the lanes run and the three of the close wait that no lane runs
 // (verifyingOutboxKinds), drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches

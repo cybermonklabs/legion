@@ -310,8 +310,9 @@ func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
-	if held := issueOf(t, pool, engine, root.Key); held.Hold == nil || *held.Hold != (record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from step for the stopped task", root.Key, held.Phase, held.Hold)
+	if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from step for the stopped task since the engine's %s",
+			root.Key, held.Phase, held.Hold, engine.now())
 	}
 
 	if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
