@@ -63,6 +63,7 @@ type Set struct {
 	FunctionOwners map[string]string
 	Modules        []Module
 
+	repo   fs.FS
 	claims []claim
 	stores func() map[string][]string
 }

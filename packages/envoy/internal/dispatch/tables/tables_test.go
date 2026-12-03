@@ -14,7 +14,7 @@ const validRecord = "table: entries\nowner: platform\nclass: entity\nlifecycle: 
 
 func TestEveryRecordLoads(t *testing.T) {
 	t.Run("embedded records", func(t *testing.T) {
-		set, err := Load(os.DirFS("../../../../.."))
+		set, err := Load(os.DirFS(*dispatchRoot))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,10 +142,12 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 			t.Errorf("LoadFS: got %v, want both conflicting notes", err)
 		}
 	})
+
+	claimRulesOfTheOrder(t)
 }
 
 func TestEveryOwnerHasAModuleNote(t *testing.T) {
-	set, err := Load(os.DirFS("../../../../.."))
+	set, err := Load(os.DirFS(*dispatchRoot))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +168,7 @@ func TestEveryOwnerHasAModuleNote(t *testing.T) {
 }
 
 func TestEveryBookkeepingTableHasItsPlannedLifecycle(t *testing.T) {
-	set, err := Load(os.DirFS("../../../../.."))
+	set, err := Load(os.DirFS(*dispatchRoot))
 	if err != nil {
 		t.Fatal(err)
 	}

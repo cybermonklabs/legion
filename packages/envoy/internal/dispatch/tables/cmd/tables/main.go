@@ -40,7 +40,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch {
 	case *lintPackages && !*update && !*create:
-		return writeLintPackages(ctx)
+		return writeLintPackages()
 	case !*lintPackages && *update != *create:
 		if *dsn == "" {
 			return errors.New("-new and -update require -dsn")
@@ -68,8 +68,8 @@ func migrateDatabase(ctx context.Context, dsn string) error {
 	return nil
 }
 
-func writeLintPackages(ctx context.Context) error {
-	patterns, err := tables.LintPackages(ctx, "../..")
+func writeLintPackages() error {
+	patterns, err := tables.LintPackages("../..")
 	if err != nil {
 		return err
 	}

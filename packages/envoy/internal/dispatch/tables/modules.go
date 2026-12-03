@@ -1,17 +1,11 @@
 package tables
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"math"
-	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -31,10 +25,16 @@ type Module struct {
 
 type claimKind uint8
 
+// A claim whose last element ends in .go is a file claim: literal where the file exists, a glob of *
+// and ? where it does not, and a literal claim of an absent file where it does not and holds {, }, [,
+// ] or \. A claim of an existing file of another kind (SQL, a web file) is a file claim of the
+// architecture note only: no Go rule and no lint pattern reads it. Every other claim is a directory
+// claim, with or without its directory.
 const (
 	directoryClaim claimKind = iota
 	fileClaim
 	globClaim
+	absentFileClaim
 )
 
 type claim struct {
@@ -43,6 +43,7 @@ type claim struct {
 	module string
 	kind   claimKind
 	depth  int
+	exists bool // A directory claim's directory exists.
 }
 
 func readArchitectureNotes(repo fs.FS) (notes.Model, error) {
@@ -69,7 +70,12 @@ func (s *Set) readModules(repo fs.FS) error {
 	return s.setModules(repo, model)
 }
 
+// setModules reads the modules and their claims. It returns every claim conflict and unreadable
+// claim, each named with its notes, and keeps every other claim, so a reader of the set can name
+// every other problem too.
 func (s *Set) setModules(repo fs.FS, model notes.Model) error {
+	s.repo = repo
+	var problems []error
 	parents := make(map[string]string, len(model.Components))
 	modules := make(map[string]int)
 	for _, note := range model.Components {
@@ -77,7 +83,8 @@ func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 		if note.Parent == "dispatch-server" {
 			id, ok := strings.CutPrefix(note.ID, "dispatch-")
 			if !ok || id == "" {
-				return fmt.Errorf("%s.md: a note under dispatch-server must be named dispatch-<module>.md", note.ID)
+				problems = append(problems, fmt.Errorf("%s.md: a note under dispatch-server must be named dispatch-<module>.md", note.ID))
+				continue
 			}
 			modules[note.ID] = len(s.Modules)
 			s.Modules = append(s.Modules, Module{ID: id, DependsOn: note.DependsOn})
@@ -100,13 +107,14 @@ func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 			name := path.Clean(raw)
 			if previous, ok := claimedBy[name]; ok {
 				if previous != note.ID {
-					return claimConflict(name, previous, note.ID)
+					problems = append(problems, claimConflict(name, previous, note.ID))
 				}
 				continue
 			}
 			c, err := readClaim(repo, name, note.ID)
 			if err != nil {
-				return err
+				problems = append(problems, err)
+				continue
 			}
 			c.module = module.ID
 			claimedBy[name] = note.ID
@@ -115,7 +123,7 @@ func (s *Set) setModules(repo fs.FS, model notes.Model) error {
 		}
 	}
 	s.stores = sync.OnceValue(func() map[string][]string { return s.findStorePackages(repo) })
-	return nil
+	return errors.Join(problems...)
 }
 
 func readClaim(repo fs.FS, name, note string) (claim, error) {
@@ -123,19 +131,20 @@ func readClaim(repo fs.FS, name, note string) (claim, error) {
 	info, err := fs.Stat(repo, name)
 	switch {
 	case err == nil && info.IsDir():
-		c.kind = directoryClaim
-		if name != "." {
-			c.depth = strings.Count(name, "/") + 1
-		}
+		c.kind, c.exists = directoryClaim, true
 	case err == nil:
 		c.kind = fileClaim
-	case errors.Is(err, fs.ErrNotExist):
-		c.kind = globClaim
-		if _, err := path.Match(name, ""); err != nil {
-			return claim{}, fmt.Errorf("%s.md: invalid path glob %q: %w", note, name, err)
-		}
-	default:
+	case !errors.Is(err, fs.ErrNotExist):
 		return claim{}, fmt.Errorf("%s.md: read claim %q: %w", note, name, err)
+	case !strings.HasSuffix(name, ".go"):
+		c.kind = directoryClaim
+	case strings.ContainsAny(name, `{}[]\`):
+		c.kind = absentFileClaim
+	default:
+		c.kind = globClaim
+	}
+	if c.kind == directoryClaim && name != "." {
+		c.depth = strings.Count(name, "/") + 1
 	}
 	return c, nil
 }
@@ -169,15 +178,35 @@ func (s *Set) ModuleOf(name string) (string, error) {
 	return best.module, nil
 }
 
+// PackageModule returns the module that holds the package in dir, a repository-relative
+// directory: the module of the deepest directory claim at or above it, or "" where none is. A file
+// claim decides which rule checks its file; it does not decide who holds the package.
+func (s *Set) PackageModule(dir string) string {
+	dir = path.Clean(dir)
+	var best *claim
+	for i := range s.claims {
+		c := &s.claims[i]
+		if c.kind == directoryClaim && c.matches(dir) && (best == nil || c.depth > best.depth) {
+			best = c
+		}
+	}
+	if best == nil {
+		return ""
+	}
+	return best.module
+}
+
 func (c claim) matches(name string) bool {
 	switch c.kind {
 	case directoryClaim:
 		return c.path == "." || name == c.path || strings.HasPrefix(name, c.path) && name[len(c.path)] == '/'
 	case fileClaim:
 		return name == c.path
-	default:
-		matched, _ := path.Match(c.path, name) // readModules has checked the pattern.
+	case globClaim:
+		matched, _ := path.Match(c.path, name) // A glob claim holds no [ or \, so it is well formed.
 		return matched
+	default:
+		return false // A literal claim of an absent file matches no file.
 	}
 }
 
@@ -190,88 +219,4 @@ func (c claim) rank() int {
 
 func claimConflict(name, first, second string) error {
 	return fmt.Errorf("%q is claimed by both %s.md and %s.md", name, first, second)
-}
-
-// LintPackages reads the module notes in root and returns the sorted, non-overlapping
-// Go package patterns used by the Dispatch lint.
-func LintPackages(ctx context.Context, root string) ([]string, error) {
-	repo := os.DirFS(root)
-	var set Set
-	if err := set.readModules(repo); err != nil {
-		return nil, err
-	}
-
-	candidates := map[string]struct{}{}
-	add := func(name string, directory bool) {
-		if !directory {
-			if !strings.HasSuffix(name, ".go") {
-				return
-			}
-			name = path.Dir(name)
-		}
-		if name == envoyTree {
-			candidates["./..."] = struct{}{}
-		} else if rel, ok := strings.CutPrefix(name, envoyTree+"/"); ok {
-			candidates["./"+rel+"/..."] = struct{}{}
-		}
-	}
-	for _, c := range set.claims {
-		if c.kind != globClaim {
-			add(c.path, c.kind == directoryClaim)
-			continue
-		}
-		matches, err := fs.Glob(repo, c.path)
-		if err != nil {
-			return nil, fmt.Errorf("%s.md: expand claim %q: %w", c.note, c.path, err)
-		}
-		for _, name := range matches {
-			info, err := fs.Stat(repo, name)
-			if err != nil {
-				return nil, fmt.Errorf("%s.md: read claim match %q: %w", c.note, name, err)
-			}
-			add(name, info.IsDir())
-		}
-	}
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-
-	// A package lists all its matching patterns, including overlapping ones.
-	// -find asks Go to find the packages without loading their dependencies.
-	args := []string{"-find", "-f", "{{range .Match}}{{println .}}{{end}}"}
-	matches, err := goList(ctx, filepath.Join(root, envoyTree), append(args, slices.Sorted(maps.Keys(candidates))...))
-	if err != nil {
-		return nil, err
-	}
-	clear(candidates)
-	for _, pattern := range matches {
-		candidates[pattern] = struct{}{}
-	}
-	if _, ok := candidates["./..."]; ok {
-		return []string{"./..."}, nil
-	}
-	patterns := slices.Sorted(maps.Keys(candidates))
-	return slices.DeleteFunc(patterns, func(pattern string) bool {
-		root := strings.TrimSuffix(strings.TrimPrefix(pattern, "./"), "/...")
-		for dir := path.Dir(root); dir != "."; dir = path.Dir(dir) {
-			if _, covered := candidates["./"+dir+"/..."]; covered {
-				return true
-			}
-		}
-		return false
-	}), nil
-}
-
-func goList(ctx context.Context, dir string, args []string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return nil, fmt.Errorf("go list: %w: %s", err, exitErr.Stderr)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
-	}
-	return strings.Fields(string(out)), nil
 }
