@@ -1753,15 +1753,6 @@ type Machine struct {
 	// again at every sweep, hello and turn end; the claim's process in another pod, the one its
 	// update round builds, is sent it. It is memory only: a restart asks the pod once more.
 	olderShimPod string
-	// fixCopyPod is the pod (podOf) whose shim answered an adoption of a fix's head with the fix's
-	// working copy (adopt), "" for none. Until the claim's pod is that one, an adoption that names a
-	// fix's head waits for the turns in the shared working copy too (copiesOf), since a shim built
-	// before the members would adopt the shared copy instead. Every decision reads it (publish,
-	// servedCopies), so it is written under mu alone: the send's goroutine, which holds no lock,
-	// hands the pod on with the send's outcome (PromptAcked.FixCopyPod), and the decision of that
-	// outcome records it (fenceOutcome). It is memory only: a restart holds the first such adoption
-	// once more.
-	fixCopyPod string
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under
 	// another id (retirePending), or the copy of an unconfirmed task's news that letGo dropped in
@@ -3680,9 +3671,9 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.FixCopyPod)
+		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
 	case PromptRefused:
-		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.FixCopyPod)
+		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
 	case Timer:
 		a, ok := m.timers[ev.Kind]
 		if !ok || a.seq != ev.Seq || ev.Generation != m.claim.Generation || a.deliveryID != ev.DeliveryID ||
@@ -3759,18 +3750,7 @@ func timesADelivery(kind TimerKind) bool {
 // (promptResulted), so an acknowledgement after it would wait on a result that has come already,
 // and with the task held, nothing would retire it; an answer that ran none took the task back
 // under a new id, which may go from here.
-//
-// The pod whose shim echoed the fix's working copy at the send's adoption (fixCopyPod, "" for
-// none) is recorded first, whatever the fence decides of the outcome: it says what that pod's shim
-// does, whichever delivery or generation the claim has moved to since, and copiesOf reads it only
-// while the claim's process runs in that pod (Machine.fixCopyPod). This decision holds mu, as every
-// reader of the field does; the send's goroutine writes nothing of the machine. An outcome dropped
-// before the fence, while a read of the claim's row is owed (awaitRead), records no pod, and a
-// later fix's adoption in that pod waits for the shared copy's turns once more, as after a restart.
-func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID, fixCopyPod string) (bool, error) {
-	if fixCopyPod != "" {
-		m.fixCopyPod = fixCopyPod
-	}
+func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uint64, deliveryID string) (bool, error) {
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
 	resulted := own && m.send.resulted
 	if own {

@@ -107,51 +107,6 @@ func TestAFixDeliveryAdoptsItsCopyFirst(t *testing.T) {
 	}
 }
 
-// Every decision ends by publishing the working copies the claim's task touches (unlock, publish,
-// servedCopies), and for a fix's task that reads the pod that echoed the fix's copy
-// (Machine.fixCopyPod), so a decision can read it while the send's adoption is in flight: the
-// send's goroutine holds no lock of the machine. That goroutine writes nothing of the machine; the
-// pod it learned reaches the machine with the send's outcome, whose decision records it under the
-// lock (fenceOutcome), and the claim is then published touching the fix's copy alone. The test
-// holds the machine's lock as a decision does, lets the adoption through while it holds it, and
-// publishes as the decision's end does. Its red, under -race, is the field written on the send's
-// goroutine as the adoption returns (adopt): the race detector reports that write against the
-// publish's read, since nothing orders the two, whichever runs first.
-func TestADecisionWhileAFixsAdoptionIsInFlightReadsNothingTheSendWrites(t *testing.T) {
-	h := newBareHarness(t)
-	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
-	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
-	h.deps.Runtime = gated
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-		t.Fatal(err)
-	}
-	h.start(queuedClaim())
-	h.reach(StateReady)
-	task := fixTask()
-	task.MoveTo = ""
-
-	if err := h.m.Handle(h.ctx, task); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the fix's adoption", gated.entered)
-	if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
-		t.Fatalf("the claim is published touching copies %b while its adoption is in flight, want both (%b)", copies, CopyFix|CopyIssue)
-	}
-
-	h.m.mu.Lock()
-	gated.release <- struct{}{}
-	h.m.publish()
-	h.m.mu.Unlock()
-	h.m.Wait()
-
-	if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
-		t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
-	}
-	if copies := h.m.View().Copies; copies != CopyFix {
-		t.Fatalf("the claim is published touching copies %b after its pod echoed the fix's copy, want the fix's alone (%b)", copies, CopyFix)
-	}
-}
-
 // A refused claim write rebuilds the machine over the claim's row (rebuild, build), which writes
 // the whole claim, and it can do so while a send's adoption is in flight: the send's goroutine
 // holds no lock of the machine. So that goroutine reads none of the machine's claim: the claim's
@@ -159,9 +114,10 @@ func TestADecisionWhileAFixsAdoptionIsInFlightReadsNothingTheSendWrites(t *testi
 // older shim's answer names the token taken there. The test holds the machine's lock as the
 // decision of the refused write does, lets the adoption through to an older shim's answer while it
 // holds it, and rebuilds the machine over the row as that decision does (giveBackHeld, rebuild);
-// the outcome then holds the task for the pod's update round, charged nothing. Its red, under
-// -race, is the claim's token read off the machine in that error (adopt): the race detector
-// reports that read against the rebuild's write of the claim.
+// the outcome then holds the task for the pod's update round, charged nothing. The older shim's
+// hello says nothing of a fix's working copy (fake.Conn's HelloAsAnOlderShim), as such a shim's
+// does. Its red, under -race, is the claim's token read off the machine in that error (adopt): the
+// race detector reports that read against the rebuild's write of the claim.
 func TestARebuildWhileAFixsAdoptionIsInFlightWritesNothingTheSendReads(t *testing.T) {
 	h := newBareHarness(t)
 	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
@@ -173,6 +129,7 @@ func TestARebuildWhileAFixsAdoptionIsInFlightWritesNothingTheSendReads(t *testin
 	h.start(queuedClaim())
 	h.reach(StateReady)
 	h.rt.AnswerAdoptionsAsAnOlderShim(true)
+	h.conn.HelloAsAnOlderShim(true)
 
 	if err := h.m.Handle(h.ctx, fixTask()); err != nil {
 		t.Fatal(err)
@@ -194,15 +151,16 @@ func TestARebuildWhileAFixsAdoptionIsInFlightWritesNothingTheSendReads(t *testin
 }
 
 // A pod built before a fix ran beside the other steps runs a shim that ignores the adoption's
-// members and answers ok with no echo. The daemon reads the missing echo as that pod: the task is
-// not sent, the claim's prompt budget is not charged, and one WARN line names the claim and the
-// pod. Nor is that pod asked the adoption again: the sweep and the shim's hello that follow send
-// it no second adoption, since each would have that shim adopt the shared working copy again and
-// change nothing else (Machine.olderShimPod). The task stays pending, unconfirmed, and goes once
-// the claim's process runs in another pod, as the pod its update round builds, whose shim echoes. A
-// task that only moves the task's working copy is held the same way, and so is a fix's task that
-// names its own branch and moves nothing, whose echo is the fix's working copy. The control is the
-// same task to a shim that echoes: it is sent at once, so the hold is the missing echo's.
+// members, says nothing of a fix's working copy in its hello, and answers ok with no echo. The
+// daemon reads the missing echo as that pod: the task is not sent, the claim's prompt budget is not
+// charged, and one WARN line names the claim and the pod. Nor is that pod asked the adoption again:
+// the sweep and the shim's hello that follow send it no second adoption, since each would have
+// that shim adopt the shared working copy again and change nothing else (Machine.olderShimPod).
+// The task stays pending, unconfirmed, and goes once the claim's process runs in another pod, as
+// the pod its update round builds, whose shim says it makes the fix's copy and echoes. A task that
+// only moves the task's working copy is held the same way, and so is a fix's task that names its
+// own branch and moves nothing, whose echo is the fix's working copy. The control is the same task
+// to a shim that echoes: it is sent at once, so the hold is the missing echo's.
 func TestAnOlderShimHoldsTheFixWithoutCharge(t *testing.T) {
 	moveOnly := fixTask()
 	moveOnly.Fix, moveOnly.FixFrom, moveOnly.FixBranch, moveOnly.Task = 0, "", "", "Implement the plan. Move to "+moveToHead+" first."
@@ -219,6 +177,7 @@ func TestAnOlderShimHoldsTheFixWithoutCharge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _ := fixAdoptingHarness(t)
 			h.rt.AnswerAdoptionsAsAnOlderShim(true)
+			h.conn.HelloAsAnOlderShim(true)
 
 			h.must(tc.deliver)
 
@@ -262,9 +221,11 @@ func TestAnOlderShimHoldsTheFixWithoutCharge(t *testing.T) {
 				t.Fatalf("%q was written %d times after a sweep and a hello of the same pod, want once", olderShimLine, len(lines))
 			}
 
-			// The pod its update round builds runs this release's shim, which echoes: the claim's
-			// process in it is sent the task, its prompt budget still uncharged.
+			// The pod its update round builds runs this release's shim, which says it makes the
+			// fix's copy and echoes: the claim's process in it is sent the task, its prompt budget
+			// still uncharged.
 			h.rt.AnswerAdoptionsAsAnOlderShim(false)
+			h.conn.HelloAsAnOlderShim(false)
 			h.observe(runtime.Gone)
 			h.relaunched()
 			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
@@ -353,22 +314,23 @@ func TestAFixBranchAloneAsksNoEchoOfTheFixsCopy(t *testing.T) {
 
 // An adoption that names a fix's head alone rewrites only the fix's own working copy where the
 // pod's shim makes that copy, and the shared copy where the shim was built before the members and
-// ignores the head: only the pod's answer tells the two apart. So until the claim's pod has once
-// echoed the fix's copy, such a task waits for another claim's turn in the shared copy, as an
-// adoption of that copy does, and is published as touching both copies; it goes once that turn
-// ends. A shim of this release then echoes the fix's copy, and the task, sent, is published as
-// touching the fix's copy alone, so a turn in the shared copy holds no later adoption of it. An
-// older shim answers with its own frame, no echo: the task is not sent, and it still counts the
-// shared copy. Its red is the hold of copiesOf as it read the members alone: the adoption then goes
-// at once, under the other claim's turn in the copy an older shim rewrites.
-func TestAFixAdoptionWaitsForTheSharedCopyUntilThePodEchoesTheFixsCopy(t *testing.T) {
+// ignores the head. The shim says which it is in its hello (runtime.Conn.MakesFixCopy): a shim of
+// this release says that it makes the fix's copy, and an older one says nothing. So the fix's task
+// of an older shim waits for another claim's turn in the shared copy, as an adoption of that copy
+// does, and is published as touching both copies; it goes once that turn ends, and the older
+// shim's answer, with no echo, holds it unsent, still counting the shared copy. The fix's task of a
+// shim of this release is adopted and sent at once beside that turn, and published as touching the
+// fix's copy alone. Its red is the hold of copiesOf as it read the members alone, ignoring the
+// hello: the older shim's adoption then goes at once, under the other claim's turn in the copy that
+// shim rewrites.
+func TestAFixAdoptionWaitsForTheSharedCopyOnlyWhereTheShimSaysNothingOfTheFixsCopy(t *testing.T) {
 	other := claim.Token("legion-legion-legion-208-tester")
 	for _, tc := range []struct {
 		name  string
 		older bool
 	}{
-		{name: "a shim that makes the fix's copy"},
-		{name: "a shim built before the members", older: true},
+		{name: "a shim that says it makes the fix's copy"},
+		{name: "a shim built before the members, which says nothing", older: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -383,34 +345,84 @@ func TestAFixAdoptionWaitsForTheSharedCopyUntilThePodEchoesTheFixsCopy(t *testin
 			h.restart()
 			h.reach(StateReady)
 			h.rt.AnswerAdoptionsAsAnOlderShim(tc.older)
+			h.conn.HelloAsAnOlderShim(tc.older)
 			task := fixTask()
 			task.MoveTo = ""
 
 			h.must(task)
 
+			if !tc.older {
+				if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
+					t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
+				}
+				h.wantCalls("AdoptWorkingCopy", 1)
+				if copies := h.m.View().Copies; copies != CopyFix {
+					t.Fatalf("the claim is published touching copies %b beside the turn in the shared copy, want the fix's alone (%b)", copies, CopyFix)
+				}
+				return
+			}
 			h.wantPrompts(0)
 			h.wantCalls("AdoptWorkingCopy", 0)
 			if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
-				t.Fatalf("the claim is published touching copies %b before its pod echoed, want both (%b)", copies, CopyFix|CopyIssue)
+				t.Fatalf("the claim is published touching copies %b while the older shim's task waits, want both (%b)", copies, CopyFix|CopyIssue)
 			}
 
 			sharedTurn = false
 			h.must(IssueTurnEnded{Claim: testToken})
 
 			h.wantCalls("AdoptWorkingCopy", 1)
-			if tc.older {
-				h.wantPrompts(0)
-				if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
-					t.Fatalf("the claim is published touching copies %b after an older shim's answer, want both (%b)", copies, CopyFix|CopyIssue)
-				}
-				return
-			}
-			if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
-				t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
-			}
-			if copies := h.m.View().Copies; copies != CopyFix {
-				t.Fatalf("the claim is published touching copies %b after its pod echoed the fix's copy, want the fix's alone (%b)", copies, CopyFix)
+			h.wantPrompts(0)
+			if copies := h.m.View().Copies; copies != CopyFix|CopyIssue {
+				t.Fatalf("the claim is published touching copies %b after an older shim's answer, want both (%b)", copies, CopyFix|CopyIssue)
 			}
 		})
+	}
+}
+
+// A fix runs beside the review (R7a of dispatch://INFRA-3570/spec), and a shim of this release says
+// in its hello that it makes the fix's working copy (shim.go's hello; fake.Conn's default). So the
+// first fix in a fresh pod, where no adoption has been made before it and so no shim has echoed a
+// fix's copy, is adopted and sent at once while the reviewer's turn in the shared working copy is
+// open: its hold asks only of turns in the fix's copy, and the claim is published touching that
+// copy alone. Its red is the hold keyed on the pod's echo of the fix's copy (count the shared copy
+// until the pod has once echoed it): the first fix then waits for the reviewer's turn.
+func TestACurrentShimsFirstFixInAFreshPodStartsAtOnceBesideTheReviewersTurn(t *testing.T) {
+	reviewer := claim.Token("legion-legion-legion-208-reviewer")
+	h := newHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) { return adoptingBot, nil }
+	var mu sync.Mutex
+	var asked []WorkingCopies
+	h.deps.IssueInTurn = func(issue string, except claim.Token, copies WorkingCopies) (claim.Token, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, copies)
+		if copies&CopyIssue != 0 {
+			return reviewer, true
+		}
+		return "", false
+	}
+	h.restart()
+	h.reach(StateReady)
+	h.wantCalls("AdoptWorkingCopy", 0)
+	task := fixTask()
+	task.MoveTo = ""
+
+	h.must(task)
+
+	if prompts := h.wantPrompts(1); prompts[0].DeliveryID != h.pending().ID {
+		t.Fatalf("the prompt carries delivery %s, want the fix's task %s", prompts[0].DeliveryID, h.pending().ID)
+	}
+	want := runtime.Adoption{FixFrom: fixFromHead, FixBranch: fixBranchName}
+	if adoptions := h.rt.CallsOf("AdoptWorkingCopy"); len(adoptions) != 1 || adoptions[0].Adoption != want {
+		t.Fatalf("adoptions = %+v, want the one adoption of the fix's copy, naming %+v", adoptions, want)
+	}
+	mu.Lock()
+	held := slices.Clone(asked)
+	mu.Unlock()
+	if len(held) == 0 || slices.ContainsFunc(held, func(copies WorkingCopies) bool { return copies != CopyFix }) {
+		t.Fatalf("the hold asked of turns in copies %v, want the fix's copy alone (%b), never the shared copy the reviewer's turn is in", held, CopyFix)
+	}
+	if copies := h.m.View().Copies; copies != CopyFix {
+		t.Fatalf("the claim is published touching copies %b beside the reviewer's turn, want the fix's alone (%b)", copies, CopyFix)
 	}
 }
