@@ -317,7 +317,12 @@ test("Keep on one copy settles the other", async () => {
   }
 });
 
-for (const action of ["Keep", "Key committed", "Send change"] as const) {
+for (const action of [
+  "Keep",
+  "Key committed",
+  "Send change",
+  "Ctrl+Enter in Your change",
+] as const) {
   test(`${action === "Key committed" ? "Keep" : action} hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const restoreWidth = stubViewport(1280);
@@ -374,16 +379,23 @@ for (const action of ["Keep", "Key committed", "Send change"] as const) {
         name: "Decision: Store notices in a table",
       })[0] as HTMLElement;
       const controls = within(card);
-      if (action === "Send change") {
+      const fromField = action === "Ctrl+Enter in Your change";
+      const sendsChange = action === "Send change" || fromField;
+      if (sendsChange) {
         await user.click(controls.getByRole("button", { name: "Change" }));
         await user.type(controls.getByLabelText("Your change"), "Use a queue there.");
       }
-      const button = controls.getByRole("button", {
-        name: action === "Send change" ? action : "Keep",
-      });
-      act(() => button.focus());
-      await user.keyboard("{Enter}");
-      if (action === "Send change") {
+      const pressed = fromField
+        ? controls.getByLabelText("Your change")
+        : controls.getByRole("button", { name: sendsChange ? "Send change" : "Keep" });
+      if (fromField) {
+        expect(document.activeElement).toBe(pressed);
+        await user.keyboard("{Control>}{Enter}{/Control}");
+      } else {
+        act(() => pressed.focus());
+        await user.keyboard("{Enter}");
+      }
+      if (sendsChange) {
         await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
         await act(async () => changed.resolve({} as Comment));
       } else {
@@ -399,18 +411,18 @@ for (const action of ["Keep", "Key committed", "Send change"] as const) {
             notices.tell();
           }
           await afterFrameAndTasks();
-          expect(document.activeElement).toBe(button);
+          expect(document.activeElement).toBe(pressed);
           await act(async () => read.resolve(reviewed));
         } else {
           await act(async () => answer.resolve(kept));
         }
       }
-      expect(button).not.toBeInTheDocument();
+      expect(pressed).not.toBeInTheDocument();
       await afterFrameAndTasks();
-      const landing =
-        action === "Send change"
-          ? controls.getByRole("button", { name: "Change" })
-          : controls.getByRole("link", { name: "Store notices in a table" });
+      if (fromField) expect(create).toHaveBeenCalledTimes(1);
+      const landing = sendsChange
+        ? controls.getByRole("button", { name: "Change" })
+        : controls.getByRole("link", { name: "Store notices in a table" });
       expect(document.activeElement).toBe(landing);
     } finally {
       answer.resolve(kept);

@@ -621,6 +621,7 @@ function ChangeForm({
       <MentionField
         body={body}
         fieldClassName={tones.field}
+        held={change.pending}
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
