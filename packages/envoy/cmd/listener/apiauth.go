@@ -417,6 +417,16 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			path = auth.route(r)
 		}
 		auth.requests.Inc([2]string{"credential", credential}, [2]string{"path", path})
+		if record := requestRecordOf(r); record != nil {
+			record.credential = credential
+			switch credential {
+			case credentialBroker:
+				caller, _ := brokerCaller(r)
+				record.principal = caller.Session
+			case credentialOIDC, credentialGoogle:
+				record.principal = verifiedPrincipal(r)
+			}
+		}
 		warnings.admitted(auth.logger, credential, path, r)
 		next.ServeHTTP(w, r)
 	}
