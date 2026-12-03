@@ -25,10 +25,9 @@ Read this before you write a root spec, before any edit to an approved one, and 
 
 ## Unexplained outcomes
 
-Refuse requirements and checks that leave `unknown` or `not measured` without a reason.
-A named missing access, record or person is sufficient. A bound on the effect also suffices.
-Do not require both.
-A failed lookup or count of unknowns alone is not a reason.
+Refuse unexplained `unknown` or `not measured` outcomes in requirements or checks.
+Accept a reason the evidence is unavailable or a bound on the effect. Do not require both.
+A failed lookup, silent record or count only describes the gap. It does not explain it.
 See `skill://legion-worker/references/results.md#gaps-in-results`.
 
 ## A check CI proves

@@ -76,7 +76,7 @@ No person reads a child's spec: review every version of it and of its Verificati
    Use a reader (`plan-reviewer`, `plan-gap-analyst`) where the reading needs one.
 
 2. Approve or request changes, with a reason either way.
-   Refuse unexplained outcomes as `skill://legion-architect/references/design-gate.md#unexplained-outcomes` directs.
+   Refuse unexplained `unknown` or `not measured` outcomes as `skill://legion-architect/references/design-gate.md#unexplained-outcomes` directs.
 
 3. Post one `dispatch comment` on the child whose first line is exactly one of these, and whose second line is `Verification document v<m>`;
    then tell the child's architect with `envoy_publish`:
