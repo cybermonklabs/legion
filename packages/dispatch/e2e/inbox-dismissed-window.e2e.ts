@@ -23,7 +23,9 @@ function focusedRow(page: Page): Promise<string | null> {
 
 /** Scrolls a screenful at a time until the row is no longer drawn. */
 async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator, id: string) {
-  for (let step = 0; step < 40 && (await row(within, id).count()) > 0; step += 1) {
+  for (let step = 0; step < 40; step += 1) {
+    // Stop at the first drawn window that no longer contains the row.
+    if ((await row(within, id).count()) === 0) break;
     await box.evaluate((scroller) => {
       scroller.scrollTop += 400;
     });
@@ -107,7 +109,10 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     expect(await box.evaluate((scroller) => scroller.scrollTop)).toBe(listBefore);
 
     await tabTo(page, mark(page, next), "the next row's checkbox", 120, async () => {
-      if ((await focusedRow(page)) === third) await expect(row(page, third)).toHaveCount(1);
+      // This Tab stop must keep the row drawn while focus is still inside it.
+      if ((await focusedRow(page)) === third) {
+        await expect(row(page, third)).toHaveCount(1);
+      }
     });
     await expect(row(page, third)).toHaveCount(0);
     const after = (await readWindow(box)).drawn;

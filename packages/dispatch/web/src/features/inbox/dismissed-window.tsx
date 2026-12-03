@@ -12,6 +12,7 @@ import {
 
 import { WINDOW_OVERSCAN } from "../../components/DataTable";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
+import { whereTheReaderIs } from "../doc/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 
@@ -131,10 +132,9 @@ function DismissedRows({
     if (element === null) return;
     const top = element.getBoundingClientRect().top;
     const scroller = box?.current ?? null;
-    const start =
-      scroller === null
-        ? top + window.scrollY
-        : top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    // Measure from the box's border edge, not its inner scrollport.
+    const scrollerTop = scroller?.getBoundingClientRect().top ?? 0;
+    const start = top - scrollerTop + whereTheReaderIs(scroller);
     if (Math.abs(start - virtualizer.options.scrollMargin) >= 1) onMargin(start);
   });
 

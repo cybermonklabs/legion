@@ -625,6 +625,13 @@ test("opening a row marks read the newer of two replies written in one milliseco
     body: "Question A",
     delivery: "aside",
   });
+  // Write Alice's follow-up before any session reply exists, so it marks no reply read.
+  // Its assigned time still puts A first, where the page meets the older session reply.
+  const followUp = await createAgentMessage(planner.session_id, {
+    body: "Follow-up on A",
+    delivery: "aside",
+    in_reply_to: askA.id,
+  });
   const answerA = (await replyToMessageDelivery(
     askA.id,
     { attempt: 1, body: "Answer A" },
@@ -639,13 +646,6 @@ test("opening a row marks read the newer of two replies written in one milliseco
     { attempt: 1, body: "Answer B" },
     plannerActor
   )) as Message;
-  // Alice's follow-up moves exchange A above B in the server's order, so the page meets the older
-  // reply first: a comparison to the millisecond would keep it.
-  const followUp = await createAgentMessage(planner.session_id, {
-    body: "Follow-up on A",
-    delivery: "aside",
-    in_reply_to: answerA.id,
-  });
   const second = Math.floor((Date.now() - 120_000) / 1000) * 1000;
   const at = (offsetSeconds: number, fraction = "") =>
     `${new Date(second + offsetSeconds * 1000).toISOString().slice(0, 19)}${fraction}Z`;

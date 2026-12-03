@@ -79,9 +79,15 @@ export async function tabTo(
   limit: number,
   atStop?: () => Promise<void>
 ): Promise<void> {
-  for (let pressed = 0; pressed < limit && !(await holdsFocus(target)); pressed += 1) {
+  for (let pressed = 0; pressed < limit; pressed += 1) {
+    // Stop at the current focus rather than waiting for another change.
+    if (await holdsFocus(target)) break;
     await page.keyboard.press("Tab");
-    if (atStop !== undefined && !(await holdsFocus(target))) await atStop();
+    if (atStop === undefined) continue;
+    // The callback must inspect this Tab stop before the next keypress.
+    if (!(await holdsFocus(target))) {
+      await atStop();
+    }
   }
   expect(
     await holdsFocus(target),
