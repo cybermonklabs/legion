@@ -1,16 +1,21 @@
 package pgmigrate
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
@@ -742,6 +747,64 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 	}
 }
 
+// Once go-pgquery's Parse has trapped, parseTree refuses every later text in the process, as a
+// text that does not parse, and names the first line of the text that trapped (trappedLine).
+// testdata/trapchild loads, with Load, a set whose one non-transactional migration is an index
+// build, which Load admits; a set whose marked migration nests SELECT 2,500 levels deep, on which
+// the parser traps; and the first set again, which Load now refuses with the error that follows a
+// trap, naming the deep migration's first line, its marker. The parse runs in another process,
+// since a trap breaks the parser pool that every test of the package shares, and in a program of
+// its own, since this package's test binary links testcontainers-go and so may not start itself
+// (.github/scripts/testcontainers_links.py).
+func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
+	t.Parallel()
+
+	ctx := testwait.Context(t)
+	goTool, err := exec.LookPath("go")
+	if err != nil {
+		goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
+	}
+	binary := filepath.Join(t.TempDir(), "trapchild")
+	// go test runs a package's tests in the package's directory, so the build reads its testdata.
+	if output, err := exec.CommandContext(ctx, goTool, "build", "-o", binary, "./testdata/trapchild").CombinedOutput(); err != nil {
+		t.Fatalf("build testdata/trapchild: %v:\n%s", err, output)
+	}
+	child := exec.CommandContext(ctx, binary)
+	var stderr bytes.Buffer
+	child.Stderr = &stderr
+	stdout, err := child.Output()
+	if err != nil {
+		t.Fatalf("run testdata/trapchild: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, &stderr)
+	}
+	const want = "ok 1\n" +
+		"migration 1_deep.up.sql: cannot parse non-transactional migration\n" +
+		`migration 1_index.up.sql: parse non-transactional migration: the parser trapped earlier in this process, on a text whose first line is "-- pgmigrate:non-transactional"` + "\n"
+	if string(stdout) != want {
+		t.Errorf("testdata/trapchild printed:\n%s\nwant:\n%s\nstderr:\n%s", stdout, want, &stderr)
+	}
+}
+
+// firstLine, the line a trap keeps (trappedLine), is the text up to its first '\n', cut to at most
+// 80 bytes, and never inside a rune: a 3-byte rune that starts at byte 79 is left out whole.
+func TestFirstLineIsCutAtEightyBytesOnARuneBoundary(t *testing.T) {
+	t.Parallel()
+
+	a79, a80 := strings.Repeat("a", 79), strings.Repeat("a", 80)
+	for _, row := range []struct{ name, sql, want string }{
+		{"a short first line before a second", "select 1\nselect 2", "select 1"},
+		{"a first line of exactly 80 bytes", a80 + "\nselect 2", a80},
+		{"a first line of 81 bytes", a80 + "b", a80},
+		{"a 3-byte rune starting at byte 79", a79 + "名b\nselect 2", a79},
+		{"an empty first line", "\nselect 1", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := firstLine(row.sql); got != row.want {
+				t.Errorf("firstLine(%q) = %q (%d bytes), want %q (%d bytes)", row.sql, got, len(got), row.want, len(row.want))
+			}
+		})
+	}
+}
+
 // treeNamesOf reads each raw parse node that declares relname or funcname. Over the pinned
 // pg_query_go protobuf schema, exactly six messages declare either field: the five that treeNamesOf
 // reads and WithCheckOption, a planner node that no raw parse tree holds. Holding this inventory
@@ -883,6 +946,58 @@ func TestTheTypedWalkReadsEveryNodeThatNamesARelationOrAFunction(t *testing.T) {
 		}
 		if _, ok := treeNamesOf(&pg_query.Node{}); ok {
 			t.Errorf("treeNamesOf(&Node{}) ok=true, want false")
+		}
+	})
+}
+
+// treeNamesOf refuses a statement where its own Node or a message of its tree carries unknown
+// bytes, as fieldList.admits refuses such a node: a relation or a function name in a field these
+// generated types do not declare lands there, and walk cannot range over them. The statement read
+// without them answers both its relations; with them on the statement's own Node, or on the
+// RangeVar of b, which it reaches through its SELECT, it answers ok false and no relation. Each row
+// parses the statement afresh, so the rows share nothing.
+func TestTheTypedWalkCannotReadAStatementThatCarriesUnknownFields(t *testing.T) {
+	t.Parallel()
+
+	const sql = `insert into a select * from b`
+	parse := func(t *testing.T) *pg_query.Node {
+		t.Helper()
+		stmts, ok := parseStatements(sql)
+		if !ok || len(stmts) != 1 {
+			t.Fatalf("parseStatements(%q) = %d stmts, ok=%v; want 1, true", sql, len(stmts), ok)
+		}
+		return stmts[0].tree
+	}
+
+	t.Run("without unknown bytes", func(t *testing.T) {
+		got, ok := treeNamesOf(parse(t))
+		want := []rangeVar{{Relname: "a"}, {Relname: "b"}}
+		if !ok || !slices.Equal(got.relations, want) {
+			t.Errorf("treeNamesOf(%q) = %#v, ok=%v; want relations=%#v, true", sql, got, ok, want)
+		}
+	})
+
+	t.Run("with unknown bytes on the statement's own Node", func(t *testing.T) {
+		tree := parse(t)
+		node := tree.ProtoReflect()
+		raw := protowire.AppendTag(nil, maxFieldNumber(node.Descriptor())+1, protowire.VarintType)
+		node.SetUnknown(protowire.AppendVarint(raw, 1))
+		if got, ok := treeNamesOf(tree); ok || len(got.relations) != 0 {
+			t.Errorf("treeNamesOf(%q) with unknown bytes on the statement's own Node = %#v, ok=%v; want no relation, false", sql, got, ok)
+		}
+	})
+
+	t.Run("with unknown bytes on the RangeVar of b", func(t *testing.T) {
+		tree := parse(t)
+		from := tree.GetInsertStmt().GetSelectStmt().GetSelectStmt().GetFromClause()
+		if len(from) != 1 || from[0].GetRangeVar().GetRelname() != "b" {
+			t.Fatalf("the SELECT of %q reads from %v, want the one RangeVar b", sql, from)
+		}
+		b := from[0].GetRangeVar().ProtoReflect()
+		raw := protowire.AppendTag(nil, maxFieldNumber(b.Descriptor())+1, protowire.VarintType)
+		b.SetUnknown(protowire.AppendVarint(raw, 1))
+		if got, ok := treeNamesOf(tree); ok || len(got.relations) != 0 {
+			t.Errorf("treeNamesOf(%q) with unknown bytes on the RangeVar of b = %#v, ok=%v; want no relation, false", sql, got, ok)
 		}
 	})
 }

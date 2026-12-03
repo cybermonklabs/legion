@@ -3,8 +3,10 @@ package pgmigrate
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -20,22 +22,57 @@ var errNotUTF8 = errors.New("the text is not valid UTF-8")
 // errParserPanicked is the error parseTree answers where go-pgquery's Parse panics on a text.
 var errParserPanicked = errors.New("the parser panicked")
 
-// parseTree reads sql with Postgres's own parser into its typed parse tree. It first checks the
-// whole text with utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8,
-// wherever the bad byte is, a comment included: without the check, Parse refuses a bad byte in a
-// literal, a quoted name or a dollar-quoted body and reads one in a comment. It then calls
-// go-pgquery's Parse, the one call of go-pgquery outside the tests, and turns a panic into
-// errParserPanicked.
+// trappedLine is the first line of the first text on which go-pgquery's Parse panicked in this
+// process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
+// instance back into its pool, where later parses on it answer wrong or trap again; so the census
+// refuses every later text as a text that does not parse, which tableSizeExemption's doc comment
+// states for a failure of the parser.
+var trappedLine atomic.Pointer[string]
+
+// parserTrappedError is the error parseTree answers for every text once Parse has panicked in this
+// process (trappedLine): first is the first line of the text that trapped.
+type parserTrappedError struct{ first string }
+
+func (e parserTrappedError) Error() string {
+	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line is %q", e.first)
+}
+
+// parseTree reads sql with Postgres's own parser into its typed parse tree. Once Parse has panicked
+// in this process, it answers every text a parserTrappedError, naming the first line of the text
+// that trapped, and calls Parse no more (trappedLine). Otherwise it first checks the whole text
+// with utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8, wherever the bad
+// byte is, a comment included: without the check, Parse refuses a bad byte in a literal, a quoted
+// name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, the
+// one call of go-pgquery outside the tests, and turns a panic into errParserPanicked. The first
+// panic in the process keeps the text's firstLine, which the check has made valid UTF-8.
 func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
+	if first := trappedLine.Load(); first != nil {
+		return nil, parserTrappedError{first: *first}
+	}
 	if !utf8.ValidString(sql) {
 		return nil, errNotUTF8
 	}
 	defer func() {
 		if recover() != nil {
+			line := firstLine(sql)
+			trappedLine.CompareAndSwap(nil, &line)
 			tree, err = nil, errParserPanicked
 		}
 	}()
 	return pgquery.Parse(sql)
+}
+
+// firstLine is sql up to its first '\n', cut to at most 80 bytes on a rune boundary.
+func firstLine(sql string) string {
+	line, _, _ := strings.Cut(sql, "\n")
+	if len(line) <= 80 {
+		return line
+	}
+	end := 80
+	for end > 0 && !utf8.RuneStart(line[end]) {
+		end--
+	}
+	return line[:end]
 }
 
 // statement is one statement of a migration: the type of its parse node, the node's typed parse
@@ -244,20 +281,27 @@ type treeNames struct {
 }
 
 // treeNamesOf reads the treeNames of a statement's parse node, ok false where the node cannot be
-// read. walk meets the fields of a node in an order the reflection does not fix, so treeNamesOf
-// sorts the relation names: the refusal then names the same relation of a statement on every census
-// (takesLaterExemptions). Each RangeVar met by walk is a relation, added once by its three
-// strings. The last part of the Funcname of each FuncCall, CreateFunctionStmt, CreateTrigStmt or
+// read. ok is also false where n itself or any message walk meets carries unknown bytes, as the
+// allow-list refuses such a node (fieldList.admits): a relation or a function name in a field these
+// generated types do not declare lands in unknown bytes, which walk cannot range over. walk meets
+// the fields of a node in an order the reflection does not fix, so treeNamesOf sorts the relation
+// names: the refusal then names the same relation of a statement on every census
+// (takesLaterExemptions). Each RangeVar met by walk is a relation, added once by its three strings.
+// The last part of the Funcname of each FuncCall, CreateFunctionStmt, CreateTrigStmt or
 // CreateEventTrigStmt met at any depth, folded with strings.ToLower, sets setConfig where it is
 // set_config: a FuncCall holds a call wherever it stands, and a CREATE FUNCTION, a CREATE TRIGGER
 // or a CREATE EVENT TRIGGER holds one for the function it names, which only refuses more.
 func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 	_, m, ok := nodeOf(n)
-	if !ok {
+	if !ok || len(n.ProtoReflect().GetUnknown()) > 0 {
 		return treeNames{}, false
 	}
 	var found treeNames
+	unknown := false
 	walk(m, func(msg protoreflect.Message) {
+		if len(msg.GetUnknown()) > 0 {
+			unknown = true
+		}
 		switch node := msg.Interface().(type) {
 		case *pg_query.RangeVar:
 			relation := rangeVarOf(node)
@@ -274,6 +318,9 @@ func treeNamesOf(n *pg_query.Node) (treeNames, bool) {
 			found.setConfig = found.setConfig || callsSetConfig(node.GetFuncname())
 		}
 	})
+	if unknown {
+		return treeNames{}, false
+	}
 	slices.SortFunc(found.relations, func(a, b rangeVar) int {
 		return cmp.Or(strings.Compare(a.Catalogname, b.Catalogname), strings.Compare(a.Schemaname, b.Schemaname), strings.Compare(a.Relname, b.Relname))
 	})

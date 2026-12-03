@@ -24,8 +24,6 @@ type indexStatement struct {
 // build validates existing rows and must not receive this mode's census size exception. Keeping
 // this mode idempotent makes a successful statement safe to repeat if recording its version
 // fails: unlike a transactional migration, the statement and version cannot commit atomically.
-// It reads the migration through the one typed reader (parseTree and statementsOf), as the census
-// does, and judges the parsed statements with concurrentIndexOf.
 func concurrentIndex(sql string) (indexStatement, error) {
 	tree, err := parseTree(sql)
 	if err != nil {
@@ -36,10 +34,6 @@ func concurrentIndex(sql string) (indexStatement, error) {
 	return concurrentIndexOf(statements)
 }
 
-// concurrentIndexParseError maps a parseTree error to concurrentIndex's refusal: a panic the
-// parser raised (errParserPanicked) becomes "cannot parse non-transactional migration"; any other
-// error, a syntax error or a text that is not valid UTF-8 among them, is wrapped as "parse
-// non-transactional migration: <err>".
 func concurrentIndexParseError(err error) error {
 	if errors.Is(err, errParserPanicked) {
 		return errors.New("cannot parse non-transactional migration")
