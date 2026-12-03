@@ -236,6 +236,15 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     // No second press took any of them out.
     expect(dismisses).toHaveLength(0);
 
+    // At desktop width the column opens the first row that returns, and can mark it read.
+    // Narrow this page before the replies and let the Inbox clear any item left in the URL.
+    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH - 1 });
+    await frameAndTask(page);
+    await expect(page).toHaveURL("/");
+    await expect(inboxList(page)).toBeVisible();
+    await expect(pane).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveCount(0);
+
     // The return: a session replies in the comment thread, bob in the ask's thread, and the
     // session to the direct message. With no reload each row is back in the Inbox, carrying its
     // own unread mark, and out of the Dismissed view.
@@ -246,8 +255,11 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
     });
     for (const id of [replyRowId(ask), replyRowId(comment), agentRowId(agent)]) {
       await expect(row(page, id)).toBeVisible();
-      await expect(row(page, id).getByRole("img", { name: "Unread" })).toBeVisible();
+      await expect(row(page, id).getByRole("img", { exact: true, name: "Unread" })).toBeVisible();
     }
+    await expect(page).toHaveURL("/");
+    await expect(pane).toHaveCount(0);
+    await expect(selectedRow(page)).toHaveCount(0);
     await expectNotDismissed(alice, [replyRowId(ask), replyRowId(comment), agentRowId(agent)]);
   } finally {
     await alice.close();
