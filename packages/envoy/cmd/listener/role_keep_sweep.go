@@ -111,6 +111,9 @@ type keptRoleSweep struct {
 	// long; the walk from 0 then reads what a walk from from would, as the stream holds no message
 	// older than mark.
 	mark walkedKeptCopy
+	// recovery rotates the post-hour former-holder subjects whose headers the next sweep scans.
+	// It is separate from the kept-lane cursor because one may advance while the other is pending.
+	recovery takeoverRecoverySweepState
 	// stream is the identity (bus.StreamIDMetadataKey) of the stream from counts in, empty until
 	// the loop's first pass reads one and while the stream carries none.
 	stream string
@@ -184,6 +187,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			slog.String("error", err.Error()))
 	}
 	taken := takenRoles(ctx, cfg)
+	taken, cfg.takeoverRecoverySweep = scheduledTakeoverRecords(ctx, cfg, &sweep.recovery, taken)
 	lanes := slices.Collect(maps.Keys(walk.lanes))
 	for role := range taken {
 		if _, found := walk.lanes[role]; !found {

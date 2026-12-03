@@ -109,6 +109,9 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	cfg.takeoverRecovery = len(options) != 0 && options[0].takeoverRecovery
+	if cfg.takeoverRecovery {
+		cfg.machineID = "gke"
+	}
 	forward := cfg.forwardRole
 	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {

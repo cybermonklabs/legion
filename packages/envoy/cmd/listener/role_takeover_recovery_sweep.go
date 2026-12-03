@@ -1,0 +1,336 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+)
+
+const (
+	takeoverRecoveryRequestLimit       = 1024
+	takeoverRecoveryFormerHolderLimit  = 200
+	takeoverRecoveryScanBatchLimit     = 1024
+	takeoverRecoveryScanBatchesPerPass = 2
+	takeoverRecoveryScanReplies        = 1025
+	takeoverRecoveryScanBytes          = 4 << 20
+	takeoverRecoveryScanWait           = 2 * time.Second
+	takeoverRecoveryScanInactive       = 30 * time.Second
+)
+
+// takeoverRecoveryRequestBudget is one scheduled sweep's shared allowance for requests that
+// recover a record after its first hour. Callers take a slot before they send the request.
+type takeoverRecoveryRequestBudget struct {
+	mu       sync.Mutex
+	requests int
+}
+
+func newTakeoverRecoveryRequestBudget() *takeoverRecoveryRequestBudget {
+	return &takeoverRecoveryRequestBudget{}
+}
+
+func (b *takeoverRecoveryRequestBudget) take() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.requests == takeoverRecoveryRequestLimit {
+		return false
+	}
+	b.requests++
+	return true
+}
+
+func (b *takeoverRecoveryRequestBudget) used() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.requests
+}
+
+// takeoverRecoverySweepState remembers the first subject that did not receive a scan attempt in
+// the last pass. It is owned by one kept-role sweep loop.
+type takeoverRecoverySweepState struct {
+	next int
+}
+
+// nextBatches chooses up to two disjoint batches of at most 1,024 subjects. A short final batch
+// gets a pass of its own before the next pass starts again at the first subject.
+func (s *takeoverRecoverySweepState) nextBatches(subjects []string) [][]string {
+	subjects = slices.Clone(subjects)
+	slices.Sort(subjects)
+	subjects = slices.Compact(subjects)
+	if len(subjects) == 0 {
+		s.next = 0
+		return nil
+	}
+	if s.next >= len(subjects) {
+		s.next = 0
+	}
+	end := min(len(subjects), s.next+takeoverRecoveryScanBatchesPerPass*takeoverRecoveryScanBatchLimit)
+	selected := subjects[s.next:end]
+	s.next = end
+	if s.next == len(subjects) {
+		s.next = 0
+	}
+	batches := make([][]string, 0, takeoverRecoveryScanBatchesPerPass)
+	for len(selected) != 0 {
+		n := min(len(selected), takeoverRecoveryScanBatchLimit)
+		batches = append(batches, selected[:n])
+		selected = selected[n:]
+	}
+	return batches
+}
+
+// takeoverRecoveryScanNames returns the only consumer names recovery scans may create. The edge
+// and Dispatch listeners do not hold the consumer grant and therefore create none.
+func takeoverRecoveryScanNames(machine string, edge bool) []string {
+	if edge {
+		return nil
+	}
+	switch machine {
+	case "gke", "envoy-hub":
+		return []string{"takeover-recovery-" + machine + "-0", "takeover-recovery-" + machine + "-1"}
+	default:
+		return nil
+	}
+}
+
+type takeoverRecoverySubjectScan struct {
+	present  map[string]struct{}
+	complete bool
+}
+
+func (s takeoverRecoverySubjectScan) has(subject string) bool {
+	_, ok := s.present[subject]
+	return ok
+}
+
+// scanTakeoverRecoverySubjects asks the server for the last header of every subject in subjects.
+// It creates at most one fixed-name consumer and leaves that consumer to the server's inactivity
+// cleanup. A changed stream, consumer, or partial pull preserves positive headers but proves no
+// subject absent.
+func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandlerConfig, budget *takeoverRecoveryRequestBudget, name, attempt string, subjects []string) (takeoverRecoverySubjectScan, error) {
+	result := takeoverRecoverySubjectScan{present: make(map[string]struct{})}
+	if len(subjects) == 0 {
+		result.complete = true
+		return result, nil
+	}
+	if !budget.take() {
+		return result, nil
+	}
+	js := cfg.client.JS()
+	before, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+	if err != nil {
+		return result, fmt.Errorf("read stream before recovery subject scan: %w", err)
+	}
+	if before.Config.MaxConsumers > 0 && before.Config.MaxConsumers-before.State.Consumers <= 4 {
+		return result, nil
+	}
+	if !budget.take() || !budget.take() {
+		return result, nil
+	}
+	consumer, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{
+		Name:               name,
+		Durable:            name,
+		DeliverPolicy:      nats.DeliverLastPerSubjectPolicy,
+		AckPolicy:          nats.AckNonePolicy,
+		FilterSubjects:     subjects,
+		HeadersOnly:        true,
+		InactiveThreshold:  takeoverRecoveryScanInactive,
+		MaxRequestBatch:    takeoverRecoveryScanReplies,
+		MaxRequestMaxBytes: takeoverRecoveryScanBytes,
+		MaxRequestExpires:  takeoverRecoveryScanWait,
+		Metadata:           map[string]string{"takeover_recovery_attempt": attempt},
+	})
+	if err != nil {
+		return result, nil
+	}
+	if consumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
+		return result, nil
+	}
+	if !budget.take() {
+		return result, nil
+	}
+	conn := cfg.client.Connection()
+	if conn == nil {
+		return result, errors.New("recovery subject scan has no NATS connection")
+	}
+	inbox := nats.NewInbox()
+	replies, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		return result, fmt.Errorf("subscribe to recovery subject scan replies: %w", err)
+	}
+	defer replies.Unsubscribe()
+	request, err := json.Marshal(struct {
+		Batch    int  `json:"batch"`
+		NoWait   bool `json:"no_wait"`
+		MaxBytes int  `json:"max_bytes"`
+	}{Batch: takeoverRecoveryScanReplies, NoWait: true, MaxBytes: takeoverRecoveryScanBytes})
+	if err != nil {
+		return result, err
+	}
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, request); err != nil {
+		return result, fmt.Errorf("pull recovery subject scan: %w", err)
+	}
+	pullCtx, cancel := context.WithTimeout(ctx, takeoverRecoveryScanWait)
+	defer cancel()
+	for range takeoverRecoveryScanReplies {
+		message, err := replies.NextMsgWithContext(pullCtx)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				break
+			}
+			return result, fmt.Errorf("read recovery subject scan reply: %w", err)
+		}
+		if message.Header.Get("Status") != "" {
+			break
+		}
+		metadata, err := message.Metadata()
+		if err != nil || metadata.Sequence.Stream > before.State.LastSeq {
+			continue
+		}
+		result.present[message.Subject] = struct{}{}
+	}
+	if !budget.take() {
+		return result, nil
+	}
+	afterConsumer, err := js.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+	if err != nil {
+		return result, fmt.Errorf("read recovery subject scan consumer: %w", err)
+	}
+	if !budget.take() {
+		return result, nil
+	}
+	after, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+	if err != nil {
+		return result, fmt.Errorf("read stream after recovery subject scan: %w", err)
+	}
+	if afterConsumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
+		return result, nil
+	}
+	if before.Config.Metadata[bus.StreamIDMetadataKey] != after.Config.Metadata[bus.StreamIDMetadataKey] ||
+		before.State.FirstSeq != after.State.FirstSeq || before.State.NumDeleted != after.State.NumDeleted {
+		return result, nil
+	}
+	result.complete = int(consumer.NumPending) == len(result.present) && afterConsumer.NumPending == 0
+	return result, nil
+}
+
+type takeoverRecoverySweepWork struct {
+	budget  *takeoverRecoveryRequestBudget
+	present map[string]struct{}
+}
+
+func (w *takeoverRecoverySweepWork) permits(subject string) bool {
+	_, ok := w.present[subject]
+	return ok
+}
+
+func (w *takeoverRecoverySweepWork) take() bool {
+	return w == nil || w.budget.take()
+}
+
+func takeoverNeedsScheduledRecovery(cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord) bool {
+	if !cfg.takeoverRecovery || !stored.Record.Bound {
+		return false
+	}
+	if _, handover := bus.TakeoverSuccessor(stored.Subject); handover {
+		return false
+	}
+	claimedAt := stored.Written
+	if claimedAt.IsZero() {
+		claimedAt = time.UnixMilli(stored.Record.ClaimedAt)
+	}
+	return cfg.now().After(claimedAt.Add(roleKeepWindow))
+}
+
+// scheduleTakeoverRecovery scans former-holder subjects in bounded, rotating batches and returns
+// only records whose subjects have a confirmed header. A completed empty scan finishes records at
+// their confirmed absence; a partial or refused scan leaves every record for a later sweep.
+func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerConfig, state *takeoverRecoverySweepState, records []bus.StoredTakeoverRecord) ([]bus.StoredTakeoverRecord, *takeoverRecoverySweepWork) {
+	names := takeoverRecoveryScanNames(cfg.machineID, cfg.edge != nil)
+	if len(names) == 0 {
+		return claimDrainTakeoverRecords(cfg, records), nil
+	}
+	ordinary := make([]bus.StoredTakeoverRecord, 0, len(records))
+	bySubject := map[string][]bus.StoredTakeoverRecord{}
+	for _, stored := range records {
+		if !takeoverNeedsScheduledRecovery(cfg, stored) {
+			ordinary = append(ordinary, stored)
+			continue
+		}
+		subject := contracts.LegacyAgentSubject(stored.Record.Previous)
+		bySubject[subject] = append(bySubject[subject], stored)
+	}
+	if len(bySubject) == 0 {
+		return ordinary, nil
+	}
+	subjects := slices.Collect(maps.Keys(bySubject))
+	budget := newTakeoverRecoveryRequestBudget()
+	work := &takeoverRecoverySweepWork{budget: budget, present: map[string]struct{}{}}
+	for batchIndex, batch := range state.nextBatches(subjects) {
+		if batchIndex == len(names) {
+			break
+		}
+		scan, err := scanTakeoverRecoverySubjects(ctx, cfg, budget, names[batchIndex], id.New(), batch)
+		if err != nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery subject scan did not complete",
+				slog.String("consumer", names[batchIndex]),
+				slog.String("error", err.Error()))
+			continue
+		}
+		for subject := range scan.present {
+			work.present[subject] = struct{}{}
+		}
+		if !scan.complete {
+			continue
+		}
+		for _, subject := range batch {
+			if scan.has(subject) {
+				continue
+			}
+			for _, stored := range bySubject[subject] {
+				record := stored.Record
+				record.Finished = true
+				if _, err := writeTakeoverRecord(ctx, cfg, stored, record); err != nil && !errors.Is(err, bus.ErrTakeoverRecordMoved) {
+					cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery could not finish a record whose former-holder subject is absent",
+						slog.String("role", record.Role),
+						slog.String("previous_session_id", record.Previous),
+						slog.String("record", stored.Subject),
+						slog.String("error", err.Error()))
+				}
+			}
+		}
+	}
+	for subject := range work.present {
+		ordinary = append(ordinary, bySubject[subject]...)
+	}
+	return ordinary, work
+}
+
+func claimDrainTakeoverRecords(cfg listenerDeliveryHandlerConfig, records []bus.StoredTakeoverRecord) []bus.StoredTakeoverRecord {
+	return slices.DeleteFunc(records, func(stored bus.StoredTakeoverRecord) bool {
+		return takeoverNeedsScheduledRecovery(cfg, stored)
+	})
+}
+
+func scheduledTakeoverRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, state *takeoverRecoverySweepState, taken map[string][]bus.StoredTakeoverRecord) (map[string][]bus.StoredTakeoverRecord, *takeoverRecoverySweepWork) {
+	var records []bus.StoredTakeoverRecord
+	for _, roleRecords := range taken {
+		records = append(records, roleRecords...)
+	}
+	records, work := scheduleTakeoverRecovery(ctx, cfg, state, records)
+	scheduled := make(map[string][]bus.StoredTakeoverRecord)
+	for _, stored := range records {
+		scheduled[stored.Record.Role] = append(scheduled[stored.Record.Role], stored)
+	}
+	return scheduled, work
+}
