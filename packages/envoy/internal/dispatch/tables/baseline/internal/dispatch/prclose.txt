@@ -1,0 +1,16 @@
+dynamic func Closer.candidates sites=1 writes=
+dynamic func Closer.storeEligible sites=2 writes=
+place decl idleIssueStatement sites=1 writes=
+place decl issueSelect sites=1 writes=
+place decl statusIssueStatement sites=1 writes=
+place func Closer.abandonAttempt sites=1 writes=pull_request_closes
+place func Closer.candidates sites=1 writes=
+place func Closer.clearCloseSent sites=1 writes=pull_request_closes
+place func Closer.dropAttempt sites=1 writes=pull_request_closes
+place func Closer.insertAttempt sites=1 writes=pull_request_closes
+place func Closer.markCloseSent sites=1 writes=pull_request_closes
+place func Closer.markRefused sites=1 writes=pull_request_closes
+place func Closer.recordAttempt sites=1 writes=
+place func Closer.recordClose sites=1 writes=pull_request_closes
+place func Closer.recordComment sites=1 writes=pull_request_closes
+place func Closer.storeEligible sites=2 writes=

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -134,6 +135,45 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 		}
 	}()
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
+}
+
+func TestTheCloseSettingIsOffUnlessOn(t *testing.T) {
+	t.Parallel()
+	const name = "DISPATCH_CLOSE_PULL_REQUESTS"
+	for _, row := range []struct {
+		label string
+		env   map[string]string
+	}{
+		{label: "unset"},
+		{label: "on", env: map[string]string{name: "on"}},
+		{label: "empty but set", env: map[string]string{name: ""}},
+		{label: "off", env: map[string]string{name: "off"}},
+		{label: "true", env: map[string]string{name: "true"}},
+		{label: "1", env: map[string]string{name: "1"}},
+		{label: "uppercase", env: map[string]string{name: "ON"}},
+		{label: "padded", env: map[string]string{name: " on "}},
+	} {
+		t.Run(row.label, func(t *testing.T) {
+			boot, err := resolveBootConfig(bootEnvironment(row.env))
+			if value, set := row.env[name]; set && value != "on" {
+				if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "unset") || !strings.Contains(err.Error(), `"on"`) {
+					t.Fatalf("resolveBootConfig with %s=%q: got %v, want a refusal naming the setting and both allowed states", name, value, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			closer := boot.pullRequestCloser(nil, nil, nil, nil, nil)
+			if _, on := row.env[name]; on {
+				if concrete, ok := closer.(*prclose.Closer); !ok || concrete == nil {
+					t.Fatalf("%s=on wired %T (%v), want a non-nil *prclose.Closer", name, closer, closer)
+				}
+			} else if closer != nil {
+				t.Fatalf("%s unset wired %T, want no closer", name, closer)
+			}
+		})
+	}
 }
 
 // bootEnvironment is an environment resolveBootConfig accepts, with overrides applied; an override
@@ -495,7 +535,8 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
-		"DISPATCH_MERGE_WINDOW_REPOS": TestMergeWindowRepositoriesSetting,
+		"DISPATCH_MERGE_WINDOW_REPOS":  TestMergeWindowRepositoriesSetting,
+		"DISPATCH_CLOSE_PULL_REQUESTS": TestTheCloseSettingIsOffUnlessOn,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 				t.Errorf("DatabaseURL = %q", boot.DatabaseURL)

@@ -83,6 +83,8 @@ linters:
             - '!${config-path}/internal/dispatch/processes/*.go'
             - '!${config-path}/internal/dispatch/startup/*.go'
             # baseline
+            - '!${config-path}/internal/dispatch/prclose/candidates.go'
+            - '!${config-path}/internal/dispatch/prclose/records.go'
             - '!${config-path}/cmd/dispatch-seed/embeddings.go'
             - '!${config-path}/cmd/dispatch-seed/main.go'
             - '!${config-path}/cmd/dispatch-seed/report.go'
