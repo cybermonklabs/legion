@@ -557,7 +557,11 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.markReviewsUnread(t.Context(), repo, 7); err != nil {
+			started, err := r.windowClock(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.markReviewsUnread(t.Context(), repo, started, 7); err != nil {
 				t.Fatal(err)
 			}
 		}, true, 0, true, true},

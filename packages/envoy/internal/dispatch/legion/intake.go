@@ -33,6 +33,7 @@ package legion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -620,8 +621,8 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 // untilDone runs step until it answers with no error, at once again for outcomeAgain, and after a
 // wait for an error: a database step that fails is retried in place, so a runner never moves past
 // a message it could not apply. While it waits it tells NATS the message is still in hand
-// (InProgress), so the ack wait does not redeliver it. It reports false when ctx, the handling,
-// ended first.
+// (InProgress), so the ack wait does not redeliver it. It reports false when the handling ends
+// first or a whole read finds that the intake no longer owns its hold.
 func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string, step func(context.Context) (outcome, error)) (outcome, bool) {
 	wait := in.firstRetry
 	for ctx.Err() == nil {
@@ -632,7 +633,7 @@ func (in *Intake) untilDone(ctx context.Context, msg *natsgo.Msg, project string
 			}
 			return result, true
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errWholeReadHoldLost) {
 			break
 		}
 		in.logger().Warn("legion intake: a database step failed; trying it again", "project", project, "retry_in", wait, "error", err)

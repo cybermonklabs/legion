@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -52,6 +53,12 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	})}
 	held.subscribing, held.bound = subscribing, bound
 	return held
+}
+
+// HoldIdentity returns the hold name and this intake's immutable holder ID, not whether it holds
+// the name now. A writer can compare them with the hold row in its transaction.
+func (h *HeldDurable) HoldIdentity() (string, uuid.UUID) {
+	return intakeHoldName(h.name), h.holder
 }
 
 // Run delivers from the durable while this process holds its hold, and stands by for the hold

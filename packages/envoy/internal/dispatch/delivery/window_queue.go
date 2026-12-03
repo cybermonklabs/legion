@@ -10,6 +10,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -29,9 +31,9 @@ type windowQueue struct {
 // other row that was is not. Every queue move an event recorded before the read began
 // (queue_request no higher than the sequence's value then) is answered by it, so its row's queue
 // place is read again; a move recorded after that keeps the row's queue place unread until the
-// next read, which its notification wakes (WindowReconcile.Run). The reads are made one at a
-// time under the reconcile's lease, so a read writes over an older one only. A row the read
-// would leave as it is gets no write, so a read that changes nothing wakes no evaluator.
+// next read, which its notification wakes (WindowReconcile.Run). The write transaction locks
+// the repository's queue read record first: a read overtaken after losing the lease writes nothing
+// and returns an empty answer. A row the read would leave as it is gets no write or notification.
 //
 // Each entry's head is a merge group, recorded with the default branch's head as its base_sha:
 // the read does not ask for the entry's own base commit, and nothing reads the column. A group no
@@ -42,13 +44,12 @@ type windowQueue struct {
 // queue move not answered stays so, until a read that names every entry's pull request. An entry
 // with no head commit leaves every group open.
 //
-// A read that fails, in a complete pass or in a refresh, marks the queue place of every row held
-// as queued or waiting for a read unread, keeps each row's last answer, and holds the
-// repository's refreshes off (queue_retry_at) until the next complete pass reads the queue, or
-// until GitHub's own wait after a rate limit if that is later.
+// A failed read not overtaken by a newer read marks older queued rows or rows waiting for a read
+// unread, keeps their last answer, and holds refreshes off (queue_retry_at) until the next complete
+// pass reads the queue, or until GitHub's own wait after a rate limit if that is later.
 func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, err error) {
 	defer func() {
-		if err == nil {
+		if err == nil || read.started.IsZero() {
 			return
 		}
 		delay := WindowReconcileInterval
@@ -58,13 +59,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		// A read cut short by its deadline still marks its rows; the write has a bound of its own.
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		_, writeErr := r.pool.Exec(writeCtx, `
-			update pull_request_window_facts
-			set unread = `+unreadEdit("$2", "$3")+`,
-				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
-			where repo = $1 and (queued or queue_request is not null)`,
-			repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds())
-		err = errors.Join(err, writeErr)
+		err = errors.Join(err, r.markQueueUnread(writeCtx, repo, read.started, delay))
 	}()
 	queued := map[int]string{}
 	groups := []string{} // never nil: a nil slice is SQL null, which would prune no group
@@ -105,11 +100,11 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
-		if err != nil {
-			return read, err
-		}
 		if read.started.IsZero() {
 			read.started = started
+		}
+		if err != nil {
+			return read, err
 		}
 		if data.Repository == nil || data.Repository.Default == nil || data.Repository.Default.Target == nil {
 			return read, errors.New("the default branch could not be read")
@@ -149,6 +144,14 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		return read, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	current, err := lockQueueRead(ctx, tx, repo, read.started)
+	if err != nil {
+		return read, err
+	}
+	if !current {
+		r.logger.Info("dispatch: a newer merge window queue read stands", "repo", repo.full, "started", read.started)
+		return windowQueue{}, nil
+	}
 	numbers := make([]int, 0, len(queued))
 	for number, head := range queued {
 		numbers = append(numbers, number)
@@ -212,4 +215,40 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		return read, err
 	}
 	return read, tx.Commit(ctx)
+}
+
+// lockQueueRead orders each repository's queue reads up to commit. The timestamp is from the
+// database, before the first page, so a slow read cannot write over one that started later.
+func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time.Time) (bool, error) {
+	var current bool
+	err := tx.QueryRow(ctx, `
+		insert into merge_window_queue_reads (repo, started) values ($1, $2)
+		on conflict (repo) do update set started = excluded.started
+		where merge_window_queue_reads.started < excluded.started returning true`,
+		repo.full, started).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return current, err
+}
+
+func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, started time.Time, delay time.Duration) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	current, err := lockQueueRead(ctx, tx, repo, started)
+	if err != nil || !current {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		update pull_request_window_facts
+		set unread = `+unreadEdit("$2", "$3")+`,
+			queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
+		where repo = $1 and (queued or queue_request is not null) and updated_at < $5`,
+		repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), started); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

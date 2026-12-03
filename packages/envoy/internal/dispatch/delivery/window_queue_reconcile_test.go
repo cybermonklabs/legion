@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,6 +23,112 @@ func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	facts := windowFactsOf(t, r, n).Facts
 	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"})
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
+}
+
+func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		name := "late answer"
+		if failed {
+			name = "late failure"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			const repo = "acme/widgets"
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			entry := func(n int) []any {
+				return []any{map[string]any{
+					"headCommit":  map[string]any{"oid": fmt.Sprintf("group-%d", n)},
+					"pullRequest": map[string]any{"number": n, "headRefOid": fmt.Sprintf("head-%d", n)},
+				}}
+			}
+			fake.mu.Lock()
+			fake.queue = entry(7)
+			fake.direct[8] = windowTestPull(8, "main")
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("record the initial queue: %v", err)
+			}
+
+			// Close just the lease connection, not the former holder's write pool or read context.
+			oldLease, err := pgx.ConnectConfig(ctx, r.pool.Config().ConnConfig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = oldLease.Close(ctx) }()
+			const leaseNamespace = int32(0x4C4F4F50)
+			if _, err := oldLease.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, leaseNamespace, windowReconcileLease); err != nil {
+				t.Fatal(err)
+			}
+			newer := *r
+			answered, release := make(chan struct{}), make(chan struct{})
+			pause := sync.OnceFunc(func() {
+				close(answered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			})
+			r.wait = func(context.Context, time.Duration) error { pause(); return ctx.Err() }
+			fake.mu.Lock()
+			fake.queueRefused = failed
+			fake.mu.Unlock()
+			done := make(chan error, 1)
+			go func() {
+				defer close(done)
+				done <- r.Pass(ctx)
+			}()
+			defer func() { cancel(); <-done }()
+			testwait.Receive(t, "the former holder has the old queue answer", answered)
+			if err := oldLease.Close(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			fake.mu.Lock()
+			fake.queue, fake.queueRefused = entry(8), false
+			fake.mu.Unlock()
+			lease := windowReconcileLeaseOf(t, &newer)
+			testwait.Eventually(t, "the successor takes the lease", func() bool {
+				return duty.Exclusive(ctx, newer.logger, lease, windowReconcileLease, time.Time{}, 0,
+					func(ctx context.Context) { err = newer.Pass(ctx) })
+			})
+			if err != nil {
+				t.Fatalf("the successor's pass failed: %v", err)
+			}
+			latest, err := ReadWindow(ctx, r.pool, repo)
+			if err != nil || latest.Repository == nil || !slices.Equal(latest.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
+				t.Fatalf("the successor's repository = %+v, %v; want the current checks", latest.Repository, err)
+			}
+			close(release)
+			if err := testwait.Receive(t, "the former holder finished", done); (err != nil) != failed {
+				t.Fatalf("former holder's pass = %v; want failure: %t", err, failed)
+			}
+
+			// A pass can commit its queue before a successor takes over but reach its repository
+			// upsert after the successor. The older complete read must also be refused.
+			old := windowQueue{branch: "old-main", base: "old-base", started: latest.Repository.ReadAt.Add(-time.Second)}
+			if err := r.writeRepository(ctx, repo, old, []string{"old-check"}, latest.Repository.BaseSHA); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := windowQueueBasis(t, r, 7), `queued=false unread=false basis=""`; got != want {
+				t.Errorf("the PR that left the queue = %s, want %s", got, want)
+			}
+			if got, want := windowQueueBasis(t, r, 8), `queued=true unread=false basis="queued"`; got != want {
+				t.Errorf("the PR that joined the queue = %s, want %s", got, want)
+			}
+			after, err := ReadWindow(ctx, r.pool, repo)
+			if err != nil || after.Repository == nil {
+				t.Fatalf("read the repository after the old write: %+v, %v", after.Repository, err)
+			}
+			got, want := after.Repository, latest.Repository
+			if got.DefaultBranch != want.DefaultBranch || got.BaseSHA != want.BaseSHA ||
+				!got.ReadAt.Equal(want.ReadAt) || !slices.Equal(got.RequiredChecks, want.RequiredChecks) {
+				t.Fatalf("the old write changed the repository to %+v, want %+v", got, want)
+			}
+		})
+	}
 }
 
 // A queue read must not clear the pending refresh of a move committed after that read began.

@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -222,9 +225,9 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // It keeps the read it fetched in pending until it is recorded, so an attempt made again after a
 // refused record records that read rather than reading the daemon again. It answers the read as it
 // was recorded, failed or good, and nil where it was not recorded: when the setting moved or went
-// meanwhile (recordWhole). It answers an error only for a write the database refused, the record
-// or the write of the read's start, which empties the skipped sequences, and for a stop that cut
-// the read short.
+// meanwhile (recordWhole). It answers an error for a refused database write, a stop that cut the
+// read short, or a lost intake hold. The runner hands a message back on hold loss rather than
+// retrying the read or applying the message under another intake's hold.
 func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeRead) (*wholeRead, error) {
 	read := *pending
 	if read == nil || read.stateURL != owed.setting.StateURL {
@@ -270,15 +273,19 @@ func (in *Intake) reads(project string, started *time.Time) {
 // `record: <why>` and none of its observations, so the last good observations stand and the read
 // is owed rather than its project's runner held on a value the database will never take. An error
 // is answered only when that record is refused too: the database itself is failing, and the caller
-// tries the record again in place.
+// tries the record again in place, except for a lost hold, which ends the handling.
 func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
 	project := owed.setting.Project
-	recorded, written, err := recordWhole(ctx, in.pool, owed, read)
-	if err != nil && ctx.Err() == nil {
+	var hold wholeReadHold
+	if in.durable != nil {
+		hold.name, hold.holder = in.durable.HoldIdentity()
+	}
+	recorded, written, err := recordWhole(ctx, in.pool, owed, read, hold)
+	if err != nil && !errors.Is(err, errWholeReadHoldLost) && ctx.Err() == nil {
 		in.logger().Warn("legion intake: record a whole read; recording it as a failed read", "project", project, "reason", owed.reason, "error", err)
 		refused := *read
 		refused.failure, refused.observed = fmt.Errorf("record: %w", err), false
-		if recorded, written, err = recordWhole(ctx, in.pool, owed, &refused); err == nil {
+		if recorded, written, err = recordWhole(ctx, in.pool, owed, &refused, hold); err == nil {
 			read = &refused
 		}
 	}
@@ -298,6 +305,40 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 	return read, nil
 }
 
+var errWholeReadHoldLost = errors.New("the Legion state intake no longer owns its hold")
+
+type wholeReadHold struct {
+	name   string
+	holder uuid.UUID
+}
+
+// lock checks the hold at the end of the write, against the database's current clock rather than
+// the transaction's start. A takeover must wait for this transaction to end once it locks the
+// row. This leaves renewal free to run while the transaction waits for the cursor or writes its
+// observations. Only ReadWhole's test seam runs with no durable and so no hold to check.
+func (hold wholeReadHold) lock(ctx context.Context, tx pgx.Tx) error {
+	if hold.name == "" {
+		return nil
+	}
+	var mine bool
+	err := tx.QueryRow(ctx, `
+		with held as materialized (
+			select holder, expires_at from duty_holds where name = $1 for share
+		)
+		select holder = $2 and expires_at > clock_timestamp() from held`,
+		hold.name, hold.holder).Scan(&mine)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return errWholeReadHoldLost
+	case err != nil:
+		return fmt.Errorf("check the Legion state intake's hold: %w", err)
+	case !mine:
+		return errWholeReadHoldLost
+	default:
+		return nil
+	}
+}
+
 // recordWhole writes read, made for owed, in one transaction that holds the project's position
 // (lockCursor): the step every whole read's record takes (recordRead: its observations where it
 // observed them, its legion_reads row naming owed's recorded reason, and its announcement), then
@@ -312,6 +353,8 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // (part), which its snapshot holds, and so does a read of a cursor that followed another daemon. A
 // failed read of the daemon the cursor follows keeps them: the read holds none of the events, and
 // a part held is applied whole when its transaction's last part arrives.
+// Before committing, the transaction locks the intake's hold row. A read whose holder lost the
+// hold rolls back all these writes, including the read's announcement and any cursor change.
 //
 // recorded is false when the project has no setting any more, and when its setting names another
 // URL than the daemon read. Where it has no setting, nothing is written here. Where the setting
@@ -319,7 +362,7 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // readWhole wrote before the call already and which this writes again, the later of the two kept:
 // the daemon was read all the same, so the read that the setting's change calls for waits
 // ReadRetryAfter after it.
-func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, err error) {
+func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead, hold wholeReadHold) (recorded bool, written int64, err error) {
 	project := owed.setting.Project
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -336,6 +379,9 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		`, project, read.started); err != nil {
 			return false, 0, fmt.Errorf("record the start of a whole read of %s whose setting moved: %w", project, err)
 		}
+		if err := hold.lock(ctx, tx); err != nil {
+			return false, 0, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return false, 0, fmt.Errorf("commit the start of a whole read of %s whose setting moved: %w", project, err)
 		}
@@ -351,6 +397,9 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
 			return false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
+	}
+	if err := hold.lock(ctx, tx); err != nil {
+		return false, 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, 0, fmt.Errorf("commit the Legion state read of %s: %w", project, err)
