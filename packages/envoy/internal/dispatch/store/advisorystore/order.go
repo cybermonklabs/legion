@@ -364,8 +364,10 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // owners' lock last (store.RecordReachedProjects). dispatch-store.md states it between its order
 // markers (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
+	DependencyLockGate.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
+	DependencyTree.Name,
 	PersonMarks.Name,
 	MachineLoginApprovals.Name,
 	AccessGroupName.Name,

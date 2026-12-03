@@ -38,8 +38,10 @@ Every advisory lock that Dispatch takes is one row of the registry, `internal/di
 The lock order is learned from what runs, by the method of the kernel's lock validator, lockdep (`order.go`). With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, which no production configuration sets, the registry records each take of a traced connection with the classes that connection holds (`recorder.go`); CI's dispatch-lock-order job runs the server's concurrent write tests that way and then fails on a cycle of the graph of "taken after" that `KnownCycles` does not hold, on a listed cycle that no longer occurs, and on an edge that runs against `advisorystore.Order`. A class is a row; the owner lock of an issue a create numbers, and of a document it creates, is a class of its own (`owner-lock/issue (created)`, `owner-lock/artifact (created)`, marked by `advisorystore.CreatedOwner`), since no other transaction can hold that key yet. A try never waits, so it orders nothing before what it took. The recorder sees one connection's holds, so a wait between two connections, through a row lock or a pool, is not in the graph. One cycle is known and listed: a create takes `owner-lock/project` and then `issue-rank`, a board PATCH that moves an issue takes `issue-rank` and then `owner-lock/issue`, and an `/api/v1` read mark takes `owner-lock/issue` and then `owner-lock/project`; one project and one issue of it meet all three, and dispatch://INFRA-7306 removes it at the board PATCH, whose edge the order exempts. The published order (`advisorystore.Order`, which `TestTheStoreNoteStatesThePublishedOrder` holds this list to):
 
 <!-- advisory lock order -->
+- `dependency-lock-gate`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
+- `dependency-tree`
 - `person-marks`
 - `machine-login-approvals`
 - `access-group-name`

@@ -21,6 +21,7 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/access/group_delete_race_test.go
   internal/dispatch/access/project_lock_test.go
   internal/dispatch/api/access_reads_under_locks_test.go
+  internal/dispatch/api/dependency_earlier_protocol_test.go
   internal/dispatch/api/inbox_read_test.go
   internal/dispatch/api/issue_cross_project_dependencies_test.go
   internal/dispatch/api/issue_dependencies_test.go
