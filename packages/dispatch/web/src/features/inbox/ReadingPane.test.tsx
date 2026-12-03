@@ -1260,6 +1260,10 @@ test("a stopped approval says it may have been recorded", async () => {
 test("a same-tick double click on Approve sends only one answer", async () => {
   const answer = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  // If the document has opened when the answer lands, approval refreshes its seeded version.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
+    versionText(4, "# Spec\n\nThe spec.\n")
+  );
   const ask = twoDocumentApproval();
   const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
 
@@ -1276,6 +1280,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
     view.unmount();
     answer.resolve({} as Ask);
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 
