@@ -602,6 +602,7 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
+  const requestChangesPress = heldPress(review.isPending, () => setRequestChangesOpen(true));
 
   return (
     <div
@@ -614,7 +615,13 @@ export function ApprovalChip({
         // Inside `NoTooltips`, the document whose approval this is, which an approval request's
         // own address puts the focus on.
         data-approval-artifact={page === null ? undefined : artifact.id}
-        onClick={() => setReviewsOpen(true)}
+        onClick={(event) => {
+          // The dialog gives the focus back to what held it as it opened, and Safari focuses no
+          // button a pointer presses: so the chip takes the focus first, as `contents-frame.tsx`'s
+          // Outline does.
+          event.currentTarget.focus();
+          setReviewsOpen(true);
+        }}
         ref={chipButton}
         title={
           tooltips && approval.state === "stale"
@@ -674,7 +681,14 @@ export function ApprovalChip({
                 ? pageHeaderControl
                 : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
-            {...heldPress(review.isPending, () => setRequestChangesOpen(true))}
+            aria-disabled={requestChangesPress["aria-disabled"]}
+            onClick={(event) => {
+              // The dialog gives the focus back to what held it as it opened. A pointer's press
+              // (`detail` counts its clicks) puts it here first, since Safari's focuses no button;
+              // Shift+R on the chip presses with a click of no count and leaves it on the chip.
+              if (event.detail > 0 && !review.isPending) event.currentTarget.focus();
+              requestChangesPress.onClick();
+            }}
             ref={requestChangesButton}
             type="button"
           >

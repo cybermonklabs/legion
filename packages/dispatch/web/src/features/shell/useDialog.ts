@@ -107,9 +107,12 @@ export function hearDialogsOpen(hear: (container: HTMLElement) => void): () => v
 }
 
 /** The mark of an element a dialog gives the focus back to as it closes where the control it was
- *  to give the focus back to has gone since: a row of the new issue page, whose acts are drawn
- *  only while the row holds the focus, so a dialog opened from an act takes the act away as it
- *  takes the focus (decision 396). No element of today's pages carries it. */
+ *  to give the focus back to has gone since. A row of the new issue page carries it, whose acts
+ *  are drawn only while the row holds the focus, so a dialog opened from an act takes the act away
+ *  as it takes the focus (decision 396; `NodeRow.tsx`). So does the live view's group of its
+ *  context ring and question mark: a ring with no reading is drawn only while its panel is open.
+ *  The marked element takes the focus itself, so it carries a `tabindex` (`-1` where it is no Tab
+ *  stop). */
 export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 /** The element nearest around a control that carries `DIALOG_RETURN_ATTRIBUTE`, by the control,
