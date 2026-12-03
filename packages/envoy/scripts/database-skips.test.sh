@@ -190,7 +190,7 @@ count() {
   if [ -z "$JOB_RUNNER_TEMP" ]; then
     return
   fi
-  # INFRA-6315 compares these controls' tests between commits. Both go-test-events-check and
+  # go_cpu_record.py kept compares these controls' tests between commits. Both go-test-events-check and
   # go_cpu_record.py coverage read only top-level *.jsonl, so neither counts these copies.
   local dest="$JOB_RUNNER_TEMP/go-test-events/controls/database-skips.test.sh/$name"
   for file in "$WORK"/{runner,events-*}/go-test-events/*.jsonl; do

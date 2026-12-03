@@ -724,7 +724,7 @@ jobs:
     uses: ./.github/workflows/ci-job-envoy-go.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      round-trips: ${{ inputs.round-trips || '' }}
+      round-trips: ${{ inputs.round-trips }}
 
   # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
   envoy-infra-go:

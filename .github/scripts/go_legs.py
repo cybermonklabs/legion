@@ -43,9 +43,10 @@ warning annotations on the file they are about, so nothing else reaches the go t
 `--dedicated-postgres` instead lists envoy-go leg 3's separate invocations from the legs file,
 one package argument, hyphenated name and localhost port per tab-separated line. Those packages still occupy
 one place each, but do not appear in the ordinary package arguments of any leg.
+It exits 1 when the file has no packages/envoy entry or its dedicated Postgres map is malformed.
 
-It exits 1 on a problem that is an error, naming each, and 2 on a usage error and when the file
-has no such module, job or leg.
+The ordinary leg listing exits 1 on a problem that is an error, naming each, and 2 on a usage
+error and when the file has no such module, job or leg.
 
 The repository is the one this script sits in, so a copy of it in a fixture tree reads that
 tree's file and module: go-legs.test.sh runs it so.

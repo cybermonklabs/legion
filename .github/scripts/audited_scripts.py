@@ -34,12 +34,14 @@ class AuditedScript:
     `go test` it runs there for each argument list a step passes it (the run:'s text after the
     script's path, "" for none), the one it runs for each argument list a legs step passes it
     after `xargs <path>` (`xargs`, each the go test the packages xargs appends are appended to),
+    any additional script lines appended after that xargs command (`after`, by argument list),
     and the SHA-256 of the text that reading was of."""
 
     module: str
     commands: dict[str, str]
     sha256: str
     xargs: dict[str, str] = field(default_factory=dict)
+    after: dict[str, str] = field(default_factory=dict)
 
 
 # The tests envoy-go's "Count the store-form rows on each backend" names, in the order its run:
@@ -101,6 +103,7 @@ UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
              "TestWithNoSourceTheRefusalNamesEverySource)$'")
 
 UNIT_LEG_WRAPPER = "packages/envoy/scripts/ci-leg-tests.sh"
+UNIT_LEG_ARGS = f"--timeout 20m --skip {UNIT_SKIP} --count-table --"
 UNIT_GO_TEST = f"go test -json -count=1 -skip {UNIT_SKIP} -timeout 20m"
 
 # Each script a step of ci.yaml's router runs, read by a person, with the one `go test` it runs for
@@ -139,8 +142,12 @@ AUDITED_SCRIPTS = {
         module="packages/envoy",
         commands={},
         xargs={
-            f"{leg} --timeout 20m --skip {UNIT_SKIP} --count-table --": UNIT_GO_TEST
+            f"{leg} {UNIT_LEG_ARGS}": UNIT_GO_TEST
             for leg in ("1", "2", "3", "4", "5", "${{ matrix.leg }}")
+        },
+        after={
+            f"3 {UNIT_LEG_ARGS}": "\npython3 ../../.github/scripts/go_legs.py --dedicated-postgres | cut -f1 "
+                                  f"| xargs -r -n 1 {UNIT_GO_TEST}",
         },
         sha256="1b39c4a9675c700e2950ac0f62b074b809546cb99b0ade89aa299473dd552daa",
     ),
@@ -288,10 +295,7 @@ def reading_of(workdir: str, script: str) -> Reading | None:
     entry = AUDITED_SCRIPTS[path]
     if piped:
         script = (f"set -o pipefail\n{piped.group('lister')} | xargs {piped.group('empty') or ''}"
-                  f"{entry.xargs[arguments]}")
-        if path == UNIT_LEG_WRAPPER and arguments.startswith("3 "):
-            script += ("\npython3 ../../.github/scripts/go_legs.py --dedicated-postgres | cut -f1 "
-                       f"| xargs -r -n 1 {entry.xargs[arguments]}")
+                  f"{entry.xargs[arguments]}{entry.after.get(arguments, '')}")
         return Reading(path=path, entry=entry, script=script)
     return Reading(path=path, entry=entry, script=entry.commands[arguments])
 

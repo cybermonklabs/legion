@@ -596,11 +596,17 @@ for parity in 0 1 all none; do
 done
 
 echo "case: a round-trips mode changes no router output"
+declare -A default_outputs=()
+for verdicts in true false; do
+  # As in the comparison below, use stdout and leave stderr visible even if outputs fails.
+  printf -v "default_outputs[$verdicts]" '%s' \
+    "$(outputs --event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")"
+done
 for mode in plain delay-0.5ms delay-1ms sample-alone; do
   for verdicts in true false; do
     args=(--event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")
     check "$mode with filters $verdicts keeps the default outputs" \
-      "$(is "$(outputs "${args[@]}" --input round-trips="$mode")" "$(outputs "${args[@]}")")"
+      "$(is "$(outputs "${args[@]}" --input round-trips="$mode")" "${default_outputs[$verdicts]}")"
   done
 done
 

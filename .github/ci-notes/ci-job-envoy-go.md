@@ -38,12 +38,10 @@ from:
 
 ## Why the unit leg samples its Postgres connections
 
-The unit step below runs the leg's packages in one go test, several test binaries at once
-against this one service, and some of them run their own tests several at a time, each
-test on a database and pools of its own, so this samples the service's client connections
-every 2 s from here on, and the step after the unit step prints the peak against
-max_connections: a change that makes the step open more at once shows there before it
-shows as a 53300 refusal.
+“Unit test envoy Go package” runs each leg's shared packages in one `go test`, with several test binaries using the same Postgres service at once.
+Some binaries also run tests in parallel, with a database and connection pools for each test.
+“Sample the service's connections while the unit tests run” counts the shared service's client connections every 2 s, but does not sample leg 3's six dedicated servers.
+“Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
 Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
 The loop runs in the background past its own step, until the runner ends the job.
 
@@ -62,10 +60,9 @@ verification's check c8 requires.
 
 ## What the database skip counter tests
 
-The unit legs run their packages through the one skip counter of the module's
-database-backed packages, which envoy-go-race-api runs the Dispatch API through too, so the
-counter's own test runs here: packages/envoy/scripts/database-skips.test.sh plants a skipped
-test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
+The unit legs and envoy-go-race-api use the same skip counter for the module's database-backed packages.
+“Test the database skip counter” runs `packages/envoy/scripts/database-skips.test.sh`.
+The harness plants a skipped test in ./internal/cipher/api/, ./cmd/cipherd/, ./internal/holdrecord/ and
 ./internal/dispatch/api/ through a Go overlay and
 holds the counter to count it; holds it to database_skips=UNKNOWN with a variable unset
 and on a report that shows no run (no test of its packages ran, or one package's did not);
@@ -80,7 +77,7 @@ the tests it is about.
 ## What the natslive step runs
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
-The real-server tests, a rendered authorization on testnats.HubImage (nats-server 2.15.3, the clustered hub's) among them, are the one thing an in-process server cannot reproduce: they sit behind the natslive tag, and this step is where they run.
+“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests, including the rendered authorization on testnats.HubImage (nats-server 2.15.3, the clustered hub's) that an in-process server cannot reproduce.
 internal/bus has tests of its own there.
 One is the consumer cap: the module links nats-server v2.15.1, the VM hub's, in process, which
 caps a stream that sets no cap at a default of its own and takes a change of MaxConsumers

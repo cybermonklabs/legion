@@ -114,14 +114,23 @@ start() {
 }
 
 report() {
-  local pid_file pid deadline file rows
+  local i pid pid_file deadline file rows
+  local -a pid_files signaled=()
   shopt -s nullglob
-  for pid_file in "$state"/*.pid; do
-    read -r pid < "$pid_file"
+  pid_files=("$state"/*.pid)
+  for i in "${!pid_files[@]}"; do
+    read -r pid < "${pid_files[i]}"
     # Only signal the probe. An exited sampler's PID might have been reused, and a
     # zombie awaiting reaping no longer has an executable to wait for.
     if [[ /proc/$pid/exe -ef $bin ]] && kill -TERM "$pid" 2>/dev/null; then
-      deadline=$((SECONDS + 20))
+      signaled[i]=$pid
+    fi
+  done
+  deadline=$((SECONDS + 20))
+  for i in "${!pid_files[@]}"; do
+    pid_file=${pid_files[i]}
+    if [[ -n ${signaled[i]:-} ]]; then
+      pid=${signaled[i]}
       while [[ /proc/$pid/exe -ef $bin ]] && (( SECONDS < deadline )); do sleep 0.1; done
       if [[ /proc/$pid/exe -ef $bin ]] && kill -KILL "$pid" 2>/dev/null; then
         printf '::warning::postgres-roundtrips.sh: killed sampler %s after waiting for TERM\n' "${pid_file##*/}"

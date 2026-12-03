@@ -83,6 +83,7 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
+from audited_scripts import UNIT_LEG_WRAPPER
 from ci_filter_coverage import CACHE_WORKFLOW, TEST_SUFFIX, Read, TagRun, exact, gotestsum_prefix, repo_files, run
 from ci_filter_coverage import at as at_in, gate as gate_in, load_repository_yaml, workflow_callers, REPO
 # Rule 10 of check-workflow-files.sh requires this wrapper for each bun test step of ci.yaml's
@@ -1864,7 +1865,6 @@ ENVOY_RACE_LEGS_JOB = "envoy-go-race-legs"
 ENVOY_INTEGRATION_PACKAGE = "internal/integration"
 ENVOY_LEGS = go_legs.module_entry(ENVOY, Path(GO_LEGS))
 UNIT_TEST_STEP = "Unit test envoy Go package"
-UNIT_LEG_WRAPPER = "packages/envoy/scripts/ci-leg-tests.sh"
 DEDICATED_POSTGRES_SCRIPT = ".github/scripts/envoy-go-dedicated-postgres.sh"
 DEDICATED_POSTGRES_STEP = "Start dedicated Postgres servers for leg 3"
 

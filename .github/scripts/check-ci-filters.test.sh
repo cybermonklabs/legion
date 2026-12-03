@@ -8357,7 +8357,7 @@ typo=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); e["envoy-go-ty
 out=$(envoy_legs_held "$typo")
 check "is refused" "$(contains "$out" '^RAISED: ')"
 check "names the key and the jobs whose legs run" \
-  "$(contains "$out" "its keys are elsewhere, envoy-go, envoy-go-race, envoy-go-race-api, envoy-go-race-docs, envoy-go-typo, twice, unlisted, and the jobs whose legs run are envoy-go")"
+  "$(contains "$out" "its keys are elsewhere, envoy-go, envoy-go-leg-3-postgres, envoy-go-race, envoy-go-race-api, envoy-go-race-docs, envoy-go-typo, twice, unlisted, and the jobs whose legs run are envoy-go")"
 
 echo "case: an envoy go-legs.yaml entry without unlisted"
 nohome=$(python3 -c 'import json, sys; e = json.loads(sys.argv[1]); del e["unlisted"]; print(json.dumps(e))' "$real_envoy")

@@ -79,8 +79,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # The lister gives the unit wrapper the shared packages, including any unlisted packages
     # leg 5 runs, and leg 3 also runs each dedicated package on its own server.
     # Both kinds use the skip counter with the same flags, so the broker's table is counted.
-    # It names those and not the superset ./...: the module but the race lane's packages other
-    # than those whose skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
+    # check-ci-filters.sh reduces only a one-line go test, so the step is pinned whole; its Runs
+    # name ENVOY_SHARED_PACKAGES (including unlisted packages) and each of ENVOY_DEDICATED_PACKAGES,
+    # not the superset ./...: the module but the race lane's packages other than those whose
+    # skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
     # service's natscallout and the test NATS servers run in a leg too),
     # internal/integration, which the integration step tests, the text checks, which the
     # text-check job runs, and the architecture-note and spec-file packages and
@@ -130,7 +132,7 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
-    (DEDICATED_POSTGRES_SCRIPT, f"run by {DEDICATED_POSTGRES_START} and the leg's round-trip probe step"),
+    (DEDICATED_POSTGRES_SCRIPT, f"run by {DEDICATED_POSTGRES_START} and {at(ENVOY_LEGS_JOB, ROUNDTRIPS_START, ENVOY_GO_FILE)}"),
     (LOOPBACK_SCRIPT, f"run by {LOOPBACK_STEPS}"),
     (".github/scripts/postgres-service-address.sh",
      f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}; {LOOPBACK_SCRIPT} runs it in {LOOPBACK_STEPS}"),
