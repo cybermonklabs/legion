@@ -410,6 +410,68 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	}
 }
 
+// AttemptsWithin is the number of attempts RetryLockTimeouts makes under the zero Locking's budget
+// and pauses when every attempt spends wait on the clock and then times out. On a fake clock each
+// attempt moves the fake by wait and fails with a *LockTimeoutError, and the test moves the fake
+// to each pause the retry arms until the retry gives up; the attempts it made are AttemptsWithin's
+// count. Under production's three-minute budget that count is 20 attempts that each give up at
+// once (the 20th starts at 174 s, a 21st would at 184 s), 19 that each wait 500 ms (the 19th
+// starts at 173 s, a 20th would at 183.5 s), 14 that each wait LockTimeout (the 14th starts at
+// 179 s, a 15th would at 194 s) and 2 that each wait 120 s (a third would start at 246 s).
+func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T) {
+	t.Parallel()
+	if LockTimeoutRetryBudget != 3*time.Minute || LockTimeout != 5*time.Second {
+		t.Fatalf("LockTimeoutRetryBudget is %v and LockTimeout %v, want 3m0s and 5s, the bounds the rows count under", LockTimeoutRetryBudget, LockTimeout)
+	}
+	for _, row := range []struct {
+		wait time.Duration
+		want int
+	}{{0, 20}, {500 * time.Millisecond, 19}, {LockTimeout, 14}, {120 * time.Second, 2}} {
+		t.Run(row.wait.String(), func(t *testing.T) {
+			t.Parallel()
+			if got := AttemptsWithin(row.wait); got != row.want {
+				t.Errorf("AttemptsWithin(%v) = %d, want %d", row.wait, got, row.want)
+			}
+			timedOut := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
+			fake := clocktest.New(time.Unix(0, 0).UTC())
+			var attempts atomic.Int32
+			done := make(chan error, 1)
+			go func() {
+				done <- Locking{Clock: fake}.RetryLockTimeouts(context.Background(), "held", func(context.Context) error {
+					attempts.Add(1)
+					fake.Advance(row.wait)
+					return timedOut
+				})
+			}()
+			// Between two attempts the retry's one timer on the fake is its pause; the test moves the
+			// fake to it, and the next attempt runs.
+			var err error
+			for returned := false; !returned; {
+				armed := testwait.Until(t, "the retry to arm its next pause or to return", func() ([]time.Time, bool) {
+					select {
+					case err = <-done:
+						returned = true
+						return nil, true
+					default:
+					}
+					armed := fake.Armed()
+					return armed, len(armed) > 0
+				})
+				if !returned {
+					fake.Set(armed[0])
+				}
+			}
+			if got, want := int(attempts.Load()), AttemptsWithin(row.wait); got != want {
+				t.Errorf("RetryLockTimeouts made %d attempts that each waited %v, want AttemptsWithin's %d", got, row.wait, want)
+			}
+			var lockTimeout *LockTimeoutError
+			if !errors.As(err, &lockTimeout) || lockTimeout != timedOut {
+				t.Errorf("RetryLockTimeouts returned %v, want the attempts' *LockTimeoutError", err)
+			}
+		})
+	}
+}
+
 // A Locking started with ForRun shares one RetryBudget across every step of one migration run
 // (RetryVersionTableLockTimeouts and each RetryLockTimeouts), from when ForRun was called on its
 // Clock. Once the first step spends the budget, the second step makes exactly one attempt and

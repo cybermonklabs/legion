@@ -3,10 +3,11 @@ body: |-
   Dispatch's pre-deploy census (`envoy-dispatch census`) refuses every pending migration except
   the 424 files `main` held at `20f7ea15e3` — which it exempts by name
   (`internal/dispatch/store/held_exempt.txt`), so a migration added later with an old version is
-  held to the list — that takes ACCESS EXCLUSIVE on a table the release before it reads with no
-  gap long enough for a migration's lock: 24 tables, among them `asks`, `issues`, `graph_nodes`,
-  `graph_tuples`, `artifacts`, `comments` and `messages`, each with the measurement of 2026-12-03
-  that put it on the list (`internal/dispatch/store/held_tables.go`). The census reads each
+  held to the list — that takes ACCESS EXCLUSIVE on a relation the release before it reads with too
+  few gaps for a migration's lock: 28 tables, among them `artifacts`, `issues`, `comments`, `asks`,
+  `graph_tuples` and `graph_nodes`, derived in code from a 3,000-sample `pg_locks` read of
+  2026-12-03 by the rule `(1 - p)^n >= 0.01` over `n = pgmigrate.AttemptsWithin(pgmigrate.LockTimeout)`
+  attempts (`p < 28.03%` at `n = 14`; `internal/dispatch/store/held_tables.go`). The census reads each
   statement with Postgres's own parser as PostgreSQL 18 locks it, an index's lock as its table's,
   reading boolean option values in `reindex` and `vacuum` as Postgres's `defGetBoolean` does and
   failing closed on unreadable values; a test holds that reading to the locks PostgreSQL 18.7

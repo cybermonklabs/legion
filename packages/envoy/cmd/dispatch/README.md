@@ -4719,7 +4719,7 @@ An argument `envoy-dispatch` does not know is refused with exit 2, never served,
 #### Relations read without a gap
 
 The census refuses a pending migration that takes ACCESS EXCLUSIVE on a relation of the list in `internal/dispatch/store/held_tables.go` that the database holds (`pgmigrate.CensusOptions.Held`).
-The release that serves reads each of these relations in reads that hold it for 10 to 30 s, searches and backlink closures among them, with no gap between the reads long enough for a migration's lock.
+The release that serves holds an `AccessShareLock` on each of these relations often enough that a migration's retry budget is likely to miss a free moment (the longest holds, searches and backlink closures among them, run for 10 to 30 s, and even shorter reads leave too few gaps).
 A migration that takes ACCESS EXCLUSIVE on such a relation waits behind every read, and every read after it waits behind the migration.
 So each attempt of the runner times out at its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
 The rule covers every migration except the 424 files `main` held at `20f7ea15e3`, which the census exempts by name (`internal/dispatch/store/held_exempt.txt`).
@@ -4759,54 +4759,78 @@ The refusal names the statement's kind, the relation, the measurement that put t
 
 - otherwise, a form that takes no ACCESS EXCLUSIVE on the relation.
 
-A relation comes off the list only in the pull request that makes its reads short, with its measurement run again and the new numbers written beside its entry.
+A relation comes off the list only in the pull request that makes its reads short, with the sample taken again and the new numbers written into `internal/dispatch/store/held_tables.go`.
 
-Every entry was measured on 2026-12-03 while build `e778a6d640` served two pods.
-A sample of `pg_locks` (below) found a holder of `AccessShareLock` in every one of 3,000 samples from 06:45Z to 06:58Z, about 245 ms apart, on these four tables, with the oldest holder's age at p50, p95 and at most:
+The list is derived in code from one sample of `pg_locks` and the runner's own constants:
 
-| Table | p50 | p95 | Most |
+- On 2026-12-03 from 14:58:25Z to 15:10:44Z, while two pods of build `e778a6d640` served, 3,000 read-only samples of `pg_locks` on Dispatch's production database, a median 236 ms apart and at most 771 ms, counted the sessions holding a granted `AccessShareLock` on every relation of schema `public`, joined to the holders' transaction starts.
+  117 tables and views had a holder in at least one sample.
+
+- Under `pgmigrate.LockTimeoutRetryBudget` (3 min) and its pauses (`pgmigrate.LockTimeoutRetryPause`, 2 s, doubling up to `pgmigrate.LockTimeoutRetryPauseMax`, 10 s), a migration whose attempts each wait `pgmigrate.LockTimeout` (5 s) and time out gets `n = pgmigrate.AttemptsWithin(pgmigrate.LockTimeout) = 14` attempts (a migration that sets a shorter `lock_timeout` gets more, up to `pgmigrate.AttemptsWithin(0) = 20`).
+
+- Treating the samples as independent, a relation free in share `p` of samples is held at every one of `n` attempts with chance `(1 - p)^n`.
+  The census holds every relation whose chance is at least 1% (`(1 - p)^n >= 0.01`), which sets the cut at `p < 1 - 0.01^(1/n)` — 28.03% at `n = 14`.
+
+That rule puts 28 tables on the list (`internal/dispatch/store/held_tables.go`):
+
+| Relation | Free (`p`) | Longest gap | Oldest holder (p50 / p95 / max) |
 | --- | --- | --- | --- |
-| `asks` | 12.5 s | 19.2 s | 29.8 s |
-| `issues` | 12.7 s | 23.6 s | 46.6 s |
-| `graph_nodes` | 12.5 s | 17.8 s | 29.8 s |
-| `graph_tuples` | 12.6 s | 19.2 s | 29.8 s |
+| `artifacts` | 0.30% (9 / 3,000) | 459 ms | 10.7 s / 14.8 s / 17.8 s |
+| `issues` | 0.47% (14 / 3,000) | 459 ms | 10.5 s / 14.7 s / 17.8 s |
+| `comments` | 0.50% (15 / 3,000) | 240 ms | 10.6 s / 14.7 s / 17.8 s |
+| `asks` | 0.53% (16 / 3,000) | 459 ms | 10.6 s / 14.7 s / 17.8 s |
+| `graph_tuples` | 0.60% (18 / 3,000) | 459 ms | 10.7 s / 14.8 s / 17.8 s |
+| `graph_nodes` | 0.77% (23 / 3,000) | 459 ms | 10.6 s / 14.8 s / 17.8 s |
+| `message_blocks` | 0.87% (26 / 3,000) | 680 ms | 10.5 s / 14.7 s / 17.8 s |
+| `projects` | 1.17% (35 / 3,000) | 1,642 ms | 10.5 s / 14.7 s / 16.6 s |
+| `document_blocks` | 1.60% (48 / 3,000) | 912 ms | 10.6 s / 14.7 s / 17.8 s |
+| `artifact_versions` | 1.67% (50 / 3,000) | 1,348 ms | 10.6 s / 14.7 s / 16.6 s |
+| `messages` | 1.77% (53 / 3,000) | 1,810 ms | 10.5 s / 14.7 s / 17.8 s |
+| `events` | 3.53% (106 / 3,000) | 1,407 ms | 18.4 s / 110.3 s / 138.4 s |
+| `document_block_texts` | 4.00% (120 / 3,000) | 8,942 ms | 10.6 s / 14.7 s / 16.6 s |
+| `embeddings` | 4.53% (136 / 3,000) | 10,262 ms | 11.0 s / 14.9 s / 26.9 s |
+| `document_search` | 4.67% (140 / 3,000) | 9,778 ms | 10.7 s / 14.7 s / 16.6 s |
+| `comment_block_texts` | 4.77% (143 / 3,000) | 12,874 ms | 10.7 s / 14.7 s / 16.6 s |
+| `ask_block_texts` | 4.77% (143 / 3,000) | 12,874 ms | 10.7 s / 14.7 s / 16.6 s |
+| `refs` | 15.97% (479 / 3,000) | 2,133 ms | 1.5 s / 8.4 s / 17.8 s |
+| `block_refs` | 16.87% (506 / 3,000) | 2,106 ms | 1.5 s / 8.4 s / 17.8 s |
+| `comment_blocks` | 19.87% (596 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
+| `comment_block_refs` | 20.87% (626 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
+| `message_block_refs` | 21.30% (639 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
+| `ask_blocks` | 21.30% (639 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
+| `ask_block_refs` | 21.33% (640 / 3,000) | 2,243 ms | 1.2 s / 6.6 s / 17.8 s |
+| `issue_components` | 25.40% (762 / 3,000) | 2,387 ms | 1.1 s / 7.1 s / 17.8 s |
+| `issue_links` | 25.40% (762 / 3,000) | 2,387 ms | 1.1 s / 7.1 s / 17.8 s |
+| `components` | 26.23% (787 / 3,000) | 2,387 ms | 1.0 s / 6.8 s / 17.8 s |
+| `issue_component_members` | 26.27% (788 / 3,000) | 2,387 ms | 1.0 s / 6.8 s / 17.8 s |
 
-The same sample of `artifacts`, 3,000 samples from 08:22Z to 08:34Z, found no holder in 0.43% of them, the longest gap 660 ms, and the oldest holder 10.7 s old at p50, 15.0 s at p95 and 27.5 s at most.
+Just above the cut, and left off the list, are `priority_tuples` (34.13%, 1,024 / 3,000), `priority_nodes` (35.43%, 1,063 / 3,000), `issue_external_links` (38.50%, 1,155 / 3,000), `pull_request_heads` (40.10%, 1,203 / 3,000) and `design_gates` (40.27%, 1,208 / 3,000).
+By this sample, `graph_edges` (a view) was free in 66.50% of samples (1,995 / 3,000), with gaps up to 9.2 s, so it stays off the list.
 
-The database log (below) held 1,094 statements cancelled at their 15 s statement timeout from 07:12Z to 08:10Z, and 1,078 of them paired with their text, among them 569 searches, 430 backlink closures and 56 last-human reads.
-The list holds every relation those statements read, by how many of the 1,078 read it:
+To measure again, take the `pg_locks` sample while the release serves its ordinary load.
+It reads `pg_locks` and `pg_stat_activity`, which lock no table, as the deployment's read-only login of the production database, across every relation of schema `public` (tables, views and indexes; keep tables and views, `c.relkind in ('r', 'p', 'v', 'm', 'f')`, when tabulating relations for the list).
+Each sample runs in its own read-only transaction (`BEGIN READ ONLY`, the query, `select pg_sleep(0.2)`, `COMMIT`, repeated 3,000 times, or under `\watch` with `default_transaction_read_only = on`) so `pg_stat_activity` refreshes at every sample.
+A login that holds `pg_read_all_stats` joins `pg_catalog.pg_stat_activity`; a read-only login that cannot read another role's `xact_start` joins `legion_read.activity()` in its place:
 
-- 970 to 1,000: `graph_nodes` (1,000), `artifacts` (997), `comments` (987), `messages`, `message_blocks`, `asks` and `document_blocks` (979 each);
-
-- 515 to 581: `issues` (581), `artifact_versions` (580), `graph_tuples`, `document_block_texts`, `ask_block_texts`, `comment_block_texts`, `projects` and `document_search` (570 each), and `embeddings` (515);
-
-- 409: `refs`, `block_refs`, `ask_block_refs`, `comment_block_refs`, `message_block_refs`, `comment_blocks` and `ask_blocks`;
-
-- 59: `events`.
-
-`graph_edges`, the one view of the set, is read by none of them, so it is not on the list.
-Nor are the tables the sample found free often enough for a migration's lock to get in: `ask_followers` (no holder in 56.5% of samples, in runs of 6.8 s), `pull_request_heads` (37.0%, in runs of 6.5 s), and `delivery_changes`, `delivery_pull_requests` and `dashboard_builds` (no holder in almost every sample).
-
-To measure a relation again, take both reads while the release serves its ordinary load.
-The sample reads `pg_locks` and `pg_stat_activity`, which lock no table, as the deployment's read-only login of the production database.
-That login needs `pg_read_all_stats` to see the transaction start of another role's session.
-Each sample prints, for each listed relation that a session holds `AccessShareLock` on, the number of holders and the age of the oldest holder's transaction, in seconds; a relation missing from a sample had no holder then:
-
-```bash
-psql "$READ_ONLY_DATABASE_URL" -X -A -t -F $'\t' -o held-sample.tsv <<'SQL'
-select clock_timestamp(), c.relname, count(*), extract(epoch from max(clock_timestamp() - a.xact_start))
-from pg_locks l
-join pg_class c on c.oid = l.relation
-join pg_stat_activity a on a.pid = l.pid
-where l.locktype = 'relation' and l.mode = 'AccessShareLock' and l.granted and a.pid <> pg_backend_pid()
-	and c.relname = any ('{asks,issues,graph_nodes,graph_tuples,artifacts}')
-group by c.relname
-\watch interval=0.2 count=3000
-SQL
+```sql
+select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as t, c.relname, c.relkind, count(*) as holders,
+  round(extract(epoch from max(clock_timestamp() - a.xact_start))::numeric, 3) as oldest_s
+from pg_catalog.pg_locks l
+join pg_catalog.pg_class c on c.oid = l.relation
+left join legion_read.activity() a on a.pid = l.pid
+where l.locktype = 'relation' and l.mode = 'AccessShareLock' and l.granted
+  and l.database = (select oid from pg_catalog.pg_database where datname = current_database())
+  and l.pid <> pg_catalog.pg_backend_pid()
+  and c.relnamespace = 'public'::regnamespace
+group by c.relname, c.relkind
+union all
+select to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '#sample', '-', 0, null;
 ```
 
-For each relation, the share of samples with no row for it is the share with no holder, its longest run of such samples is the longest gap, and the oldest holder's age is read at p50, p95 and at most over the samples that hold it.
+The `#sample` marker row marks each sample even when nothing is held.
+For each relation, the share of samples with no row for it is the free share `p`, its longest run of such samples is the longest gap, and the oldest holder's age is read at p50, p95 and at most over the samples that hold it.
 
+A second way, to see which statements hold those relations, is the database log.
 The database log names each statement the server cancels at its `statement_timeout`, in an `ERROR:  canceling statement due to statement timeout` line, and gives the statement's text in a `STATEMENT:` line of the same entry.
 With the process id and the session's line number in `log_line_prefix` (`%p` and `%l`, as `[%p]: [%l-1]`), both lines of one entry carry the same pair.
 Pair each such `ERROR` line with the `STATEMENT` line of its process id and line number, count the cancelled statements and the paired ones, sort the paired ones by the comment that opens each query (`/* refs.Closure */` is a backlink closure), and count, for each relation, the paired statements whose text reads it.
