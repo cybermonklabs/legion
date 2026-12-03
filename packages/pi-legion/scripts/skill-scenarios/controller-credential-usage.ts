@@ -13,6 +13,7 @@ import {
   type ShellScript,
   type ShellWord,
   scanHereExpansions,
+  scanLiteralShellWords,
   scanShell,
   UNKNOWN_WORD,
 } from "./controller-shell-scan";
@@ -183,6 +184,27 @@ interface MentionWord {
   login?: boolean;
 }
 
+function mentionPart(part: string, fold: boolean): MentionWord {
+  const letters = lettersOf(part, fold);
+  // Test the spelling before removing a joined flag, which may cut through it.
+  const value = part.replace(JOINED_VALUE, "");
+  const bare = lettersOf(basename(part), fold);
+  return {
+    value,
+    mention: letters.includes("agentsecret")
+      ? "agent-secrets"
+      : letters.includes("dispatchjs")
+        ? "dispatch.js"
+        : undefined,
+    dispatch:
+      bare === "dispatch" ||
+      bare === "dispatchjs" ||
+      (value !== part && lettersOf(basename(value), fold) === "dispatch") ||
+      value.includes("dispatch.js"),
+    login: letters.includes("login"),
+  };
+}
+
 function* mentionWords(word: ShellWord): Iterable<MentionWord> {
   const fold = wordHasGlob(word);
   let mentioned = false;
@@ -194,26 +216,8 @@ function* mentionWords(word: ShellWord): Iterable<MentionWord> {
     login ||= part.login === true;
     return part;
   };
-  for (const match of word.value.replaceAll("\\\n", "").matchAll(MENTION_WORD)) {
-    const part = match[0];
-    const letters = lettersOf(part, fold);
-    // Test the spelling before removing a joined flag, which may cut through it.
-    const value = part.replace(JOINED_VALUE, "");
-    const bare = lettersOf(basename(part), fold);
-    yield record({
-      value,
-      mention: letters.includes("agentsecret")
-        ? "agent-secrets"
-        : letters.includes("dispatchjs")
-          ? "dispatch.js"
-          : undefined,
-      dispatch:
-        bare === "dispatch" ||
-        bare === "dispatchjs" ||
-        (value !== part && lettersOf(basename(value), fold) === "dispatch") ||
-        value.includes("dispatch.js"),
-      login: letters.includes("login"),
-    });
+  for (const [part] of word.value.replaceAll("\\\n", "").matchAll(MENTION_WORD)) {
+    yield record(mentionPart(part, fold));
     if (part === word.value && word.alternatives === undefined) return;
   }
   for (const { word: arm } of word.alternatives ?? []) {
@@ -249,28 +253,18 @@ function* mentionWords(word: ShellWord): Iterable<MentionWord> {
     yield { value: "", mention, dispatch: fullDispatch, login: fullLogin };
 }
 
-function credentialMention(
-  words: readonly ShellWord[],
-  start = 0,
-  end = words.length
-): CredentialVerdict | undefined {
+function collectCredentialMention(mentions: Iterable<MentionWord>): CredentialVerdict | undefined {
   let parts: string[] | undefined;
   let firstMention: { index: number; kind: ToolMention } | undefined;
   let dispatch = -1;
   let login = -1;
-  for (let i = start; i < end; i++) {
-    const word = words[i];
-    if (word === undefined) continue;
-    for (const { value, mention, dispatch: namesDispatch, login: namesLogin } of mentionWords(
-      word
-    )) {
-      if (parts === undefined && mention === undefined && !namesDispatch) continue;
-      parts ??= [];
-      if (mention !== undefined) firstMention ??= { index: parts.length, kind: mention };
-      if (dispatch === -1 && namesDispatch) dispatch = parts.length;
-      else if (dispatch !== -1 && login === -1 && namesLogin) login = parts.length;
-      parts.push(value);
-    }
+  for (const { value, mention, dispatch: namesDispatch, login: namesLogin } of mentions) {
+    if (parts === undefined && mention === undefined && !namesDispatch) continue;
+    parts ??= [];
+    if (mention !== undefined) firstMention ??= { index: parts.length, kind: mention };
+    if (dispatch === -1 && namesDispatch) dispatch = parts.length;
+    else if (dispatch !== -1 && login === -1 && namesLogin) login = parts.length;
+    parts.push(value);
   }
   if (parts === undefined) return undefined;
   if (login !== -1 && (firstMention === undefined || dispatch <= firstMention.index))
@@ -284,10 +278,27 @@ function credentialMention(
   return { own: false, description };
 }
 
-function rawCredentialMention(text: string): CredentialVerdict | undefined {
-  // Unparsed here-text and opaque source aren't themselves a single shell word.
-  const words = Array.from(text.matchAll(MENTION_WORD), ([value]) => ({ raw: value, value }));
-  return credentialMention(words);
+function credentialMention(
+  words: readonly ShellWord[],
+  start = 0,
+  end = words.length
+): CredentialVerdict | undefined {
+  function* mentions() {
+    for (let i = start; i < end; i++) {
+      const word = words[i];
+      if (word !== undefined) yield* mentionWords(word);
+    }
+  }
+  return collectCredentialMention(mentions());
+}
+
+function* rawMentions(text: string): Iterable<MentionWord> {
+  // Non-shell here-text has token boundaries but no shell quote removal or globbing.
+  for (const [part] of text.matchAll(MENTION_WORD)) yield mentionPart(part, false);
+}
+
+function* opaqueShellMentions(source: string): Iterable<MentionWord> {
+  for (const word of scanLiteralShellWords(source)) yield* mentionWords(word);
 }
 
 function neverRuns(words: readonly ShellWord[], first: number): boolean {
@@ -487,6 +498,13 @@ interface CommandContext extends CommandPosition {
   knownDispatchStart?: number;
 }
 
+function proxySeparator(words: readonly ShellWord[], args: number): number {
+  for (let i = args; i < words.length; i++) {
+    if (literalWord(words[i]) === "--") return i;
+  }
+  return -1;
+}
+
 function readCommand(
   words: readonly ShellWord[],
   first: number,
@@ -530,15 +548,14 @@ function readCommand(
     }
     const proxy = approvedVerb && verb === "proxy";
     const ordinary = !proxy && (start === words.length || ordinaryDispatch(verb));
-    const separator = proxy
-      ? words.findIndex((word, i) => i >= args && literalWord(word) === "--")
-      : -1;
+    const separator = proxy ? proxySeparator(words, args) : -1;
     const end = separator === -1 ? words.length : separator;
     const mention = ordinary
       ? credentialMention(words, from, first)
       : program === "bun" || knownDispatchStart !== undefined
         ? credentialMention([
-            ...words.slice(from, first),
+            // Exempt only the known bundle. calls.jsonl starts with that bundle, not Bun.
+            ...words.slice(from, start - 1),
             { raw: "dispatch", value: "dispatch" },
             ...words.slice(start, end),
           ])
@@ -644,14 +661,15 @@ function readOnlyFilterOptions(
   const { shortFlags, shortValues, longFlags, longValues, longOptional } =
     READ_FILTER_OPTIONS[name];
   let options = true;
-  let files = 0;
   for (let i = first + 1; i < words.length; i++) {
     // After --, sort allows any number of input files and has no more options.
     if (!options && name === "sort") return true;
     const arg = literalWord(words[i]);
     if (arg === undefined) return false;
     if (!options || arg === "-" || !arg.startsWith("-")) {
-      if (name === "uniq" && ++files > 1) return false;
+      // In POSIX mode uniq stops parsing options at its input file. The next
+      // word can name an output file even when it looks like a flag or `--`.
+      if (name === "uniq") return i === words.length - 1;
     } else if (arg === "--") options = false;
     else if (arg.startsWith("--")) {
       const equals = arg.indexOf("=");
@@ -766,7 +784,7 @@ function dispatchArgumentBoundary(words: readonly ShellWord[], start: number): n
     if (verb === undefined) return -1;
     if (verb !== "proxy" || plainWord(words[dispatch]) === undefined)
       return ordinaryDispatch(verb) ? dispatch : -1;
-    const separator = words.findIndex((word, i) => i > dispatch && literalWord(word) === "--");
+    const separator = proxySeparator(words, dispatch + 1);
     if (separator === -1 || separator + 1 >= words.length) return -1;
     const first = separator + 1;
     const child = directDispatch(words, first);
@@ -865,7 +883,7 @@ function* inputVerdicts(
     if (!found) {
       const mention =
         (input.word === undefined ? undefined : credentialMention([input.word])) ??
-        (shellInput ? undefined : rawCredentialMention(text));
+        (shellInput ? undefined : collectCredentialMention(rawMentions(text)));
       if (mention !== undefined) yield mention;
     }
   }
@@ -890,7 +908,7 @@ function* scriptVerdicts(
 ): Iterable<ReadCredential> {
   for (const expansion of script.expansions) yield* scriptVerdicts(expansion, depth + 1);
   for (const source of script.opaque) {
-    const mention = rawCredentialMention(source);
+    const mention = collectCredentialMention(opaqueShellMentions(source));
     if (mention !== undefined) yield mention;
   }
   for (const { commands, unconditional } of script.pipelines) {

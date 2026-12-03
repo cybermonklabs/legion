@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -6,7 +6,7 @@ import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN } from "./test-limit";
 
-setDefaultTimeout(fileRowLimit(RIG_STEP, SCRIPT_RUN));
+setDefaultTimeout(fileRowLimit(SCRIPT_RUN));
 
 const script = path.join(import.meta.dir, "controller-p0-world-check.ts");
 const freshDir = temporaryDirectories("controller-p0-world-check");
@@ -62,85 +62,125 @@ function world() {
   return { shim, shimFile, fixed, home, passwd, cwd, marker, dir, executable, check };
 }
 
-test("T47: controller-p0 world check names the path, variable or settings file and prints no values", () => {
-  {
-    const w = world();
-    w.check();
-    const alias = w.dir("alias");
-    symlinkSync(w.shimFile, path.join(alias, "agent-secrets"));
-    symlinkSync(w.shimFile, path.join(w.fixed, "agent-secrets"));
-    const directory = w.dir("directory");
-    mkdirSync(path.join(directory, "agent-secrets"));
-    const nonexecutable = w.dir("nonexecutable");
-    writeFileSync(path.join(nonexecutable, "agent-secrets"), "not executable\n", { mode: 0o600 });
-    // Both assignments replace earlier ones, and HOME is not shell code. Only the pane's PATH
-    // and homes matter, not the invoking process's broker environment or working directory.
-    w.check("", [
-      `PATH=${directory}:${nonexecutable}:${alias}`,
-      `HOME=${w.home}$(touch "${w.marker}")`,
-      "AGENT_SECRETS_PERSON=not-an-address=with-an-equals-sign",
-    ]);
-    w.check(`the pane PATH cannot reach the agent-secrets shim: ${w.shimFile}`, [
-      `PATH=${directory}`,
-    ]);
-  }
-  {
-    const w = world();
-    const other = w.executable(w.dir("other bin"));
-    w.check(`another agent-secrets executable: ${other}`, [
-      `PATH=${w.shim}:${path.dirname(other)}`,
-    ]);
-    // A later PATH overrides the one that would reach the other executable.
-    w.check("", [`PATH=${path.dirname(other)}:${w.shim}`, `PATH=${w.shim}`]);
-    expect(statSync(other).mode & 0o777).toBe(0o700);
-  }
-  {
-    const w = world();
-    mkdirSync(path.join(w.cwd, "relative"));
-    const other = w.executable(path.join(w.cwd, "relative"));
-    w.check(`another agent-secrets executable: ${other}`, [`PATH=${w.shim}:relative`]);
-    const inCwd = w.executable(w.cwd);
-    w.check(`another agent-secrets executable: ${inCwd}`, [`PATH=${w.shim}:`]);
-  }
-  {
-    const w = world();
-    const other = w.executable(w.fixed);
-    w.check(`another agent-secrets executable: ${other}`);
-    expect(statSync(other).mode & 0o777).toBe(0o700);
-  }
-  {
-    const w = world();
-    for (const name of [
-      "AGENT_SECRETS_URL",
-      "DISPATCH_TOKEN_BROKER",
-      "AGENT_SECRETS_HELPER_SOCK",
-      "AGENT_SECRETS_APPROVE_URL",
-      "AGENT_SECRETS_X_HOST",
-    ]) {
-      w.check(`the pane environment sets ${name}`, [`${name}=${broker}`]);
-    }
-    w.check("the pane environment sets AGENT_SECRETS_URL", ["AGENT_SECRETS_URL="]);
-  }
-  {
-    const w = world();
-    const paneConfig = settingsPath(w.home);
-    const passwdConfig = settingsPath(w.passwd);
-    const text = ` # AGENT_SECRETS_URL=${broker}\nOTHER_KEY=${broker}\n AGENT_SECRETS_URL = \t\n`;
-    writeFileSync(paneConfig, text, { mode: 0o600 });
-    w.check();
-    writeFileSync(paneConfig, `${text} AGENT_SECRETS_URL = ${broker}  \n`);
-    w.check(`the settings file names a broker: ${paneConfig}`);
-    expect(readFileSync(paneConfig, "utf8")).toBe(`${text} AGENT_SECRETS_URL = ${broker}  \n`);
-    // The copied pane home is no longer the last HOME, but the passwd home is always checked.
-    w.check("", [`HOME=${w.dir("replacement-home")}`]);
-    writeFileSync(passwdConfig, `AGENT_SECRETS_URL=${broker}`, { mode: 0o600 });
-    w.check(`the settings file names a broker: ${passwdConfig}`, [`HOME=${w.dir("clean-home")}`]);
-  }
-  {
-    const w = world();
-    const file = settingsPath(w.home);
-    const fifo = spawnWithin({ ...RIG_STEP, part: "mkfifo" }, ["mkfifo", file]);
-    expect(fifo.exitCode).toBe(0);
-    w.check(`the settings file is not a regular file: ${file}`);
-  }
+test("T47: accepts a clean pane", () => {
+  world().check();
+});
+
+test("T47: uses the last literal pane assignments and ignores the invoking process's broker", () => {
+  const w = world();
+  const alias = w.dir("alias");
+  symlinkSync(w.shimFile, path.join(alias, "agent-secrets"));
+  symlinkSync(w.shimFile, path.join(w.fixed, "agent-secrets"));
+  const directory = w.dir("directory");
+  mkdirSync(path.join(directory, "agent-secrets"));
+  const nonexecutable = w.dir("nonexecutable");
+  writeFileSync(path.join(nonexecutable, "agent-secrets"), "not executable\n", { mode: 0o600 });
+  w.check("", [
+    `PATH=${directory}:${nonexecutable}:${alias}`,
+    `HOME=${w.home}$(touch "${w.marker}")`,
+    "AGENT_SECRETS_PERSON=not-an-address=with-an-equals-sign",
+  ]);
+});
+
+test("T47: refuses a PATH that cannot reach the shim", () => {
+  const w = world();
+  symlinkSync(w.shimFile, path.join(w.fixed, "agent-secrets"));
+  const directory = w.dir("directory");
+  mkdirSync(path.join(directory, "agent-secrets"));
+  w.check(`the pane PATH cannot reach the agent-secrets shim: ${w.shimFile}`, [
+    `PATH=${directory}`,
+  ]);
+});
+
+test("T47: refuses another executable even after the shim in PATH", () => {
+  const w = world();
+  const other = w.executable(w.dir("other bin"));
+  w.check(`another agent-secrets executable: ${other}`, [`PATH=${w.shim}:${path.dirname(other)}`]);
+});
+
+test("T47: ignores another executable on an overridden PATH", () => {
+  const w = world();
+  const other = w.executable(w.dir("other bin"));
+  w.check("", [`PATH=${path.dirname(other)}:${w.shim}`, `PATH=${w.shim}`]);
+  expect(statSync(other).mode & 0o777).toBe(0o700);
+});
+
+test("T47: resolves a relative PATH entry against the pane's working directory", () => {
+  const w = world();
+  mkdirSync(path.join(w.cwd, "relative"));
+  const other = w.executable(path.join(w.cwd, "relative"));
+  w.check(`another agent-secrets executable: ${other}`, [`PATH=${w.shim}:relative`]);
+});
+
+test("T47: checks the pane's working directory for an empty PATH entry", () => {
+  const w = world();
+  const inCwd = w.executable(w.cwd);
+  w.check(`another agent-secrets executable: ${inCwd}`, [`PATH=${w.shim}:`]);
+});
+
+test("T47: refuses another executable in the fixed directory without changing its mode", () => {
+  const w = world();
+  const other = w.executable(w.fixed);
+  w.check(`another agent-secrets executable: ${other}`);
+  expect(statSync(other).mode & 0o777).toBe(0o700);
+});
+
+test.each([
+  "AGENT_SECRETS_URL",
+  "DISPATCH_TOKEN_BROKER",
+  "AGENT_SECRETS_HELPER_SOCK",
+  "AGENT_SECRETS_APPROVE_URL",
+  "AGENT_SECRETS_X_HOST",
+])("T47: refuses a pane that sets %s without showing its value", (name) => {
+  world().check(`the pane environment sets ${name}`, [`${name}=${broker}`]);
+});
+
+test("T47: refuses an empty AGENT_SECRETS_URL in the pane environment", () => {
+  world().check("the pane environment sets AGENT_SECRETS_URL", ["AGENT_SECRETS_URL="]);
+});
+
+const benignSettings = ` # AGENT_SECRETS_URL=${broker}\nOTHER_KEY=${broker}\n AGENT_SECRETS_URL = \t\n`;
+const brokerSettings = `${benignSettings} AGENT_SECRETS_URL = ${broker}  \n`;
+
+test("T47: ignores comments, unrelated settings and a blank broker setting", () => {
+  const w = world();
+  writeFileSync(settingsPath(w.home), benignSettings, { mode: 0o600 });
+  w.check();
+});
+
+test("T47: names the pane settings file, not its broker value, and leaves it unchanged", () => {
+  const w = world();
+  const paneConfig = settingsPath(w.home);
+  writeFileSync(paneConfig, brokerSettings, { mode: 0o600 });
+  w.check(`the settings file names a broker: ${paneConfig}`);
+  expect(readFileSync(paneConfig, "utf8")).toBe(brokerSettings);
+});
+
+test("T47: ignores broker settings in an overridden pane HOME", () => {
+  const w = world();
+  writeFileSync(settingsPath(w.home), brokerSettings, { mode: 0o600 });
+  w.check("", [`HOME=${w.dir("replacement-home")}`]);
+});
+
+test("T47: checks the passwd home even with a clean pane HOME", () => {
+  const w = world();
+  writeFileSync(settingsPath(w.home), brokerSettings, { mode: 0o600 });
+  const passwdConfig = settingsPath(w.passwd);
+  writeFileSync(passwdConfig, `AGENT_SECRETS_URL=${broker}`, { mode: 0o600 });
+  w.check(`the settings file names a broker: ${passwdConfig}`, [`HOME=${w.dir("clean-home")}`]);
+});
+
+describe("settings FIFO", () => {
+  const limit = fileRowLimit(RIG_STEP, SCRIPT_RUN);
+  test(
+    "T47: refuses a settings FIFO without reading it",
+    () => {
+      const w = world();
+      const file = settingsPath(w.home);
+      const fifo = spawnWithin({ ...RIG_STEP, part: "mkfifo" }, ["mkfifo", file]);
+      expect(fifo.exitCode).toBe(0);
+      w.check(`the settings file is not a regular file: ${file}`);
+    },
+    limit
+  );
 });

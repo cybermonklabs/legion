@@ -183,7 +183,7 @@ class Scanner {
   }
 
   #word(
-    script: ShellScript,
+    script: ShellScript | undefined,
     depth: number,
     end?: "}" | "/" | "`",
     delimiter = false,
@@ -199,6 +199,7 @@ class Scanner {
     let alternatives: WordAlternative[] | undefined;
     let substitutions: Substitution[] | undefined;
     const parameterArm = end === "}" || end === "/";
+    const readExpansions = script !== undefined && !delimiter;
     const substitute = (close: ")" | "`", receivesInput: boolean) => {
       substitutions ??= [];
       substitutions.push({
@@ -212,7 +213,7 @@ class Scanner {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
       const process =
-        !delimiter && quote === undefined && (char === "<" || char === ">") && next === "(";
+        readExpansions && quote === undefined && (char === "<" || char === ">") && next === "(";
       if (
         quote === undefined &&
         !process &&
@@ -244,12 +245,12 @@ class Scanner {
         }
         value += ansiText(source.slice(start, this.#at));
         if (this.#at < source.length) this.#at++;
-      } else if (!delimiter && (process || (char === "$" && next === "("))) {
+      } else if (readExpansions && (process || (char === "$" && next === "("))) {
         this.#at++;
         substitute(")", process && char === ">");
-      } else if (!delimiter && char === "`") {
+      } else if (readExpansions && char === "`") {
         substitute("`", false);
-      } else if (!delimiter && char === "$" && next === "{") {
+      } else if (readExpansions && char === "$" && next === "{") {
         this.#at++;
         if (depth >= MAX_NESTING) {
           script.opaque.push(source.slice(this.#at));
@@ -262,7 +263,7 @@ class Scanner {
         );
         dynamic = true;
         value += UNKNOWN_WORD;
-      } else if (!delimiter && char === "$" && EXPANSION_CHAR.test(next)) {
+      } else if (readExpansions && char === "$" && EXPANSION_CHAR.test(next)) {
         // Only the expansion is unknown; retain literals on either side for the mention check.
         if (/[A-Za-z_]/.test(next)) {
           const name = this.#at;
@@ -510,6 +511,15 @@ class Scanner {
     return script;
   }
 
+  *literalWords(): Iterable<ShellWord> {
+    // At the depth cutoff, only read word spellings. No expansion can re-enter the parser.
+    while (this.#at < this.source.length) {
+      const char = this.source.charAt(this.#at);
+      if (char === "`" || WORD_END.test(char)) this.#at++;
+      else yield this.#word(undefined, 0, "`");
+    }
+  }
+
   hereText(depth: number): { text: string; expansions: ShellScript[]; opaque: string[] } {
     const script = emptyScript();
     let text = "";
@@ -539,6 +549,10 @@ function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
 
 export function scanShell(source: string, depth = 0): ShellScript {
   return new Scanner(source).read(depth);
+}
+
+export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
+  return new Scanner(source).literalWords();
 }
 
 export function scanHereExpansions(source: string, depth: number) {

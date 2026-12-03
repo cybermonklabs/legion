@@ -65,13 +65,11 @@ function checkSettings(file: string) {
   const settings = readSettings(file);
   if (settings === undefined) return;
   for (const raw of settings.split("\n")) {
-    const line = trimSettings(raw);
-    if (line.startsWith("#")) continue;
-    const at = line.indexOf("=");
+    const at = raw.indexOf("=");
     if (
       at >= 0 &&
-      trimSettings(line.slice(0, at)) === "AGENT_SECRETS_URL" &&
-      trimSettings(line.slice(at + 1)) !== ""
+      trimSettings(raw.slice(0, at)) === "AGENT_SECRETS_URL" &&
+      trimSettings(raw.slice(at + 1)) !== ""
     ) {
       fail(`the settings file names a broker: ${file}`);
     }
@@ -130,7 +128,6 @@ if (!pane || !shimDir || !fixedDir || !passwdHome || !path.isAbsolute(passwdHome
 const env = readPaneEnv(pane);
 for (const name of env.keys()) {
   if (
-    name === "AGENT_SECRETS_URL" ||
     name === "DISPATCH_TOKEN_BROKER" ||
     (name.startsWith("AGENT_SECRETS_") && /_(?:URL|SOCK|HOST)$/.test(name))
   ) {

@@ -16,6 +16,31 @@ export interface TimedPodRow {
 
 const compareTime = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
 
+function scorePrefixes(
+  candidates: readonly BashPodCandidate[],
+  rows: readonly TimedPodRow[],
+  callStart: number,
+  callEnd: number,
+  rowStart: number,
+  rowEnd: number,
+  scores: Uint32Array,
+  reverse = false
+): void {
+  const width = rowEnd - rowStart;
+  scores.fill(0, 0, width + 1);
+  for (let i = 0; i < callEnd - callStart; i++) {
+    const candidate = candidates[reverse ? callEnd - 1 - i : callStart + i];
+    if (candidate === undefined) continue;
+    let diagonal = 0;
+    for (let j = 1; j <= width; j++) {
+      const above = scores[j] ?? 0;
+      const row = rows[reverse ? rowEnd - j : rowStart + j - 1];
+      scores[j] = row?.key === candidate.key ? diagonal + 1 : Math.max(above, scores[j - 1] ?? 0);
+      diagonal = above;
+    }
+  }
+}
+
 function matchOrdered(
   candidates: readonly BashPodCandidate[],
   rows: readonly TimedPodRow[],
@@ -28,36 +53,6 @@ function matchOrdered(
   let forward: Uint32Array | undefined;
   let backward: Uint32Array | undefined;
   const capacity = end - start + 1;
-  function scorePrefixes(
-    callStart: number,
-    callEnd: number,
-    rowStart: number,
-    rowEnd: number,
-    reverse: boolean
-  ): Uint32Array {
-    let scores: Uint32Array;
-    if (reverse) {
-      backward ??= new Uint32Array(capacity);
-      scores = backward;
-    } else {
-      forward ??= new Uint32Array(capacity);
-      scores = forward;
-    }
-    const width = rowEnd - rowStart;
-    scores.fill(0, 0, width + 1);
-    for (let i = 0; i < callEnd - callStart; i++) {
-      const candidate = candidates[reverse ? callEnd - 1 - i : callStart + i];
-      if (candidate === undefined) continue;
-      let diagonal = 0;
-      for (let j = 1; j <= width; j++) {
-        const above = scores[j] ?? 0;
-        const row = rows[reverse ? rowEnd - j : rowStart + j - 1];
-        scores[j] = row?.key === candidate.key ? diagonal + 1 : Math.max(above, scores[j - 1] ?? 0);
-        diagonal = above;
-      }
-    }
-    return scores;
-  }
 
   function mark(callStart: number, callEnd: number, rowStart: number, rowEnd: number): void {
     if (rowStart === rowEnd) return;
@@ -77,13 +72,15 @@ function matchOrdered(
     }
 
     const mid = callStart + Math.floor((callEnd - callStart) / 2);
-    const prefix = scorePrefixes(callStart, mid, rowStart, rowEnd, false);
-    const suffix = scorePrefixes(mid, callEnd, rowStart, rowEnd, true);
+    forward ??= new Uint32Array(capacity);
+    backward ??= new Uint32Array(capacity);
+    scorePrefixes(candidates, rows, callStart, mid, rowStart, rowEnd, forward);
+    scorePrefixes(candidates, rows, mid, callEnd, rowStart, rowEnd, backward, true);
     const width = rowEnd - rowStart;
     let best = 0;
     let split = 0;
     for (let j = 0; j <= width; j++) {
-      const score = (prefix[j] ?? 0) + (suffix[width - j] ?? 0);
+      const score = (forward[j] ?? 0) + (backward[width - j] ?? 0);
       if (score > best) {
         best = score;
         split = j;
@@ -127,6 +124,71 @@ function matchSingletons(
   }
 }
 
+function rowBoundary(
+  rows: readonly TimedPodRow[],
+  start: number,
+  end: number,
+  time: bigint,
+  afterEqual = false
+): number {
+  while (start < end) {
+    const mid = start + Math.floor((end - start) / 2);
+    const row = rows[mid];
+    if (row !== undefined && (row.time < time || (afterEqual && row.time === time)))
+      start = mid + 1;
+    else end = mid;
+  }
+  return start;
+}
+
+function overlapLimit(
+  groups: readonly BashPodGroup[],
+  rows: readonly TimedPodRow[],
+  start: number,
+  end: number
+): number {
+  const candidateCounts = new Map<string, number>();
+  for (const { candidates } of groups)
+    for (const { key } of candidates) candidateCounts.set(key, (candidateCounts.get(key) ?? 0) + 1);
+  const rowsByKey = new Map<string, TimedPodRow[]>();
+  for (let i = start; i < end; i++) {
+    const row = rows[i];
+    if (row === undefined || !candidateCounts.has(row.key)) continue;
+    const sameKey = rowsByKey.get(row.key);
+    if (sameKey === undefined) rowsByKey.set(row.key, [row]);
+    else sameKey.push(row);
+  }
+  // A match spends one candidate and one row of the same key.
+  let keyLimit = 0;
+  for (const [key, sameKey] of rowsByKey)
+    keyLimit += Math.min(candidateCounts.get(key) ?? 0, sameKey.length);
+  if (keyLimit === 0) return 0;
+
+  // Each group can match at most its ordered maximum in its own window, even
+  // when it has all those rows to itself.
+  let groupLimit = 0;
+  let scores: Uint32Array | undefined;
+  for (const { candidates, window } of groups) {
+    const key = candidates[0]?.key;
+    if (key === undefined) continue;
+    const oneKey = candidates.every((candidate) => candidate.key === key);
+    const localRows = oneKey ? rowsByKey.get(key) : rows;
+    if (localRows === undefined) continue;
+    const localEnd = oneKey ? localRows.length : end;
+    const lo = rowBoundary(localRows, oneKey ? 0 : start, localEnd, window.started);
+    const hi = rowBoundary(localRows, lo, localEnd, window.ended, true);
+    if (lo === hi) continue;
+    if (oneKey) groupLimit += Math.min(candidates.length, hi - lo);
+    else {
+      scores ??= new Uint32Array(end - start + 1);
+      scorePrefixes(candidates, rows, 0, candidates.length, lo, hi, scores);
+      groupLimit += scores[hi - lo] ?? 0;
+    }
+    if (groupLimit >= keyLimit) return keyLimit;
+  }
+  return groupLimit;
+}
+
 interface PodMatch {
   candidate: BashPodCandidate;
   row: TimedPodRow;
@@ -147,8 +209,10 @@ function matchOverlapping(
   start: number,
   end: number
 ): void {
+  // The bounds need not be attainable when calls compete for the same rows.
+  const limit = overlapLimit(groups, rows, start, end);
+  if (limit === 0) return;
   const candidateCount = groups.reduce((count, group) => count + group.candidates.length, 0);
-  const limit = Math.min(end - start, candidateCount);
   const pending: MatchProgress[] = [
     {
       rowIndex: start,
