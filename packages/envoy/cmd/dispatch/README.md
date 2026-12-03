@@ -5353,8 +5353,20 @@ otherwise the refusal refuses nothing, and the create goes in as `not_made`, rea
 Every other create's row is written after the commit, bounded to one second (`nearCopyRecordTimeout`), and tried once more in the background for up to 30 s (`retryRecord`) when a timeout or a lock stopped it, as a `related_checks` row is;
 a row that still cannot be written is logged, and the create stands.
 
+The four routes that create an ask from a question (`POST /api/v1/issues/{key}/asks`, `POST /api/v1/artifacts/{id}/asks` and their `/api/v2` forms) run the same near-copy read before an agent session's ask is written (`api/ask_repeats.go`, `api/ask_repeat_decisions.go`).
+Only an ask whose recorded author is a session (`actor.Kind == "session"`, every bearer caller) is checked: an ask a person writes in the browser runs no read and leaves no row, and neither an ask block a document edit adds nor an approval request is checked.
+The items it scores, each only where the writer may read it (`access.Resolve` and `refs.VisibleKind`), are the project's answered question asks, the answered question asks of the ask's issue and of that issue's parent, also where the parent is in another project, and each `##` section outside `## Replaced` of the latest stored version of each issue's `decisions.md`, found as the Decisions view finds it.
+The read shares the issue gate's term picker, its share-of-picked-weight score, its short-text rule (a short question is refused only by an answered ask whose question lexemes, or a decision whose heading lexemes, equal its own) and its 2 s bound; the item arms and the bar, `askRepeatRefuseScore`, are the ask check's own.
+An item at or above that bar refuses the create with `409 POSSIBLE_REPEAT` before anything is written, once the refusal's `near_copy_checks` row is known to be written.
+The refusal names up to five candidates, best first, each with its `dispatch://` reference, the first line of its answer (the chosen options where it has no text, the heading for a decision) and when it was answered; a decision that names an ask already listed is not listed again.
+Its error text names each candidate and says that `dispatch ask --force` creates the ask, so a `dispatch` command built before the check prints them too.
+`force: true` writes the ask, and its `ask.opened` payload records `forced.past`, the matches every reader of the project may read; the ask reads answer `forced` with those and the restricted matches the reader may read.
+A `409 POSSIBLE_REPEAT` is not kept under its `Idempotency-Key`, so the same request sent again is checked again with the caller's access as it is then.
+A check that does not answer within its bound, fails, or cannot record its refusal lets the ask in, and `advice.suggestions.near_copy_check` says why.
+Each answer is a `near_copy_checks` row of `kind` `ask`, read through the same routes as an issue create's (above), with the matches not every reader of the project may read in `restricted_candidates`, which each route filters to what its reader may read.
+
 `POST /api/v1/issues`, `POST /api/v1/issues/{key}/asks` and `POST /api/v1/artifacts/{id}/asks` run the related-item check once the write has committed, and so does each decision block a document edit (`POST /api/v1/artifacts/{id}/edits`) adds, on the block's question (the check replaced LEGION-550's 300 ms keyword suggestions).
-The check never refuses the write, but the response waits for it, at most 5 s (`relatedCheckAllowance`);
+The check never refuses the write (the ask routes' repeat check, above, refuses before it), but the response waits for it, at most 5 s (`relatedCheckAllowance`);
 an edit's blocks are checked together under that one bound, the first five of them, and each block past five is answered as not made.
 It searches the write's own project in two stages started together:
 
@@ -6885,14 +6897,14 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/near-copy-checks?project=&from=&to=&after=&limit=` (GET; cookie, trusted header, or bearer)
 
-  List one project's near-copy gate answers (`near_copy_checks`, [Search](#search)) within `[from, to)` (RFC3339, each optional; `from` not before `to` is `400 INVALID_QUERY`), oldest first, at most `limit` (1 to 1,000, default 1,000) after the row `after` names:
+  List one project's near-copy gate answers (`near_copy_checks`, [Search](#search)), an issue create's (`kind` `issue`) and an agent session's ask's (`kind` `ask`, naming its `ask` and, for a project document's ask, its `artifact`), within `[from, to)` (RFC3339, each optional; `from` not before `to` is `400 INVALID_QUERY`), oldest first, at most `limit` (1 to 1,000, default 1,000) after the row `after` names:
   `{project, from, to, checks, next_after}` (`model.NearCopyChecksPage`), each row with no spec.
   `project` is required (`400 INVALID_PROJECT` when it is not a key), and an `after` that is no row of the project is `400 INVALID_QUERY`.
   A window should end some time before now: a row written in its create's transaction holds that transaction's start as `created_at` and is seen only once it commits, so a reader that pages up to now and resumes with `after` can miss it.
 
 - `/api/v1/near-copy-checks/{id}` (GET; cookie, trusted header, or bearer)
 
-  One near-copy gate answer (`model.NearCopyCheck`), with `spec` on a refused row alone;
+  One near-copy gate answer (`model.NearCopyCheck`), with `spec` on a refused issue row alone, and `restricted_candidates` filtered to the matches the reader may read;
   `404 NEAR_COPY_CHECK_NOT_FOUND` when there is none, `400 NEAR_COPY_CHECK_ID_INPUT` for an id that is not a uuid.
 
 - `/api/v1/search-records?from=&to=&after=&before=&caller_kind=&client_prefix=&source=&keywords_only=&fallback_reason=&status=&real_callers=&limit=&offset=` (GET; cookie, trusted header, or bearer)
@@ -7193,6 +7205,7 @@ Each item below names a path with its method and identity, then its purpose.
 - `/api/v1/issues/{key}/asks` (POST; cookie, trusted header, or bearer)
 
   Create an optionally anchored ask.
+  An agent session's question that likely repeats an answered ask or a recorded decision is refused `409 POSSIBLE_REPEAT`, naming the earlier answers, unless `force` is true ([Search](#search)).
   An anchor is exactly `{artifact, quote, occurrence?}` for a server-written quote mark or `{artifact, mark_id}` for a mark already written by a browser.
   A quote mark carries the ask's id and who asked, which no rendering shows and every load of the document builds:
   the marks a document's comments, suggestions and asks hold on its text carry at most 1 MiB of ids and authors, and a quote anchor that would leave them past it and carrying more is `413 CAP_EXCEEDED`, naming the bound and both sizes.
@@ -8380,7 +8393,7 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/artifacts/{id}/asks?state=` (GET, POST; cookie, trusted header, or bearer)
 
-  List or create asks on an unlinked document.
+  List or create asks on an unlinked document; an agent session's question that likely repeats an answered ask or a recorded decision is refused `409 POSSIBLE_REPEAT` unless `force` is true ([Search](#search)).
 
 - `/api/v1/artifacts/{id}/comments` (GET, POST; cookie, trusted header, or bearer)
 
