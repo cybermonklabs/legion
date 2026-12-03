@@ -4,10 +4,7 @@ import { join } from "node:path";
 
 import { stripComments } from "../__tests__/strip-comments";
 
-/**
- * Keep this list separate from the component scan so the test catches both pages that
- * lose their bar and pages that add a bar without a browser check.
- */
+/** The surfaces named by R8, kept separate from the source file inventory below. */
 const PAGES = [
   "the Inbox at /",
   "the Inbox drawer",
@@ -23,9 +20,8 @@ const PAGES = [
 
 type Page = (typeof PAGES)[number];
 
-/** Each file that draws `ControlRow`, by its path under `web/src/features/`, and the pages it
- *  draws the bar on. The project List's toolbar (`IssueTableToolbar`) is also the bar above each
- *  issues table of the priorities page and of a priority's own page. */
+/** Each feature file that uses `ControlRow` in JSX, and the surfaces it is expected to serve.
+ *  A shared file can serve several surfaces; the browser tests check what each surface mounts. */
 const BAR_FILES: Readonly<Record<string, readonly Page[]>> = {
   "agents/AgentsPage.tsx": ["the Agents page"],
   "artifacts/ArtifactsTab.tsx": ["an issue's Artifacts tab"],
@@ -58,7 +54,7 @@ function featureFiles(dir: string): string[] {
  *  such as the phone head's `PhoneRowParts` draws nothing: `Inbox.tsx` draws that bar too. */
 const DRAWS_CONTROL_ROW = /<ControlRow\b/;
 
-test("every file that draws ControlRow draws it on a page of R8, and every page of R8 has one", () => {
+test("the ControlRow source inventory matches JSX uses and accounts for all R8 surfaces", () => {
   const drawing = featureFiles(FEATURES_ROOT)
     .filter((path) => {
       const source = readFileSync(join(FEATURES_ROOT, path), "utf8");
@@ -71,12 +67,14 @@ test("every file that draws ControlRow draws it on a page of R8, and every page 
   const unnamed = drawing.filter((path) => BAR_FILES[path] === undefined);
   expect(
     unnamed,
-    `${unnamed.join(", ")} draws ControlRow on no page of R8 this test names`
+    `${unnamed.join(", ")} uses ControlRow but is missing from the source inventory`
   ).toEqual([]);
-  const drawn = new Set(drawing.flatMap((path) => BAR_FILES[path] ?? []));
-  const bare = PAGES.filter((page) => !drawn.has(page));
-  expect(bare, `no file draws the control bar on ${bare.join(", ")}`).toEqual([]);
-  // A file the map names that no longer draws the bar leaves its pages to another, or to none.
+  const represented = new Set(drawing.flatMap((path) => BAR_FILES[path] ?? []));
+  const unrepresented = PAGES.filter((page) => !represented.has(page));
+  expect(
+    unrepresented,
+    `no file in the inventory is mapped to ${unrepresented.join(", ")}`
+  ).toEqual([]);
   const gone = Object.keys(BAR_FILES).filter((path) => !drawing.includes(path));
-  expect(gone, `${gone.join(", ")} no longer draws ControlRow`).toEqual([]);
+  expect(gone, `${gone.join(", ")} no longer uses ControlRow in JSX`).toEqual([]);
 });

@@ -16,6 +16,7 @@ From it come `DISPATCH_EVENT_TYPES`, the types sorted, and `isEventType`, whethe
 `bun run gen:go` writes the list into the Go package as `contracts.DispatchEventTypes`, which the keyword fill's rules are held to: each type has a rule or a reason it changes no searchable text (`textversions`, `TestEveryEventTypeIsSortedForTheKeywordFill`).
 
 `src/dispatch-tools-constants.ts` exports `MAX_COMMENT_MENTIONS` (10) for the `dispatch` comment tool and the dashboard's Inbox compose dialog.
+`bun run gen:go` writes the same limit into Go as `contracts.MaxCommentMentions`, which the Dispatch API uses to validate delivery targets and print its refusal.
 `src/dispatch-writing-boxes.ts` points both broadcast writing-box rows at `BroadcastComposer.tsx`: a broadcast without an issue and a comment that mentions the recipients when an issue is picked.
 
 `src/dispatch-api-issues.ts` holds an issue's fields once, in `issueFields`, which `IssueSchema` and `WrittenIssueEventPayloadSchema` spread, among them `due_date`: the day the issue is due, a string `YYYY-MM-DD`, or null when none is set.

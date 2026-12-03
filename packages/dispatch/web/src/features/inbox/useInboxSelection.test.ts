@@ -105,6 +105,54 @@ test("a row that arrived after the anchor and leaves the range is unmarked", () 
   expect(marked()).toEqual(["c2", "c3"]);
 });
 
+test("contracting a range does not restore a removed row's earlier mark", () => {
+  const list = listOf("c1", "c2", "c3", "c4", "c5");
+  const { hook, marked } = renderSelection(list);
+  act(() => hook.result.current.onMark(row("c4")));
+  act(() => hook.result.current.onMark(row("c2")));
+  act(() => hook.result.current.markRange(row("c5"), true));
+  expect(marked()).toEqual(["c2", "c3", "c4", "c5"]);
+
+  const { listed, drawn } = list;
+  const removed = row("c4");
+  list.listed = listed.filter((each) => rowId(each) !== removed);
+  list.drawn = drawn.filter((id) => id !== removed);
+  hook.rerender();
+  expect(hook.result.current.marked.has(removed)).toBe(false);
+  act(() => hook.result.current.markRange(row("c3"), true));
+  expect(hook.result.current.marked.has(removed)).toBe(false);
+
+  list.listed = listed;
+  list.drawn = drawn;
+  hook.rerender();
+  expect(marked()).toEqual(["c2", "c3"]);
+  // The returned row was marked at the old anchor, but now takes a mark, not an unmark.
+  act(() => hook.result.current.markRange(row("c4"), true));
+  expect(marked()).toEqual(["c2", "c3", "c4"]);
+});
+
+test("a removed anchor is no longer the anchor when it returns", () => {
+  const list = listOf("c1", "c2", "c3", "c4", "c5");
+  const { hook, marked } = renderSelection(list);
+  act(() => hook.result.current.onMark(row("c2")));
+  act(() => hook.result.current.markRange(row("c3"), true));
+  expect(marked()).toEqual(["c2", "c3"]);
+
+  const { listed, drawn } = list;
+  const removed = row("c2");
+  list.listed = listed.filter((each) => rowId(each) !== removed);
+  list.drawn = drawn.filter((id) => id !== removed);
+  hook.rerender();
+  list.listed = listed;
+  list.drawn = drawn;
+  hook.rerender();
+
+  act(() => hook.result.current.markRange(row("c5"), false));
+  expect(marked()).toEqual(["c3"]);
+  act(() => hook.result.current.markRange(row("c5"), true));
+  expect(marked()).toEqual(["c3", "c5"]);
+});
+
 test("Select all and Clear selection leave no anchor, so the next range is its own row, which becomes the anchor", () => {
   const list = listOf("c1", "c2", "c3", "c4", "c5", "c6");
   const { hook, marked } = renderSelection(list);

@@ -68,15 +68,19 @@ interface HandOff {
  * drawn, since there is then no place to go on from.
  */
 function itemAfter(drawn: readonly PlacedRow[], acted: ReadonlySet<string>): string | undefined {
-  const ids = drawn.map(({ row }) => rowId(row));
-  let last = ids.length - 1;
-  while (last >= 0 && !acted.has(ids[last] ?? "")) last -= 1;
-  if (last === -1) return undefined;
-  const after = ids[last + 1];
-  if (after !== undefined) return after;
-  for (let before = last - 1; before >= 0; before -= 1) {
-    const id = ids[before];
-    if (id !== undefined && !acted.has(id)) return id;
+  let after: string | undefined;
+  let foundActed = false;
+  for (let index = drawn.length - 1; index >= 0; index -= 1) {
+    const placed = drawn[index];
+    if (placed === undefined) continue;
+    const id = rowId(placed.row);
+    if (acted.has(id)) {
+      if (after !== undefined) return after;
+      foundActed = true;
+    } else {
+      if (foundActed) return id;
+      after = id;
+    }
   }
   return undefined;
 }

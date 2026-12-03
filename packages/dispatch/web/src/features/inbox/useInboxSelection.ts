@@ -7,7 +7,7 @@
  * arrived. The bar (`SelectionBar`) reports one press downward and renders what it is told.
  */
 
-import { type RefObject, useCallback, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { useMarkedKeys } from "../../hooks/useMarkedKeys";
@@ -81,18 +81,25 @@ function withRange(
   marking: boolean,
   { atAnchor, last }: RangeStart
 ): ReadonlySet<string> {
-  const next = new Set(marked);
-  const inRun = new Set(run);
-  for (const id of last) {
-    if (inRun.has(id)) continue;
-    if (atAnchor.has(id)) next.add(id);
-    else next.delete(id);
+  let next: Set<string> | undefined;
+  if (last.length > 0) {
+    const inRun = new Set(run);
+    for (const id of last) {
+      if (inRun.has(id)) continue;
+      const restore = atAnchor.has(id);
+      if (marked.has(id) === restore) continue;
+      next ??= new Set(marked);
+      if (restore) next.add(id);
+      else next.delete(id);
+    }
   }
   for (const id of run) {
+    if (marked.has(id) === marking) continue;
+    next ??= new Set(marked);
     if (marking) next.add(id);
     else next.delete(id);
   }
-  return next;
+  return next ?? marked;
 }
 
 /** The selection of one Inbox list, and the two presses it feeds. */
@@ -245,6 +252,30 @@ export function useInboxSelection({
   // Where the next range runs from. Select all and Clear selection leave no anchor, so the
   // next shift-click marks or unmarks its own row alone and becomes the anchor.
   const range = useRef<RangeStart>(NO_ANCHOR);
+  // Match useMarkedKeys' candidate boundary, not the drawn order: a hidden row keeps its
+  // selection history, but a row that leaves the list cannot restore an old mark on contraction.
+  useLayoutEffect(() => {
+    const { anchor, atAnchor, last } = range.current;
+    if (anchor === null) return;
+    const listed = new Set(candidateIds.split(" "));
+    if (!listed.has(anchor)) {
+      range.current = NO_ANCHOR;
+      return;
+    }
+    let keptAtAnchor: Set<string> | undefined;
+    for (const id of atAnchor) {
+      if (!listed.has(id)) {
+        keptAtAnchor ??= new Set(atAnchor);
+        keptAtAnchor.delete(id);
+      }
+    }
+    const keptLast = last.some((id) => !listed.has(id))
+      ? last.filter((id) => listed.has(id))
+      : last;
+    if (keptAtAnchor !== undefined || keptLast !== last) {
+      range.current = { anchor, atAnchor: keptAtAnchor ?? atAnchor, last: keptLast };
+    }
+  }, [candidateIds]);
   const clearSelection = useCallback(() => {
     range.current = NO_ANCHOR;
     setMarked(new Set());
@@ -306,7 +337,7 @@ export function useInboxSelection({
   // the Inbox's read is unpaged, so these are all of them, and one request names them all, each
   // with the values its own row is drawn from (`dismissRow`).
   const selectedThreads: InboxDismissRow[] = [];
-  for (const id of allRows ? [...rows.keys()] : selected) {
+  for (const id of allRows ? rows.keys() : selected) {
     const row = rows.get(id);
     const named = row === undefined ? undefined : dismissRow(row);
     if (named !== undefined) selectedThreads.push(named);

@@ -56,8 +56,8 @@ async function inboxPage(
 }
 
 /** Every row the list draws. */
-function rows(page: Page): Locator {
-  return inboxList(page).locator("[data-inbox-row]");
+function rows(within: Page | Locator): Locator {
+  return inboxList(within).locator("[data-inbox-row]");
 }
 
 /** One row, by the id its `data-inbox-row` names. */
@@ -71,8 +71,8 @@ function mark(page: Page, id: string): Locator {
 }
 
 /** The ids of the drawn rows whose checkbox is ticked, in the order the list draws them. */
-function markedIds(page: Page): Promise<string[]> {
-  return rows(page).evaluateAll((nodes) =>
+function markedIds(within: Page | Locator): Promise<string[]> {
+  return rows(within).evaluateAll((nodes) =>
     nodes
       .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
@@ -1753,23 +1753,17 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     await page.locator("body").focus();
     await page.keyboard.press("i");
     const peek = drawer(page);
-    const listed = inboxList(peek).locator("[data-inbox-row]");
+    const listed = rows(peek);
     await expect(listed).toHaveCount(8);
     const drawn = await drawnIds(inboxList(peek));
     const box = (id: string) => peek.locator(`[data-inbox-row="${id}"]`).getByRole("checkbox");
-    const ticked = () =>
-      listed.evaluateAll((nodes) =>
-        nodes
-          .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
-          .map((node) => node.getAttribute("data-inbox-row") ?? "")
-      );
     const peekBar = peek.getByRole("toolbar", { name: "Selected rows" });
 
     // By click: the second row, then the fifth with the shift key.
     await box(drawn[1] ?? "").click();
     await box(drawn[4] ?? "").click({ modifiers: ["Shift"] });
     await expect(peekBar.getByText("4 selected", { exact: true })).toBeVisible();
-    expect(await ticked()).toEqual(drawn.slice(1, 5));
+    expect(await markedIds(peek)).toEqual(drawn.slice(1, 5));
     await peekBar.getByRole("button", { name: "Clear selection" }).click();
     await expect(peekBar).toHaveCount(0);
 
@@ -1785,7 +1779,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     await page.keyboard.press("Shift+J");
     await expect(peek.locator(`[data-inbox-row="${drawn[4]}"]`)).toBeFocused();
     await expect(peekBar.getByText("4 selected", { exact: true })).toBeVisible();
-    expect(await ticked()).toEqual(drawn.slice(1, 5));
+    expect(await markedIds(peek)).toEqual(drawn.slice(1, 5));
   } finally {
     await alice.close();
   }

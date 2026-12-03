@@ -137,14 +137,12 @@ reads 3 has three rows behind it, and picking it never empties the list.
 Type is the field that tells the kinds apart: Question, Decision, Approval, Reply and Agent
 message.
 
-Each value you pick becomes a chip in the bar's line, after **Filter**, which then reads
-**Filter · N**; the chips that have no room there stand behind one **+N more** chip. The panel
-**Filter** opens lists every chip at its top, each with its ×. Remove one with its ×, or all of
-them with **Clear filters**, the × beside **Filter**: it takes off the five fields and an agent
-narrowing, and leaves the search text, the sort, the grouping, the view and the switch as they
-are. Where the bar is narrower than 640 px, the chips leave the line, **Filter** shows their
-number on its icon, and you take one off in its panel. The filters are in the address as well,
-so a narrowed list is a link.
+When the bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
+Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
+It leaves the search text, sort, grouping, view and switch as they are.
+Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
+At any width, open **Filter** to see every chip and remove one at a time with its ×.
+The filters are in the address as well, so you can link to the narrowed list.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.

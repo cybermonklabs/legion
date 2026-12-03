@@ -12,15 +12,18 @@ Pages pass typed slots for search, the switch (`SegmentedControl`), Filter and C
 The bar measures its own width, not the window's.
 Below 640 px, actions move into More and the main action keeps its accessible name but shows only its icon.
 Filter shows a count and lists the active chips in its panel instead of the line; without Filter, one `+N more` chip lists them.
+Clear filters appears only when the bar is at least 640 px wide; below that, remove chips individually in Filter.
 The Inbox and drawer also move View into More at that width.
 The phone Inbox offers the controls in its Options panel, with chips still in Filter, and keeps New message at the end of the bar.
-`control-bar-pages.test.ts` lists the ten surfaces:
-the Inbox, its drawer, the project List and Board, Agents, Delivery, the search palette, an issue's Artifacts tab, the priorities page and a priority's own page.
+`control-bar-pages.test.ts` maps feature files that use `<ControlRow>` to ten surfaces: the Inbox, its drawer, the project List and Board, Agents, Delivery, the search palette, an issue's Artifacts tab, the priorities page and a priority's own page.
+The browser tests check what each surface mounts; the source inventory does not distinguish mounts that share a file.
 
 The Inbox, its drawer and the Dismissed view share range selection.
 `useInboxSelection` anchors the range at the last row marked or unmarked without Shift.
 A shift-click or `Shift+X` takes the range to the row in hand; `Shift+J` and `Shift+K` move one row and extend or shrink it.
 `selection-range.ts` works on the list's current drawn order, including off-screen Dismissed rows already loaded, and the Inbox announces the selection count in a status region.
+Filtering, folding and scrolling keep the marks and the range anchor for rows still in the candidates.
+A row removed from the candidates loses its mark and its range history, including its anchor if it was the anchor, so it returns unmarked and cannot restore an earlier mark when the range shrinks.
 One Dismiss or Move to Inbox on a range sends one `POST /api/v1/me/inbox/dismiss` naming the selected thread rows.
 The selection bar hands focus to the next surviving row, the previous one if there is no next row, or the empty state if none remain.
 The landing in `components/focus-place.ts` shows the target by the smallest scroll that brings it into view and records that scroll through `features/doc/readers-place.ts`.
@@ -30,6 +33,7 @@ The landing in `components/focus-place.ts` shows the target by the smallest scro
 The dialog reuses `AgentMessageComposer` for one recipient and `BroadcastComposer` for two or more.
 With no issue picked, Send makes one `POST /api/v1/agents/{session_id}/messages` or one `POST /api/v1/broadcasts`, respectively.
 With an issue picked, Send makes one `POST /api/v1/issues/{key}/comments` that mentions each recipient and refuses more than `MAX_COMMENT_MENTIONS` distinct deliverable parties before writing.
+The Go API enforces the same limit through the generated `contracts.MaxCommentMentions`.
 The dialog stays open until the send settles.
 After a reload, the shell's pending-write indicator shows a resumed multi-recipient send and offers its draft and Retry if it fails.
 The send's answer shows each recipient's outcome, which the dialog updates from the stored message, broadcast or comment when the delivery changes.

@@ -1657,7 +1657,14 @@ function InboxBody({
     // Read the drawn order when the reader extends the range. A row still listed but held in
     // its old band counts where it is drawn; a row held after the server dropped it does not.
     // The Dismissed view draws every row it has loaded, whether in sight or not.
-    order: () => presented.current.flatMap(({ row }) => (byId.has(rowId(row)) ? [rowId(row)] : [])),
+    order: () => {
+      const order: string[] = [];
+      for (const { row } of presented.current) {
+        const id = rowId(row);
+        if (byId.has(id)) order.push(id);
+      }
+      return order;
+    },
     rows: byId,
     showDismissed,
   });
