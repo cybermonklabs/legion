@@ -42,6 +42,7 @@ const takeoverRecoverySetting = "ENVOY_TAKEOVER_RECOVERY"
 func takeoverRecoveryEnabled(value string) bool {
 	return value == "on"
 }
+
 // laneForwardTimeoutBuild is a test build's window of a role lane forward, as time.ParseDuration
 // reads it, which TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
 // "-X main.laneForwardTimeoutBuild=1000h" (heldWindowsListenerBinary), so the forward that test
