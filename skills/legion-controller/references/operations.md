@@ -49,7 +49,7 @@ The three steps, the pod uid before the request, the refusals and the pod uid af
 
 ## A re-run of a CI run
 
-Your `gh` only reads: it holds the review App's read-only lease. This re-run and the reply to a GitHub mention take the implement App token the secrets broker lends, narrowed to the repository.
+Make this re-run, and the reply to a GitHub mention, with your own `gh`. A refusal of either for a permission is a missing grant of the auth shim, which gives your `gh` its credential.
 Re-run only the failed jobs of an infrastructure failure the log shows, and write a test that failed and passed on the same code to the tree whose run it failed, by a mention.
 The four steps, the log read, the flaky test, the re-run and the read after it, are in `skill://legion-controller/references/operations-steps.md#a-re-run-of-a-ci-run`: read them before every re-run.
 
