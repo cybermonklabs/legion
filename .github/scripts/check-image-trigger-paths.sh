@@ -30,7 +30,20 @@
 #     refuses what it always did besides: a local `uses:` into a directory no checkout
 #     of the job creates, and one whose `<rest>` names no action of this tree. That typo is
 #     what the refusal exists to catch. A job-level `uses:` must be a `./.github/workflows/`
-#     call, which triggers_for traces.
+#     call, which triggers_for traces. One call by this repository's own name is read as the
+#     local call it stands for by the two readers that ask called_workflow: the scan of every
+#     job, which refuses a call outside this repository, and calling_jobs, through which
+#     triggers_for and unready_triggers trace a called file's triggers to its callers. To them
+#     .github/workflows/ci-results-push.yaml's job calling exactly
+#     cybermonklabs/legion/.github/workflows/ci-results.yaml@main is a call of
+#     ./.github/workflows/ci-results.yaml: the scan does not refuse it, and that file's
+#     triggers are traced through that caller. local_call, builds_only's reader of a call,
+#     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
+#     push run only where its referenced workflows name that file at `refs/heads/main`, so the
+#     call names main and not the local path, and rule 27 (p) of check-ci-filters.sh holds it
+#     exactly; this tree's copy of the file stands in for main's, which this check reads on
+#     main. The same text in another file, and another file or another ref in that one, is
+#     refused as any call outside this repository is.
 #   * The build action's `with:` keys are an ALLOWLIST (BUILD_ACTION_INPUTS). A key this check
 #     has not read may name another tree the build receives — `build-contexts`, `secret-files`
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
@@ -54,8 +67,8 @@
 #     disjunct of its own — `${{ steps.filter.outputs.x }}`, and the shape of ci.yaml's outputs, `${{
 #     steps.scope.outputs.every_job && 'true' || steps.filter.outputs.x }}`, whose earlier disjunct can
 #     only hand the job the string 'true' — and the NARROWED one, where the reference is the last
-#     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`,
-#     `.github/workflows/ci.yaml#full-ci` outputs. A narrowed output runs the job on fewer changes than its
+#     `&&` conjunct of its disjunct, `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape
+#     of the held-back outputs of `.github/workflows/ci.yaml#changes`. A narrowed output runs the job on fewer changes than its
 #     filter selects, so it is admitted only for a job whose every `docker/build-push-action`
 #     step publishes nothing (step_publishes): there a change the filter selects publishes no
 #     image either way, so no pin can name the commit it skipped. Every other shape is refused.
@@ -1180,8 +1193,8 @@ def output_filter(document: dict, needed: str, output: str) -> tuple[str, str, s
         <term> reads (ci.yaml's reads another step's output, `steps.scope.outputs.every_job`).
         The term is "".
       * NARROWED, the reference being the LAST conjunct of its disjunct:
-        `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of the
-        `.github/workflows/ci.yaml#full-ci` term, whose
+        `${{ <term> && steps.filter.outputs.x || 'false' }}`, the shape of a held-back
+        output of `.github/workflows/ci.yaml#changes`, whose
         <term> is every conjunct beside it. The job then runs on fewer changes than its filter
         selects, which the build loop admits only for a build that publishes nothing
         (narrowed_refusals). A
@@ -1321,6 +1334,19 @@ documents = {
 }
 documents = {path: doc for path, doc in documents.items() if isinstance(doc, dict)}
 
+# The one job-level call that names this repository's own workflow by the repository rather
+# than by its local path, as the header says, and the local call it is read as.
+MAIN_CALL_FILE = WORKFLOWS / "ci-results-push.yaml"
+MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
+MAIN_CALLED = f"./{WORKFLOWS / 'ci-results.yaml'}"
+
+
+def called_workflow(caller: Path, job: dict) -> str:
+    """The workflow a job of `caller` calls, as its `uses:` names it: MAIN_CALLED for the one
+    call of MAIN_CALL from MAIN_CALL_FILE, compared exactly, and the `uses:` text otherwise."""
+    called = str(job.get("uses", ""))
+    return MAIN_CALLED if caller == MAIN_CALL_FILE and called == MAIN_CALL else called
+
 
 def calling_jobs(workflow: Path):
     """(caller, its document, job id) for each job that calls `workflow` through
@@ -1329,7 +1355,7 @@ def calling_jobs(workflow: Path):
         return
     for caller, caller_document in documents.items():
         for job_name, job in (caller_document.get("jobs") or {}).items():
-            if isinstance(job, dict) and job.get("uses") == f"./{workflow}":
+            if isinstance(job, dict) and called_workflow(caller, job) == f"./{workflow}":
                 yield caller, caller_document, job_name
 
 
@@ -1735,7 +1761,7 @@ for workflow, document in documents.items():
     for job_name, job in (document.get("jobs") or {}).items():
         if not isinstance(job, dict):
             continue
-        called = str(job.get("uses", ""))
+        called = called_workflow(workflow, job)
         if called and not called.startswith("./.github/workflows/"):
             problems.append(
                 f"::error file={workflow}::{workflow}: jobs.{job_name} calls {called}, a "
