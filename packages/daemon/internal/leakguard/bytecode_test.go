@@ -295,9 +295,10 @@ func resolved(t *testing.T, path string) string {
 }
 
 // The pod's launcher builds the check's bytecode pair at install, on the staging copy before it
-// lands, and answers the pair (`<cache tag>:<digest>`, the digest being what sha256sum prints of
-// the pair's two sha256sum lines). A role's shim told that pair holds the install to it before the
-// role's first guarded call (Installed), and refuses an install whose pair is altered or missing.
+// lands, each file of it 0444, and answers the pair (`<cache tag>:<digest>`, the digest being what
+// sha256sum prints of the pair's two sha256sum lines). A role's shim told that pair holds the
+// install to it before the role's first guarded call (Installed), and refuses an install whose pair
+// is altered or missing.
 // A guarded call, a text and a gh call, copies both files of the pair, 0400, into its private copy
 // beside the four files of the manifest and runs the check from them: the stand-in launcher loads
 // the module's code from the copy's bytecode, with __cached__ naming it, compiles nothing, and
@@ -331,6 +332,15 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 		if got := entriesOf(t, filepath.Join(dir, bytecodeDir)); !slices.Equal(got, []string{pycName, sumsName}) {
 			t.Fatalf("the install's %s holds %q, want the pair alone", bytecodeDir, got)
 		}
+		for _, name := range []string{pycName, sumsName} {
+			info, err := os.Lstat(filepath.Join(dir, bytecodeDir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode() != 0o444 {
+				t.Errorf("the install's %s/%s is %s, want a regular file of mode 0444", bytecodeDir, name, info.Mode())
+			}
+		}
 	})
 
 	t.Run("a role's shim holds the install to the pair before its first guarded call", func(t *testing.T) {
@@ -343,13 +353,21 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The install's pair is 0444, so another role of the pod, which runs as the same user,
+		// replaces a file of it rather than writing through it.
+		replace := func(body []byte) error {
+			if err := os.Remove(pyc); err != nil {
+				return err
+			}
+			return os.WriteFile(pyc, body, 0o444)
+		}
 		for _, spoil := range []struct {
 			name, want  string
 			spoil, mend func() error
 		}{
 			{name: "the bytecode altered", want: "has the digest",
-				spoil: func() error { return os.WriteFile(pyc, append(slices.Clone(held), 0), 0o644) },
-				mend:  func() error { return os.WriteFile(pyc, held, 0o644) }},
+				spoil: func() error { return replace(append(slices.Clone(held), 0)) },
+				mend:  func() error { return replace(held) }},
 			{name: "the hash file missing", want: "no such file",
 				spoil: func() error { return os.Rename(filepath.Join(dir, bytecodeDir, sumsName), filepath.Join(dir, "aside")) },
 				mend:  func() error { return os.Rename(filepath.Join(dir, "aside"), filepath.Join(dir, bytecodeDir, sumsName)) }},
@@ -424,8 +442,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 		if len(runs) != 1 || runs[0].Cached != nil || !runs[0].Compiled {
 			t.Fatalf("the check ran %+v, want once, compiled from source with __cached__ None", runs)
 		}
-		want := []string{".", checkName, checkProgram, "README.md", "must-pass-lines.txt"}
-		slices.Sort(want)
+		want := slices.Sorted(slices.Values(append([]string{"."}, ManifestFiles...)))
 		if got := slices.Sorted(maps.Keys(runs[0].Before)); !slices.Equal(got, want) {
 			t.Fatalf("the copy held %q, want the four files alone", got)
 		}

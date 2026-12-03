@@ -445,13 +445,13 @@ func mkdirShared(target string) error {
 // what that run printed on standard output, which InstallServed reads for --build-bytecode. start
 // starts that run (ServedInstall.Start).
 //
-// It runs with a clean environment: PATH from this process's own, and HOME and TMPDIR set to the
-// install's parent, which is also its working directory, and nothing else. The run is not in a
-// role's own namespaces but in the launcher's, PID 1 of the roles' container, so beyond its
-// environment it can read what that process can: /var/run/legion/roles/*, every role's launcher
-// token, gh directory and private directory. That is accepted because whoever can move a tag of
-// the check already runs code in every role on every write of that role's that the guard runs
-// over, which is every write but a push that can only write to a local path (plan D10).
+// It runs with a clean environment (stagedCheckCommand): PATH from this process's own, and HOME
+// and TMPDIR set to the install's parent, which is also its working directory, and nothing else.
+// The run is not in a role's own namespaces but in the launcher's, PID 1 of the roles' container,
+// so beyond its environment it can read what that process can: /var/run/legion/roles/*, every
+// role's launcher token, gh directory and private directory. That is accepted because whoever can
+// move a tag of the check already runs code in every role on every write of that role's that the
+// guard runs over, which is every write but a push that can only write to a local path (plan D10).
 //
 // What is read is what it printed on standard output, never its status and never its standard
 // error, where a trace of the launcher or of its python can name both shapes for a check that
@@ -468,12 +468,7 @@ func mkdirShared(target string) error {
 // quotes what the check said on standard error first, where a check says why it could not start,
 // and then what it said on standard output.
 func verifyServed(ctx context.Context, start procgroup.Starter, check, parent string) (string, error) {
-	cmd := exec.CommandContext(ctx, check, "--help")
-	procgroup.Configure(cmd)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + parent, "TMPDIR=" + parent}
-	cmd.Dir = parent
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd, stdout, stderr := stagedCheckCommand(ctx, check, parent, "--help")
 	runErr := procgroup.Err(procgroup.Run(cmd, start))
 	said := stderr.String() + "\n" + stdout.String()
 	// A context that ended killed the run itself, so its end, not the kill, is the cause.
@@ -490,28 +485,24 @@ func verifyServed(ctx context.Context, start procgroup.Starter, check, parent st
 }
 
 // buildServedBytecode runs `public-leak-check.sh --build-bytecode` on the staged check at staging,
-// in the environment and working directory verifyServed runs `--help` in, started by start, and
-// answers the pair it built (BytecodeCheckerVar's value), "" where it built none. The check's own
-// README says what the run does (leak-check-v39's --help, "THE BYTECODE"): it writes
-// __pycache__/public_leak_check.<cache tag>.pyc of the module beside it, a checked hash-based
-// bytecode (PEP 552), and beside it the hash file public_leak_check.<cache tag>.sha256, the two
-// `sha256sum` lines of the module and of the bytecode; under Python 3.9 and 3.10, which build other
-// bytes each time, it builds none and exits 0.
+// in the environment and working directory verifyServed runs `--help` in (stagedCheckCommand),
+// started by start, and answers the pair it built (BytecodeCheckerVar's value), "" where it built
+// none. The check's own README says what the run does (leak-check-v39's --help, "THE BYTECODE"):
+// it writes __pycache__/public_leak_check.<cache tag>.pyc of the module beside it, a checked
+// hash-based bytecode (PEP 552), and beside it the hash file public_leak_check.<cache tag>.sha256,
+// the two `sha256sum` lines of the module and of the bytecode; under Python 3.9 and 3.10, which
+// build other bytes each time, it builds none and exits 0.
 //
 // The run must exit 0, or the install fails, naming what the check said. With no __pycache__ after
 // it, the interpreter built none, and the install lands without a pair: every role then runs the
 // module from source, as before. Otherwise __pycache__ must hold exactly one pair, regular files
 // of one cache tag (validCacheTag) and nothing else, and that pair must be of the staged module
-// (readHeldBytecode): anything else fails the install rather than land a pair no role may run. The
-// __pycache__ is made 0755, as every directory of the install is (mkdirShared), whatever umask
-// the check ran under.
+// (bytecodePair): anything else fails the install rather than land a pair no role may run. The
+// __pycache__ is made 0755, as every directory of the install is (mkdirShared), and each file of
+// the pair 0444, whatever umask the check ran under: every role reads the pair, and none writes it
+// in place.
 func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, parent string) (string, error) {
-	cmd := exec.CommandContext(ctx, filepath.Join(staging, checkName), "--build-bytecode")
-	procgroup.Configure(cmd)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + parent, "TMPDIR=" + parent}
-	cmd.Dir = parent
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	cmd, stdout, stderr := stagedCheckCommand(ctx, filepath.Join(staging, checkName), parent, "--build-bytecode")
 	runErr := procgroup.Run(cmd, start)
 	said := stderr.String() + "\n" + stdout.String()
 	if err := cmp.Or(ctx.Err(), procgroup.Said(procgroup.Err(runErr), said)); err != nil {
@@ -542,7 +533,7 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 	tag, names := "", make([]string, 0, len(entries))
 	for _, entry := range entries {
 		names = append(names, entry.Name())
-		if found, ok := strings.CutPrefix(entry.Name(), strings.TrimSuffix(checkProgram, ".py")+"."); ok {
+		if found, ok := strings.CutPrefix(entry.Name(), bytecodeStem); ok {
 			if found, ok = strings.CutSuffix(found, ".sha256"); ok && validCacheTag(found) {
 				tag = found
 			}
@@ -558,6 +549,11 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 	if tag == "" || len(entries) != 2 || regular != 2 {
 		return "", fmt.Errorf("the served check built no one bytecode pair: its %s holds %q", bytecodeDir, names)
 	}
+	for _, name := range []string{pycName, sumsName} {
+		if err := os.Chmod(filepath.Join(pycache, name), 0o444); err != nil {
+			return "", fmt.Errorf("the served check's bytecode could not be made readable: %w", err)
+		}
+	}
 	program, err := readManifestFile(staging, checkProgram)
 	if err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
@@ -570,11 +566,25 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 	if err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
 	}
-	spec := tag + ":" + bytecodeDigest(tag, pyc, sums)
-	if _, err := readHeldBytecode(staging, spec, program); err != nil {
-		return "", fmt.Errorf("the served check's bytecode is not of its own module: %w", err)
+	digest, ofProgram := bytecodePair(tag, program, pyc, sums)
+	if !ofProgram {
+		return "", fmt.Errorf("the served check's bytecode is not of its own module: %s/%s is not the sha256 of the %s beside it and of %s", bytecodeDir, sumsName, checkProgram, pycName)
 	}
-	return spec, nil
+	return tag + ":" + digest, nil
+}
+
+// stagedCheckCommand is a run of the staged check at check with the one argument arg, not yet
+// started, in a process group of its own (procgroup.Configure), in the clean environment every
+// run of the install has — PATH from this process's own, and HOME and TMPDIR set to parent — with
+// parent its working directory, and the builders its standard output and its standard error go to.
+func stagedCheckCommand(ctx context.Context, check, parent, arg string) (*exec.Cmd, *strings.Builder, *strings.Builder) {
+	cmd := exec.CommandContext(ctx, check, arg)
+	procgroup.Configure(cmd)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + parent, "TMPDIR=" + parent}
+	cmd.Dir = parent
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	return cmd, &stdout, &stderr
 }
 
 // firstLine is the first line printed holds that is not blank, which is what a refusal quotes of a
