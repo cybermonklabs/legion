@@ -12,6 +12,7 @@ import {
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
 import { type KeyedWrite, watchWrites } from "./keyed-writes";
+import { sql } from "./psql";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -432,5 +433,93 @@ test("parent-status-choice: a parent's move asks which way its open issues go", 
       });
   } finally {
     await context.close();
+  }
+});
+
+test("parent-status-choice: keeps committed changes when another person moves the parent", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const parent = await createIssue({ project: "CORE", title: "Parent to close" });
+  const child = await createIssue({ parent: parent.key, project: "CORE", title: "Child" });
+  const first = await createIssue({ parent: child.key, project: "CORE", title: "Grandchild" });
+  await patchIssue(parent.key, { status: "in_progress" });
+  await patchIssue(child.key, { status: "in_progress" });
+  await patchIssue(first.key, { status: "in_progress" });
+
+  await page.goto(`/issues/${parent.key}`);
+  const status = page.getByRole("combobox", { name: "Status", exact: true });
+  await expect(status).toHaveValue("in_progress");
+  await page.getByRole("button", { name: "Close issue", exact: true }).click();
+  const closing = question(page, parent.key, "done");
+  const move = closing.getByRole("button", { name: choiceLabel.include_children });
+  await expect(move).toBeEnabled();
+
+  // The stack's DB is the only test seam: a trigger pauses each real writer at its UPDATE.
+  // Planning has finished when Alice reaches the grandchild's UPDATE. Bob can lock the parent
+  // while that step is paused because the grandchild's immediate parent is the child, not the
+  // issue Bob is writing. Keep Bob paused until the grandchild has committed so that Bob's
+  // change commits between steps. Alice's next step needs the parent's lock and waits for Bob.
+  const waitForWriter = (gate: 1 | 2) =>
+    expect
+      .poll(
+        () =>
+          sql(`select exists (
+            select 1 from pg_locks where locktype = 'advisory' and not granted
+              and database = (select oid from pg_database where datname = current_database())
+              and classid = 4730 and objid = ${gate} and objsubid = 2
+          )`),
+        { message: `writer reached status-change gate ${gate}` }
+      )
+      .toBe("t");
+
+  await sql(
+    "begin",
+    `create function parent_status_e2e_gate() returns trigger language plpgsql as $$
+      begin
+        if new.key = TG_ARGV[0] and new.status = 'done' then
+          perform pg_advisory_xact_lock(4730, 1);
+        elsif new.key = TG_ARGV[1] and new.status = 'testing' then
+          perform pg_advisory_xact_lock(4730, 2);
+        end if;
+        return new;
+      end;
+    $$`,
+    `create trigger parent_status_e2e_gate before update of status on issues
+      for each row execute function parent_status_e2e_gate('${first.key}', '${parent.key}')`,
+    "commit"
+  );
+  try {
+    await sql("select pg_advisory_lock(4730, 1), pg_advisory_lock(4730, 2)");
+    await move.click();
+    await waitForWriter(1);
+    const otherWrite = patchIssue(parent.key, { status: "testing" }, { login: "bob" });
+    void otherWrite.catch(() => {}); // Await the result below, after releasing Bob.
+    await waitForWriter(2);
+    await sql("select pg_advisory_unlock(4730, 1)");
+    await expect.poll(async () => (await getIssue(first.key)).status).toBe("done");
+    await sql("select pg_advisory_unlock(4730, 2)");
+    expect((await otherWrite).status).toBe("testing");
+
+    await expect(closing.getByRole("alert")).toHaveText(
+      `${parent.key} changed while Dispatch was making this status change. Review the issue and try again.`
+    );
+    await expect(
+      closing.getByRole("list", { name: "Changes already made" }).getByRole("listitem")
+    ).toHaveText([
+      entryLine({ key: first.key, parent: child.key, status: "done" }),
+      entryLine({ key: child.key, parent: parent.key, status: "done" }),
+    ]);
+    await closing.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(status).toHaveValue("testing");
+  } finally {
+    await sql(
+      "select pg_advisory_unlock_all()",
+      "begin",
+      "set local lock_timeout = '5s'",
+      "drop trigger parent_status_e2e_gate on issues",
+      "drop function parent_status_e2e_gate()",
+      "commit"
+    );
   }
 });
