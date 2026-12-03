@@ -72,7 +72,7 @@ var _ = declareRoute(routeDecl{
 		"invisible characters. The stored observation keeps the complete text.\n\n" +
 		"Dispatch drops words with ://, hosts below or ending in .internal, Tailscale MagicDNS hosts, this " +
 		"Dispatch host and issue keys in known projects. Dispatch checks the word as written and after NFKC " +
-		"normalization. A public www. link can remain. The line also drops well-known .internal hosts that " +
+		"normalization. A public `www.` link can remain. The line also drops well-known .internal hosts that " +
 		"the repository's public text check permits. An issue key matches in any case at the word's start or " +
 		"after a non-alphanumeric character and ends with its number. A decimal version such as kernel-6.8 is " +
 		"not an issue key. UTF-8, SHA-256 and TEST-1 are not issue keys unless they name a project.\n\n" +

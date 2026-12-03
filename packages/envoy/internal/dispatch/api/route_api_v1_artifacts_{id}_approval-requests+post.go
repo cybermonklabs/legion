@@ -117,7 +117,7 @@ var _ = declareRoute(routeDecl{
 		"counts an initialism such as U.S. as one word. It does not count the final period of that initialism " +
 		"as a sentence break before a space. Write the initialism in full at a sentence end. Inline code does " +
 		"not end a sentence. A stop within a word directly before a capital letter gives stop-no-space. The " +
-		"finding identifies the word. A URL that starts with a scheme and two slashes, or with www., counts " +
+		"finding identifies the word. A URL that starts with a scheme and two slashes, or with `www.`, counts " +
 		"as one word and only an ending stop can end its sentence. Dispatch can count a stop before a closing " +
 		"quote as a sentence break even when ste-lint does not. Put the stop after the closing quote so both " +
 		"use the same sentence break. Use inline code for quoted literal stops that must not split the " +
@@ -146,7 +146,7 @@ var _ = declareRoute(routeDecl{
 		"the same action, Dispatch reports it once at the first footnote in the order it judges them.\n\n" +
 		"A link to a Dispatch record or the name of an incident, pull request or person breaks the form. Pull " +
 		"request names include #<n>, pull request number <n>, <owner>/<repo>#<n> and a pull request URL. The " +
-		"URL host must be github.com or www.github.com, regardless of case. Incident names include incident " +
+		"URL host must be github.com or `www.github.com`, regardless of case. Incident names include incident " +
 		"#<n>, incident number <n>, an INC-<n> key and an incident date. A bare number after pull request is " +
 		"not a name. The findings list the recognized forms.\n\n" +
 		"Dispatch builds a registered person's name from the ordered parts of the local part of their email. " +
