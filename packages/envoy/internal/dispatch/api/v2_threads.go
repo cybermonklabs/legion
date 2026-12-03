@@ -814,6 +814,12 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // /api/v1/messages/{id}/deliveries/{attempt}/accept makes (acceptDeliveryAs), once the no-op rule
 // of dispatch://INFRA-4071/spec R8 has found the body is a change. The attempt already accepted as
 // the same session answers the attempt and writes nothing (putChangesNothing).
+//
+// The session that accepted an attempt is the session the attempt is for, since the accept takes
+// it from no other (attemptIsFor): the session the attempt names, or, while it names none, the
+// session the message's target names. The no-op rule reads it by that same rule, so a repeat in
+// the window between a write's commit and the relay's naming of the session it sent to is the
+// no-op it is once the relay has named it (dispatch://INFRA-7343).
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {
@@ -833,15 +839,18 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if attempt.AcceptedAt != nil && deref(attempt.AcceptedAs) == acceptedAsUserTurn {
+		message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		present := body
 		present.State = "accepted"
-		accepter := setBy(actorIdentity(model.Actor{Kind: "session", ID: attempt.SessionID}))
+		accepter := setBy("")
+		if attemptIsFor(attempt.SessionID, messageTarget(message.Target), actor.ID) {
+			accepter = setBy(actorIdentity(actor))
+		}
 		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
-			message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", id)
-			if err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
 			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
 			return
 		}

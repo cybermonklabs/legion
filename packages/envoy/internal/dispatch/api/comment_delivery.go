@@ -1686,11 +1686,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
 	}
-	// The session the attempt names answers it, and so does the session that holds the mentioned
+	// The session the attempt is for answers it - the one it names, or, while it names none, the
+	// one its target names (attemptIsFor) - and so does the session that holds the mentioned
 	// role now, while it is live, and a session that replaced the one the attempt names: a
 	// different session that took the role, or that replaced the session, is handed what that
 	// session had not read (lookUpRoleHolderReply).
-	if (attempt.SessionID == nil || *attempt.SessionID != actor.ID) && !roleReply.allows(attempt.Target) {
+	if !attemptIsFor(deref(attempt.SessionID), attempt.Target, actor.ID) && !roleReply.allows(attempt.Target) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}

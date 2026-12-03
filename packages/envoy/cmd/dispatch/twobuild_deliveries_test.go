@@ -199,10 +199,10 @@ func (l *intentListener) awaitSends(t *testing.T, count int, within time.Duratio
 	return arrived
 }
 
-// requireAbandoned waits up to ten seconds for each held send's caller to have gone away, as
+// requireSendCallersGone waits up to ten seconds for each held send's caller to have gone away, as
 // every request a killed process made has, so nothing answers them: a send the listener answered
 // to a dead process would be one the row did not mean to land.
-func requireAbandoned(t *testing.T, held ...heldSend) {
+func requireSendCallersGone(t *testing.T, held ...heldSend) {
 	t.Helper()
 	for _, send := range held {
 		select {
@@ -492,7 +492,7 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 		t.Fatalf("SIGKILL the %s: %v", builds.previousName(), err)
 	}
 	previous.WaitExit(t, "SIGKILL")
-	requireAbandoned(t, held...)
+	requireSendCallersGone(t, held...)
 	listener.letSendsAnswer()
 	<-messageSent
 	if sends := listener.sends(); len(sends) != 0 {

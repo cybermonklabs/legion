@@ -281,12 +281,14 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
-	parties, err := commentPartiesOf(commentInput{}, bodyParties)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	// The delivery targets the new body names, read with the shared reader by the rules every
+	// body's parties are read by (readBodyParties). The edit refuses nothing for them: it stores
+	// whatever text it was given, as it always has, and a party reference whose route
+	// model.ParseRoute cannot read is stored as text and is no delivery target, the way an
+	// answer reads one (answerPartiesOf). Only a target below that the comment holds no mention
+	// row for is added, with its attempt and its intent (dispatch://INFRA-7343, R1).
+	var parties commentParties
+	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(input.Body, s.deps.Origins))
 	var carried *refs.CarriedEdit
 	if input.Blocks != nil {
 		if input.BaseRevision == nil {

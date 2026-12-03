@@ -265,7 +265,12 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
 /** A call to the listener as a session's plugin makes it: the run's own shared token, which a
  *  listener that verifies Dispatch's identity asks every caller for. */
 function atListener(method: string, path: string, body?: Json): Promise<unknown> {
-  return call(method, new URL(path, listenerUrl), { Authorization: `Bearer ${listenerToken}` }, body);
+  return call(
+    method,
+    new URL(path, listenerUrl),
+    { Authorization: `Bearer ${listenerToken}` },
+    body
+  );
 }
 
 /** Registers `session` at the listener as a plugin does, asking for its own consumer, and fails
@@ -451,18 +456,23 @@ if (mode === "timing") {
     );
   }
   // The nearest-rank percentile: the smallest time at or above the fraction of the run.
-  const percentile = (fraction: number) => times[Math.max(1, Math.ceil(fraction * times.length)) - 1];
+  const percentile = (fraction: number) =>
+    times[Math.max(1, Math.ceil(fraction * times.length)) - 1];
   const p50 = percentile(0.5);
   const p95 = percentile(0.95);
   const p99 = percentile(0.99);
   console.log(
     `timing: ${timingCreates} direct messages to ${sessionA} in ${(wall / 1000).toFixed(1)}s; the server's own time of each create: p50 ${p50}ms p95 ${p95}ms p99 ${p99}ms (min ${times[0]}ms, max ${times[times.length - 1]}ms)`
   );
-  note(`${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}'s consumer`);
+  note(
+    `${countOf(sessionA, marker)} of the ${timingCreates} copies reached ${sessionA}'s consumer`
+  );
   await killDispatch();
   await nats.close();
   if (!judgeTiming) {
-    console.log("timing: these are the numbers of the build this run was given, judged by nothing here");
+    console.log(
+      "timing: these are the numbers of the build this run was given, judged by nothing here"
+    );
     process.exit(0);
   }
   const over: string[] = [];
