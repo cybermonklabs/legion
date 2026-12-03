@@ -5073,9 +5073,9 @@ where handed_over_from <> '' and memory_drawn_at is null
 **The issue key in a pane's commits (daemon API contract 52).**
 A release at contract 52 tells a pane the issue key it stamps into its commits, `LEGION_ISSUE_TRAILER`, whenever `projects.<KEY>.commit_issue_trailer_repos` names the repository that pane works:
 the pane's jj then appends a `Dispatch: <KEY>` line to every commit made in any jj workspace of the clone the pane's workspace belongs to, after the `Omp-Session:` and `Legion-Role:` lines it appends to every commit, so a squash landing that branch carries the issue key in its message.
-In a Kubernetes issue pod that clone is the pod's own, so its workspaces are the issue's working copy and, from the release that adopts a task's branch on, each task's working copy beside it.
+In a Kubernetes issue pod that clone is the pod's own, so its workspaces are the issue's working copy and each task's working copy beside it.
 Under tmux it is the one clone of the repository on the host, and every issue's working copy of that repository is a workspace of it, so a commit the pane makes in another issue's working copy of that repository carries this pane's key too.
-The scope cannot be narrower there: jj matches it as a path prefix, and a task's working copy, from that release on, sits beside the issue's under a name of its own, as every other issue's working copy does.
+The scope cannot be narrower there: jj matches it as a path prefix, and a task's working copy sits beside the issue's under a name of its own, as every other issue's working copy does.
 `legion.yaml` names no other repository of the project, since the daemon takes each issue's repository from Dispatch, and this key names repositories of its own:
 a pane stamps the commit when its launch's repository is one of the names, and the daemon compares the list with nothing at boot, so a misspelled name stamps no commit and no line says so.
 The variable is the runtime's own under both runtimes, so `runtime.kubernetes.pod.env` and `runtime.tmux.pane_env` are refused for setting it, and a pane of a repository the key does not name is told nothing and carries the session and role lines alone.
@@ -13737,9 +13737,8 @@ Containers, in order:
    No argument grows with the prompt; a prompt whose start command would pass the 1 MiB a launcher reads in one frame is refused before anything starts ([Kubernetes runtime: the Go daemon on Agent Sandbox](#kubernetes-runtime-the-go-daemon-on-agent-sandbox), the role's launch credentials).
    The shim dials the daemon, sends its boot token in one `hello` line, and only after the daemon's `hello_ack` spawns OMP.
    Every assignment to this pod -- the first, and a live idle worker re-prompted after another role's pod has touched the shared working copy -- first adopts `@` for the assigned role:
-   the daemon sends the shim an `adopt-working-copy` frame (`jjUser`, `jjEmail`, `timeoutMs`, and from contract entry `20261128211104` an optional `branch` — never a command or a path), the shim runs the same `jj metaedit --update-author` in its own workspace (`LEGION_WORKSPACE`/`LEGION_ROOT_WORKSPACE`) and answers `adopt-working-copy-result`;
+   the daemon sends the shim an `adopt-working-copy` frame (`jjUser`, `jjEmail`, `timeoutMs`, and from contract entry `20261128211104` an optional `branch` — never a command or a path), the shim runs the same `jj metaedit --update-author` in its own workspace (`LEGION_WORKSPACE`/`LEGION_ROOT_WORKSPACE`), or, for a `branch` of a task of the issue's plan, in that task's working copy beside it, a jj workspace of the same clone it first makes when it is not there and checks out when an earlier checkout of it did not finish, and answers `adopt-working-copy-result`;
    a frame with no `branch` is the frame of the release before, and the daemon sends no `branch` while a plan has one task;
-   a frame whose `branch` is the issue's own branch is adopted as one with no `branch` is, and this release's shim refuses a frame that names the branch of a task, or of another issue, with `ok: false` and makes no working copy, since a task's branch is adopted from a later release on;
    `ok: false` fails the delivery exactly as a failed `metaedit` does on tmux.
    The metaedit fills an empty author.
    `jj git push` refuses a commit with an empty author, but the push step of `legion jj` first gives such a commit the author of the role that its `Legion-Role` trailer names, where the step's rules let it (`docs/deployment.md`).

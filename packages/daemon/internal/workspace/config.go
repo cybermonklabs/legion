@@ -58,9 +58,9 @@ const (
 const CloneTimeout = 30 * time.Minute
 
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
-// repository's tree into a workspace that holds none — which is the issue's checkout alone today
-// (`jj sparse reset`, Provision), so the next such command takes this constant rather than a third
-// one. One write of the largest repository a project then worked in,
+// repository's tree into a workspace that holds none — which is the issue's checkout (`jj sparse
+// reset`, Provision) and a task's (ProvisionTask), so the next such command takes this constant
+// rather than one of its own. One write of the largest repository a project then worked in,
 // example-org/oss-verify-proofs-internal, 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
 // in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
 // measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
@@ -238,6 +238,12 @@ var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "
 var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
+	// start starts each command (procgroup.Starter, never nil), which every caller names: the
+	// daemon's and `legion workspace-init`'s is procgroup.NoReaper, and a shim's is its own guard's
+	// (internal/shim's adoptionDir), which holds the child out of the reaper of the shim's orphans.
+	// This package names none itself, so the start that reaps nothing never flows into a shim's
+	// program (internal/startwalk, which is not told one caller of a function from another).
+	start   procgroup.Starter
 	timeout time.Duration
 	// tools maps each command's name to the executable boot resolved for it.
 	tools map[string]string
@@ -249,18 +255,19 @@ type execRunner struct {
 	enter func(*syscall.SysProcAttr)
 }
 
-// NewRunner returns the production process runner. The supplied timeout is applied to every
-// command separately, rather than bounding the whole provisioning sequence. Each child's
-// environment is built from this process's own.
-func NewRunner(timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{timeout: timeout, tools: tools}
+// NewRunner returns the production process runner, which starts each command with start
+// (execRunner.start). The supplied timeout is applied to every command separately, rather than
+// bounding the whole provisioning sequence. Each child's environment is built from this process's
+// own.
+func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools}
 }
 
 // NewRunnerIn is NewRunner whose children's environments are built from environ instead of this
 // process's: the environment `legion workspace-init` was handed, which a test of the command run
 // inside its test process hands it without changing that process's own.
-func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ)}
 }
 
 // NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
@@ -268,8 +275,8 @@ func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]strin
 // jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
 // enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
 // power over the mounts that cover what no role may read.
-func NewRunnerEntering(timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
-	return execRunner{timeout: timeout, tools: tools, enter: enter}
+func NewRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -360,7 +367,7 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	var stdout, stderr bytes.Buffer
 	child.Stdout = &stdout
 	child.Stderr = &stderr
-	err = child.Run()
+	err = procgroup.Run(child, r.start)
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}

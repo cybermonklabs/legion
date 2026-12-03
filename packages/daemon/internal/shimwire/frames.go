@@ -954,12 +954,10 @@ type Shutdown struct{}
 
 // AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
 // the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path. Branch "" is the issue's own working copy, the shim's
-// own workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has. This release's shim adopts the issue's own working copy alone, for "" or the issue's
-// own branch: it refuses a frame that names a task's branch, answering ok false, and makes no
-// working copy of a task, whose branch is adopted from a later release on (internal/shim's
-// adoptsBranch). This release's daemon sends no branch.
+// and the budget, never a command or a path: the shim derives the working copy's directory from
+// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
+// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
+// always has.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
@@ -1357,7 +1355,7 @@ func (f Hello) Validate() error {
 // Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
 // a malformed one is a bug to name rather than a condition to paper over
 // (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim decides from it which working copy the adoption is of.
+// since the shim derives a directory from it.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":

@@ -457,13 +457,13 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 
 // The command line the launcher runs its workspace read with is read by `legion launcher
 // workspace-read` whole (launcher.WorkspaceReadArgv, which answers what workspaceReadLaunch
-// builds): the cover, in a microVM pod --microvm, the all-head scope, the workspace and the budget
-// all reach the refusal of a process run by hand, exit 1: a gVisor pod's read is not the init of a
-// PID namespace of its own, and a microVM pod's refuses naming the launcher, which it does only once
-// it has read --microvm. A flag the command did not register would end it with its usage. `legion
-// launcher --help` does not offer it. The control is a workspace given as a relative path and a
-// budget of none, each refused by name before that check, so the flags are read and not merely
-// parsed past.
+// builds): the cover, in a microVM pod --microvm, the all-head scope, the issue, the workspace and
+// the budget all reach the refusal of a process run by hand, exit 1: a gVisor pod's read is not the
+// init of a PID namespace of its own, and a microVM pod's refuses naming the launcher, which it does
+// only once it has read --microvm. A flag the command did not register would end it with its usage.
+// `legion launcher --help` does not offer it. The control is a workspace given as a relative path
+// and a budget of none, each refused by name before that check, so the flags are read and not
+// merely parsed past.
 func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -483,7 +483,7 @@ func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *te
 		{"a microVM pod", true, "workspace-read: runs only under the launcher"},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", 2*time.Minute, true)
+			argv, err := launcher.WorkspaceReadArgv(cover, mode.microVM, "/legion/workspaces/acme/widgets/acme-4", "ACME-4", 2*time.Minute, true)
 			if err != nil {
 				t.Fatal(err)
 			}

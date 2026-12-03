@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -107,7 +108,7 @@ func TestRestoreGitWorktreeAnswersAPointerThatIsAFifo(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- restoreGitWorktree(context.Background(), NewRunner(testTimeout, testTools(t)), located, func(string) {})
+		done <- restoreGitWorktree(context.Background(), NewRunner(procgroup.NoReaper, testTimeout, testTools(t)), located, func(string) {})
 	}()
 	err = testwait.Receive(t, "restoreGitWorktree over the fifo "+pointer, done)
 	if err == nil {
@@ -126,10 +127,10 @@ func (worktreesToFifo) Timeout() time.Duration { return testTimeout }
 
 func (r worktreesToFifo) Run(_ context.Context, command Command) (Result, error) {
 	if command.Argv[0] == "jj" {
-		return Result{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+		return restoreJJ(command)
 	}
 	if !slices.Contains(command.Argv, "read-tree") {
-		return Result{}, errors.New("worktreesToFifo runs jj log and git read-tree alone")
+		return Result{}, errors.New("worktreesToFifo runs only jj reads and git read-tree")
 	}
 	if err := os.Rename(r.worktrees, r.worktrees+".aside"); err != nil {
 		return Result{}, err
@@ -187,7 +188,7 @@ func (gitDirAway) Timeout() time.Duration { return testTimeout }
 func (r gitDirAway) Run(_ context.Context, command Command) (Result, error) {
 	switch {
 	case command.Argv[0] == "jj":
-		if r.away != "" {
+		if r.away != "" && slices.Contains(command.Argv, "op") {
 			gitDir := filepath.Join(r.clone, ".git")
 			if err := os.Rename(gitDir, gitDir+".aside"); err != nil {
 				return Result{}, err
@@ -196,11 +197,25 @@ func (r gitDirAway) Run(_ context.Context, command Command) (Result, error) {
 				return Result{}, err
 			}
 		}
-		return Result{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+		return restoreJJ(command)
 	case slices.Contains(command.Argv, "read-tree"):
 		return Result{}, nil
 	}
-	return Result{}, errors.New("gitDirAway runs jj log and git read-tree alone")
+	return Result{}, errors.New("gitDirAway runs only jj reads and git read-tree")
+}
+
+func restoreJJ(command Command) (Result, error) {
+	switch {
+	case slices.Contains(command.Argv, "op"):
+		return Result{Stdout: "operation\n"}, nil
+	case slices.Contains(command.Argv, "operation"):
+		return Result{Stdout: `view_id: ViewId("view"),`}, nil
+	case slices.Contains(command.Argv, "view"):
+		return Result{Stdout: "git_heads: {},\n"}, nil
+	case slices.Contains(command.Argv, "log"):
+		return Result{Stdout: strings.Repeat("a", 40) + "\n"}, nil
+	}
+	return Result{}, fmt.Errorf("unexpected jj arguments: %v", command.Argv)
 }
 
 // A restore makes a directory and three files under the shared clone's .git/worktrees, through
