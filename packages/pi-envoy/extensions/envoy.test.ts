@@ -16385,6 +16385,82 @@ console.log(JSON.stringify(args));
         ).toEqual([]);
       });
 
+      // Dispatch accepted a person's `!` command, and the host left the session before it ran.
+      // The person must not be told that the command was not run while the frame goes back and
+      // the session, once it is open again, shows the same line to the agent as the person's
+      // message: the agent can act on a line the person was told did nothing, and the person can
+      // send it again.
+      test("does not both report a moved command as not run and show its line to the agent on the return", async () => {
+        const other = mkdtempSync(join(tmpdir(), "envoy-shell-other-"));
+        workDirectories.push(other);
+        const line = "!touch ran";
+        const inbox = "_INBOX.shell-command-moved-return";
+        let host = "ses_delivery";
+        const move: { fire?: () => Promise<void> } = {};
+        const { agent, context, fixture, replies, work } = await bootShellSession(
+          "shell-command-moved-return",
+          {
+            accept: async () => {
+              await move.fire?.();
+              return { accepted: true, body: line };
+            },
+            hostSessionID: () => host,
+          }
+        );
+        move.fire = async () => {
+          host = "ses_after_shell";
+          await fixture.handlers.get("session_switch")?.(
+            { reason: "new" },
+            { ...sessionContext("ses_after_shell"), cwd: other }
+          );
+        };
+        const answers = (subject: string) =>
+          natsState.published
+            .filter((published) => published.subject === subject)
+            .map(({ data }) => new TextDecoder().decode(data));
+        const shownLine = () =>
+          fixture.deliveries.filter(
+            ({ content }) =>
+              content.includes(line) && !content.includes("A person ran this shell command")
+          );
+        const envelope = directDispatchEnvelope("steer", "shell-command-moved-return", {
+          body: line,
+        });
+
+        agent.push(envelope, inbox);
+        const answered = await until("the closed relay to answer the frame", () =>
+          answers(inbox).find((answer) => answer === "nak" || answer === "done")
+        );
+        host = "ses_delivery";
+        await fixture.handlers.get("session_switch")?.(
+          { reason: "resume" },
+          { ...context, cwd: work }
+        );
+        // The listener sends a returned frame again to the session it names.
+        if (answered === "nak") {
+          const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+          if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
+          resumed.push(envelope, `${inbox}.again`);
+          // A card's frame is answered once the host writes it, which this fixture never does.
+          await until(
+            "the returned frame to be shown or answered",
+            () =>
+              shownLine().length > 0 ||
+              answers(`${inbox}.again`).some((answer) => answer !== "received")
+          );
+        }
+        await span(250, "a report of the closed relay is posted off its relay's queue (offWorker)");
+
+        expect(existsSync(join(work, "ran"))).toBe(false);
+        const reportedNotRun = replies.some(({ body }) =>
+          JSON.stringify(body).includes("The command was not run")
+        );
+        expect({ reportedNotRun, shownToAgent: shownLine().length > 0 }).not.toEqual({
+          reportedNotRun: true,
+          shownToAgent: true,
+        });
+      });
+
       // The relay names the session before a shell command can be accepted or run. A move at
       // receipt leaves the attempt unspent; a move after a refusal, while the fallback card is
       // prepared, leaves that card unwritten. Neither can hand work to the new conversation.
