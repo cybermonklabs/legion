@@ -121,17 +121,20 @@ export function zoomCrumbs(page: Page): Locator {
   return issuePage(page).locator(SELECTORS.crumb);
 }
 
-/** INV-3 (part N's R13, c-page-colours): the states of R7's seed whose every colour the row
- *  "every colour of the page and of Details is a page colour" reads, each at 1440 px and at
- *  390 px, in light and in dark, with the header's pull request link drawn in each: Conversation,
- *  with Details open at its history, its people's two lists, the facts of a focused row with what
- *  references it, and its Referenced by list; Dashboard, which the issue's bare address draws;
- *  Documents' list; a view's loading line, Verification's while its reads are held; a document
- *  opened from Documents' list; the spec opened at an address whose `?mark=` is a short id two
- *  comments share, which lists both over it (`document-matches`); that spec with its question
- *  card's Decline to answer dialog open (`decline-dialog`); the issue's address of a comment
- *  written short that two comments share, which lists both in the outline's place
- *  (`item-matches`); and each of the four views and Threads, drawn whole. */
+/** INV-3 (part N's R13, c-page-colours): the states of R7's seed whose every colour the row "every
+ *  colour of the page and of Details is a page colour" reads, each at 1440 px and at 390 px, in
+ *  light and in dark, with the header's pull request link drawn in each: Conversation, with Details
+ *  open at its history, its people's two lists, the facts of a focused row with what references it,
+ *  and its Referenced by list; Dashboard, which the issue's bare address draws; Documents' list; a
+ *  view's loading line, Verification's while its reads are held; a document opened from Documents'
+ *  list; the spec opened at an address whose `?mark=` is a short id two comments share, which lists
+ *  both over it (`document-matches`); that spec with its question card's Decline to answer dialog
+ *  open (`decline-dialog`); that spec with a question its asker reworded, a person answered and a
+ *  session replied under, its Reaches list opened (`settled-question`); Conversation with Details
+ *  at the facts of that question's row, which draw its earlier wording (`reworded-facts`); the
+ *  issue's address of a comment written short that two comments share, which lists both in the
+ *  outline's place (`item-matches`); and each of the four views and Threads, drawn whole.
+ */
 export const COLOUR_STATES = [
   "conversation",
   "dashboard",
@@ -140,6 +143,8 @@ export const COLOUR_STATES = [
   "document",
   "document-matches",
   "decline-dialog",
+  "settled-question",
+  "reworded-facts",
   "item-matches",
   "spec",
   "verification",
@@ -1787,12 +1792,10 @@ export type PhoneView = Preset | "document";
  * phone rules, so the row "each view keeps its phone column below 762 px"
  * (`e2e/issue-page-n-views.e2e.ts`) finds each edge here, within 1 px.
  *
- * The numbers are that row's own readings with R24's change reverted, recorded in an e2e-rows
- * builds Job at the branch's head with that reversal carried as a patch. Record them again so
- * after a merge of `main` that moves a phone column: run the row with R24 reverted and
- * `RECORD_PHONE_COLUMNS=1`, and it compares nothing and prints one line, `PHONE-COLUMNS <json>`,
- * whose object, each edge rounded to one decimal, is this table. A view the table has no entry
- * for fails the row, which says to record it.
+ * The numbers are that row's own readings with R24's change reverted. After a change that moves a
+ * phone column, run the row with R24 reverted and `RECORD_PHONE_COLUMNS=1`: it compares nothing
+ * and prints one line, `PHONE-COLUMNS <json>`, whose object, each edge rounded to one decimal, is
+ * this table. A view the table has no entry for fails the row, which says to record it.
  */
 export const PHONE_COLUMNS: Readonly<Partial<Record<PhoneView, PhoneColumn>>> = Object.freeze({
   dashboard: { left: 14, right: 376, top: 326 },

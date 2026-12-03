@@ -9,7 +9,7 @@
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
  *   `py-px` and a 1 px border, 24 px tall at every width;
- * - each item of the view row's menu, which stands for the row of seven below 1280 px
+ * - each item of the view row's menu, which stands for the row of eight below 1280 px
  *   (`IssuePresets.tsx`): `pageMenuItem`, whose `md:min-h-0` leaves `py-[7px]` and `text-sm` at
  *   20 px, 34 px tall from 768 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes

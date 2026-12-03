@@ -14,8 +14,9 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
-import { ASK_DECLINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
+import { ASK_DECLINE_WORDS, ASK_RECORD_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -43,9 +44,11 @@ import {
   createNamedVersion,
   createProject,
   dashboardOrigin,
+  deleteComment,
   documentBase,
   editArtifact,
   editAsk,
+  followAsk,
   getArtifact,
   getArtifactBlocks,
   getArtifactText,
@@ -57,6 +60,7 @@ import {
   getMyState,
   listComments,
   listIssueArtifacts,
+  markThreadRead,
   patchIssue,
   putIssueState,
   requestApproval,
@@ -80,7 +84,7 @@ import {
   seedWholeIssueAdvancing,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { asPlanner } from "./issue-layout-seed-support";
+import { asPlanner, awaitBlockAsk } from "./issue-layout-seed-support";
 import { requirementBlockId, requirementText } from "./issue-layout-seed-text";
 import {
   closeDetails,
@@ -1671,9 +1675,10 @@ const CATCH_UP_READS_WAITED = 2;
 /** Waits until that page's Steps section has made its catch-up's read at once and its reads at the
  *  first `CATCH_UP_READS_WAITED` of `CATCH_UP_READS_MS`, and each has answered. Answers the
  *  earliest time the catch-up's next read can go out, in `Date.now()` of this process: its time in
- *  `CATCH_UP_READS_MS` after that page's first `/steps` read, less the second within which that
- *  first read follows the catch-up's start, since the tab reads at most once a second (`ownQuery`
- *  in `api/query-refresh.ts`). `times` holds when each of `reads` went out (`trackIssueReads`). */
+ *  `CATCH_UP_READS_MS` after that page's first `/steps` read, less the `MIN_REFETCH_INTERVAL_MS`
+ *  within which that first read follows the catch-up's start, since the tab reads at most once in
+ *  that interval (`ownQuery` in `api/query-refresh.ts`). `times` holds when each of `reads` went
+ *  out (`trackIssueReads`). */
 async function untilCatchUpReadsPass(
   reads: readonly string[],
   times: readonly number[],
@@ -1687,7 +1692,9 @@ async function untilCatchUpReadsPass(
     })
     .toBeGreaterThanOrEqual(1 + CATCH_UP_READS_WAITED);
   await waitForReads(pending);
-  return times[reads.indexOf(steps)] + CATCH_UP_READS_MS[CATCH_UP_READS_WAITED] - 1_000;
+  return (
+    times[reads.indexOf(steps)] + CATCH_UP_READS_MS[CATCH_UP_READS_WAITED] - MIN_REFETCH_INTERVAL_MS
+  );
 }
 
 /** Every document the page fetched for itself, in order: its first load and every reload after
@@ -2346,8 +2353,9 @@ test("the backlink an ask's option writes names the ask as its source, not an ar
     agent
   );
   // The option's stored text, which the panel shows as the row's excerpt: its label, an em dash
-  // and its description, drawn by the renderer, so the address in it reads as the issue's name.
-  const optionText = `Wait — Hold until ${target.key} ${target.title} ships.`;
+  // and its description, drawn by the renderer, so the address in it reads as the issue's status
+  // mark and its key. The mark is an image with no text, so the words read the key alone.
+  const optionText = `Wait — Hold until ${target.key} ships.`;
 
   await page.goto(`/issues/${target.key}`);
   // The backlink panel is the References section of the issue page's one panel, Details, where
@@ -3022,14 +3030,15 @@ async function holdVerificationReads(
  * words; the spec at the address whose `?mark=` is the short id of the first thread and of its
  * twin (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); that
  * spec with its question card's Decline to answer dialog open over the page, pressed open as a
- * reader opens it; the issue's address of a comment with that short id, with the same list in the
- * outline's place; and
- * each of the four views and Threads at its address (`openPageState`), a view with no loading
- * line left.
+ * reader opens it; that spec with the settled question's card drawing its reply, Write a reply and
+ * its earlier wording, and its Reaches list opened; Conversation with Details at the facts of the
+ * settled question's row, its earlier wording opened; the issue's address of a comment with that
+ * short id, with the same list in the outline's place; and each of the four views and Threads at
+ * its address (`openPageState`), a view with no loading line left.
  */
 async function openColourState(
   page: Page,
-  seeded: AdvancingIssueSeed,
+  seeded: ColourSeed,
   state: (typeof COLOUR_STATES)[number],
   where: string
 ): Promise<void> {
@@ -3076,6 +3085,48 @@ async function openColourState(
       page.getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline }),
       `${where} draws no Decline to answer dialog`
     ).toBeVisible();
+    return;
+  }
+  if (state === "settled-question") {
+    await gotoIssue(page, await specAddress(seeded.key));
+    await expect(openedEditor(page), `${where}: no editor`).toBeVisible();
+    // The settled question's card: its reworded question, its thread with the reply under it and
+    // "Write a reply", and its Reaches list, opened as a reader opens it.
+    const card = openedArtifact(page).getByTestId(`ask-${seeded.settledQuestion}`);
+    await expect(card, `${where}: the settled question draws no card`).toContainText(
+      SETTLED_QUESTION_REWORDED
+    );
+    await expect(
+      card.getByRole("button", { exact: true, name: "Write a reply" }),
+      `${where}: the settled question draws no Write a reply`
+    ).toBeVisible();
+    await expect(
+      card.getByText(SETTLED_REPLY),
+      `${where}: the settled question draws no reply`
+    ).toBeVisible();
+    await expect(
+      card.locator("[data-post-deleted]"),
+      `${where}: the settled question draws no deleted reply`
+    ).toBeVisible();
+    // The fold opened, so the oldest reply is read too.
+    await card.getByRole("button", { exact: true, name: "Show 1 earlier reply" }).click();
+    await expect(
+      card.getByText("The prototype's own face is the one to keep."),
+      `${where}: the settled question's fold opens on no reply`
+    ).toBeVisible();
+    await openEarlierWording(card, where);
+    const recipients = card.locator('section[aria-label="Recipients"]');
+    await recipients.getByRole("button").first().click();
+    await expect(
+      recipients.getByRole("list").first(),
+      `${where}: the settled question's Reaches list does not open`
+    ).toBeVisible();
+    return;
+  }
+  if (state === "reworded-facts") {
+    const slug = (await getArtifact(seeded.specArtifactId)).slug;
+    const facts = await rowFacts(page, seeded.key, blockNodeId(slug, SETTLED_QUESTION_BLOCK));
+    await openEarlierWording(facts, where);
     return;
   }
   if (state === "loading") {
@@ -3137,16 +3188,86 @@ async function openColourState(
   ).toBeVisible();
 }
 
-/** R7's seed (`seedWholeIssueAdvancing`) and a second comment whose id shares its first eight
+/** Opens the earlier wording of the reworded question `within` draws (`AskEditHistory`), so its
+ *  words and the agent that reworded it are read too. */
+async function openEarlierWording(within: Locator, where: string): Promise<void> {
+  await within.getByText(ASK_RECORD_WORDS.previous_version, { exact: true }).click();
+  await expect(
+    within.getByText(SETTLED_QUESTION, { exact: true }),
+    `${where}: the question's earlier wording is never drawn`
+  ).toBeVisible();
+}
+
+/** R7's seed and the id of the question `seedColourStates` settles in its spec. */
+interface ColourSeed extends AdvancingIssueSeed {
+  readonly settledQuestion: string;
+}
+
+/** The spec's second question block, which `seedColourStates` settles. */
+const SETTLED_QUESTION_BLOCK = "q-settled";
+
+/** The newest of the settled question's three replies. */
+const SETTLED_REPLY = "The page's own face, as the prototype draws it.";
+
+/** That question as its asker first wrote it, and as it reworded it once: Details' facts of its
+ *  row draw the edit history too (`reworded-facts`). */
+const SETTLED_QUESTION = "Which face does the page draw its labels in?";
+const SETTLED_QUESTION_REWORDED = "Which face does the page draw its labels in, at every width?";
+
+/** R7's seed (`seedWholeIssueAdvancing`), a second comment whose id shares its first eight
  *  characters with the first thread's (`twinComment`), so the spec's address with that short id
  *  under `?mark=` lists both over the document (`document-matches` of `COLOUR_STATES`), and the
  *  issue's address of a comment with that short id lists both in the outline's place
- *  (`item-matches`). */
-async function seedColourStates(): Promise<AdvancingIssueSeed> {
+ *  (`item-matches`), and a second question block in the spec (`settled-question`): its asker
+ *  reworded it once, a person answered it, another session replied under it three times and took
+ *  the second reply back, alice read the thread, and a session follows it, so its card draws its
+ *  edit history, its thread with the oldest reply folded, a deleted reply and "Write a reply", and
+ *  a Reaches list with a follower. */
+async function seedColourStates(): Promise<ColourSeed> {
   const seeded = await seedWholeIssueAdvancing();
   const [thread = ""] = seeded.comments.threads;
   await twinComment(thread, "The second comment the prefix names.");
-  return seeded;
+  await editArtifact(
+    seeded.specArtifactId,
+    {
+      ops: [
+        {
+          after: `block:${seeded.openQuestion.blockId}`,
+          markdown: [
+            `:::ask{#${SETTLED_QUESTION_BLOCK} urgency="low"}`,
+            SETTLED_QUESTION,
+            "",
+            "- Own face: the page's typeface.",
+            "- System face: the reader's own.",
+            ":::",
+          ].join("\n"),
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  const askId = await awaitBlockAsk(seeded.key, SETTLED_QUESTION_BLOCK);
+  await editAsk(askId, { question: SETTLED_QUESTION_REWORDED }, asPlanner);
+  const { ask: reworded } = await getAsk(askId);
+  await answerAsk(
+    askId,
+    { expected_edited_at: reworded.edited_at ?? null, selected: ["Own face"] },
+    { login: "alice" }
+  );
+  const replies = [];
+  for (const body of [
+    "The prototype's own face is the one to keep.",
+    "A reply its author took back.",
+    SETTLED_REPLY,
+  ]) {
+    replies.push(await createComment(seeded.key, { ask_id: askId, body }, bob));
+  }
+  await deleteComment(replies[1]?.id ?? "", bob);
+  // alice has read the thread through its newest reply, so its oldest folds behind the control.
+  await markThreadRead(askId, replies[2]?.created_at ?? "", { login: "alice" });
+  await followAsk(askId, bob.actor.id, bob.actor);
+  return { ...seeded, settledQuestion: askId };
 }
 
 // R13 (c-page-colours, INV-3): every colour an element of the new page or of Details computes -
@@ -3158,10 +3279,10 @@ async function seedColourStates(): Promise<AdvancingIssueSeed> {
 // `styles.css` eases a control's colours over 150 ms, so each load turns transitions off before
 // its scheme changes, as `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's
 // top left corner, so no element is read in its hover colours.
-// SLOW(>=2s): R7's seed, twenty-six loads, four of Details' lists opened at each width, and
-// fifty-two readings of every element of the page and of Details.
+// SLOW(>=2s): R7's seed, thirty loads, four of Details' lists opened at each width, and
+// sixty readings of every element of the page and of Details.
 test("every colour of the page and of Details is a page colour", async ({ browser }) => {
-  // Not measured in a browser yet: twenty-six loads, at the 1.7 s a load that "the filter row is
+  // Not measured in a browser yet: thirty loads, at the 1.7 s a load that "the filter row is
   // one line at every width" measured (27 loads in 47.0 s), and Details' four lists opened at
   // each width; the bound is several times that, for a slow leg.
   test.setTimeout(180_000);

@@ -133,8 +133,8 @@ test("the list of an id's matches is headed at the page's second level, links ea
 
 // A link's words hold no markup, so a match's first line is read as its plain-text projection,
 // the reading list's `issue-page-item-match-first-line`: the bold goes and a `dispatch://`
-// address reads as its target's name. CORE-2's summary is in the cache before the list draws, so
-// the name is there at once. Drawn as the characters it is, the link would read
+// address to an issue reads as the issue's key. CORE-2's summary is in the cache before the list
+// draws, so the issue is read at once. Drawn as the characters it is, the link would read
 // `**Warm** dispatch://CORE-2 first.`.
 test("a match's first line reads its plain-text projection, as its author's words", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -147,12 +147,10 @@ test("a match's first line reads its plain-text projection, as its author's word
   });
   const list = await drawMatches([comment(FIRST, "**Warm** dispatch://CORE-2 first.")], client);
   const link = await within(list).findByRole("link", {
-    name: "Warm CORE-2 Cut the release first.",
+    name: "Warm CORE-2 first.",
   });
   expect(link).toHaveAttribute("href", `/issues/CORE-1/comments/${FIRST}`);
-  expect(link.querySelector(`[${AUTHOR_TEXT_ATTRIBUTE}]`)?.textContent).toBe(
-    "Warm CORE-2 Cut the release first."
-  );
+  expect(link.querySelector(`[${AUTHOR_TEXT_ATTRIBUTE}]`)?.textContent).toBe("Warm CORE-2 first.");
 });
 
 // A document's first line is its file's name, which the server sends no tree of: the link draws

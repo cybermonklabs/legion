@@ -602,7 +602,7 @@ export function drawnColours(
 ): Promise<DrawnColour[]> {
   return page.evaluate(
     (asked) => {
-      const found: { drawn: string; exception?: ColourException; value: string }[] = [];
+      const found: DrawnColour[] = [];
       const modalOpen = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
         (dialog) => dialog.checkVisibility()
       );
@@ -669,15 +669,15 @@ export function drawnColours(
   );
 }
 
-/** A computed colour as Chromium writes one - `rgb(…)`, `rgba(…)` or `oklch(…)`, the last when
- *  it was declared in that space - as `[r, g, b, alpha]` in 8-bit sRGB, by the conversion
- *  `e2e/theme.stub.e2e.ts` reads swatches with; undefined for a form this does not read. */
+/** A computed colour as Chromium writes one - `rgb(…)`, `rgba(…)`, `oklch(…)` when it was
+ *  declared in that space, or `oklab(…)` when a swatch is mixed with an alpha (`bg-icon-rail/40`) -
+ *  as `[r, g, b, alpha]` in 8-bit sRGB, by the conversion `e2e/theme.stub.e2e.ts` reads swatches
+ *  with; undefined for a form this does not read. */
 function srgbOf(value: string): readonly [number, number, number, number] | undefined {
   const rgb = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/u.exec(value);
   if (rgb !== null) {
     return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), Number(rgb[4] ?? 1)];
   }
-  // A swatch drawn part transparent, as a `bg-icon-rail/40` mixes it: `oklab(l a b / alpha)`.
   const oklab =
     /^oklab\(([\d.]+) (-?[\d.]+(?:e-?\d+)?) (-?[\d.]+(?:e-?\d+)?)(?: \/ ([\d.]+))?\)$/u.exec(value);
   if (oklab !== null) {
@@ -696,7 +696,8 @@ function srgbOf(value: string): readonly [number, number, number, number] | unde
 /** Each of `colours` that is none of B's `PAGE_COLORS` in `scheme` and not transparent, named
  *  with where it is drawn. Each page colour is computed from its swatch as
  *  `e2e/theme.stub.e2e.ts` computes a swatch's 8-bit value (`oklchToSrgb8`); a colour drawn part
- *  transparent, or in a form `srgbOf` does not read, is none. Of the two exceptions `admitted`
+ *  transparent, in any form `srgbOf` reads (an `oklab(…)` mix among them), or in a form it does not
+ *  read, is none, but where an exception admits it. Of the two exceptions `admitted`
  *  names, `modal-backdrop` admits a page colour drawn part transparent as the background of a
  *  modal dialog's backdrop, and `focus-border` the application's one focus indicator
  *  (`FOCUS_ACCENT`, which `focusBorder` draws) as a border of the element that holds the focus;
