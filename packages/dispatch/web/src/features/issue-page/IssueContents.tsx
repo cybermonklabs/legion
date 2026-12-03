@@ -528,9 +528,10 @@ export function contentsEntryIds(entries: readonly ContentsEntry[]): ReadonlySet
  * branch toggle, and one line per entry, each its node's first line by R1's rule, cut from its
  * first block's words with each bare address as written (`lineWordsRaw`) to the line's width
  * (`oneLineCut`: at a word end, or at the room's end where no word end falls inside it), with each
- * reference in it named once the line is cut (`referenceStandIns`), as the node's row in the
- * outline names it, from the names the page published: an issue by its key and its title, and a
- * reference the page has no name for as its author wrote it; a node with no words is named by its
+ * reference in it named once the line is cut (`referenceStandIns`), by the names the page
+ * published, as plain text writes a reference: an issue by its key alone, where the node's row in
+ * the outline draws its status mark before the key, and a reference the page has no name for as
+ * its author wrote it; a node with no words is named by its
  * kind's word. An entry is one line at every width, and its accessible name holds its whole first
  * line where the line is cut (the architect's ruling 4): its 16 px fold mark beside its own words
  * where it holds entries, its kind's dot, its words, its waiting dot and its marks, 16 px a level

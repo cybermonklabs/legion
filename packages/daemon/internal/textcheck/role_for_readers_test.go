@@ -62,12 +62,15 @@ type roleForReader struct {
 // implementer step with each tester, reviewer and acceptance step after it, and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
 // task stands at, and answers an error for a task that stands at no act), or reads the retro's
-// own phase or the phase of the last step of a parent's task, neither of which is admitted
-// (retroHeldNotice and Engine.StartHeldRetro, which run only for a parent held before its retro for
-// the issues beneath it, and Engine.retroAgentRole, which names the agent of the retro after a
-// close by the retro's phase alone, the implementer, never the architect, even for an issue that
-// closes at admitted), or answers RoleFor's role for every phase but step to the readers this
-// list holds (record's roleAt, and record.RunningOf, read through record.Issue.RunningAt), or never
+// own phase, which is not admitted (retroHeldNotice and Engine.StartHeldRetro, which run only for
+// a parent held before its retro for the issues beneath it, the second reading the role of its
+// task's last step from the stored step and not through RoleFor, and Engine.retroAgentRole, which
+// names the agent of the retro after a close by the retro's phase alone, the implementer, never the
+// architect, even for an issue that closes at admitted), or reads the roles of the retro and the
+// merge alone, the places that stand after every step, and gives a task at no act, as at
+// admitted, its role's first place (record's rolePlace), or answers RoleFor's role for every phase
+// but step to the readers this list holds (record's roleAt, and record.RunningOf, read through
+// record.Issue.RunningAt), or never
 // reads admitted at all because a check before it refuses that
 // phase, which is what each named test holds it to. A parent's wait on its open children
 // (awaiting_children.go, dispatch://INFRA-3320) is of the last kind: each of its readers runs only
@@ -98,6 +101,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/phase/phase.go", fn: "Of"}:                                        {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/projection/project.go", fn: "Project"}:                            {calls: 1, test: "TestProjectShowsARootsArchitectHandshake"},
 	{file: "internal/record/design_news.go", fn: "untold"}:                             {calls: 1, test: "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"},
+	{file: "internal/record/phase_rows.go", fn: "rolePlace"}:                           {calls: 2, test: "TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands"},
 	{file: "internal/record/plan.go", fn: "StoredPlan.Running"}:                        {calls: 1, test: "TestALaterVersionChangesTheTextOfARunningTaskAlone"},
 	{file: "internal/record/record.go", fn: "RunningOf"}:                               {calls: 1, test: "TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase"},
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}:                          {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
@@ -125,7 +129,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
 	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
 	{file: "internal/workflow/retro_hold.go", fn: "retroHeldNotice"}:                   {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
-	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 2, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
+	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}:             {calls: 1, test: "TestAParentWithNoAcceptanceIsHeldBeforeItsRetro"},
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, test: "TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"},
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, test: "TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},

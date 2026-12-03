@@ -187,31 +187,33 @@ function entryLine(text: string, room: number, names: LineNames): string {
  * ends a word with in its token, so a cut after that word left the mark before the ellipsis -
  * "Sami, may the INFRA-2639 model-gateway/…", "…ask INFRA-481 ·…" and "May INFRA-5707 Press
  * part of INFRA-1196:…". Each room below holds the run with the mark and its ellipsis, one pixel
- * kept for rounding; the line ends at the word before the mark, with the space before it.
+ * kept for rounding; the line ends at the word before the mark, with the space before it. A plain
+ * line writes an issue by its key alone (`plainReferenceWords`), so the names that end a word
+ * with a mark are a block's, whose chip names it by its first words, and a post's citation.
  */
 test("a cut leaves no mark that ends a word of a name hanging before its ellipsis", () => {
   const names = published({
     names: new Map([
-      ["dispatch://KEY-7", "model-gateway/ joins the tailnet in CI"],
+      ["dispatch://KEY-7/spec#b-gateway", "model-gateway/ joins the tailnet"],
       ["dispatch://KEY-4/ask/ask-1", "KEY-4 · question by Legion architect"],
-      ["dispatch://KEY-5", "Press part of KEY-1: pressing a counted phase"],
+      ["dispatch://KEY-5/spec#b-press", "Press part of KEY-1: a phase"],
     ]),
   });
-  // "Sami, may the KEY-7 model-gateway/…" is 35 characters.
-  expect(entryLine("Sami, may the dispatch://KEY-7 go on?", 35 * 7 + 1, names)).toBe(
-    "Sami, may the KEY-7 model-gateway…"
+  // "Sami, may the model-gateway/…" is 29 characters.
+  expect(entryLine("Sami, may the dispatch://KEY-7/spec#b-gateway go on?", 29 * 7 + 1, names)).toBe(
+    "Sami, may the model-gateway…"
   );
   // "Sami, a correction to my ask KEY-4 ·…" is 37.
   expect(
     entryLine("Sami, a correction to my ask dispatch://KEY-4/ask/ask-1 holds.", 37 * 7 + 1, names)
   ).toBe("Sami, a correction to my ask KEY-4…");
-  // "May KEY-5 Press part of KEY-1:…" is 31.
-  expect(entryLine("May dispatch://KEY-5 go first?", 31 * 7 + 1, names)).toBe(
-    "May KEY-5 Press part of KEY-1…"
+  // "May Press part of KEY-1:…" is 25.
+  expect(entryLine("May dispatch://KEY-5/spec#b-press go first?", 25 * 7 + 1, names)).toBe(
+    "May Press part of KEY-1…"
   );
   // A wider room cuts after the words that follow each mark, with the mark drawn inside.
-  expect(entryLine("Sami, may the dispatch://KEY-7 go on?", 41 * 7 + 1, names)).toBe(
-    "Sami, may the KEY-7 model-gateway/ joins…"
+  expect(entryLine("Sami, may the dispatch://KEY-7/spec#b-gateway go on?", 35 * 7 + 1, names)).toBe(
+    "Sami, may the model-gateway/ joins…"
   );
 });
 
@@ -233,14 +235,14 @@ test("a first line that ends on a mark of its own keeps it", () => {
     line: `${"word ".repeat(16)}or by an identifier:`,
     sentence: false,
   });
-  // A reference's name that ends the line keeps its mark too.
+  // A reference's name that ends the line keeps its mark too: a block's, by its first words.
   expect(
     entryLine(
-      "Ask dispatch://KEY-5",
+      "Ask dispatch://KEY-5/spec#b-run",
       400,
-      published({ names: new Map([["dispatch://KEY-5", "The run waits on:"]]) })
+      published({ names: new Map([["dispatch://KEY-5/spec#b-run", "The run waits on:"]]) })
     )
-  ).toBe("Ask KEY-5 The run waits on:");
+  ).toBe("Ask The run waits on:");
 });
 
 /** A heading's box `width` px wide, in a face that draws every character 7 px wide at every size
@@ -353,9 +355,8 @@ test("a list's numbers stand in boxes as wide as its widest number as drawn, not
 /**
  * The tester's F20: a plain line the page draws is no link, so it names each reference in plain
  * words, as the node's row in the outline names it - a block as its chip names it, an issue by
- * its key and its title, and a whole document by the page's word for one - and drops a typed
- * block's source line, which is markup and no word of the text. No address, block id or fence is
- * left.
+ * its key alone, and a whole document by the page's word for one - and drops a typed block's source
+ * line, which is markup and no word of the text. No address, block id or fence is left.
  */
 test("a plain line names each reference and drops a typed block's source line", () => {
   const block = "dispatch://KEY-1/spec#b-r1";
@@ -370,25 +371,28 @@ test("a plain line names each reference and drops a typed block's source line", 
     })
   );
   const line = references.named(references.standIn(text));
-  expect(line).toBe(
-    `The page cites the whole issue, KEY-1 The first issue and ${NODE_TYPE_NAMES.document}.`
-  );
+  expect(line).toBe(`The page cites the whole issue, KEY-1 and ${NODE_TYPE_NAMES.document}.`);
   for (const mark of [":::", "#b-", "dispatch://"]) {
     expect(line).not.toContain(mark);
   }
 });
 
-// A plain line names an issue as the node's row in the outline does (`rowReferenceWords`): by
-// its key and its title, once the page has published the title. One the page published no name
-// for - it has not answered, or is gone - reads as the words its author wrote, as the row draws
-// it, and never by its key alone, which the row never draws.
-test("a plain line names a resolved issue by its key and title, and an unresolved one as written", () => {
+// A plain line holds no markup, so it writes an issue the page published a name for by its key
+// alone, with no status mark and no title, where the node's row in the outline draws the mark
+// before the key (`rowReferenceWords`): by its own address, a tab of its page, which reads as the
+// issue, and a bare key alike. One the page published no name for - it has not answered, or is
+// gone - reads as the words its author wrote, as the row draws it.
+test("a plain line writes a named issue by its key alone, with no title, and an unnamed one as written", () => {
   const references = referenceStandIns(
     published({ names: new Map([["dispatch://KEY-7", "The new issue page"]]) })
   );
-  expect(
-    references.named(references.standIn("See dispatch://KEY-7 and dispatch://KEY-9 first."))
-  ).toBe("See KEY-7 The new issue page and dispatch://KEY-9 first.");
+  const line = references.named(
+    references.standIn(
+      "See dispatch://KEY-7, dispatch://KEY-7/plan, KEY-7 and dispatch://KEY-9 first."
+    )
+  );
+  expect(line).toBe("See KEY-7, KEY-7, KEY-7 and dispatch://KEY-9 first.");
+  expect(line, "the line writes the issue's title").not.toContain("The new issue page");
 });
 
 // R8: a reference the page published no name for - another issue's comment it has not answered
@@ -405,14 +409,13 @@ test("a reference the page published no name for reads as written, never as its 
 });
 
 // A bare key is a reference where the page named an issue for it (`knownIssueKeys`), as the row
-// links one, and reads as the key and the title; a key the page named nothing for is the words
-// it is.
-test("a bare key the page named an issue for reads as its key and title", () => {
+// links one, and reads as its key alone; a key the page named nothing for is the words it is.
+test("a bare key the page named an issue for reads as its key alone", () => {
   const references = referenceStandIns(
     published({ names: new Map([["dispatch://KEY-7", "The new issue page"]]) })
   );
   expect(references.named(references.standIn("Ask KEY-7 first, not KEY-9."))).toBe(
-    "Ask KEY-7 The new issue page first, not KEY-9."
+    "Ask KEY-7 first, not KEY-9."
   );
 });
 
@@ -428,11 +431,10 @@ test("a plain line names a block as its chip names it", () => {
   );
 });
 
-// R1: a title is a name of many words, each its own token, so `firstLineOf`'s limit cuts the
-// line at a word inside the title, and the line draws one ellipsis. 11 characters, then the
-// title's: its sixth "draws" ends at the 100th character, and the space after it is the last one
-// inside the limit.
-test("a long title is cut at a word inside it, with one ellipsis", () => {
+// R1: a plain line writes no issue's title, so a title however long takes none of `firstLineOf`'s
+// 100 characters: the line is its author's sentence whole, with the key alone in the reference's
+// place, where the key and this title would pass the limit inside the title.
+test("a long title takes no part in a plain line, which keeps its sentence whole", () => {
   const title = `The new issue page ${"draws a line ".repeat(8)}whole`;
   const references = referenceStandIns(
     published({ names: new Map([["dispatch://KEY-7", title]]) })
@@ -440,8 +442,8 @@ test("a long title is cut at a word inside it, with one ellipsis", () => {
   const line = references.named(
     drawnLine(firstLineOf(references.standIn("Read dispatch://KEY-7 before the rest.")))
   );
-  expect(line).toBe(`Read KEY-7 The new issue page ${"draws a line ".repeat(5)}draws…`);
-  expect(line.match(/…/gu), "the line draws more than one ellipsis").toHaveLength(1);
+  expect(line).toBe("Read KEY-7 before the rest.");
+  expect(line, "the line is cut").not.toContain("…");
 });
 
 /**
@@ -467,7 +469,7 @@ test("a line is cut with each reference still unnamed, and each is named after t
 
   // The name's label ends no sentence: the line ends where its author's sentence does.
   expect(lineOf(`Keep ${block} and dispatch://KEY-2 whole. Then more.`)).toBe(
-    "Keep R2. Every address and KEY-2 Two whole."
+    "Keep R2. Every address and KEY-2 whole."
   );
   // 73 characters, the name's 17 and " says." are 96, so the sentence is the line; its address's
   // 26 characters would make it 105, and cut it inside the sentence.
@@ -484,9 +486,7 @@ test("a line is cut with each reference still unnamed, and each is named after t
   const references = referenceStandIns(names);
   const first = references.standIn(`See ${block}.`);
   const second = references.standIn("Ask dispatch://KEY-3 first.");
-  expect(references.named(`${first} ${second}`)).toBe(
-    "See R2. Every address. Ask KEY-3 Three first."
-  );
+  expect(references.named(`${first} ${second}`)).toBe("See R2. Every address. Ask KEY-3 first.");
 });
 
 // R1 and R5: a plain line draws its author's words as they wrote them, with each reference named.
@@ -501,7 +501,7 @@ test("a private-use character the author wrote is drawn as written, never as a r
   );
   const text = "\ue000 marks dispatch://KEY-2 here, and \ue001 is the next icon.";
   expect(references.named(references.standIn(text))).toBe(
-    "\ue000 marks KEY-2 Two here, and \ue001 is the next icon."
+    "\ue000 marks KEY-2 here, and \ue001 is the next icon."
   );
 });
 

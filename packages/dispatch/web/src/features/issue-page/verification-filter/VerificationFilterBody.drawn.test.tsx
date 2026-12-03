@@ -2249,9 +2249,9 @@ test("an agent that recorded a result is named by its role's word", async () => 
 
 // A check's words are drawn whole through `RowText` from the results read's reading of them
 // (`text_tree`), so a link in them is a link and a reference is named by its target's name,
-// never spelled as its address (R8, issue page decision 350). The words are no button, so no
-// control holds a link, and a press on a link is the link's own: it neither opens nor shuts the
-// check's facts.
+// never spelled as its address (R8, issue page decision 350): an issue by its status mark and its
+// key, its title in its accessible name. The words are no button, so no control holds a link, and a
+// press on a link is the link's own: it neither opens nor shuts the check's facts.
 test("a check's words draw their links from the results read's tree", async () => {
   const user = userEvent.setup();
   const summary = readsCore2();
@@ -2266,9 +2266,12 @@ test("a check's words draw their links from the results read's tree", async () =
     const runbook = await waitFor(() => {
       const found = words?.querySelector<HTMLElement>('a[href="https://example.com/runbook"]');
       expect(found ?? null).not.toBeNull();
-      expect(words?.querySelector('a[data-row-reference="dispatch://CORE-2"]')?.textContent).toBe(
-        "CORE-2 Drain the queue"
-      );
+      const core2 = words?.querySelector('a[data-row-reference="dispatch://CORE-2"]');
+      expect(core2?.textContent).toBe(" CORE-2");
+      expect(core2?.getAttribute("aria-label")).toBe("CORE-2, In progress, Drain the queue");
+      expect(
+        core2?.querySelector("svg[data-status-glyph]")?.getAttribute("data-status-glyph")
+      ).toBe("◐");
       return found as HTMLElement;
     });
     expect(view.container.textContent).not.toContain("dispatch://");
@@ -2287,10 +2290,11 @@ test("a check's words draw their links from the results read's tree", async () =
 });
 
 // R8 and issue page decision 350 over a statement's group heading, which names its first line in
-// plain words as every one-line entry of the page does (`one-line.ts`'s `referenceStandIns`): a
-// reference in it reads as the words its author wrote while the page's batched read has not
-// answered for it, and as its target's name once it has, and the heading reads none itself.
-test("a statement's heading names a reference in its first line by its target's name, and as its author's words until it resolves", async () => {
+// plain words as every one-line entry of the page does (`one-line.ts`'s `referenceStandIns`,
+// `plainReferenceWords`): a reference in it reads as the words its author wrote while the page's
+// batched read has not answered for it, and once it has, an issue is written by its key alone (no
+// status mark and no title in a plain line), and the heading reads none itself.
+test("a statement's heading writes an issue reference in its first line by its key once it resolves, and as its author's words before", async () => {
   const address = "dispatch://CORE-2";
   const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
   const served = passing("c-one");
@@ -2312,8 +2316,8 @@ test("a statement's heading names a reference in its first line by its target's 
     ).not.toHaveBeenCalled();
     view.rerender(drawn(publishedNames(new Map([[address, CORE_2.title]]))));
     await waitFor(() =>
-      expect(named(), "the heading did not name the target").toBe(
-        `See ${CORE_2.key} ${CORE_2.title} first.`
+      expect(named(), "the heading did not write the issue by its key").toBe(
+        `See ${CORE_2.key} first.`
       )
     );
     expect(getReferences, "the heading read the reference the page named").not.toHaveBeenCalled();

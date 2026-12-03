@@ -505,10 +505,11 @@ func (w *driveWorld) seed(t *testing.T) {
 	})
 
 	// The delivery and going state the GETs that write read (seedWrites), and the session answers
-	// row's window, which starts at a moment fixed here, before every write the seed made, so two
-	// reads of it answer one since rather than each its own three days back.
+	// row's window, which starts at a moment fixed here, an hour back on the database's clock, the
+	// one that stamps the answers the row reads (now()), so it starts before every write the seed
+	// made and two reads of it answer one since rather than each its own three days back.
 	w.seedWrites(t)
-	w.values["answersSince"] = url.QueryEscape(time.Now().UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
+	w.values["answersSince"] = url.QueryEscape(databaseNow(t, w.raw.Pool).UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
 
 	// A CI reconcile pass, and the near-copy gate's answer to a drive project create.
 	openCIPass(t, w.raw, uuid.NewString(), time.Minute)
