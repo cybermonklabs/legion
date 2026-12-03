@@ -1,6 +1,7 @@
 kind: Changed
 body: |-
   Reviewers read verified files and diffs at the recorded pull request head with `legion review-read`. The reader uses the issue's existing Git object store without loading its configuration, making another clone, or moving the checkout. Resuming a reviewer requires Oh My Pi with `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`. The daemon API floor is unchanged. A review waiting on an older worker image can cause the daemon to open a paced replacement round. The daemon opens no further image-only round while the workspace check says to keep the pod.
+  When the Kubernetes reviewer uses Oh My Pi, the daemon refuses a worker image whose boot probe does not confirm `--resume-in-cwd`.
 time: 2026-12-01T10:42:39Z
 custom:
   Issue: review-shared-workspace

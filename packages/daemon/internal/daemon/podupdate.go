@@ -808,8 +808,7 @@ func reviewerImageAloneOpensRound(reasons runtime.DriftReasons) bool {
 }
 
 // reviewerImageWaitHolds keeps ordinary image maintenance behind a reviewer that still needs the
-// old pod. A remembered delivery wait only identifies the pod: the group decides whether that
-// reviewer still has current work, or whether its real launch waits for this round.
+// old pod. The workflow decides whether a pending task, a held message, or a launch is current.
 func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, group []supervise.Claim, pod, round string, now time.Time) bool {
 	if !s.reviewerImageWaits(ctx, issue, group, pod, round) {
 		return true

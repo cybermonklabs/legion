@@ -566,6 +566,16 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
+// launchEnvironment is the inherited environment a launcher reads. A session lookup reads the
+// pane and operator values; the pre-launch capability check additionally sees the role's own
+// environment, as the pane would.
+func (r *Runtime) launchEnvironment(overrides map[string]string) map[string]string {
+	env := maps.Clone(r.paneEnv)
+	maps.Copy(env, r.operatorEnv)
+	maps.Copy(env, overrides)
+	return env
+}
+
 // launch is Spawn's and Resume's shared half: every check that needs no tmux, the composed system
 // prompt among them (runtime.ComposePrompt), then, under the launch lock, the refusal of a claim
 // whose process still runs, the secret files, the prompt's file, the claim's gh bundle and the
@@ -594,16 +604,6 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // the search runs as the user Oh My Pi runs as, so what that user cannot read holds no session Oh
 // My Pi could resume, and the search skips it as holding none (newestOneFolderDown). Whenever it
 // skipped any, whatever it found, the launch names each one it skipped, with why, in one warning.
-// launchEnvironment is the inherited environment a launcher reads. A session lookup reads the
-// pane and operator values; the pre-launch capability check additionally sees the role's own
-// environment, as the pane would.
-func (r *Runtime) launchEnvironment(overrides map[string]string) map[string]string {
-	env := maps.Clone(r.paneEnv)
-	maps.Copy(env, r.operatorEnv)
-	maps.Copy(env, overrides)
-	return env
-}
-
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err

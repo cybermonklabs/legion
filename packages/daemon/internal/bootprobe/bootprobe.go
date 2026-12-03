@@ -289,7 +289,7 @@ func OmpFlagRefusal(version, mark, state, flag string) string {
 		}
 		return fmt.Sprintf("its legion CLI predates the %s mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes %s", mark, flag)
 	default:
-		return fmt.Sprintf("its OK line says %s=%s for %s, where the daemon requires %s=taken", mark, state, omp, mark)
+		return fmt.Sprintf("its OK line says %s=%s for %s where the daemon requires %s=taken", mark, state, omp, mark)
 	}
 }
 

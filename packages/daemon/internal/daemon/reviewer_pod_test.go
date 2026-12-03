@@ -306,6 +306,25 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 			t.Fatalf("the third reviewer launch's current review opened round %q, want %s", c.UpdateRound, podUpdateRound)
 		}
 	})
+	t.Run("a retired task with a live reviewer", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		startReview(t, rig)
+		c := rig.claimOf(reviewer)
+		held, found := rig.s.reviewerPods.waitingDelivery(podUpdateIssue, podUpdatePod)
+		if !found || c.Pending == nil || held.Generation != c.Pending.Generation || held.Generation == 0 {
+			t.Fatalf("old image wait = %+v, found %t, pending %+v; want a held review task", held, found, c.Pending)
+		}
+		deliveryID := c.Pending.ID
+		c.Pending = nil
+		if err := rig.st.RetireDelivery(rig.ctx, c, deliveryID); err != nil {
+			t.Fatalf("retire the delivery while the issue still reviews: %v", err)
+		}
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("a retired task opened image-only round %q for the live reviewer", c.UpdateRound)
+		}
+	})
 	t.Run("a current merge-forward landing without a pending task", func(t *testing.T) {
 		rig := imageRig(t, readyWorker(reviewer))
 		setPodUpdatePhase(t, rig, phase.Reviewing)

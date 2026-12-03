@@ -578,7 +578,7 @@ func (d IdleDecline) Stands(v IdleView, now time.Time) bool {
 	for _, c := range v.Claims {
 		// A start ends the decline whatever the claim is now; a turn ends it only where its claim
 		// is live.
-		if d.StartedSince(c.LastStartRow) || c.Live() && d.TurnedSince(c.LastTurnStart) {
+		if c.LastStartRow > d.StartedRow || c.Live() && d.TurnedSince(c.LastTurnStart) {
 			return false
 		}
 	}
@@ -604,20 +604,14 @@ func (d IdleDecline) HoldsUnpushedWork(v IdleView) bool {
 		return false
 	}
 	for _, c := range v.Claims {
-		if d.StartedSince(c.LastStartRow) || d.TurnedSince(c.LastTurnStart) {
+		if c.LastStartRow > d.StartedRow || d.TurnedSince(c.LastTurnStart) {
 			return false
 		}
 	}
 	return true
 }
 
-// StartedSince is whether a claim whose newest start row is startRow had its process started again
-// after the decline's last check (a start row above StartedRow). It and TurnedSince are the two
-// tests of a claim that ends a decline, which the idle rules read (Stands, HoldsUnpushedWork).
-func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.StartedRow }
-
-// TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
-// decline's last check (StartedSince).
+// TurnedSince reports whether a claim started a turn after the decline's last check.
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and

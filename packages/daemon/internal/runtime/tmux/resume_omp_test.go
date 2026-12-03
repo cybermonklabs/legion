@@ -120,53 +120,63 @@ func TestAResumedReviewerKeepsItsLaunchDirectory(t *testing.T) {
 		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
 		"modelRoles:\n  default: operator/resume-test\n")
-	session := filepath.Join(dir, "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
-	const header = `{"type":"session","version":3,"id":"11111111-2222-4333-8444-555555555555","timestamp":"2000-01-01T00:00:00.000Z","cwd":%q}` + "\n"
-	if err := os.WriteFile(session, fmt.Appendf(nil, header, recorded), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	prompt := filepath.Join(dir, "role.md")
 	if err := os.WriteFile(prompt, []byte("Review the fixture.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec := runtime.SpawnSpec{Role: claim.RoleReviewer, ResumeSessionFile: session}
-	command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, Host{StateDir: dir}, prompt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(testwait.Context(t), shell, "-c", "exec "+command)
-	cmd.Dir, cmd.Env = launch, testbin.OMPEnviron(home)
-	for i := 1; i < len(pairs); i += 2 {
-		cmd.Env = append(cmd.Env, pairs[i])
-	}
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer in.Close()
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	}()
-	if _, err := in.Write([]byte(`{"type":"get_state","id":"1"}` + "\n")); err != nil {
-		t.Fatal(err)
-	}
-	lines := bufio.NewScanner(out)
-	for lines.Scan() {
-		if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
-			cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
-			if err != nil || cwd != launch {
-				t.Fatalf("resumed reviewer cwd = %q, %v; want launch directory %s", cwd, err, launch)
+	for _, tc := range []struct {
+		role claim.Role
+		want string
+	}{
+		{claim.RoleReviewer, launch},
+		{claim.RoleTester, recorded},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			session := filepath.Join(t.TempDir(), "2000-01-01T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
+			const header = `{"type":"session","version":3,"id":"11111111-2222-4333-8444-555555555555","timestamp":"2000-01-01T00:00:00.000Z","cwd":%q}` + "\n"
+			if err := os.WriteFile(session, fmt.Appendf(nil, header, recorded), 0o600); err != nil {
+				t.Fatal(err)
 			}
-			return
-		}
+			spec := runtime.SpawnSpec{Role: tc.role, ResumeSessionFile: session}
+			command, pairs, err := NewOmpLauncher(nil, shellprefix.Word(omp)).Launch(spec, Host{StateDir: dir}, prompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(testwait.Context(t), shell, "-c", "exec "+command)
+			cmd.Dir, cmd.Env = launch, testbin.OMPEnviron(home)
+			for i := 1; i < len(pairs); i += 2 {
+				cmd.Env = append(cmd.Env, pairs[i])
+			}
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}()
+			if _, err := in.Write([]byte(`{"type":"get_state","id":"1"}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			lines := bufio.NewScanner(out)
+			for lines.Scan() {
+				if line := lines.Text(); strings.Contains(line, `"command":"get_state"`) && strings.Contains(line, `"success":true`) {
+					cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", cmd.Process.Pid))
+					if err != nil || cwd != tc.want {
+						t.Fatalf("resumed %s cwd = %q, %v; want %s", tc.role, cwd, err, tc.want)
+					}
+					return
+				}
+			}
+			t.Fatalf("resumed %s did not answer get_state: %v", tc.role, lines.Err())
+		})
 	}
-	t.Fatalf("resumed reviewer did not answer get_state: %v", lines.Err())
 }

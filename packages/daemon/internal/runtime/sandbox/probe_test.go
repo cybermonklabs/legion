@@ -711,6 +711,8 @@ func TestProbeImageRequiresResumeInCWDOnlyForAnOMPReviewer(t *testing.T) {
 			"could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)", true},
 		{"an older resume mark with a known version", knownVersionWithoutResumeInCWD,
 			"predates the omp-resume-in-cwd mark, but its OK line reports Oh My Pi omp/18.18.6", true},
+		{"a selected OMP reviewer image with an unrecognized mark", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, "unknown"),
+			"omp-resume-in-cwd=taken", true},
 		{"an older image while the reviewer uses another backend", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent), "", false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

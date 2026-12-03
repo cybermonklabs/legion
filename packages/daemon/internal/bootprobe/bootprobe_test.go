@@ -460,30 +460,6 @@ func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 	}
 }
 
-// The two session flags have one state vocabulary. A refusal tells apart help that listed no
-// flag, help the probe could not read, and an older OK line that carried no mark; the last one
-// preserves a version the older line did carry.
-func TestOmpFlagRefusalNamesTheEvidenceStateAndVersion(t *testing.T) {
-	for _, testCase := range []struct {
-		name, version, mark, state, flag, want string
-	}{
-		{"absent", "omp/18.18.6", "omp-resume-in-cwd", OmpFlagAbsent, "--resume-in-cwd",
-			"its Oh My Pi, omp/18.18.6, does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"},
-		{"unread", "omp/18.18.6", "omp-resume-in-cwd", OmpFlagUnread, "--resume-in-cwd",
-			"the probe could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"},
-		{"older mark with known version", "omp/18.18.6", "omp-resume-in-cwd", "", "--resume-in-cwd",
-			"its legion CLI predates the omp-resume-in-cwd mark, but its OK line reports Oh My Pi omp/18.18.6, so nothing shows that it takes --resume-in-cwd"},
-		{"older mark and unread version", OmpVersionUnread, "omp-resume-in-cwd", "", "--resume-in-cwd",
-			"its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			if got := OmpFlagRefusal(testCase.version, testCase.mark, testCase.state, testCase.flag); got != testCase.want {
-				t.Errorf("OmpFlagRefusal = %q, want %q", got, testCase.want)
-			}
-		})
-	}
-}
-
 // The daemon reads the contract an image confirmed from the probe pod's log. Only an OK line that
 // ends with the contract token confirms one, a boot run's line as the image build's; a CLI that
 // predates the contract check prints none.
