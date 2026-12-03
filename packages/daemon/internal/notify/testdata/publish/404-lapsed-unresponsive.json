@@ -1,9 +1,9 @@
 {
   "answer": "404-lapsed-unresponsive",
-  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
-  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
-  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
-  "run": "job/<capture-job>",
+  "listener": "b8f92b172128404d22fc7382b6df09ac1462ca98",
+  "base": "6553c42154b5385bf95507ce1dfb5c59d959a4eb",
+  "command": "capture.sh b8f92b172128404d22fc7382b6df09ac1462ca98 404-lapsed-unresponsive 404-lapsed-gone",
+  "run": "job/infra-7348-capture",
   "request": {
     "method": "POST",
     "path": "/v1/messages/publish",
@@ -25,9 +25,9 @@
   "response": {
     "status": 404,
     "headers": {
-      "Content-Length": "277",
+      "Content-Length": "309",
       "Content-Type": "application/json"
     },
-    "body": "{\"error\":\"role legion-acme-acme-9004-architect holder ses_capture_silent lapsed; claim retained (last seen 1796059546352)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_silent\",\"holder_state\":\"unresponsive\",\"claim_revision\":1,\"last_seen\":1796059546352,\"claim_released\":false}\n"
+    "body": "{\"error\":\"role legion-acme-acme-9004-architect holder ses_capture_silent lapsed; claim retained (last seen 1796325672521)\",\"reason\":\"holder_lapsed\",\"holder\":\"ses_capture_silent\",\"holder_epoch\":1796325672524208,\"holder_state\":\"unresponsive\",\"claim_revision\":1,\"last_seen\":1796325672521,\"claim_released\":false}\n"
   }
 }
