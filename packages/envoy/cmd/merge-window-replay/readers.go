@@ -22,6 +22,7 @@ import (
 // stored, logged, or placed on a command line by merge-window-replay.
 type ghGitHubReader struct {
 	ghBin     string
+	repo      string
 	configDir string
 	points    atomic.Int64
 }
@@ -30,7 +31,7 @@ type ghGitHubReader struct {
 // and <ownersDir>/<owner> is an existing directory, gh runs with GH_CONFIG_DIR set to that
 // directory.
 func newGHGitHubReader(repo, ownersDir string) *ghGitHubReader {
-	r := &ghGitHubReader{}
+	r := &ghGitHubReader{repo: repo}
 	if ownersDir != "" {
 		owner, _, ok := strings.Cut(repo, "/")
 		if ok && owner != "" && owner != "." && owner != ".." && !strings.ContainsAny(owner, `/\`) {
@@ -174,11 +175,28 @@ func (r *ghGitHubReader) REST(ctx context.Context, path string) (json.RawMessage
 	if err != nil {
 		return nil, "", fmt.Errorf("gh api %s: %w", path, err)
 	}
+	next = r.byName(next)
 	trimmedBody := bytes.TrimSpace(body)
 	if !json.Valid(trimmedBody) {
 		return nil, "", fmt.Errorf("gh api %s: body is not valid JSON", path)
 	}
 	return json.RawMessage(trimmedBody), next, nil
+}
+
+// byName is path with a leading repositories/<id>/, the spelling of GitHub's next links, written
+// as repos/<owner>/<name>/ of the reader's repository: the same resource, in the spelling a pod's
+// gh wrapper reads its repository from (it sends no token to a path that names a repository by its
+// id). The recorder follows the next links of its own repository's reads alone.
+func (r *ghGitHubReader) byName(path string) string {
+	rest, ok := strings.CutPrefix(path, "repositories/")
+	if !ok || r.repo == "" {
+		return path
+	}
+	id, tail, ok := strings.Cut(rest, "/")
+	if !ok || id == "" || strings.Trim(id, "0123456789") != "" {
+		return path
+	}
+	return "repos/" + r.repo + "/" + tail
 }
 
 // dispatchCLIReader implements replay.DispatchReader by invoking `dispatch api --path <path>`.

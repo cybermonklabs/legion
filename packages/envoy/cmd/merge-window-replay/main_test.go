@@ -442,7 +442,9 @@ exit 2
 	if string(body) != `[{"id":1}]` {
 		t.Fatalf("REST body = %s", body)
 	}
-	if want := "repositories/42/activity?per_page=100&after=cur1"; next != want {
+	// GitHub's next link names the repository by its id; the reader names it as repos/<owner>/<name>,
+	// which a pod's gh wrapper sends its token to.
+	if want := "repos/acme/app/activity?per_page=100&after=cur1"; next != want {
 		t.Fatalf("REST next = %q, want %q", next, want)
 	}
 
