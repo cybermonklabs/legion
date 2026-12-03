@@ -65,6 +65,8 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) sendOutcome {
+	// This path has no current capability advertisement, so it uses the base frame
+	// even if an earlier listener try in this attempt prepared an enriched one.
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
 		pending.urgency, wanted, pending.frame, false,

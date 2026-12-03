@@ -4250,6 +4250,16 @@ type MessageDelivery struct {
 	// "user_turn", the session's own user turn. At most one attempt of a message is ever accepted.
 	AcceptedAt *time.Time `json:"accepted_at"`
 	AcceptedAs *string    `json:"accepted_as"`
+	// AttachmentOmissions records only what this attempt could not carry, never file content.
+	AttachmentOmissions []AttachmentOmission `json:"attachment_omissions,omitempty"`
+}
+
+// AttachmentOmission describes an attachment without the file content or a way to fetch it.
+type AttachmentOmission struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type"`
+	Size      int64  `json:"size"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // connectedOnlyMark is the one value message_deliveries.connected_only holds beside null

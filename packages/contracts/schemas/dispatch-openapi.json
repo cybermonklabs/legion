@@ -15331,6 +15331,12 @@
               "string"
             ]
           },
+          "attachment_omissions": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentOmission"
+            },
+            "type": "array"
+          },
           "attempt": {
             "type": "integer"
           },
@@ -18345,6 +18351,29 @@
           "asked_of",
           "asked_of_by",
           "asked_of_at"
+        ],
+        "type": "object"
+      },
+      "AttachmentOmission": {
+        "properties": {
+          "media_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "media_type",
+          "size"
         ],
         "type": "object"
       },
@@ -28241,6 +28270,12 @@
               "null",
               "string"
             ]
+          },
+          "attachment_omissions": {
+            "items": {
+              "$ref": "#/components/schemas/AttachmentOmission"
+            },
+            "type": "array"
           },
           "attempt": {
             "type": "integer"

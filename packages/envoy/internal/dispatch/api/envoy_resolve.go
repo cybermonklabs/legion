@@ -135,9 +135,9 @@ func resolveThenLock[R, T any](
 // gone are "no live session <id>", the text comment_delivery.go tests the prefix of and the
 // dashboard prints verbatim. Every other failure takes the error path, so an unreachable
 // listener never reads as an ended session.
-func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) (string, string, string) {
+func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) (dispatchenvoy.Session, string) {
 	if s.deps.Envoy == nil {
-		return "", "", listenerNotConfiguredText
+		return dispatchenvoy.Session{}, listenerNotConfiguredText
 	}
 	var target dispatchenvoy.Session
 	var err error
@@ -146,20 +146,19 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 	} else {
 		target, err = s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNotFound) {
-			return route.ID, "", noLiveSessionPrefix + " " + route.ID
+			return dispatchenvoy.Session{SessionID: route.ID}, noLiveSessionPrefix + " " + route.ID
 		}
 	}
 	if err != nil {
-		return "", "", deliveryErrorText(err)
+		return dispatchenvoy.Session{}, deliveryErrorText(err)
 	}
 	if target.State == dispatchenvoy.StateGone {
-		return target.SessionID, target.Title, noLiveSessionPrefix + " " + target.SessionID
+		return target, noLiveSessionPrefix + " " + target.SessionID
 	}
 	if !advertisesDelivery(target, delivery) {
-		return target.SessionID, target.Title,
-			fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)
+		return target, fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)
 	}
-	return target.SessionID, target.Title, ""
+	return target, ""
 }
 
 // advertisesDelivery reports whether target takes this delivery mode, by the rule the listener

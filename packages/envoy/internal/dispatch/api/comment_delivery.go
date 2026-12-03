@@ -36,9 +36,10 @@ type ResolvedMention struct {
 	SessionID    *string
 	ResolveError string
 
-	title            string
-	attemptSessionID string
-	unanswered       bool
+	title             string
+	attemptSessionID  string
+	unanswered        bool
+	inlineAttachments bool
 }
 
 // mentionedSession is the session this mention delivers the comment to, as far as the comment's
@@ -84,13 +85,16 @@ func (s *server) resolveMentionTarget(
 		lookup, cancel = s.clock().WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	sessionID, title, resolveError := s.resolveDeliveryTarget(lookup, route, delivery)
+	resolved, resolveError := s.resolveDeliveryTarget(lookup, route, delivery)
+	sessionID := resolved.SessionID
 	if sessionID == "" && resolveError != "" && ctx.Err() == nil &&
 		errors.Is(lookup.Err(), context.DeadlineExceeded) {
 		item.unanswered = true
 		return item
 	}
-	item.title = title
+	item.title = resolved.Title
+	item.inlineAttachments = resolveError == "" && route.Kind == "session" && route.ID == sessionID &&
+		hasCapability(resolved.Capabilities, inlineAttachmentCapability)
 	item.attemptSessionID = sessionID
 	item.ResolveError = resolveError
 	// A missing session is not a resolved target, even though the legacy message delivery

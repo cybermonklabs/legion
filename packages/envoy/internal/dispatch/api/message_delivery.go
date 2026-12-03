@@ -332,6 +332,9 @@ type pendingMessageDelivery struct {
 	// frame is built from it and the send carries its body, so neither carries text an edit or a
 	// delete that committed while the claim waited on its lock took away.
 	message model.Message
+	// attachmentOmissions are what the final listener try did not carry, if it sent a
+	// private frame. The base frame and the unknown-session queue never carry them.
+	attachmentOmissions []model.AttachmentOmission
 }
 
 // messageDeliveryRoute is what a targeted send resolves against the listener: the session a
@@ -754,6 +757,12 @@ func (s *server) completeMessageDelivery(
 	outcome sendOutcome,
 ) (model.MessageDelivery, error) {
 	state, failure := deliveryOutcome(outcome.failure, outcome.queued)
+	var omissionJSON []byte
+	// The listener must confirm a new delivery before this attempt can say what
+	// reached it. A duplicate's stored copy could have been built by another send.
+	if len(pending.attachmentOmissions) != 0 && failure == nil && !outcome.duplicate {
+		omissionJSON, _ = json.Marshal(pending.attachmentOmissions) // only strings and integers
+	}
 	// The receipt this send owes, read off the row it is about to write.
 	receipt := messageDeliveryReceipt(message, actor, model.MessageDelivery{
 		MessageID: message.ID, Attempt: pending.attempt, Delivery: pending.resolved.Delivery,
@@ -762,14 +771,28 @@ func (s *server) completeMessageDelivery(
 	return settleDeliveryAttempt(ctx, s, receipt,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
-				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7
+				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7,
+					attachment_omissions = $8
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
 				returning `+messageDeliveryColumns,
-				message.ID, pending.attempt, pending.claimedAt, outcome.envelopeID, state, failure, outcome.duplicate,
+				message.ID, pending.attempt, pending.claimedAt, outcome.envelopeID, state, failure, outcome.duplicate, omissionJSON,
 			))
 			return settled, err
 		},
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, bool, *string, error) {
+			if omissionJSON != nil {
+				// A session reply can settle the state while the send is still in flight.
+				// Record only the omissions, without changing its outcome or receipt.
+				recorded, err := scanMessageDelivery(tx.QueryRow(ctx, `
+					update message_deliveries set attachment_omissions = $4
+					where message_id = $1 and attempt = $2 and state <> 'pending' and claimed_at = $3
+					returning `+messageDeliveryColumns,
+					message.ID, pending.attempt, pending.claimedAt, omissionJSON,
+				))
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return recorded, true, recorded.ReplyID, err
+				}
+			}
 			var mine bool
 			answered, err := scanMessageDelivery(tx.QueryRow(ctx, `
 				select `+messageDeliveryColumns+`, claimed_at is not distinct from $3
@@ -881,14 +904,24 @@ func (s *server) deliverMessageResuming(
 	wanted := contracts.ExpectsReplyOptional
 	takeover := s.newTakeoverRetry()
 	var outcome sendOutcome
+	var preparedFrame []byte
+	var preparedOmissions []model.AttachmentOmission
 	// held is whether this sender still holds the attempt's claim when its tries end. A renew that
 	// found the attempt answered or taken meanwhile ends them holding nothing, and then nothing is
 	// queued: the settle below reads what the row holds now.
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
+			frame := pending.frame
+			pending.attachmentOmissions = nil
+			if session := inlineAttachmentSession(message, pending.resolved, actor); session != "" {
+				if preparedFrame == nil {
+					preparedFrame, preparedOmissions = s.inlineAttachmentFrame(ctx, session, pending)
+				}
+				frame, pending.attachmentOmissions = preparedFrame, preparedOmissions
+			}
 			outcome = s.sendResolvedDelivery(
-				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, pending.frame, connectedOnly,
+				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, frame, connectedOnly,
 			)
 			return outcome.failure
 		},
@@ -926,6 +959,7 @@ func (s *server) deliverMessageResuming(
 		}
 		if held {
 			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
+			pending.attachmentOmissions = nil
 		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)
@@ -1510,7 +1544,7 @@ func (s *server) insertSessionReply(
 
 // messageDeliveryColumns is the message_deliveries select list scanMessageDelivery reads, in
 // scan order.
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, attachment_omissions`
 
 // scanMessageDelivery decodes one messageDeliveryColumns row; extra receives any columns
 // selected after them.
@@ -1520,7 +1554,7 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 	fields := []any{
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
-		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs,
+		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.AttachmentOmissions,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err
