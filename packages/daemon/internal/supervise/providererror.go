@@ -299,7 +299,7 @@ const rateLimitAdvice = "A compaction does not clear a rate limit. Do not compac
 
 // providerErrorRepeatNotice tells when the daemon sends the run again.
 // Another agent reads it, so it follows ASD-STE100.
-const providerErrorRepeatNotice = "If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)"
+const providerErrorRepeatNotice = "If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above) or fails the claim"
 
 // classifyProviderError decides one provider error, once, from its HTTP status and Oh My Pi's
 // class alone: the words that name it, whether it fails the claim, and what the notice of a run it

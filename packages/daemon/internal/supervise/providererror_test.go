@@ -695,7 +695,7 @@ func TestProviderErrorRunAtTwelve(t *testing.T) {
 			result:      StreamPromptResult{Error: "provider returned an error without a status"},
 			wantNotices: 2,
 			wantReason: "12 turns in a row ended in a provider error; the daemon keeps the task and sends it again every 10m0s at most. " +
-				"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)",
+				"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above) or fails the claim",
 		},
 		// An HTTP 429 on turn 12 sends no second notice.
 		{

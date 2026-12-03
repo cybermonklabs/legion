@@ -791,8 +791,8 @@ daemon's ran them or not, the daemon tells it, as `provider-errors on <KEY>`, wi
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
 It tells the run again at each further six turns (12, 18, …), with the cause of the turn that reached the count, unless that turn ended in an outage (HTTP 408, 429, or 500 and above).
-The first notice already said to wait for an outage, and the daemon sends the task again by itself, so a repeat would only wake the controller and the architect once per six turns of each claim the outage holds.
-A sixth turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, because the claim's failure already goes to whoever handles a failed claim: the architect that owns the issue for a phase worker, the architect above the child for a child's own architect, and the controller (`worker-died`) for the tree root's architect.
+For an outage the controller already waits, and the daemon sends the task again by itself, so a repeat would only wake the controller and the architect once per six turns of each claim the outage holds.
+A turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, at six or at any further multiple, because the claim's failure already goes to whoever handles a failed claim: the architect that owns the issue for a phase worker, the architect above the child for a child's own architect, and the controller (`worker-died`) for the tree root's architect.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
@@ -807,24 +807,26 @@ It takes no `compact` and no `fresh_session` for a claim that reads `failed`, `r
 A phase worker's or a child architect's failed or retired claim is its owning architect's.
 A tree root's architect's failed claim is the controller's, under its `worker-died` and `architect-stalled` wakes; that architect retires only at its tree's close.
 A suspended claim runs again when its suspension is lifted, and that resume starts its run of provider errors again.
+A notice whose count (`<n> turns in a row`) is above the claim's `providerErrorRun` in `read_state` is stale: the run was reset after the notice was sent, so the controller takes nothing for it.
 For any other claim, the controller reads the cause in the notice:
 
 - `a provider error (HTTP 408)`, `a provider error (HTTP 429)`, or the same text with HTTP 500 or above: wait without compacting.
   The daemon retries any task it still owes.
 
-- `a provider error (HTTP 401)` or `a provider error (HTTP 403)`: report a credential failure and open one finding ask for the operator.
+- `a provider error (HTTP 401)` or `a provider error (HTTP 403)`: report a credential failure and open one finding ask for the operator, or add to the one already open.
   Do not compact.
 
 - For `a provider error` with no HTTP status, `compact` the agent once.
+  A notice of this class whose count is above six takes `fresh_session` in place of the compaction: six or more turns went by after an earlier notice with no reset.
   An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
   An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` may or may not have compacted and may or may not have put the run back at zero: read the claim's `providerErrorRun` in the `read_state` right after that answer.
-  A run that reads zero (absent) means the run was reset, as by a compaction that ran or a turn that ended with no provider error, so a second notice of this class takes `fresh_session`; a run above zero takes nothing now, and the controller acts on the next notice, if any, which comes after six more turns, as on the first.
+  A run that reads zero (absent) means the run was reset, as by a compaction that ran or a turn that ended with no provider error, so a second notice of this class takes `fresh_session`; a run above zero takes nothing now: the next notice comes at the run's next multiple of six, and its count is above six.
   An answer `CLAIM_NOT_RUNNING` whose sentence says `stored working over a process that is no longer running`, for a claim `read_state` still shows `working`, takes `fresh_session`; any other `CLAIM_NOT_RUNNING` takes nothing, since the claim started again or a state above holds it.
   An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
-  If this notice comes again after your `fresh_session` of the agent, open one finding ask for the operator because the provider key may be unreadable.
+  If this notice comes again after your `fresh_session` of the agent, whatever its count, open one finding ask for the operator because the provider key may be unreadable.
   Do not compact the agent or start another fresh session for it.
 
-- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch.
+- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch, or add to that ask while it is open.
   Do not compact.
 
 While the project is paused, `fresh_session`, and `compact` of a role on Oh My Pi, answer `PROJECT_PAUSED`: the controller takes nothing until the project resumes.

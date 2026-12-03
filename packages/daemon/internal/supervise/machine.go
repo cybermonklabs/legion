@@ -5439,9 +5439,9 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // The run counts the turns one session had refused in a row, and the new session has had none,
 // so the project's controller can be told again if the new one goes the same way — which is what
 // makes a fresh session a recovery the controller can repeat (api's freshSession). Without it a
-// claim that was told once would be told again only at the next multiple of providerErrorRunTold,
-// and not at all where that turn ends in an outage, rather than at the new session's own sixth
-// turn. The session's run of ended launches goes with it too (SessionRun): the new session has
+// claim that was told once would be told again only at a further multiple of providerErrorRunTold
+// whose turn does not end in an outage, rather than at the new session's own sixth turn. The
+// session's run of ended launches goes with it too (SessionRun): the new session has
 // ended no launch and finished no turn.
 //
 // why is the sentence the abandoned session is recorded under, which can carry a runtime's or a

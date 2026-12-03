@@ -25,7 +25,7 @@ type unsupportedOutboxPayload struct{}
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
 
 const testProviderErrorsReason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter. " +
-	"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)"
+	"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above) or fails the claim"
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)

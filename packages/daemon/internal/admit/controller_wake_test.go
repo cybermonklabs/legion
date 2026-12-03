@@ -243,7 +243,7 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 }
 
 const testProviderErrorsReason = "6 turns in a row ended in a provider error. " +
-	"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)"
+	"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above) or fails the claim"
 
 // tellOfProviderErrors is the supervisor telling the controller that one claim's turns keep
 // ending in a provider error, as internal/daemon's providerErrorRunReached does: outside any
