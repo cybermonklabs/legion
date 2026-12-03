@@ -2051,7 +2051,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process registers whether it checks the Legion fence (`server_processes.fence_protocol`, migration `20261202165325_legion_fences`): this build registers 1 (`processes.FenceProtocol`), and a row of a build before it, which never names the column, reads its default 0.
   A raise of a project's fence to a higher epoch (`PUT /api/v1/projects/{key}/legion/fence`, Routes below) answers `503 FENCE_NOT_CHECKED`, with `Retry-After: 30` and each such process named, while any row reads 0, live or not yet pruned: up to `processes.PruneAge`, 10 minutes after that row's last heartbeat, the window in which the owner lock's fleet read counts a row of an earlier build (`store.OwnerLockLegacyWindow`).
   A process stopped as a deploy stops it deletes its row, so the raise waits only for a process that stopped without that, until its prune.
-  The trigger `server_processes_legion_fence_activation` refuses a new row at 0 while any fence is above 0 (SQLSTATE `LF002`, Database migrations below), and a build registers its process before it serves (`startRegistry`, `cmd/dispatch/registry.go`), so a build that does not check the fence cannot start once a fence stands: its boot fails at its registration, and it exits without serving.
+  The trigger `server_processes_legion_fence_activation` refuses a new row at 0 while any fence is above 0 (SQLSTATE `LF002`, Database migrations below), and a build registers its process before it serves (`joinRegistry`, `cmd/dispatch/registry.go`), so a build that does not check the fence cannot start once a fence stands: its boot fails at its registration, and it exits without serving.
   The trigger is the database's, so it binds the earlier build too.
   The two are serialized by the fence's activation lock (`legion.FenceActivationNamespace`): the raise takes it shared before it reads the registry, and the trigger takes it exclusively for a row at 0 before it reads `legion_fences`, so a registration of an earlier build and a raise never both pass on what the other has not committed, and raises of two projects do not wait on each other.
   One window is accepted, for the registry's own reason.
@@ -2059,6 +2059,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   So a process of an earlier build whose one registry connection fails alone for 10 minutes while its request pool still commits is pruned, a raise then passes, and that process commits unfenced writes until it stops; the trigger refuses its row when its heartbeat comes back, and it still serves.
   It takes one connection to one database failing alone for 10 minutes while another connection of the same process to that database works; the owner lock's fleet read accepts the same window for the same registry, and a database cannot fence a build that never reads the fence.
   The role-holder set's `expected_revision` is a member whose loss changes what its PUT does, and it is the named exception to the rule for such a member (Request bodies, above).
+
+- **Rollback floor: `91be99d7ce57`, the first build with `/api/v2`, and, once any row of `legion_fences` holds an epoch above 0, this release.**
+  A build before this release cannot register its process while a fence stands (the trigger above), so it cannot boot: a rollback past this release first needs every row of `legion_fences` deleted, which unfences every daemon until its next raise.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).

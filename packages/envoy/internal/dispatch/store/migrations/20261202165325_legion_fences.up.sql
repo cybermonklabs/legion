@@ -31,7 +31,7 @@
 --     activation lock. No deployment runs another level, so this fails closed and costs nothing.
 --   - LF002, a row while legion_fences holds any fence, named in the message: a process of a build
 --     that does not check the fence would commit a deposed daemon's writes. A build registers its
---     process before it serves (cmd/dispatch's startRegistry), so such a build cannot start once a
+--     process before it serves (cmd/dispatch's joinRegistry), so such a build cannot start once a
 --     fence stands, and the trigger is the database's, so it binds the earlier build too.
 --
 -- Before that read it takes the fence's activation lock exclusively: a transaction advisory lock of
