@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -554,12 +555,16 @@ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 // a token over 2,047 bytes, which ts_headline leaves out; a title within contracts.IssueTitleMax
 // (1,000 UTF-16 units, at most 3,000 bytes) holds one such token at most. titleSnippet walks the
 // headline against title from the start and from the end, each walk taking a byte the two share,
-// a sentinel or an added space; what lies between the two walks' stops is the token left out. A
-// stop sentinel ends the word before it and a start sentinel opens the word after it, so beside
-// that token the first walk keeps the stops it took right after a shared byte and hands the rest
-// to the walk from the end. Where no pair was free, title holds a character of the pair, and
-// where the walks do not meet so, the two differ in some other way; either way the snippet is
-// title as written with no mark.
+// a sentinel or an added space; what lies between the two walks' stops is the token left out,
+// which is a tag or a run with no space (leftOutToken). A stop sentinel ends the word before it
+// and a start sentinel opens the word after it. The walk from the end starts where the first one
+// last took a word's stop or a shared byte outside a marked word. Where what lies between is then
+// no such token, a marked word the first walk took stood in the left-out token, as a word does
+// whose letters start that token: the first walk gives up that word's start, with the bytes it
+// took of the word, and the walk from the end starts from the last shared byte before it. Where
+// no pair was free, title holds a character of the pair, and where the walks meet at none of
+// these places, the two differ in some other way; either way the snippet is title as written with
+// no mark.
 func titleSnippet(title, headline, start, stop string, pairFree bool) string {
 	if !pairFree || start == "" || stop == "" {
 		return html.EscapeString(title)
@@ -569,61 +574,95 @@ func titleSnippet(title, headline, start, stop string, pairFree bool) string {
 		at       int
 		sentinel string
 	}
+	// point is a place of the first walk: in headline, in title, and in marks.
+	type point struct{ from, at, marks int }
 	var marks []mark
-	// kept is where the first walk last took a shared byte, or a stop right after one, in the
-	// headline and in marks: where it stops, the walk from the end takes what follows.
-	at, from, kept, keptMarks := 0, 0, 0, 0
+	// word is where the first walk last took a word's stop or a shared byte outside a marked
+	// word, and shared where it last took a shared byte outside a marked word.
+	var word, shared point
+	at, from, open, stopped := 0, 0, false, false
 walk:
 	for from < len(headline) {
 		switch rest := headline[from:]; {
 		case strings.HasPrefix(rest, start):
-			marks, from = append(marks, mark{at, start}), from+len(start)
+			marks, from, open = append(marks, mark{at, start}), from+len(start), true
 		case strings.HasPrefix(rest, stop):
-			marks, from = append(marks, mark{at, stop}), from+len(stop)
-			if kept == from-len(stop) {
-				kept, keptMarks = from, len(marks)
-			}
+			marks, from, open = append(marks, mark{at, stop}), from+len(stop), false
+			word = point{from, at, len(marks)}
 		case at < len(title) && title[at] == headline[from]:
 			at, from = at+1, from+1
-			kept, keptMarks = from, len(marks)
+			if !open {
+				word = point{from, at, len(marks)}
+				shared = word
+			}
 		case headline[from] == ' ':
 			from++
 		default:
-			from, marks = kept, marks[:keptMarks]
+			stopped = true
 			break walk
 		}
 	}
-	end, to := len(title), len(headline)
-	var tail []mark
-	for to > from {
-		switch head := headline[:to]; {
-		case strings.HasSuffix(head, start):
-			tail, to = append(tail, mark{end, start}), to-len(start)
-		case strings.HasSuffix(head, stop):
-			tail, to = append(tail, mark{end, stop}), to-len(stop)
-		case end > at && title[end-1] == headline[to-1]:
-			end, to = end-1, to-1
-		case headline[to-1] == ' ':
-			to--
-		default:
-			return html.EscapeString(title)
+	// meet walks the headline from the end down to p and answers the snippet, where what lies
+	// between the two walks in title is nothing or a token ts_headline leaves out.
+	meet := func(p point) (string, bool) {
+		end, to := len(title), len(headline)
+		var tail []mark
+		for to > p.from {
+			switch head := headline[:to]; {
+			case strings.HasSuffix(head, start):
+				tail, to = append(tail, mark{end, start}), to-len(start)
+			case strings.HasSuffix(head, stop):
+				tail, to = append(tail, mark{end, stop}), to-len(stop)
+			case end > p.at && title[end-1] == headline[to-1]:
+				end, to = end-1, to-1
+			case headline[to-1] == ' ':
+				to--
+			default:
+				return "", false
+			}
+		}
+		if left := title[p.at:end]; left != "" && !leftOutToken(left) {
+			return "", false
+		}
+		var marked strings.Builder
+		written := 0
+		place := func(mark mark) {
+			marked.WriteString(title[written:mark.at])
+			marked.WriteString(mark.sentinel)
+			written = mark.at
+		}
+		for _, mark := range marks[:p.marks] {
+			place(mark)
+		}
+		for index := len(tail) - 1; index >= 0; index-- {
+			place(tail[index])
+		}
+		marked.WriteString(title[written:])
+		return markSnippet(marked.String(), start, stop), true
+	}
+	points := []point{word, shared}
+	if !stopped {
+		points = append([]point{{from, at, len(marks)}}, points...)
+	}
+	for _, p := range points {
+		if snippet, ok := meet(p); ok {
+			return snippet
 		}
 	}
-	if left := end - at; left != 0 && left <= 2047 {
-		return html.EscapeString(title)
+	return html.EscapeString(title)
+}
+
+// leftOutToken says whether text can be the token ts_headline left out of a headline: over 2,047
+// bytes, and either a tag, from its `<` to its `>`, or a run with no space, as a word, a number or
+// an address is.
+func leftOutToken(text string) bool {
+	if len(text) <= 2047 {
+		return false
 	}
-	for index := len(tail) - 1; index >= 0; index-- {
-		marks = append(marks, tail[index])
+	if strings.HasPrefix(text, "<") && strings.HasSuffix(text, ">") {
+		return true
 	}
-	var marked strings.Builder
-	written := 0
-	for _, mark := range marks {
-		marked.WriteString(title[written:mark.at])
-		marked.WriteString(mark.sentinel)
-		written = mark.at
-	}
-	marked.WriteString(title[written:])
-	return markSnippet(marked.String(), start, stop)
+	return strings.IndexFunc(text, unicode.IsSpace) < 0
 }
 
 // nearCopyScoreTerms is duplicateScoreQuery's $2 and $3: the picked lexemes and their idf, with
