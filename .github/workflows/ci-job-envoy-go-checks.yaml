@@ -332,6 +332,9 @@ jobs:
       - name: Lock test for loadtest/common.sh (inherited lock, refusals, holders in another PID namespace; no stack)
         run: ../../.github/scripts/harness-pool.sh start loadtest/common.test.sh bash loadtest/common.test.sh
         working-directory: packages/envoy
+      - name: Test loadtest/stack.sh migration and build records (fakes Dispatch, Postgres, NATS and curl)
+        run: ../../.github/scripts/harness-pool.sh start loadtest/stack.test.sh bash loadtest/stack.test.sh
+        working-directory: packages/envoy
       - name: Verdict test for callout-check.sh (fakes natsprobe and curl; no stack)
         run: ../../.github/scripts/harness-pool.sh start scripts/callout-check.test.sh bash scripts/callout-check.test.sh
         working-directory: packages/envoy

@@ -23,14 +23,16 @@
 #                           rows; on an existing seed with fewer, it extends that seed in place.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
-#                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
+#                           and the listener. Run migrate before capable builds; start Dispatch
+#                           (its log to LOG) and wait for /readyz on those builds, then /healthz.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
 #                           refused without one), and before Dispatch starts, `loadgen replay-checksum
 #                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
-#                           (same environment, its log appended), wait for /healthz, record the new pid.
+#                           (same database and listener path, its log appended), with the same
+#                           migration and readiness checks; record the new pid.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
 #                           ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
@@ -130,6 +132,7 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
+# shellcheck disable=SC1091
 source "$here/common.sh"
 resolve_paths
 ENVOY_SRC=$SRC/packages/envoy
@@ -173,6 +176,7 @@ START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
 # The LINUX replay's commands (replay-seed-patch-check, replay-seed, replay-manifest,
 # replay-get, replay-prepare and `reset --replay`), their constants and their helpers.
 # shellcheck source=packages/envoy/loadtest/replay.sh
+# shellcheck disable=SC1091
 source "$here/replay.sh"
 
 # base_env is every stack process's environment: a PATH and a HOME and XDG directories of the
@@ -259,6 +263,7 @@ stack_set() {
   chmod 600 "$STACK"
 }
 
+# shellcheck disable=SC2016 # jq expands the filter's variables.
 set_pid() { stack_set '.pids[$n] = $p' --arg n "$1" --argjson p "$2"; }
 
 # write_stack_json writes stack.json on the first setup, with this root's ports (stack_ports: the
@@ -306,9 +311,11 @@ write_stack_json() {
         running "$k" && die "the port variables in the environment, or the ephemeral range, move ports of $STACK ($moved) while $k is running; stack.sh stop first"
       done
     fi
+    # shellcheck disable=SC2016 # jq expands the filter's variable.
     stack_set '.ports = $ports' --argjson ports "$ports"
     note "ports in $STACK updated from the environment and the ephemeral range ($(ephemeral_range)): $(jq -c . <<<"$ports")"
   fi
+  # shellcheck disable=SC2016 # jq expands the filter's variable.
   stack_set '.root = $root' --arg root "$ROOT"
 }
 
@@ -399,6 +406,7 @@ server_cpus_check() {
   if [ -n "$others" ] && [ "$recorded" != "$want" ]; then
     die "$name would start on LOADTEST_SERVER_CPUS='$want', and the stack's running processes ($others) started on '$recorded' ('' is unpinned): the server side runs on one CPU list. Run stack.sh stop, then start the stack again with the list you want"
   fi
+  # shellcheck disable=SC2016 # jq expands the filter's variable.
   [ "$recorded" = "$want" ] || stack_set '.server_cpus = $c' --arg c "$want"
 }
 
@@ -596,6 +604,12 @@ start_listener() {
   note "listener pid $(pid_of listener) on 127.0.0.1:$(port listener), Dispatch's identity from dev-oidc-issuer pid $(pid_of issuer) at $(issuer_url)"
 }
 
+dispatch_ready() {
+  local reply
+  reply=$(curl -fsS --max-time 1 "http://127.0.0.1:$(port dispatch)/readyz" --write-out '\n%{http_code}') || return 1
+  [[ ${reply##*$'\n'} == 200 ]] && jq -e '.ready == true' <<<"${reply%$'\n'*}"
+}
+
 dispatch_healthy() {
   curl -fsS --max-time 5 "http://127.0.0.1:$(port dispatch)/healthz" | jq -e '.ok and .nats'
 }
@@ -615,8 +629,8 @@ start_envoy_proxy() {
 
 # start_dispatch LOG [BINARY [DB [SECONDS]]]: BINARY (default $BIN/envoy-dispatch) on database DB
 # (default dispatch), through the latency proxy unless LOADTEST_PG_DIRECT=1, and with ENVOY_URL
-# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits up to SECONDS (default 120) for
-# /healthz to report ok and NATS.
+# through envoy_proxy when LOADTEST_ENVOY_RTT is set; waits for /readyz on step-on builds, then up
+# to SECONDS (default 120) for /healthz to report ok and NATS.
 start_dispatch() {
   local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
@@ -630,7 +644,8 @@ start_dispatch() {
 
 # launch_dispatch LOG PG_DIRECT ENVOY_RTT BINARY DB SECONDS [--append]: start BINARY on database DB
 # with the given Postgres path and listener path, record them, its log and its pid in stack.json
-# (restart-dispatch starts it again from that record), and wait up to SECONDS for /healthz.
+# (restart-dispatch starts it again from that record). Run the migrate step before starting builds
+# that support it, wait for /readyz on those builds, and wait up to SECONDS for /healthz on all builds.
 launch_dispatch() {
   local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 append=()
   [ "${7:-}" = --append ] && append=(--append)
@@ -653,19 +668,24 @@ launch_dispatch() {
   fi
   # A build with a pprof.go of its own reads DISPATCH_PPROF_PORT; one without it carries stack.sh's
   # overlay (build_dispatch_at), which reads LOADTEST_DISPATCH_PPROF_PORT.
-  local pprof_var=DISPATCH_PPROF_PORT
-  if [ -f "$binary.json" ] && [ "$(jq -r .dispatch_pprof_overlay "$binary.json")" = true ]; then
-    pprof_var=LOADTEST_DISPATCH_PPROF_PORT
+  local pprof_var=DISPATCH_PPROF_PORT migrate_step=false overlay fields
+  if [ -f "$binary.json" ]; then
+    fields=$(jq -r '[(.dispatch_pprof_overlay | tostring == "true"),
+      (if has("migrate_step") then (.migrate_step == true) else "missing" end)] | @tsv' "$binary.json")
+    IFS=$'\t' read -r overlay migrate_step <<<"$fields"
+    [ "$overlay" != true ] || pprof_var=LOADTEST_DISPATCH_PPROF_PORT
+    if [ "$migrate_step" = missing ]; then
+      note "$binary.json has no migrate_step key; using legacy startup. stack.sh setup writes the migrate_step key"
+    fi
+  elif "$binary" migrate --help >/dev/null 2>&1; then
+    migrate_step=true
   fi
   local webdist=$ROOT/webdist
   mkdir -p -- "$webdist" "$STACK_HOME"
   # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
   # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
-  # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
-  # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
-  # is a failed read. The replay seed's build (35efd326) lacks pprof.go, so the overlay's
-  # LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
-  # shellcheck disable=SC2034
+  # same across steps. No AWS_*: no Bedrock calls. The replay seed's build (35efd326) lacks pprof.go,
+  # so the overlay's LOADTEST_DISPATCH_PPROF_PORT stands in for DISPATCH_PPROF_PORT.
   local dispatch_env=("${base_env[@]}"
     "DATABASE_URL=postgres://postgres@127.0.0.1:$pg_port/$db?sslmode=disable"
     "DISPATCH_AGENT_TOKEN=$(jq -r .dispatch_token "$STACK")"
@@ -676,12 +696,16 @@ launch_dispatch() {
     "DISPATCH_SERVER_URL=http://127.0.0.1:$(port dispatch)"
     "DISPATCH_WEB_DIST=$webdist"
     "$pprof_var=$(port pprof)"
-    "DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)"
     "GOMAXPROCS=$procs"
     "NATS_URLS=nats://127.0.0.1:$(port nats)"
     "ENVOY_URL=http://127.0.0.1:$envoy_port"
     "ENVOY_TOKEN=$(jq -r .listener_token "$STACK")"
     "ENVOY_ACCOUNT_TOKEN_FILE=$ISSUER_TOKEN_FILE")
+  if [ "$migrate_step" != true ]; then
+    # Keep the old metrics setting for historical builds. Migrate runs config check, which
+    # refuses DISPATCH_METRICS_ADDR because this tree has no setting of that name.
+    dispatch_env+=("DISPATCH_METRICS_ADDR=127.0.0.1:$(port metrics)")
+  fi
   # LOADTEST_DISPATCH_ENV names a file of NAME=value lines appended to that environment, which is
   # how the spec-loop stack points Dispatch at `loadgen stub-embed` (DISPATCH_EMBEDDER=azure, the
   # DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own certificate). It is a file
@@ -695,11 +719,31 @@ launch_dispatch() {
       dispatch_env+=("$line")
     done <"$LOADTEST_DISPATCH_ENV"
   fi
+  if [ "$migrate_step" = true ]; then
+    local -a pin
+    mapfile -t pin < <(pin_words "${LOADTEST_SERVER_CPUS:-}")
+    mkdir -p -- "$(dirname -- "$log")" "$ROOT/tmp"
+    if [ "${#append[@]}" = 0 ]; then : >"$log"; fi
+    note "running $binary migrate on database $db; log: $log"
+    env -i "${dispatch_env[@]}" "${pin[@]}" "$binary" migrate >>"$log" 2>&1 ||
+      die "$binary migrate failed (exit $?); log: $log"
+    dispatch_env+=("DISPATCH_MIGRATE_STEP=on")
+    append=(--append)
+    note "starting $binary with DISPATCH_MIGRATE_STEP=on"
+  fi
   spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
   set_pid dispatch "$(pid_of dispatch)"
+  # shellcheck disable=SC2016 # jq expands the filter's variables.
   stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
     --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
+  if [ "$migrate_step" = true ]; then
+    wait_for "Dispatch /readyz" 30 dispatch "$log" dispatch_ready
+    note "Dispatch /readyz returned 200"
+  fi
   wait_for "Dispatch /healthz to report ok and NATS" "$healthz_seconds" dispatch "$log" dispatch_healthy
+  if [ "$migrate_step" = true ]; then
+    note "Dispatch /healthz reported ok and NATS"
+  fi
   note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
 
@@ -732,16 +776,26 @@ migration_versions() {
 # write_build_json BINARY ENVOY_DIR COMMIT TREE DIRTY PATCH PATCH_SHA256 OVERLAY: BINARY.json, the
 # build's record (an empty TREE, PATCH or PATCH_SHA256 is null).
 write_build_json() {
-  local binary=$1 dir=$2
+  local binary=$1 dir=$2 migrate_step=false table=$2/cmd/dispatch/subcommands.go
+  # Read the built tree, not the stack.sh checkout. Old trees might not have a command table.
+  if [ -f "$table" ] && awk '
+    /^var subcommands = / { in_table = 1; next }
+    in_table && /^}/ { exit }
+    in_table && /^[[:blank:]]*\{"migrate",/ { found = 1; exit }
+    END { exit !found }
+  ' "$table"; then
+    migrate_step=true
+  fi
   jq -n --arg commit "$3" --arg tree "$4" --argjson dirty "$5" --arg patch "$6" --arg patch_sha "$7" \
     --argjson overlay "$8" --arg binary_sha "$(sha256_of "$binary")" \
     --arg go "$(go version "$binary" | awk '{ print $NF }')" --argjson migration "$(newest_migration "$dir")" \
     --argjson migrations "$(migration_versions "$dir")" \
+    --argjson migrate_step "$migrate_step" \
     'def orNull: if . == "" then null else . end;
      {dispatch_commit: $commit, dispatch_tree: ($tree | orNull), build_dirty: $dirty,
       patch: ($patch | orNull), patch_sha256: ($patch_sha | orNull), dispatch_pprof_overlay: $overlay,
       dispatch_binary_sha256: $binary_sha, go_version: $go, newest_migration: $migration,
-      migrations: $migrations}' >"$binary.json"
+      migrations: $migrations, migrate_step: $migrate_step}' >"$binary.json"
 }
 
 # build_dispatch_at REV OUT [PATCH]: build cmd/dispatch of commit REV (PATCH applied) into OUT, and
@@ -1135,6 +1189,11 @@ cmd_status() {
     printf 'seed         none\n'
   fi
 }
+
+# stack.test.sh sources this file for its functions.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+  return
+fi
 
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
