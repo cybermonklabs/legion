@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  Related items show an ask's state and link. The answer stays on the original ask.
