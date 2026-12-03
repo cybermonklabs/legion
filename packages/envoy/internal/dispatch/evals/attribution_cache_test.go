@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -287,6 +288,82 @@ func TestAPageOfJobFlipsWalksNoCandidatesOnceTheyAreCached(t *testing.T) {
 	}
 	if walks := counter.walks.Load(); walks != 0 {
 		t.Errorf("the page of a production job's success, whose days the page before attributed, sent %d statements of the candidates walk, want none", walks)
+	}
+}
+
+// TestTheAttributionCacheSurvivesATitleChangingAndBack: a pull request's title changes between the
+// refresher's stamp read and its walk and is set back after the page; the cache then answers what
+// the walk answers for the restored row, since a stamp and its candidates come from one snapshot.
+func TestTheAttributionCacheSurvivesATitleChangingAndBack(t *testing.T) {
+	// Not parallel: afterAttributionStamps is one package variable that every cache writer calls.
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{Days: 5})
+	r.settle(t)
+
+	index := slices.IndexFunc(fixture.PullRequests, func(pr delivery.DeliveryPullRequest) bool {
+		return pr.Repo == fixture.DeployRepo && pr.MergedAt != nil
+	})
+	issues := fixture.Issues[fixture.Project]
+	if index < 0 || len(issues) < 2 {
+		t.Fatal("the fixture needs a merged pull request in the deploy repository and two issues")
+	}
+	pr := fixture.PullRequests[index]
+	pull := delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+	pulls := []delivery.PullRequestKey{pull}
+	issueA, issueB := issues[0], issues[1]
+	const changeTitle = `update delivery_pull_requests
+		set title = $1::text || ': cache snapshot', attribution_title_keys = array[$1::text]
+		where repo = $2 and number = $3`
+	r.exec(t, "set the original title", changeTitle, issueA, pull.Repo, pull.Number)
+	r.exec(t, "remove its cached candidates", `delete from delivery_attribution where repo = $1 and number = $2`, pull.Repo, pull.Number)
+
+	// Reserve a separate connection before the page. Its UPDATE commits before the walk starts.
+	writer, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Release()
+	var changedTitle string
+	var changeErr error
+	changeOnce := sync.OnceFunc(func() {
+		changeErr = writer.QueryRow(ctx, changeTitle+` returning title`, issueB, pull.Repo, pull.Number).Scan(&changedTitle)
+	})
+	afterAttributionStamps = func(stamped []delivery.PullRequestKey) {
+		if slices.Contains(stamped, pull) {
+			changeOnce()
+		}
+	}
+	defer func() { afterAttributionStamps = nil }()
+	r.pageAlone(t)
+	if changeErr != nil || changedTitle != issueB+": cache snapshot" {
+		t.Fatalf("change the title between the stamp and the walk: title %q, error %v", changedTitle, changeErr)
+	}
+
+	attributor := r.registry.attributor
+	walk := func(issue string) map[delivery.PullRequestKey][]delivery.ResolvedCandidate {
+		t.Helper()
+		got, err := resolvedCandidates(ctx, pool, attributor, pulls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if candidates := got[pull]; len(candidates) != 1 || candidates[0].Key != issue {
+			t.Fatalf("cache off: got %v, want one candidate for %s", candidates, issue)
+		}
+		return got
+	}
+	walk(issueB)
+	r.exec(t, "restore the original title", changeTitle, issueA, pull.Repo, pull.Number)
+	want := walk(issueA)
+	got, missed, err := readCachedCandidates(ctx, pool, attributor, pulls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(missed) != 0 {
+		t.Fatalf("the restored title did not match the stamp written by the page: missed %v", missed)
+	}
+	if !sameCandidates(got, want) {
+		t.Fatalf("restored title: cache on got %+v, cache off got %+v", got[pull], want[pull])
 	}
 }
 

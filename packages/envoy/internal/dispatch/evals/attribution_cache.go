@@ -47,9 +47,11 @@ import (
 // (attributionListOf, counts).
 // The pull request and issue rows stay the truth. resolvedCandidates is the only cache reader:
 // it checks the stamp and walks a pull request again if its row is stale, missing or unreadable.
-// The refresher stores the answers it walks with the stamps it read before walking them. A failed
-// write costs the next page a walk. The narrowed eval read checks and walks in its existing
-// snapshot and stores nothing.
+// The refresher reads stamps and walks cache misses in one read-only, repeatable-read snapshot.
+// A stamp and its candidates must describe the same state, even if a hashed input changes and
+// later returns to its old value. The refresher stores them after the snapshot ends. If the
+// snapshot fails, it walks the misses without storing. A failed write costs the next page a walk.
+// The narrowed eval read checks and walks in its existing snapshot and stores nothing.
 // A row holds at most attributionCandidateBound candidates (delivery) and the issues its sources
 // name and their chains, about 1 KiB at INFRA's rate. Each row goes with its pull request (on
 // delete cascade), and each pull request has at most one cache row, so the table holds no more
@@ -77,8 +79,11 @@ func withAttributionCacheReads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, attributionCacheKey{}, attributionCacheReads)
 }
 
+// afterAttributionStamps lets a test commit a change between the two reads.
+var afterAttributionStamps func([]delivery.PullRequestKey)
+
 // resolvedCandidates reuses only candidates with a matching stamp and walks the rest. It
-// stores what it walks only for the refresher's pool reads, with the stamp read before the walk.
+// stores what it walks only for the refresher's pool reads, after reading both in one snapshot.
 func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *delivery.Attributor,
 	pulls []delivery.PullRequestKey) (map[delivery.PullRequestKey][]delivery.ResolvedCandidate, error) {
 	use, _ := ctx.Value(attributionCacheKey{}).(attributionCacheUse)
@@ -113,26 +118,33 @@ func resolvedCandidates(ctx context.Context, q delivery.Querier, attributor *del
 	if readOnly {
 		return walkedInto(ctx, tx, attributor, found, missed)
 	}
-	stamps, err := readAttributionStamps(ctx, pool, attributor, missed)
+	var stamps map[delivery.PullRequestKey]attributionStamp
+	var walked map[delivery.PullRequestKey][]delivery.ResolvedCandidate
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		stamps, err = readAttributionStamps(ctx, tx, attributor, missed)
+		if err != nil {
+			return err
+		}
+		// A missing pull request has no candidates in this snapshot. Walk just the stamped ones.
+		var stamped []delivery.PullRequestKey
+		for _, pull := range missed {
+			if _, held := stamps[pull]; held {
+				stamped = append(stamped, pull)
+			}
+		}
+		if len(stamped) == 0 {
+			return nil
+		}
+		if afterAttributionStamps != nil {
+			afterAttributionStamps(stamped)
+		}
+		walked, err = attributor.ResolvedCandidates(ctx, tx, stamped)
+		return err
+	})
 	if err != nil {
 		slog.Warn("dispatch: the eval day-row refresher stores no attribution of a read", "error", err)
 		return walkedInto(ctx, pool, attributor, found, missed)
-	}
-	// A pull request no row holds has no candidates: the statement reads its row
-	// (delivery's resolvedCandidatesQuery joins delivery_pull_requests), so only the stamped ones,
-	// each a row the stamp read found, are walked.
-	var stamped []delivery.PullRequestKey
-	for _, pull := range missed {
-		if _, held := stamps[pull]; held {
-			stamped = append(stamped, pull)
-		}
-	}
-	if len(stamped) == 0 {
-		return found, nil
-	}
-	walked, err := attributor.ResolvedCandidates(ctx, pool, stamped)
-	if err != nil {
-		return nil, err
 	}
 	maps.Copy(found, walked)
 	if err := writeCachedCandidates(ctx, pool, attributor.ResolvedStamp(), stamps, walked); err != nil {
@@ -214,8 +226,8 @@ func readCachedCandidates(ctx context.Context, q delivery.Querier, attributor *d
 	return found, missed, nil
 }
 
-// attributionStamp is one pull request's stamp as it stood before the walk: its inputs' md5 and
-// each issue its sources and their chains name, with its version.
+// attributionStamp describes a pull request in the snapshot the walk reads: its inputs' md5
+// and the versions of the issues its sources and their parent chains name.
 type attributionStamp struct {
 	inputs string
 	issues []byte
@@ -226,10 +238,10 @@ type attributionStamp struct {
 // the depth the walk reads, and the default repository of each such issue's project, gathered once
 // for each pull request (stamped). attribution_cited_issues holds URLs, which only the links
 // resolve.
-func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *delivery.Attributor, pulls []delivery.PullRequestKey) (
+func readAttributionStamps(ctx context.Context, tx pgx.Tx, attributor *delivery.Attributor, pulls []delivery.PullRequestKey) (
 	map[delivery.PullRequestKey]attributionStamp, error) {
 	repos, numbers := pullKeyColumns(pulls)
-	rows, err := pool.Query(ctx, `
+	rows, err := tx.Query(ctx, `
 		with recursive given as (
 			select * from unnest($1::text[], $2::int[]) as given(repo, number)
 		), named as (
@@ -277,7 +289,7 @@ func readAttributionStamps(ctx context.Context, pool *store.Pool, attributor *de
 }
 
 // writeCachedCandidates stores, under statement, each stamped pull request's walked candidates
-// (none where walked answers none of it), its stamp as read before the walk.
+// (none where walked answers none of it) with its stamp from the same snapshot.
 func writeCachedCandidates(ctx context.Context, pool *store.Pool, statement string, stamps map[delivery.PullRequestKey]attributionStamp,
 	walked map[delivery.PullRequestKey][]delivery.ResolvedCandidate) error {
 	var repos, inputs []string
