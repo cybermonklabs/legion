@@ -1218,9 +1218,9 @@ artifact_citation_section() {
     select (select count(*) from graph_edges
             where from_kind = 'artifact' and from_id = '$document' and kind = 'mentions'
               and to_kind = 'issue' and to_id = '$cited') || '|'
-           || (select tuples_stored::text from refs
+           || (select exists(select 1 from ref_tuples_stored
                where from_kind = 'artifact' and from_id = '$document' and to_kind = 'issue'
-                 and to_id = '$cited' and kind = 'mentions') || '|'
+                 and to_id = '$cited' and kind = 'mentions')::text) || '|'
            || (select count(*) from graph_tuples
                where from_kind = 'artifact' and from_id in ('$document', '$ref_key') and kind = 'mentions'
                  and to_kind = 'issue' and to_id = '$cited')"
