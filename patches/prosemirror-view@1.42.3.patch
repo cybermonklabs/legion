@@ -17,16 +17,16 @@ and not on the selection the editor last read. A key of a composition is the inp
 reads nothing. Replaced by 1.43.0's changelog entry "Make sure DOM selection changes and mutations
 are read before a key is handled."
 
-An update that sets no selection of its own, as a decoration change, writes nothing over a caret
-the page moved and has not reported yet (its selectionchange waits behind the update), so a key's
-caret move is kept and the editor reads it at the browser's report or at the next key's keydown.
-The page's selection is taken before the update writes the DOM, and is kept only while the update
-leaves it where it stood. Replaced by 1.43.0's changelog entry "Dispatching a transaction right
-after the user changes the selection but before the corresponding `selectionchange` fires will
-now, if possible, no longer overwrite that selection change."
+An update that leaves the editor's selection where it was, as a decoration change, writes nothing
+over a caret the page moved and has not reported yet (its selectionchange waits behind the
+update), so a key's caret move is kept and the editor reads it at the browser's report or at the
+next key's keydown. The page's selection is taken before the update writes the DOM, and is kept
+only while the update leaves it where it stood. Replaced by 1.43.0's changelog entry "Dispatching
+a transaction right after the user changes the selection but before the corresponding
+`selectionchange` fires will now, if possible, no longer overwrite that selection change."
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..91e5d9200c2682724d93e81babee870aafd096e1 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..50165ef76b45d6433bc195ca0042caf97b864af8 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
@@ -34,9 +34,9 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..91e5d9200c2682724d93e81babee870a
    return hasSelection(view);
  }
 +function unreadSelectionMove(view, prev, state) {
-+  if (view.composing || !state.selection.eq(prev.selection) || !hasFocusAndSelection(view)) return null;
++  if (view.composing || !state.selection.eq(prev.selection)) return null;
 +  var sel = view.domSelectionRange();
-+  if (view.domObserver.currentSelection.eq(sel)) return null;
++  if (view.domObserver.currentSelection.eq(sel) || !hasFocusAndSelection(view)) return null;
 +  var moved = new SelectionState();
 +  moved.set(sel);
 +  return moved;
@@ -95,21 +95,21 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..91e5d9200c2682724d93e81babee870a
          } else {
            syncNodeSelection(this, state.selection);
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..ec7e189f728b5ed5d41594566e1f08fd32a96078 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..fbea76311b03f088731b6272647f10aafd55adb2 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
          return false;
      return hasSelection(view);
  }
-+// For an update that sets no selection of its own: a copy of the page's selection when it moved
-+// since the editor last read it, as a key moves the caret before the browser reports the move
-+// (its selectionchange waits behind the update). Null otherwise.
++// For an update that leaves the editor's selection where it was: a copy of the page's selection
++// when it moved since the editor last read it, as a key moves the caret before the browser
++// reports the move (its selectionchange waits behind the update). Null otherwise.
 +function unreadSelectionMove(view, prev, state) {
-+    if (view.composing || !state.selection.eq(prev.selection) || !hasFocusAndSelection(view))
++    if (view.composing || !state.selection.eq(prev.selection))
 +        return null;
 +    let sel = view.domSelectionRange();
-+    if (view.domObserver.currentSelection.eq(sel))
++    if (view.domObserver.currentSelection.eq(sel) || !hasFocusAndSelection(view))
 +        return null;
 +    let moved = new SelectionState;
 +    moved.set(sel);
@@ -173,8 +173,8 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..ec7e189f728b5ed5d41594566e1f08fd
 +            if (!forceSelUpdate && unreadMove && unreadMove.eq(this.domSelectionRange())) {
 +                // A selection the browser moved and has not reported yet (its selectionchange
 +                // waits behind this update), as a key moves the caret, is kept: an update that
-+                // sets no selection of its own writes nothing over it, and the editor reads the
-+                // move at the browser's report or at the next key's keydown.
++                // leaves the editor's selection where it was writes nothing over it, and the
++                // editor reads the move at the browser's report or at the next key's keydown.
 +                syncNodeSelection(this, state.selection);
 +            }
 +            else if (forceSelUpdate ||
