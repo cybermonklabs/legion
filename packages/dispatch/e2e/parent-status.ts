@@ -420,21 +420,11 @@ export async function boardDropLeftOut<Watched>(
   return { change, lone, tree, watched };
 }
 
-/** The kinds of kept write (`KeptWrite.kind`) this branch has kept that no build of the page
- *  before it knows: the mark of the place a board drop gave up (`board-place`, board-place.ts),
- *  and `board-drop-change`, the kind of its own the branch kept a drop's chosen status change as
- *  until that change was a plain write again. Such a build knows the mark's presentation
- *  (`once-refused`, write-storage.ts's `PRESENTATIONS`) no better, and drops it for that as it loads;
- *  the rename stands for both, since either drops the mark alone. */
-const KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW: readonly string[] = ["board-place", "board-drop-change"];
-
 /** What `reloadRewritingKeptWrites` changes in each write the tab keeps as the load begins: the
- *  kind of each write of one of `rename`'s kinds, to `to`; or the press of every write, moved
- *  `earlierBy` milliseconds earlier (`KeptWrite.pressedAt`). Plain data, since a script the page
- *  runs makes the change. */
-type KeptWriteRewrite =
-  | { readonly rename: readonly string[]; readonly to: string }
-  | { readonly earlierBy: number };
+ *  kind of every write other than a plain write (`"write"`), renamed to `renameNonPlainTo`; or the
+ *  press of every write, moved `earlierBy` milliseconds earlier (`KeptWrite.pressedAt`). Plain
+ *  data, since a script the page runs makes the change. */
+type KeptWriteRewrite = { readonly renameNonPlainTo: string } | { readonly earlierBy: number };
 
 /** Where the load `reloadRewritingKeptWrites` makes leaves, on the page's `window`, the names of
  *  the entries it changed. */
@@ -462,13 +452,9 @@ async function reloadRewritingKeptWrites(page: Page, rewrite: KeptWriteRewrite):
         }
         if (typeof kept !== "object" || kept === null) continue;
         let changed: object | undefined;
-        if ("rename" in change) {
-          if (
-            "kind" in kept &&
-            typeof kept.kind === "string" &&
-            change.rename.includes(kept.kind)
-          ) {
-            changed = { ...kept, kind: change.to };
+        if ("renameNonPlainTo" in change) {
+          if ("kind" in kept && typeof kept.kind === "string" && kept.kind !== "write") {
+            changed = { ...kept, kind: change.renameNonPlainTo };
           }
         } else if ("pressedAt" in kept && typeof kept.pressedAt === "number") {
           changed = { ...kept, pressedAt: kept.pressedAt - change.earlierBy };
@@ -493,17 +479,18 @@ async function reloadRewritingKeptWrites(page: Page, rewrite: KeptWriteRewrite):
 }
 
 /**
- * Reloads `page` into a build of the page that does not know `KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW`,
- * as a reload may land while a rollout or a rollback serves two builds: each kept write whose kind
- * is one of them is renamed to a kind no build knows as the load begins
- * (`reloadRewritingKeptWrites`), so the load's write store reads the tab as that build reads it,
- * and drops each renamed write unmade (`Writes.resume`). Fails the row where the load renamed
- * nothing, since a reload that met none of those kinds proves nothing of that build.
+ * Reloads `page` into a build of the page that knows only plain writes (`"write"`), as a reload
+ * may land while a rollout or a rollback serves two builds: each kept write of any other kind is
+ * renamed to a kind no build knows as the load begins (`reloadRewritingKeptWrites`), so the load's
+ * write store reads the tab as that build reads it, and drops each renamed write unmade
+ * (`Writes.resume`). Such a build knows the mark's presentation (`once-refused`,
+ * write-storage.ts's `PRESENTATIONS`) no better, and drops it for that as it loads; the rename
+ * stands for both, since either drops every non-plain write alone. Fails the row where the load
+ * renamed nothing, since a reload that met no non-plain write proves nothing of that build.
  */
 export async function reloadIntoAnOlderBuild(page: Page): Promise<void> {
   const renamed = await reloadRewritingKeptWrites(page, {
-    rename: KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW,
-    to: "a-kind-of-a-newer-build",
+    renameNonPlainTo: "a-kind-of-a-newer-build",
   });
   expect(
     renamed.length,

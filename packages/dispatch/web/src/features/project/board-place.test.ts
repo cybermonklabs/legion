@@ -334,6 +334,70 @@ test("a mark behind a change Dispatch refuses once the board has gone says the p
   });
 });
 
+// The same refusal once the reader has left the board, while another tab's sign-out of the same
+// person holds the person's writes (`Writes.holdFor`), which delays the mark's turn: the reader
+// Retries the change first, which puts it back in the card's line behind the mark, under a new
+// key. When the hold lifts (`Writes.release`) the mark's turn comes: the page was told the change
+// was refused, and the store holds it again, waiting behind the mark, so what it comes to is
+// still open, and the mark says the place was not kept in words that do not say the change
+// landed, with Discard and no Retry, as it would where the Retry came after its turn. The Retry
+// then lands the change, and leaves that one line.
+test("a mark whose refused change a Retry makes again before its turn says the place was not kept in words that do not say it landed, and the Retry's landing leaves that one line", async () => {
+  await onFakeClock(async () => {
+    const change = Promise.withResolvers<StatusChangeAnswer>();
+    const statusChanges = answerTheDrop(
+      inTurn(
+        () => change.promise,
+        async () => fixtureAnswer("changed")
+      )
+    );
+    const drop = await dropAndChoose();
+    const writes = writesOf(drop.client);
+    try {
+      drop.leave();
+      act(() => writes.holdFor("alice"));
+      await act(async () => {
+        change.reject(fixtureRefusal("browser-only"));
+        await settle();
+      });
+      expect(held(drop.client), "the hold did not delay the mark's turn").toEqual([
+        ["write", "refused"],
+        ["board-place", "queued"],
+      ]);
+
+      const refused = writes.rows().find((write) => write.kind === plainWrite.name);
+      act(() => writes.retry(refused?.id ?? 0));
+      expect(held(drop.client), "the Retry did not put the change back behind the mark").toEqual([
+        ["write", "queued"],
+        ["board-place", "queued"],
+      ]);
+      await act(async () => {
+        writes.release("alice");
+        await settle();
+      });
+      expect(
+        await drop.marks[0],
+        "the mark of a change a Retry made again before its turn did not say the place was not kept"
+      ).toBe(placeNotKeptMessage(card, "not landed"));
+      const [mark, ...more] = writes.rows();
+      expect(more, "the change stayed in the store once its Retry landed").toEqual([]);
+      expect([mark?.kind, mark?.status]).toEqual([boardPlaceWrite.name, "refused"]);
+      expect(refusalOf(mark)).toBe(placeNotKeptMessage(card, "not landed"));
+      expect(
+        mark === undefined ? undefined : writeRetries(mark),
+        "the mark offered a Retry that cannot change it"
+      ).toBe(false);
+      expect(changesSent(statusChanges), "the Retry did not make the change again").toEqual([
+        chosenChange,
+        chosenChange,
+      ]);
+    } finally {
+      writes.clear();
+      drop.leave();
+    }
+  });
+});
+
 /** A refusal only the reader can settle (`isConflict`, conflicts.ts), which the shell's line
  *  offers no Retry of. The status-change route answers none such today, so this one stands for
  *  any conflict the store keeps a change refused with. */
@@ -458,9 +522,9 @@ async function reloadWhileOut(
 }
 
 // The page the reload brings up takes the change and its mark up again: the mark waits behind the
-// change, which goes again under its key. Once it lands, the mark reads at its turn that the store
-// no longer holds the change (it landed), and says in Pending changes that the place was not kept,
-// with no Retry.
+// change, which goes again under its key. Once it lands, the mark hears its landing
+// (`Writes.onOutcome`), and at its turn says in Pending changes that the place was not kept in the
+// landed words, with no Retry.
 test("after a reload the mark waits behind the change taken up again, and says the place was not kept once it lands", async () => {
   await onFakeClock(async () => {
     const change = Promise.withResolvers<StatusChangeAnswer>();
@@ -544,12 +608,13 @@ test("after a reload the mark behind a change Dispatch refuses says the place wa
 // After a reload, another tab's sign-out of the same person holds the person's writes while the
 // chosen change is out (`Writes.holdFor`): Dispatch refuses the change, the mark hears the refusal
 // (`Writes.onOutcome`), and the hold delays the mark's turn, so the reader can Retry the change
-// first, which puts it back in the card's line behind the mark. When that sign-out ends and the
-// hold lifts (`Writes.release`), the mark's turn comes: the store no longer holds the change
-// refused - it waits behind the mark - and the mark heard it was refused, not that it landed
-// before the reload, so the mark says nothing, as it says nothing on the page that made the
-// change.
-test("after a reload a mark whose refused change is retried while a hold delays its turn says nothing", async () => {
+// first, which puts it back in the card's line behind the mark, under a new key. When that
+// sign-out ends and the hold lifts (`Writes.release`), the mark's turn comes: the store holds the
+// change again, waiting behind the mark, so what it comes to is still open, and a refusal heard
+// settles nothing. The mark says the place was not kept in words that do not say the change
+// landed, with Discard and no Retry: words that stay true once the Retry lands, and nothing else
+// would say it then.
+test("after a reload a mark whose refused change is retried while a hold delays its turn says the place was not kept in words that do not say it landed", async () => {
   await onFakeClock(async () => {
     const change = Promise.withResolvers<StatusChangeAnswer>();
     const reloaded = await reloadWhileOut(change.promise);
@@ -571,16 +636,81 @@ test("after a reload a mark whose refused change is retried while a hold delays 
         writes.release("alice");
         await settle();
       });
-      const rows = writes.rows();
       expect(
-        rows.filter((write) => write.kind === boardPlaceWrite.name),
-        "the mark stayed in the store after its refused change was retried before its turn"
-      ).toEqual([]);
+        held(reloaded.client),
+        "the mark said nothing of the place though its refused change was retried before its turn"
+      ).toEqual([
+        ["write", "sending"],
+        ["board-place", "refused"],
+      ]);
+      const mark = writes.rows().find((write) => write.key === reloaded.mark);
+      expect(refusalOf(mark)).toBe(placeNotKeptMessage(card, "not landed"));
       expect(
-        rows.map(refusalOf).filter((words) => words !== undefined),
-        "the mark said the change landed though it was refused and retried"
+        mark === undefined ? undefined : writeRetries(mark),
+        "the mark offered a Retry that cannot change it"
+      ).toBe(false);
+      act(() => {
+        expect(writes.discard(mark?.id ?? 0), "the reader could not discard the mark").toBe(true);
+      });
+      expect(held(reloaded.client), "the mark's Discard left it in the store").toEqual([
+        ["write", "sending"],
+      ]);
+    } finally {
+      writes.clear();
+      reloaded.drop.leave();
+    }
+  });
+});
+
+// The same refusal and Retry while a hold delays the mark's turn, where the reader then discards
+// the retried change before the hold lifts: the Retry gave the change a new pressed key while
+// keeping its store id (`Writes.retry`), and the mark matches outcomes by id or pressed key
+// (`matchChange`), so it hears the discard (`Writes.onOutcome`). When the hold lifts, the store
+// no longer holds the change and the mark heard it ended, so it says nothing - matching the live
+// page.
+test("after a reload a mark whose refused change is retried and then discarded while a hold delays its turn says nothing", async () => {
+  await onFakeClock(async () => {
+    const change = Promise.withResolvers<StatusChangeAnswer>();
+    const reloaded = await reloadWhileOut(change.promise);
+    const writes = writesOf(reloaded.client);
+    try {
+      act(() => writes.holdFor("alice"));
+      await act(async () => {
+        change.reject(fixtureRefusal("browser-only"));
+        await settle();
+      });
+      expect(held(reloaded.client), "the hold did not delay the mark's turn").toEqual([
+        ["write", "refused"],
+        ["board-place", "queued"],
+      ]);
+
+      const refused = writes.rows().find((write) => write.key === reloaded.change);
+      act(() => writes.retry(refused?.id ?? 0));
+      const retried = writes.rows().find((write) => write.id === refused?.id);
+      expect(
+        retried?.pressedKey,
+        "the Retry did not make the change again under a new key"
+      ).not.toBe(reloaded.change);
+      expect(retried?.sent, "the retried change had gone out while held").toBe(false);
+
+      act(() => {
+        expect(
+          writes.discard(refused?.id ?? 0),
+          "the reader could not discard the retried change"
+        ).toBe(true);
+      });
+      await act(async () => {
+        writes.release("alice");
+        await settle();
+      });
+      expect(
+        held(reloaded.client),
+        "the mark said the place was not kept though the reader discarded the retried change"
       ).toEqual([]);
-      expect(held(reloaded.client)).toEqual([["write", "sending"]]);
+      expect(changesSent(reloaded.statusChanges), "the discarded Retry went out").toEqual([
+        chosenChange,
+        chosenChange,
+      ]);
     } finally {
       writes.clear();
       reloaded.drop.leave();
@@ -643,6 +773,32 @@ test("a mark taken up more than five minutes after its question closed says the 
   });
 });
 
+/** Makes an earlier write to the card's issue, a priority set, in the page of `client`, on the
+ *  card's line, where the drop's chosen change queues behind it. The page before the reload
+ *  makes it, and it never answers; the page after it makes it again under its key, and that one
+ *  lands once the row calls what this answers. */
+function earlierWriteOut(client: QueryClient): () => void {
+  const earlier = Promise.withResolvers<null>();
+  let made = 0;
+  answerRoute<() => Promise<null>>("PATCH", "/api/v1/issues/*").mockImplementation(() => {
+    made += 1;
+    return made === 1 ? new Promise<null>(() => {}) : earlier.promise;
+  });
+  act(() => {
+    void writesOf(client)
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: `${card} set to P1`,
+        presentation: "indicator",
+        request: issuePatchRequest(card, { priority: 1 }),
+        target: `issue:${card}`,
+      })
+      .catch(() => undefined);
+  });
+  return () => earlier.resolve(null);
+}
+
 // The chosen change waits behind an earlier write to the card's issue, still out, when the page
 // reloads. The page the reload brings up takes all three up, the change still waiting and never
 // sent, so the reader may discard it, and does. Once the earlier write lands the mark's turn
@@ -651,28 +807,9 @@ test("a mark taken up more than five minutes after its question closed says the 
 // that made the change, where a change discarded unsent is refused to its press, not landed.
 test("after a reload a mark behind a change the reader discards unsent says nothing", async () => {
   await onFakeClock(async () => {
-    const earlier = Promise.withResolvers<null>();
-    let earlierMade = 0;
-    // The page before the reload makes the earlier write, which never answers; the page after it
-    // makes it again under its key, and that one answers `earlier`.
-    answerRoute<() => Promise<null>>("PATCH", "/api/v1/issues/*").mockImplementation(() => {
-      earlierMade += 1;
-      return earlierMade === 1 ? new Promise<null>(() => {}) : earlier.promise;
-    });
     const statusChanges = answerTheDrop(never);
     const client = signedIn();
-    act(() => {
-      void writesOf(client)
-        .run({
-          detail: null,
-          kind: plainWrite,
-          label: `${card} set to P1`,
-          presentation: "indicator",
-          request: issuePatchRequest(card, { priority: 1 }),
-          target: `issue:${card}`,
-        })
-        .catch(() => undefined);
-    });
+    const landEarlier = earlierWriteOut(client);
     const drop = await dropAndChoose(client);
     try {
       drop.unload();
@@ -701,13 +838,77 @@ test("after a reload a mark behind a change the reader discards unsent says noth
         );
       });
       await act(async () => {
-        earlier.resolve(null);
+        landEarlier();
         await settle();
       });
       expect(
         held(after),
         "the mark said the place of a change the reader discarded unsent was not kept"
       ).toEqual([]);
+      expect(changesSent(statusChanges), "the discarded change went out").toEqual([]);
+    } finally {
+      drop.leave();
+    }
+  });
+});
+
+// The same earlier write, still out, with the chosen change waiting behind it, and the reader
+// discards the change unsent on the page that made it; then the page reloads. The tab no longer
+// keeps the change, so the page the reload brings up takes up the earlier write and the mark
+// alone: the mark has no word of its change, and the store does not hold it. Once the earlier
+// write lands the mark's turn comes, and it cannot tell a change that never landed from one that
+// landed before the reload, which has left the store too, so it says the place was not kept in
+// words that do not say the change landed, with Discard and no Retry - never the words of a
+// landing, for a change Dispatch never received.
+test("after a reload a mark with no word of its change, which the store does not hold, says the place was not kept in words that do not say it landed", async () => {
+  await onFakeClock(async () => {
+    const statusChanges = answerTheDrop(never);
+    const client = signedIn();
+    const landEarlier = earlierWriteOut(client);
+    const drop = await dropAndChoose(client);
+    try {
+      drop.close();
+      expect(await drop.ended).toEqual(writing);
+      const writes = writesOf(client);
+      const waiting = writes
+        .rows()
+        .find((write) => write.kind === plainWrite.name && write.status === "queued");
+      expect(waiting?.sent, "the change had gone out").toBe(false);
+      await act(async () => {
+        expect(writes.discard(waiting?.id ?? 0), "the reader could not discard the change").toBe(
+          true
+        );
+        await settle();
+      });
+      expect(
+        keptInTab().map((write) => write.key),
+        "the tab kept the change the reader discarded"
+      ).not.toContain(waiting?.key);
+
+      const after = signedIn();
+      await act(async () => {
+        writesOf(after).resume("alice");
+        await settle();
+      });
+      expect(held(after), "the reload did not take up the earlier write and the mark").toEqual([
+        ["write", "sending"],
+        ["board-place", "queued"],
+      ]);
+      await act(async () => {
+        landEarlier();
+        await settle();
+      });
+      const [mark, ...more] = writesOf(after).rows();
+      expect(more, "the earlier write stayed in the store once it landed").toEqual([]);
+      expect([mark?.kind, mark?.status]).toEqual([boardPlaceWrite.name, "refused"]);
+      expect(
+        refusalOf(mark),
+        "the mark with no word of its change said the words of a landing"
+      ).toBe(placeNotKeptMessage(card, "not landed"));
+      expect(
+        mark === undefined ? undefined : writeRetries(mark),
+        "the mark offered a Retry that cannot change it"
+      ).toBe(false);
       expect(changesSent(statusChanges), "the discarded change went out").toEqual([]);
     } finally {
       drop.leave();

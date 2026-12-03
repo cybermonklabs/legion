@@ -416,10 +416,12 @@ export function useBoardMoves(
   /** What a move is told as its question closes while the drop's chosen change is out
    *  (`OnGivenUp`), in that close's own task - Close, Escape, the backdrop, the board going away,
    *  the page's own unload: the mark of the place the drop gives up (`markGivenUpPlace`), kept
-   *  before the page can go. It waits behind the change on the card's line, and says the place
-   *  was not kept once the change (`change`, the key it was pressed under) has landed, or where
-   *  it did not land and the store keeps it for a Retry, and nothing else: on the board while it
-   *  is drawn, on its line, else in the shell's Pending changes, with Discard and no Retry.
+   *  before the page can go. It waits behind the change on the card's line, and at its turn says
+   *  the place was not kept: in the landed words where it knows the change (`change`, the key it
+   *  was pressed under) landed; in words that do not say it landed wherever the change's fate is
+   *  unknown or still open; and nothing only where it knows the change ended unmade with no Retry
+   *  left (`sayPlace`, board-place.ts). It says so on the board while it is drawn, on its line,
+   *  else in the shell's Pending changes, with Discard and no Retry.
    *  Nothing of it is made, and nothing said, where another person than the one who pressed the
    *  move (`login`) is signed in. */
   const markGivenUp = useCallback(

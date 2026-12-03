@@ -1065,7 +1065,7 @@ interface TakenUpAfterReload {
 }
 
 /**
- * The steps the five rows below share, which differ in what the reader does with the question
+ * The steps the six rows below share, which differ in what the reader does with the question
  * once its chosen change is out (`atReload`), in the reload (`reload`) and in what the row then
  * proves (`check`). Seeds the tree `name`, holds the parent's chosen change at the route
  * (`holdChosenChange`) and opens the board without its lanes; drags the parent's card from In
@@ -1211,9 +1211,9 @@ test("parent-status-choice: a drop whose question was still open when the page r
 // board-place.ts) is a kind of its own, so the change survives that reload and lands, and only
 // the mark's words are lost. Here the reader drops a parent's card into Backlog on the flat board,
 // chooses Move them with it and presses Escape while the change is held at the route, which makes
-// the mark; the page reloads into a build that knows neither `board-place` nor
-// `board-drop-change`, which the row makes of the reload by renaming each kept write of those
-// kinds to a kind no build knows as the load begins (`reloadIntoAnOlderBuild`); the load draws the
+// the mark; the page reloads into a build that knows only plain writes (`"write"`), which the
+// row makes of the reload by renaming every kept write of another kind to a kind no build knows as
+// the load begins (`reloadIntoAnOlderBuild`); the load draws the
 // board again and makes the change again; the route lets it through, and it lands. The status
 // assertion fails where the chosen change is a kind of its own that such a build drops unmade
 // along with the mark, so that nothing goes again; the count of chosen changes sent after it says
@@ -1633,32 +1633,22 @@ test("parent-status-choice: a drop's chosen change discarded unsent after a relo
   }
 });
 
-// After a reload, the mark of a drop's given-up place (`boardPlaceWrite`, board-place.ts) waits
-// behind the drop's chosen change on the card's line and listens for what becomes of it
-// (`Writes.onOutcome`). Another tab's sign-out of the same person holds this tab's writes
-// (`Writes.holdFor`), delaying the mark's turn after Dispatch refuses the change; if the reader
-// retries the change while that hold stands, the Retry rejoins the card's line behind the mark,
-// so at the mark's turn the store no longer holds the change refused, yet the mark heard the
-// refusal and never reads a refused change as landed. Here the reader drops a parent's card into
-// Backlog on the flat board, chooses Move them with it and presses Escape while the change is held
-// at the route, which makes the mark; reloads, so the store takes up the change, held at the route
-// again, with the mark behind it; opens a second tab of the same context whose `POST /auth/logout`
-// goes to a silent local server and presses Sign out there, holding this tab's writes; refuses the
-// held change with a 403, takes the hold off the route and presses Retry on the change's line;
-// then closes the signing-out tab without its sign-out reaching Dispatch, so alice stays signed in,
-// the hold lifts, the mark takes its turn and the retried change lands. The landed-words assertion
-// follows that landing, which the store sends only once the mark's turn has come and gone: it fails
-// where a resumed mark reads a refused, then retried, change that the store no longer holds
-// refused as one that landed (`placeNotKeptMessage`'s "landed").
-// SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
-// question's dry runs, a second tab's sign-out and the `SIGN_OUT_SETTLE_MS` wait for the gone
-// tab's hold to lift.
-test("parent-status-choice: a drop's chosen change refused after a reload and retried while another tab's sign-out holds this tab's writes says no landed words for the card's place", async ({
-  browser,
-}) => {
+/**
+ * The steps the two sign-out rows below share: reloads after a closed drop
+ * (`landTakenUpAfterReload`), holds this tab's writes behind a second tab's silent sign-out
+ * (`openSilentSignOutTab`), refuses the taken-up change with a 403 while that hold delays the
+ * mark's turn, retries it so it rejoins the card's line behind the mark, closes the signing-out
+ * tab so the hold lifts, the mark takes its turn and the retried change lands, and hands `page`
+ * and `parent` to `check` once the retried change's line has left Pending changes.
+ */
+async function refuseAndRetryWhileSignOutHolds(
+  browser: Browser,
+  name: string,
+  check: (page: Page, parent: string) => Promise<void>
+): Promise<void> {
   await landTakenUpAfterReload(
     browser,
-    "Refused and retried",
+    name,
     "closed",
     (page) => page.reload(),
     async ({ change, page, parent, posts }) => {
@@ -1702,19 +1692,179 @@ test("parent-status-choice: a drop's chosen change refused after a reload and re
             timeout: 15_000,
           })
           .toBe("backlog");
+        // The retried change's line leaves once the page has its landing, and the store sent it
+        // only after the mark's turn: `check` follows that turn.
         await expect(
           changeLine,
           "the retried change's line stayed in Pending changes after it landed"
         ).toHaveCount(0);
-        await expect(
-          pendingWrites(page)
-            .getByRole("listitem")
-            .filter({ hasText: placeNotKeptMessage(parent, "landed") }),
-          "the mark said the drop's change landed after the question closed although it was refused and retried"
-        ).toHaveCount(0);
+        await check(page, parent);
       } finally {
         await signOut.cleanup();
       }
     }
   );
+}
+
+// After a reload, the mark of a drop's given-up place (`boardPlaceWrite`, board-place.ts) waits
+// behind the drop's chosen change on the card's line, listens for what becomes of it
+// (`Writes.onOutcome`), and says the landed words only for a landing it heard of. Another tab's
+// sign-out of the same person holds this tab's writes (`Writes.holdFor`), delaying the mark's turn
+// after Dispatch refuses the change; if the reader retries the change while that hold stands, the
+// Retry rejoins the card's line behind the mark, so at the mark's turn the store holds it again
+// waiting behind the mark rather than refused, and the mark, having heard a refusal rather than a
+// landing, says the not-landed words (`placeNotKeptMessage`'s "not landed") and never the landed
+// words. Here `refuseAndRetryWhileSignOutHolds` drops a parent's card into Backlog on the flat
+// board, chooses Move them with it and presses Escape while the change is held at the route, which
+// makes the mark; reloads, so the store takes up the change, held at the route again, with the
+// mark behind it; opens a second tab of the same context whose `POST /auth/logout` goes to a
+// silent local server and presses Sign out there, holding this tab's writes; refuses the held
+// change with a 403, takes the hold off the route and presses Retry on the change's line; then
+// closes the signing-out tab without its sign-out reaching Dispatch, so alice stays signed in, the
+// hold lifts, the mark takes its turn and the retried change lands. The landed-words assertion
+// follows that landing, which the store sends only once the mark's turn has come and gone: it fails
+// where a resumed mark reads a refused, then retried, change that the store no longer holds
+// refused as one that landed (`placeNotKeptMessage`'s "landed").
+// SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
+// question's dry runs, a second tab's sign-out and the `SIGN_OUT_SETTLE_MS` wait for the gone
+// tab's hold to lift.
+test("parent-status-choice: a drop's chosen change refused after a reload and retried while another tab's sign-out holds this tab's writes says no landed words for the card's place", async ({
+  browser,
+}) => {
+  await refuseAndRetryWhileSignOutHolds(browser, "Refused and retried", async (page, parent) => {
+    await expect(
+      pendingWrites(page)
+        .getByRole("listitem")
+        .filter({ hasText: placeNotKeptMessage(parent, "landed") }),
+      "the mark said the drop's change landed after the question closed although it was refused and retried"
+    ).toHaveCount(0);
+  });
+});
+
+// After a reload, the mark of a drop's given-up place (`boardPlaceWrite`, board-place.ts) says the
+// landed words only for a landing it heard of: a change it has no word of, and that the store does
+// not hold, may never have reached Dispatch, so it says that the place was not kept in words that
+// do not say the change landed, which stay true whatever became of it. Here the reader sets the
+// parent's priority on its card on the flat board, a save the route holds (`holdIssuePatches`);
+// drops the parent's card into Backlog and chooses Move them with it, whose change queues behind
+// that save, and presses Escape; in the same page, before any reload, discards the change, still
+// waiting to send, on its line in Pending changes; reloads, so the store takes up the save, sent
+// again under its key and held at the route again, and the mark behind it, and no change, which
+// the tab no longer keeps; and lets the route pass the saves, which land. The not-landed
+// assertion waits for the mark's line, which Pending changes draws only once the mark has been
+// refused at its turn: it fails where a resumed mark reads a change it has no word of, and that
+// the store does not hold, as one that landed, and says the landed words (`placeNotKeptMessage`'s
+// "landed"). The landed-words assertion follows that line.
+// SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
+// question's dry runs, and two saves the route holds for at least three seconds each.
+test("parent-status-choice: a drop's chosen change discarded unsent behind an earlier write before a reload is said as not kept in words that do not say it landed", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Discarded before reload");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const saves = await holdIssuePatches(page, parent);
+    await openBoard(page, false);
+    const card = page
+      .getByRole("region", { name: "In progress", exact: true })
+      .getByRole("article", { name: `${parent} ${tree.parent.title}` });
+
+    // The parent's priority, set on its card: a save of the card's line the route holds.
+    await page.getByRole("combobox", { name: `Priority of ${parent}` }).selectOption("1");
+    await expect.poll(() => saves.sent.length).toBe(1);
+    // The drop's chosen change queues behind that save on the card's line.
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      card,
+      page.getByRole("region", { name: "Backlog", exact: true })
+    );
+
+    // In the same page, before any reload, the reader discards the change, never sent.
+    const label = `${parent} set to ${statusText("backlog")}`;
+    const changeLine = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await expect(
+      changeLine,
+      "the chosen change was not waiting to send behind the held save"
+    ).toContainText(`${label} — Waiting to send`);
+    await changeLine.getByRole("button", { exact: true, name: "Discard" }).click();
+    await expect(changeLine).toHaveCount(0);
+
+    // The page the reload brings up takes up the save, sent again under its key and held at the
+    // route again, and the mark behind it; then the route passes the saves, which land.
+    await page.reload();
+    await expect(card).toBeVisible();
+    await expect.poll(() => saves.sent.length).toBe(2);
+    saves.release();
+    await expect
+      .poll(async () => (await getIssue(parent)).priority, {
+        message: "the priority save taken up after the reload, ahead of the mark, did not land",
+        timeout: 15_000,
+      })
+      .toBe(1);
+
+    // The mark's line, which Pending changes draws only once the mark has been refused at its
+    // turn, after the save's landing reached the page.
+    const notKept = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `${parent} moved on the board` });
+    await expect(
+      notKept,
+      "the mark of a change discarded unsent before the reload did not say the place was not kept in words that do not say it landed"
+    ).toContainText(
+      `Not saved: ${parent} moved on the board — ${placeNotKeptMessage(parent, "not landed")}`
+    );
+    // This follows the mark's line above, so the mark's turn has come and gone by then.
+    await expect(
+      pendingWrites(page)
+        .getByRole("listitem")
+        .filter({ hasText: placeNotKeptMessage(parent, "landed") }),
+      "the mark said a change the reader discarded unsent before the reload had landed"
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// After a reload, the mark of a drop's given-up place (`boardPlaceWrite`, board-place.ts) says the
+// place was not kept wherever what its change comes to is still open, and a refused change the
+// reader retries before the mark's turn is still open: the Retry rejoins the card's line behind
+// the mark, which cannot wait for it, and nothing else says the place was not kept once the Retry
+// lands. Here the reader drops a parent's card into Backlog on the flat board, chooses Move them
+// with it and presses Escape while the change is held at the route, which makes the mark; reloads,
+// so the store takes up the change, held at the route again, with the mark behind it; opens a
+// second tab of the same context whose `POST /auth/logout` goes to a silent local server and
+// presses Sign out there, holding this tab's writes; refuses the held change with a 403, takes the
+// hold off the route and presses Retry on the change's line; then closes the signing-out tab
+// without its sign-out reaching Dispatch, so alice stays signed in, the hold lifts, the mark takes
+// its turn and the retried change lands. The not-kept assertions follow the retried change's line
+// leaving Pending changes, which the page draws only once that change has landed, and the store
+// sends it only once the mark's turn has come and gone: the words assertion fails where a resumed
+// mark reads a refused change that a Retry has made again as one that ended, and says nothing;
+// the count assertion fails where the place is said more than once.
+// SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
+// question's dry runs, a second tab's sign-out and the `SIGN_OUT_SETTLE_MS` wait for the gone
+// tab's hold to lift.
+test("parent-status-choice: a drop's chosen change refused after a reload and retried while another tab's sign-out holds this tab's writes is said as not kept once the retry lands", async ({
+  browser,
+}) => {
+  await refuseAndRetryWhileSignOutHolds(browser, "Retried not kept", async (page, parent) => {
+    const notKept = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `${parent} moved on the board` });
+    await expect(
+      notKept,
+      "the mark said nothing of the place though its refused change was retried and landed"
+    ).toContainText(
+      `Not saved: ${parent} moved on the board — ${placeNotKeptMessage(parent, "not landed")}`
+    );
+    await expect(
+      notKept,
+      "the given-up place was said other than once after the retried change landed"
+    ).toHaveCount(1);
+  });
 });
