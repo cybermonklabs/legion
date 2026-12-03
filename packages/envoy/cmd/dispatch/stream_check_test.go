@@ -1,0 +1,358 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+// Both binds are blocked in the first row: even a process that tries to listen and then exits
+// cannot pass by never answering a probe. The second row can serve, so the old server's owning
+// start is also distinguishable from a refusal caused by the fixture's held ports.
+func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	dsn := databaseURLOf(t, database)
+	previous := startDispatchProcess(t, dsn)
+	previous.waitHealthy(t)
+	key, _ := previous.createIssue(t)
+	previous.Terminate(t)
+	previous.WaitExit(t, "leaving its issue event in the outbox with NATS disabled")
+	witness := readStreamCheckEvent(t, database, key, "issue.created")
+	if witness.published != nil {
+		t.Fatal("the process with NATS disabled did not leave the issue event pending")
+	}
+	for _, tc := range []struct {
+		name string
+		held bool
+	}{{"cannot bind either port", true}, {"can serve if it does not refuse", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, url := testnats.Start(t)
+			conn, js := streamCheckBus(t, url)
+			sub, err := conn.SubscribeSync("notifications.>")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			writes := testnats.WatchStreamWrites(t, url)
+			github := httptest.NewServer(http.NotFoundHandler())
+			t.Cleanup(github.Close)
+			opts := dispatchOptions{NATSURL: url, NoStream: true, Env: githubAppEnv(t, github.URL)}
+			opts.Env["DISPATCH_PPROF_PORT"] = "0"
+			if tc.held {
+				opts.BindPort = refusedDispatchPort(t)
+				opts.Env["DISPATCH_PPROF_PORT"] = strconv.Itoa(refusedDispatchPort(t))
+			}
+			p := startDispatchProcessWith(t, dsn, opts)
+			if p.healthy(t) == nil {
+				t.Errorf("Dispatch served against the empty bus; stream writes: %v\n%s", writes.Take(t), p.Output)
+				p.Terminate(t)
+			}
+			p.WaitExit(t, "the stream check")
+			out := p.Output.String()
+			if p.Cmd.ProcessState.ExitCode() != 1 || !p.logged("level=ERROR", "dispatch: the NATS stream does not exist; a provisioning step makes it, and Dispatch makes none", "stream="+bus.Stream) {
+				t.Errorf("exit code %d, want exit 1 naming the missing stream:\n%s", p.Cmd.ProcessState.ExitCode(), out)
+			}
+			for _, forbidden := range []string{"address already in use", "dispatch: listening", "dispatch: pprof listening"} {
+				if strings.Contains(out, forbidden) {
+					t.Errorf("Dispatch logged %q before refusing the start:\n%s", forbidden, out)
+				}
+			}
+			if tc.held {
+				if resp, err := http.Get(p.url("/healthz")); err == nil {
+					resp.Body.Close()
+					t.Errorf("/healthz answered %s after the refused start", resp.Status)
+				}
+			}
+			if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			if messages, _, err := sub.Pending(); err != nil || messages != 0 {
+				t.Errorf("notifications pending at the subscriber = %d, %v; want none", messages, err)
+			}
+			for name := range js.StreamNames(natsgo.Context(testnats.Context(t))) {
+				t.Errorf("empty NATS server now holds %s", name)
+			}
+			if got := writes.Take(t); len(got) != 0 {
+				t.Errorf("the server asked NATS to write streams: %v", got)
+			}
+			if got := readStreamCheckEvent(t, database, key, "issue.created"); got.published != nil {
+				t.Errorf("the witness event was published: %+v", got)
+			}
+		})
+	}
+}
+
+func refusedDispatchPort(t *testing.T) int {
+	t.Helper()
+	_, port, err := net.SplitHostPort(testport.Refused(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return number
+}
+
+func TestAServerWhoseBusDoesNotAnswerServes(t *testing.T) {
+	t.Parallel()
+	checkDispatchStartsWithoutNATS(t, "nats://"+testport.Refused(t))
+}
+
+func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	hold := testnats.StartHandshakeHold(t, url)
+	held := hold.Hold()
+	checkDispatchStartsWithoutNATS(t, hold.URL())
+	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
+	hold.Release()
+}
+
+func checkDispatchStartsWithoutNATS(t *testing.T, url string) *dispatchProcess {
+	t.Helper()
+	database := storetest.Open(t)
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url, NoStream: true})
+	p.waitHealthy(t)
+	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || *health.NATS || health.MissingStreams != nil {
+		t.Fatalf("/healthz with no NATS answer = %d %+v, want 200, ok true, nats false and missing_streams null", status, health)
+	}
+	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
+	if !p.logged("level=INFO", "dispatch: NATS did not answer at start; serving, and the stream is read once it answers") {
+		t.Fatalf("boot did not log the unanswered start check:\n%s", p.Output)
+	}
+	return p
+}
+
+func TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt(t *testing.T) {
+	t.Parallel()
+	srv, url := testnats.Start(t)
+	srv.Stop(t)
+	p := checkDispatchStartsWithoutNATS(t, url)
+	srv.Start(t)
+	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	waitForStreamHealthAndMetric(t, p, []string{}, 0)
+	p.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
+}
+
+// The missing stream leaves a publish owed, not a failed probe or a published event. The
+// priority and the durable subscription command exercise the two kinds of event that owe no send.
+func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, url := testnats.Start(t)
+	conn, js := streamCheckBus(t, url)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/interests/planner":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"session_id":"planner","topics":["notifications.dispatch.issue.STOP-1.>"]}`)
+		case "POST /v1/interests/unsubscribe":
+			http.Error(w, "the session's interest is still present", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		NATSURL: url, Env: map[string]string{"ENVOY_URL": listener.URL},
+	})
+	p.waitHealthy(t)
+	if status, health := p.health(t); status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || len(*health.MissingStreams) != 0 {
+		t.Fatalf("/healthz after a good start = %d %+v, want 200, ok true, nats true and missing_streams []", status, health)
+	}
+	bustest.RemoveStream(t, js)
+	waitForStreamHealthAndMetric(t, p, []string{bus.Stream}, 1)
+
+	key, _ := p.createIssue(t)
+	issue := waitForStreamCheckBackoff(t, database, key, "no responders")
+	// Begin observing only after the issue publish has counted "no responders": a core
+	// subscription would otherwise keep NATS from returning that error.
+	observed, err := conn.SubscribeSync("notifications.>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx := testnats.Context(t)
+	if err := conn.FlushWithContext(readCtx); err != nil {
+		t.Fatal(err)
+	}
+	p.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
+	answer := p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusBadGateway)
+	if !strings.Contains(string(answer), "ENVOY_UNSUBSCRIBE_FAILED") {
+		t.Fatalf("unsubscribe did not reach the listener's refusal: %s", answer)
+	}
+	priority := waitForStreamCheckSettlement(t, database, "", "priority.updated")
+	if priority.attempts != 0 || priority.failure != nil {
+		t.Errorf("priority was not settled without a send: %+v", priority)
+	}
+	removal := readStreamCheckEvent(t, database, key, "subscription.remove_requested")
+	if !removal.pending || removal.published != nil || removal.attempts != 0 || removal.failure != nil {
+		t.Fatalf("durable unsubscribe did not stay outside the outbox scan: %+v", removal)
+	}
+	if err := conn.FlushWithContext(readCtx); err != nil {
+		t.Fatal(err)
+	}
+	count, _, err := observed.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorityID := fmt.Sprintf("dispatch-%d", priority.id)
+	for range count {
+		msg, err := observed.NextMsgWithContext(readCtx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(msg.Data, &envelope); err == nil && envelope.EventID == priorityID {
+			t.Errorf("the ownerless priority was sent on %s", msg.Subject)
+		}
+	}
+	if err := observed.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	waitForStreamHealthAndMetric(t, p, []string{}, 0)
+	waitForStreamCheckSettlement(t, database, key, "issue.created")
+	wantOneIssueStreamCopy(t, js, key, issue.id)
+	if after := readStreamCheckEvent(t, database, key, "subscription.remove_requested"); after != removal {
+		t.Errorf("processing resumed but the pending unsubscribe changed: before %+v, after %+v", removal, after)
+	}
+}
+
+func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, url := testnats.Start(t)
+	_, js := streamCheckBus(t, url)
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{NATSURL: url})
+	p.waitHealthy(t)
+	bustest.RemoveStream(t, js)
+	const other = "OTHER_DISPATCH_ISSUES"
+	bustest.TakeSubjectsInto(t, js, other, []string{"notifications.dispatch.issue.>"})
+	key, _ := p.createIssue(t)
+	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	info, err := js.StreamInfo(other)
+	if err != nil || info.State.Msgs != 0 {
+		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
+	}
+	bustest.RemoveStreamNamed(t, js, other)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	waitForStreamCheckSettlement(t, database, key, "issue.created")
+	wantOneIssueStreamCopy(t, js, key, issue.id)
+}
+
+func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamContext) {
+	t.Helper()
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn, js
+}
+
+// The health and metric reads share one 15-second bound, the follow interval plus one read.
+func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
+	t.Helper()
+	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)
+	var last string
+	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+		status, health := p.health(t)
+		if status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || !slices.Equal(*health.MissingStreams, missing) {
+			last = fmt.Sprintf("/healthz: %d %+v", status, health)
+			return false
+		}
+		body := p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
+		if !strings.Contains(string(body), line) {
+			last = fmt.Sprintf("/metrics lacks %q", line)
+			return false
+		}
+		return true
+	}) {
+		t.Fatalf("missing_streams = %q and stream metric = %d did not appear within 15 s; last %s:\n%s", missing, gauge, last, p.Output)
+	}
+}
+
+type streamCheckEvent struct {
+	id        int64
+	published *time.Time
+	attempts  int
+	failure   *string
+	pending   bool
+}
+
+func readStreamCheckEvent(t *testing.T, database *store.Store, issue, kind string) streamCheckEvent {
+	t.Helper()
+	var row streamCheckEvent
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id, published_at, attempt_count, publish_error, coalesce((payload ->> 'pending')::boolean, false)
+		from events where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
+		Scan(&row.id, &row.published, &row.attempts, &row.failure, &row.pending); err != nil {
+		t.Fatalf("read %s event for %q: %v", kind, issue, err)
+	}
+	return row
+}
+
+func waitForStreamCheckBackoff(t *testing.T, database *store.Store, issue, cause string) streamCheckEvent {
+	t.Helper()
+	return testwait.UntilPolling(t, 100*time.Millisecond, "the issue event to count an attempt and record "+cause, func() (streamCheckEvent, bool) {
+		row := readStreamCheckEvent(t, database, issue, "issue.created")
+		if row.published != nil {
+			t.Fatalf("the issue's event was marked published without the notification stream: %+v", row)
+		}
+		return row, row.attempts > 0 && row.failure != nil && strings.Contains(*row.failure, cause)
+	})
+}
+
+func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, kind string) streamCheckEvent {
+	t.Helper()
+	var row streamCheckEvent
+	testwait.WithinPolling(t, retry.MaxDelay+15*time.Second, 100*time.Millisecond, kind+" to settle as published", func() bool {
+		row = readStreamCheckEvent(t, database, issue, kind)
+		return row.published != nil
+	})
+	return row
+}
+
+func wantOneIssueStreamCopy(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
+	t.Helper()
+	legacy := contracts.LegacyDispatchIssueSubject(key, "issue.created")
+	project := contracts.DispatchIssueSubject("STOP", key, "issue.created")
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	var got []string
+	for _, msg := range readStreamMessagesFrom(t, js, 0) {
+		if msg.item.EventID == eventID {
+			got = append(got, msg.subject)
+		}
+	}
+	if len(got) != 1 || (got[0] != legacy && got[0] != project) {
+		t.Fatalf("issue event %d stored on %v, want one copy on its issue subject", id, got)
+	}
+}

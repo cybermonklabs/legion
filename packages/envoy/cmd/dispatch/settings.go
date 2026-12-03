@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -102,9 +103,7 @@ var settings = []setting{
 	{Name: "ENVOY_NATS_SOCKS5_PROXY", Required: "no",
 		Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it."},
 	{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
-		Description: "The deployment's NATS replica count, a whole number from 1 to 5: the `ENVOY_NOTIFICATIONS` stream and the webhook redelivery bucket are created with this many copies, and one found with fewer is raised to it at start and again every 30 seconds while Dispatch runs. More than 1 needs a clustered NATS. Every Envoy program of a deployment carries the same value, so a clustered deployment sets it in every envoy-listener and in Dispatch: a start with a lower or unset value can lower the stream's copies until a program with the higher one raises them back. Lowering copies needs every program's value lowered first. `redeliver-webhooks` reads it too. Any other value refuses startup; a server's refusal of the copies does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_NATS_REPLICAS=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due; a refused redelivery bucket logs `webhook redelivery sweep failed`."},
-	{Name: "ENVOY_STREAM_MAX_BYTES", Required: "no",
-		Description: "Byte limit of the `ENVOY_NOTIFICATIONS` stream, a positive whole number of bytes: once the stream holds that much it refuses every new publish, and the sender gets an error it can retry (`stream ENVOY_NOTIFICATIONS is full`: the outbox retries the event with its backoff, and the listener answers a GitHub webhook 503), while a stored message leaves only by age, after 72 hours. Size it above what the stream takes in 72 hours at its busiest. Set, Dispatch raises a smaller limit, or none, to it at start and again every 30 seconds, and never lowers a deployed limit, so an operator's raise of a full stream stands. Unset, Dispatch creates the stream with no byte limit and keeps the one a deployed stream has. Programs with different values do not fight: the largest stands, so a clustered deployment sets the same value in every envoy-listener and in Dispatch. A concurrent start can put back a smaller limit it read until a program with the larger one raises it back. Lowering or removing the limit needs every program's value lowered or removed first. Any other value refuses startup; a limit the NATS server cannot reserve does not, since Dispatch connects in the background and reconciles the stream on its first connection, retrying until that reconcile succeeds, and is logged with `ENVOY_STREAM_MAX_BYTES=<n>` as the warning `envoy nats reconnect hook failed; it is retried` while that reconcile has been due for less than a minute, and as the error `envoy nats reconnect hooks have not succeeded` from a minute on; the minute runs from Dispatch's first connection to NATS, not from the first retry, and `stall_ms` on both lines is how long the reconcile has been due."},
+		Description: "The webhook redelivery bucket's replica count, a whole number from 1 to 5. A sweep creates the bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 	{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 		Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and webhook redelivery are off."},
 	{Name: "DISPATCH_MERGE_WINDOW_REPOS", Required: "no",
@@ -281,6 +280,13 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
 }
 
+// retiredSettings are no longer read, but an older deployment may still set them when a
+// new binary starts. Warn without refusing so the configuration and the image can change
+// independently.
+var retiredSettings = []struct{ Name, Replacement string }{
+	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+}
+
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the
 // broker (BROKER_UI_TOKEN removed with it) now identifies Dispatch by Dispatch's own projected
 // Kubernetes ServiceAccount token, which DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names.
@@ -297,13 +303,21 @@ func refuseRemovedSettings(env settingValues) error {
 	return nil
 }
 
+func warnRetiredSettings(env settingValues) {
+	for _, retired := range retiredSettings {
+		if _, set := env.lookup(retired.Name); set {
+			slog.Warn(retired.Name + " is no longer read by Dispatch: " + retired.Replacement)
+		}
+	}
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
 }
 
 // settingValues is the environment as the table read it: each row's variable, the _FILE form of a
-// row that has one, and each removed setting, with whether it was set.
+// row that has one, and each removed or retired setting, with whether it was set.
 type settingValues map[string]settingValue
 
 type settingValue struct {
@@ -311,9 +325,9 @@ type settingValue struct {
 	set   bool
 }
 
-// readSettings looks up every variable the table lists, and every removed setting, once.
+// readSettings looks up every variable the table lists, including removed and retired settings, once.
 func readSettings(lookup func(string) (string, bool)) settingValues {
-	values := make(settingValues, len(settings)+len(removedSettings))
+	values := make(settingValues, len(settings)+len(removedSettings)+len(retiredSettings))
 	read := func(name string) {
 		value, set := lookup(name)
 		values[name] = settingValue{value: value, set: set}
@@ -327,6 +341,9 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, removed := range removedSettings {
 		read(removed.Name)
 	}
+	for _, retired := range retiredSettings {
+		read(retired.Name)
+	}
 	return values
 }
 
@@ -336,9 +353,9 @@ func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
 
-// lookup answers as os.LookupEnv does, for a variable the table lists or a removed setting. Any
-// other name panics: a reader of a variable missing from the table is a bug the settings tests
-// catch, never a value.
+// lookup answers as os.LookupEnv does for a variable the table lists, including removed and
+// retired settings. Any other name panics: a reader of a variable missing from the table is a bug
+// the settings tests catch, never a value.
 func (values settingValues) lookup(name string) (string, bool) {
 	value, ok := values[name]
 	if !ok {

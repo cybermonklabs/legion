@@ -38,8 +38,14 @@ func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []stri
 // RemoveStream deletes the notification stream to simulate a lost stream.
 func RemoveStream(t testing.TB, js natsgo.JetStreamContext) {
 	t.Helper()
-	if err := js.DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("remove stream %s: %v", bus.Stream, err)
+	RemoveStreamNamed(t, js, bus.Stream)
+}
+
+// RemoveStreamNamed removes the test stream identified by name.
+func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
+	t.Helper()
+	if err := js.DeleteStream(name); err != nil {
+		t.Fatalf("remove stream %s: %v", name, err)
 	}
 }
 

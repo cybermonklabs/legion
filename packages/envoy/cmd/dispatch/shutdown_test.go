@@ -33,6 +33,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -53,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -1566,6 +1568,11 @@ type dispatchOptions struct {
 	// sets DISPATCH_NATS_DISABLED=1 instead, which is what every test but the multiprocess
 	// ones wants: they have no NATS to reach.
 	NATSURL string
+	// NoStream skips provisioning for a test that already provisioned or needs an empty or
+	// unreachable bus.
+	NoStream bool
+	// BindPort makes Dispatch bind this port itself instead of inheriting a listening socket.
+	BindPort int
 	// SigningKey is DISPATCH_SIGNING_KEY, the HMAC key session cookies are signed with. Empty
 	// leaves it unset, so the process writes one of its own into its data dir.
 	SigningKey string
@@ -1608,7 +1615,7 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 // startDispatchProcessWith starts Dispatch under options: a home of its own, nothing from the
 // caller's environment, and a loopback port the kernel chose and the test holds from that moment,
 // which the process inherits as DISPATCH_LISTEN_FD and serves on, so no other program can take the
-// port before it serves. DISPATCH_PORT names the same port, which Dispatch checks against the socket.
+// port before it serves. BindPort instead lets a test prove the process never tries to bind.
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	// A slot of the lane's server first (dispatchSlots.take): a parallel test waits here for another
@@ -1634,7 +1641,12 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		webDist = home
 	}
 	cmd := exec.Command(binary)
-	held := cmdtest.HoldPort(t)
+	port := options.BindPort
+	var held *cmdtest.HeldPort
+	if port == 0 {
+		held = cmdtest.HoldPort(t)
+		port = held.Port
+	}
 	cmd.Dir = home
 	environment := map[string]string{
 		"HOME":                             home,
@@ -1645,7 +1657,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
-		"DISPATCH_PORT":                    strconv.Itoa(held.Port),
+		"DISPATCH_PORT":                    strconv.Itoa(port),
 		"DISPATCH_WEB_DIST":                webDist,
 		"DISPATCH_TEST_HOOKS":              "1",
 		// Both thresholds, so the stall warning arrives and repeats inside a test's patience
@@ -1657,6 +1669,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
 		environment["NATS_URLS"] = options.NATSURL
+		if !options.NoStream {
+			bustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
+		}
 	}
 	if options.SigningKey != "" {
 		environment["DISPATCH_SIGNING_KEY"] = options.SigningKey
@@ -1672,7 +1687,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	if held != nil {
+		held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	}
 	// Sorted, so a failure's process listing and a test's own log read the same whichever run
 	// printed them: Go's map iteration order is not.
 	slices.Sort(cmd.Env)
@@ -1686,7 +1703,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: held.Port, database: config.Database, databaseURL: databaseURL}
+	}), port: port, database: config.Database, databaseURL: databaseURL}
 }
 
 func (p *dispatchProcess) url(path string) string {

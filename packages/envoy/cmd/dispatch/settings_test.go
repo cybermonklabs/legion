@@ -27,9 +27,8 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -51,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
@@ -83,8 +83,18 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 		if seen[removed.Name] {
 			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
 		}
+		seen[removed.Name] = true
 		if !name.MatchString(removed.Name) || removed.Replacement == "" {
 			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
+		}
+	}
+	for _, retired := range retiredSettings {
+		if seen[retired.Name] {
+			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
+		}
+		seen[retired.Name] = true
+		if !name.MatchString(retired.Name) || retired.Replacement == "" {
+			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
 		}
 	}
 }
@@ -912,30 +922,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			for _, value := range []string{"0", "-1", "6", "x"} {
 				refusedWith(t, map[string]string{"ENVOY_NATS_REPLICAS": value}, fmt.Sprintf("invalid ENVOY_NATS_REPLICAS %q", value))
 			}
-			// Its three readers, on a single server, which refuses a create at more than one copy
-			// and names the setting: the stream main's publisher reconciles
-			// (dispatchStreamOptions) on its first connection, in the background, so the refusal
-			// reaches the reconnect hook's logged error (dispatchStart.awaitHookFailure), the
-			// webhook sweeper's bucket (webhookSweeper's Open) and the bucket redeliver-webhooks
-			// opens. stream_replicas_test.go raises the same on a cluster.
+			// The sweep and redeliver-webhooks both open the bucket. One server refuses more
+			// than one copy; stream_replicas_test.go holds the equivalent raise on a cluster.
 			_, url := testnats.Start(t)
 			three := map[string]string{"ENVOY_NATS_REPLICAS": "3"}
-			refused := connectDispatchStream(t, []string{url}, three)
-			refusal := refused.awaitHookFailure(t)
-			refused.client.Close()
-			if !strings.Contains(refusal.Error, "ENVOY_NATS_REPLICAS=3: ") {
-				t.Errorf("the stream at ENVOY_NATS_REPLICAS=3 on one server: logged %q, want the server's refusal naming the setting", refusal.Error)
-			}
-			conn := testnats.Connect(t, url)
-			t.Cleanup(conn.Close)
-			js, err := conn.JetStream()
-			if err != nil {
-				t.Fatalf("open JetStream: %v", err)
-			}
-			if info, err := js.StreamInfo(bus.Stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
-				t.Errorf("after the refused start at ENVOY_NATS_REPLICAS=3 the stream is %+v (%v), want none created", info, err)
-			}
-			client := startDispatchStream(t, []string{url}, nil)
+			client := connectSettingsBus(t, url)
 			key, pemText := githubapptest.Key(t)
 			app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 			// The sweep's App client and redeliver-webhooks both read the GitHub rate limits
@@ -966,22 +957,17 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"ENVOY_STREAM_MAX_BYTES": func(t *testing.T) {
-			if boot := resolveWith(t, nil); boot.StreamMaxBytes != 0 {
-				t.Errorf("unset: StreamMaxBytes = %d, want 0, no limit set", boot.StreamMaxBytes)
+			log := &logtest.Recorder{}
+			logtest.SetDefault(t, log)
+			resolveWith(t, nil)
+			if got := log.Records(); len(got) != 0 {
+				t.Fatalf("an unset retired setting logged %v", got)
 			}
-			if boot := resolveWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": " 1048576 "}); boot.StreamMaxBytes != 1<<20 {
-				t.Errorf("StreamMaxBytes = %d, want %d", boot.StreamMaxBytes, 1<<20)
-			}
-			for _, value := range []string{"0", "-5", "x"} {
-				refusedWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": value}, fmt.Sprintf("invalid ENVOY_STREAM_MAX_BYTES %q", value))
-			}
-			// Its reader: the stream main's publisher creates (dispatchStreamOptions) holds the
-			// limit and refuses new messages once full.
-			_, url := testnats.Start(t)
-			client := startDispatchStream(t, []string{url}, map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"})
-			info, err := client.JS().StreamInfo(bus.Stream)
-			if err != nil || info.Config.MaxBytes != 1<<20 || info.Config.Discard != natsgo.DiscardNew {
-				t.Errorf("stream = %+v, %v; want a byte limit of %d discarding new", info, err, 1<<20)
+			resolveWith(t, map[string]string{"ENVOY_STREAM_MAX_BYTES": "no longer a byte count"})
+			got := log.Records()
+			const want = "ENVOY_STREAM_MAX_BYTES is no longer read by Dispatch: the stream's byte limit is the listener's setting"
+			if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
+				t.Errorf("boot logged %v, want one warning: %s", got, want)
 			}
 		},
 		"NATS_NKEY_SEED": func(t *testing.T) {
@@ -1351,7 +1337,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// The former setting supplies the same verdict App ID as the current setting.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
-			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
+			reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
@@ -1378,7 +1364,7 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// Its reader: the pass main starts, which leaves that App's suites out of the record.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
-			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
+			reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
 				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
@@ -2631,18 +2617,37 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			})
 		},
 	}
-	for _, row := range settings {
-		test, ok := cases[row.Name]
+	runCase := func(name string) {
+		test, ok := cases[name]
 		if !ok {
-			t.Errorf("%s has no case here: add one that hands it to its reader through the table", row.Name)
-			continue
+			t.Errorf("%s has no case here: add one that hands it to its reader through the table", name)
+			return
 		}
-		t.Run(row.Name, test)
-		delete(cases, row.Name)
+		t.Run(name, test)
+		delete(cases, name)
+	}
+	for _, row := range settings {
+		runCase(row.Name)
+	}
+	for _, retired := range retiredSettings {
+		runCase(retired.Name)
 	}
 	for name := range cases {
 		t.Errorf("a case for %s, which the settings table does not list", name)
 	}
+}
+
+func connectSettingsBus(t *testing.T, url string) *bus.Client {
+	t.Helper()
+	urls := []string{url}
+	env := bootEnvironment(nil)
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: env.lookup})
+	client, err := bus.Connect(urls, bus.WithEnvironment(env.lookup))
+	if err != nil {
+		t.Fatalf("connect to the provisioned test bus: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client
 }
 
 // ENVOY_NATS_SOCKS5_PROXY reaches the bus's dial through the settings read alone: the connect dials
