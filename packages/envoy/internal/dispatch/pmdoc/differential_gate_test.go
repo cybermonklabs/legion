@@ -20,9 +20,12 @@ package pmdoc
 // missing"). An input reading, the head's renderings and the read-backs are judged against the
 // head's file (PMDOC_DIFF_ENGINE_EXCEPTIONS), and the base's renderings against the base's
 // (PMDOC_DIFF_BASE_ENGINE_EXCEPTIONS), so a head that fixes a rendering the base refuses passes,
-// the base's refusal REPORTED. A listed entry its reading no longer matches gates too: one of the
-// head's file that the run reads as neither a refusal nor a read-back, or does not read; one of
-// the base's file for a rendering of the base's that no longer refuses.
+// the base's refusal REPORTED. A listed entry its reading no longer matches: one of the head's
+// file that the run reads as neither a refusal nor a read-back, or does not read, gates; one of
+// the base's file for a rendering of the base's that no longer refuses, or refuses with another
+// text, is stale and gates nothing, since a pull request cannot change its base's file, and is
+// counted on its REPORTED line, named by id, reading and what the run read. A refusal of the
+// base's that its file does not list gates.
 //
 // Both revisions' renderings are read with the head's engine, so a wrong but valid reading of a
 // rendering costs both the same and no base-against-head row sees it; two gates hold the head
@@ -375,11 +378,14 @@ func TestDifferentialCompare(t *testing.T) {
 	// except judges one engine reading against a revision's file (0 the base's, 1 the head's,
 	// which judges the inputs too): now is the reading's refusal, readsBackOtherwise for a
 	// read-back of gate (a) or (b), or "" for neither, and one the file does not list counts under
-	// gate. It reports whether the file lists it. The writer keeps each of the head's side but a
-	// read-back of gate (a).
+	// gate. A base rendering's refusal that the base's file lists with another text is a stale
+	// entry of that file, reported below, and gates nothing. It reports whether the file lists it.
+	// The writer keeps each of the head's side but a read-back of gate (a).
 	except := func(index int, slot exceptionSlot, now, gate string, sides [2]diffSide, revision, field string) bool {
 		listed := exceptions[index].judge(slot, now)
-		if now != "" && !listed {
+		entry := exceptions[index].slots[slot]
+		staleBase := index == 0 && entry != nil && entry.Error != readsBackOtherwise
+		if now != "" && !listed && !staleBase {
 			flagReading(gate, sides, revision, field)
 		}
 		if writeTo != "" && index == 1 && now != "" && (slot.reading != "render" || now != readsBackOtherwise) {
@@ -607,32 +613,44 @@ func TestDifferentialCompare(t *testing.T) {
 		fmt.Printf("engine exceptions: wrote %d to %s\n", len(kept), writeTo)
 		return
 	}
-	// A listed entry its reading no longer matches, other than one the run read refused with
-	// another text, which is counted already: of the head's file, one whose reading the run read
-	// as neither a refusal nor a read-back, or did not read; of the base's, which judges the
-	// refusals of the base's renderings alone, one whose rendering the run read and that no longer
-	// refuses.
-	for index, revision := range []string{"base", "head"} {
-		for _, entry := range exceptions[index].list {
-			if entry.now != "" || index == 0 && (!entry.judged || entry.Reading == "md" || entry.Error == readsBackOtherwise) {
-				continue
-			}
-			at, field, gate := revision, entry.Reading, editingRefusal
-			if entry.Reading == "md" {
-				at = "input"
-			}
-			switch {
-			case entry.Error == readsBackOtherwise && entry.Reading == "render":
-				gate = renderReadBack
-			case entry.Error == readsBackOtherwise:
-				gate = engineRenderReadBack
-			case entry.Engine == "read-only":
-				field, gate = "md_readonly", readOnlyRefusal
-			}
-			note(gate, fmt.Sprintf("%s %s (%s, listed %q)", entry.ID, field, at, entry.Error), map[string]any{
-				"id": entry.ID, "reading": at + " " + field, "listed": entry.engineException, "file": exceptions[index].path,
-			})
+	// A listed entry its reading no longer matches. Of the head's file, one whose reading the run
+	// read as neither a refusal nor a read-back, or did not read, gates (one the run read refused
+	// with another text is counted already). Of the base's, which judges the refusals of the base's
+	// renderings alone, one whose rendering the run read and that no longer refuses, or refuses
+	// with another text, is stale: a pull request cannot change its base's file, so it gates
+	// nothing and is counted on its REPORTED line, named by what the run read.
+	const staleBaseEntry = "stale in the base's engine-exceptions.json"
+	for _, entry := range exceptions[0].list {
+		if !entry.judged || entry.Reading == "md" || entry.Error == readsBackOtherwise || entry.now == entry.Error {
+			continue
 		}
+		stale := "no longer refuses"
+		if entry.now != "" {
+			stale = fmt.Sprintf("refuses with %q", entry.now)
+		}
+		note(staleBaseEntry, fmt.Sprintf("%s %s (base, listed %q, %s)", entry.ID, entry.Reading, entry.Error, stale), map[string]any{
+			"id": entry.ID, "reading": "base " + entry.Reading, "listed": entry.engineException, "now": entry.now, "file": exceptions[0].path,
+		})
+	}
+	for _, entry := range exceptions[1].list {
+		if entry.now != "" {
+			continue
+		}
+		at, field, gate := "head", entry.Reading, editingRefusal
+		if entry.Reading == "md" {
+			at = "input"
+		}
+		switch {
+		case entry.Error == readsBackOtherwise && entry.Reading == "render":
+			gate = renderReadBack
+		case entry.Error == readsBackOtherwise:
+			gate = engineRenderReadBack
+		case entry.Engine == "read-only":
+			field, gate = "md_readonly", readOnlyRefusal
+		}
+		note(gate, fmt.Sprintf("%s %s (%s, listed %q)", entry.ID, field, at, entry.Error), map[string]any{
+			"id": entry.ID, "reading": at + " " + field, "listed": entry.engineException, "file": exceptions[1].path,
+		})
 	}
 
 	var summary strings.Builder
@@ -707,6 +725,12 @@ func TestDifferentialCompare(t *testing.T) {
 	} {
 		reportCount(line.label, line.key)
 	}
+	// Each stale entry of the base's file, named on its line.
+	fmt.Fprintf(&summary, "REPORTED %-82s %d", "stale entries of the base's engine-exceptions.json (base renderings it lists that no longer refuse, or refuse with another text)", counts[staleBaseEntry])
+	if names := flaggedIDs[staleBaseEntry]; len(names) > 0 {
+		fmt.Fprintf(&summary, " %q", names)
+	}
+	summary.WriteString("\n")
 	keys := make([]string, 0, len(counts))
 	for key := range counts {
 		keys = append(keys, key)
