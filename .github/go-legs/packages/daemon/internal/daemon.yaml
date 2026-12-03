@@ -556,6 +556,7 @@
   - TestTheImageProbesRefusalsNameThePluginRootAPodLoads  # 0.7 s
   - TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst  # 0.2 s
   - TestTheLaterOfTwoOverlappingStopsHoldsThePodTheEarlierLeftIt  # 0.2 s
+  - TestTheLiveHelpersFailOnGitHubActionsWithoutTheirPrerequisites
   - TestTheLoadProbePassesOnTheFirstAttemptEvenWhenALingeringChildHoldsTheOutputPipe  # 1.0 s
   - TestTheLoadProbeRefusesAPluginLoadedFromAnotherRoot  # 0.2 s
   - TestTheLoadProbeRefusesAPluginOhMyPiDidNotLoad  # 20.2 s

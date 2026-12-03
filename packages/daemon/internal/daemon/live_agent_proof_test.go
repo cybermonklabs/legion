@@ -212,7 +212,7 @@ func indentOutput(text string) string {
 // Each proof prints the version it ran. It then reads the PostgreSQL the daemon runs on, before
 // newLiveProof reads it naming liveJob, so that on GitHub Actions a missing LEGION_TEST_PG_DSN
 // fails such a proof naming agentHarnessJob too, the job that gives it to them (testdb.DSNFor).
-func paneOMP(t *testing.T) string {
+func paneOMP(t testing.TB) string {
 	t.Helper()
 	testprereq.Require(t, os.Getenv("LEGION_TEST_OMP") != "", agentHarnessJob,
 		"LEGION_TEST_OMP names no pinned Oh My Pi binary, and every pane of this proof runs one")
