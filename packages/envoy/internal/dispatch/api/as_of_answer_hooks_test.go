@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -25,7 +26,7 @@ func TestAMisnamedAbsentRowPanicsInTheTestHooksBuild(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil)
 	refusal := func() (refused any) {
 		defer func() { refused = recover() }()
-		serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, func(w http.ResponseWriter, r *http.Request) {
+		serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 			leaveOut(r.Context(), "/route_status", "/title")
 			WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 		})

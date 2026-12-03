@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -74,7 +75,7 @@ func TestAMisnamedAbsentRowLogsInTheProductionBuild(t *testing.T) {
 				t.Fatalf("the answer panicked with %v, want it logged and refused 500", panicked)
 			}
 		}()
-		serveAtCut(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), route, cut,
+		serveAtCut(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/ASOA-1", nil), route, cut, accesslog.CutFromAsOf,
 			func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/title")
 				w.Header().Set("Content-Type", "application/json")
