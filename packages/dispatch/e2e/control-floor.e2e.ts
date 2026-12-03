@@ -198,11 +198,11 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
 });
 
 /** The heights these controls' own classes give them at 1280 and 1440 px, with a mouse and with
- *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
+ *  touch alike: Focus branch, then the view row's eight toolbar toggles, in order, to a tenth of
  *  a pixel. */
 const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
-  1280: [24, 33, 33, 33, 33, 33, 33, 33],
-  1440: [24, 33, 33, 33, 33, 33, 33, 33],
+  1280: [24, 33, 33, 33, 33, 33, 33, 33, 33],
+  1440: [24, 33, 33, 33, 33, 33, 33, 33, 33],
 };
 
 // SLOW(>=2s): an issue seeded and read at two widths, with a mouse and with touch.
