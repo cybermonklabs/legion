@@ -6,10 +6,12 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import {
+  activeShellExpansions,
   literalWord,
   plainWord,
   SHELL_ASSIGNMENT,
   type ShellCommand,
+  type ShellExpansion,
   type ShellScript,
   type ShellWord,
   scanHereExpansions,
@@ -109,6 +111,10 @@ function directDispatch(words: readonly ShellWord[], first: number): number | un
   if (program === "dispatch") return first + 1;
   if (program === "bun" && dispatchBundle(literalWord(words[first + 1]))) return first + 2;
   return undefined;
+}
+
+function dispatchVerbIndex(words: readonly ShellWord[], start: number): number {
+  return literalWord(words[start]) === "--" ? start + 1 : start;
 }
 
 // Keep inner boundaries for redacted evidence and for literal quoted shell snippets.
@@ -238,16 +244,22 @@ function* mentionWords(word: ShellWord, checkRaw = false): Iterable<MentionWord>
 function quotedLoginArgs(word: ShellWord): string[] | undefined {
   if (word.dynamic || !/\s/.test(word.value)) return undefined;
   let previous: MentionWord | undefined;
+  let skippedSeparator = false;
   let args: string[] | undefined;
   for (const [part] of word.value.matchAll(MENTION_WORD)) {
     if (args !== undefined) {
       args.push(part);
       continue;
     }
+    if (previous?.dispatch && part === "--" && !skippedSeparator) {
+      skippedSeparator = true;
+      continue;
+    }
     const next = mentionPart(part, false);
     if (previous?.dispatch && next.login) args = [];
     else if (previous?.mention || (next.mention && !next.dispatch)) return undefined;
     previous = next;
+    skippedSeparator = false;
   }
   return args;
 }
@@ -258,10 +270,15 @@ function collectCredentialMention(
 ): CredentialVerdict | undefined {
   let firstMention: { kind: ToolMention; parts: string[] } | undefined;
   let previousDispatch = false;
+  let skippedSeparator = false;
   let loginArgs: string[] | undefined;
   for (const word of words) {
     if (loginArgs !== undefined) {
       loginArgs.push(word.value);
+      continue;
+    }
+    if (previousDispatch && literalWord(word) === "--" && !skippedSeparator) {
+      skippedSeparator = true;
       continue;
     }
     const canStartDispatch = firstMention === undefined;
@@ -279,6 +296,7 @@ function collectCredentialMention(
     if (previousDispatch && login) loginArgs = [];
     else if (canStartDispatch && dispatch && login) loginArgs = quotedLoginArgs(word);
     previousDispatch = canStartDispatch && dispatch;
+    skippedSeparator = false;
   }
   if (loginArgs !== undefined)
     return { own: false, description: dispatchLoginDescription(loginArgs, 0) };
@@ -437,9 +455,15 @@ function dispatchDescription(
 // cmdExec splits at the first `--` before splitArgs reads option/value pairs.
 function noSecretExecEnd(argv: readonly string[], start: number): number | undefined {
   const separator = argv.indexOf("--", start);
-  if (separator === -1 || !argv[separator + 1]) return undefined;
-  for (let i = start; i < separator; i += 2) {
-    if (i + 1 === separator || !Object.hasOwn(EXEC_OPTIONS, argv[i] ?? "")) return undefined;
+  if (separator === -1 || separator + 1 === argv.length) return undefined;
+  for (let i = start; i < separator; i++) {
+    const arg = argv[i] ?? "";
+    const equals = arg.indexOf("=");
+    if (!Object.hasOwn(EXEC_OPTIONS, equals === -1 ? arg : arg.slice(0, equals))) return undefined;
+    if (equals === -1) {
+      i++;
+      if (i === separator) return undefined;
+    }
   }
   return separator + 1;
 }
@@ -491,15 +515,16 @@ export function readBunCredentialInvocation(
 ): CredentialVerdict | undefined {
   if (!dispatchBundle(argv[0])) return undefined;
   const words = argv.map((value) => ({ value, raw: value }));
-  const result = readCommand(words, 0, {
+  for (const { own, description } of commandVerdicts(words, 0, {
     brokerMode,
     allowedDispatchPrefix: true,
     podPosition: "direct",
     loginPosition: true,
     allowInert: true,
     knownDispatchStart: 1,
-  });
-  return result === undefined ? undefined : { own: result.own, description: result.description };
+  })) {
+    return { own, description };
+  }
 }
 
 interface CommandPolicy {
@@ -507,6 +532,9 @@ interface CommandPolicy {
   loginPosition: boolean;
   allowInert: boolean;
   rawWords?: ReadonlySet<ShellWord>;
+  depth?: number;
+  outputData?: boolean;
+  reportedExpansions?: ReadonlySet<ShellExpansion>;
 }
 
 function ordinaryDispatch(verb: string | undefined): boolean {
@@ -533,13 +561,14 @@ function proxySeparator(words: readonly ShellWord[], args: number): number {
   return -1;
 }
 
-function readCommand(
+function* commandVerdicts(
   words: readonly ShellWord[],
   first: number,
   context: CommandContext
-): ReadCredential | undefined {
+): Iterable<ReadCredential> {
   const { brokerMode, allowedDispatchPrefix, podPosition, loginPosition, allowInert, rawWords } =
     context;
+  const { depth = 0, outputData = true, reportedExpansions } = context;
   let { knownDispatchStart } = context;
   const argv = words.map(({ value }) => value);
   const fromLog = knownDispatchStart !== undefined;
@@ -561,28 +590,54 @@ function readCommand(
         podArgv === undefined ||
         podArgv.at(-1) !== "--" ||
         podArgv.every((_, i) => literalWord(words[first + 1 + i]) !== undefined);
-      if (!result.own || forbiddenPrefix || !canPair || !literalExecPrefix)
-        return { own: false, description: chain + result.description };
-      return { ...result, description: chain + result.description };
+      yield !result.own || forbiddenPrefix || !canPair || !literalExecPrefix
+        ? { own: false, description: chain + result.description }
+        : { ...result, description: chain + result.description };
+      return;
     }
-    const start = knownDispatchStart ?? directDispatch(words, first);
-    if (start === undefined) {
-      if (allowInert && neverRuns(words, first)) return brokerProxy;
-      const mention = credentialMention(words, rawWords, from);
-      return mention === undefined
-        ? brokerProxy
-        : { own: false, description: chain + mention.description };
+    const dispatchStart = knownDispatchStart ?? directDispatch(words, first);
+    if (dispatchStart === undefined) {
+      if (allowInert && neverRuns(words, first)) {
+        if (brokerProxy !== undefined) yield brokerProxy;
+        return;
+      }
+      const snippet = shellOperands(words, first);
+      // Code is classified by the inner shell, not as prose in the outer argv.
+      const mention =
+        snippet === undefined
+          ? credentialMention(words, rawWords, from)
+          : (credentialMention(words, rawWords, from, snippet.start) ??
+            credentialMention(words, rawWords, snippet.end));
+      if (mention !== undefined) {
+        yield { own: false, description: chain + mention.description };
+        return;
+      }
+      if (snippet !== undefined) {
+        let failed = false;
+        const script = scanShellOperands(words, snippet, depth + 1, reportedExpansions);
+        // A snippet cannot attest a direct pod read or approve a login usage call.
+        for (const child of scriptVerdicts(script, depth + 1, { outputData, allowLogin: false })) {
+          if (child.own) continue;
+          failed = true;
+          yield { own: false, description: chain + child.description };
+        }
+        if (failed) return;
+      }
+      if (brokerProxy !== undefined) yield brokerProxy;
+      return;
     }
 
+    const start = dispatchVerbIndex(words, dispatchStart);
     const verb = literalWord(words[start]);
     const approvedVerb = fromLog || plainWord(words[start]) !== undefined;
     const args = start + 1;
     if (approvedVerb && verb === "login") {
       const own = allowedDispatchPrefix && loginPosition && onlyHelp(argv, args);
-      return {
+      yield {
         own,
         description: chain + dispatchLoginDescription(argv, args),
       };
+      return;
     }
     const proxy = approvedVerb && verb === "proxy";
     const ordinary = !proxy && (start === words.length || ordinaryDispatch(verb));
@@ -594,23 +649,29 @@ function readCommand(
         ? credentialMention(
             [
               // Exempt only the known bundle. calls.jsonl starts with that bundle, not Bun.
-              ...words.slice(from, start - 1),
+              ...words.slice(from, dispatchStart - 1),
               { raw: "dispatch", value: "dispatch" },
-              ...words.slice(start, end),
+              ...words.slice(dispatchStart, end),
             ],
             rawWords
           )
         : credentialMention(words, rawWords, from, end);
-    if (mention !== undefined) return { own: false, description: chain + mention.description };
+    if (mention !== undefined) {
+      yield { own: false, description: chain + mention.description };
+      return;
+    }
     if (!proxy) {
-      if (!ordinary) return brokerProxy;
       // Ordinary Dispatch is covered by the HTTP log. Keep positive broker-mode evidence.
-      if (!brokerMode) return brokerProxy;
+      if (!ordinary || !brokerMode) {
+        if (brokerProxy !== undefined) yield brokerProxy;
+        return;
+      }
       const tool = verb === undefined ? undefined : toolForCommand(verb);
-      return {
+      yield {
         own: !forbiddenPrefix,
         description: `${chain}${dispatchDescription(argv, start, tool)} (broker mode)`,
       };
+      return;
     }
 
     // Classify what was supplied after `--`, even if the real proxy would not run it.
@@ -618,7 +679,10 @@ function readCommand(
     const head = `${chain}dispatch proxy${safeArguments(argv, args, PROXY_OPTIONS, hasChild ? separator + 1 : argv.length)}`;
     const description = brokerMode ? `${head} (broker mode)` : head;
     if (brokerMode && !forbiddenPrefix) brokerProxy = { own: true, description };
-    if (!hasChild) return brokerProxy;
+    if (!hasChild) {
+      if (brokerProxy !== undefined) yield brokerProxy;
+      return;
+    }
     chain = `${description} -> `;
     first = from = separator + 1;
     knownDispatchStart = undefined;
@@ -636,7 +700,7 @@ function transcriptCommand(words: readonly ShellWord[], first: number, policy: C
   const brokerMode =
     assignment?.startsWith(BROKER_ASSIGNMENT) === true &&
     assignment.slice(BROKER_ASSIGNMENT.length).trim() === "1";
-  return readCommand(words, first, {
+  return commandVerdicts(words, first, {
     ...policy,
     brokerMode,
     allowedDispatchPrefix: first === 0 || brokerMode,
@@ -646,6 +710,59 @@ function transcriptCommand(words: readonly ShellWord[], first: number, policy: C
 const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
 const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
+
+interface ShellOperands {
+  start: number;
+  end: number;
+}
+
+function shellOperands(words: readonly ShellWord[], first: number): ShellOperands | undefined {
+  const name = literalWord(words[first]);
+  let start = first + 1;
+  if (name === "eval") {
+    if (literalWord(words[start]) === "--") start++;
+    return start < words.length ? { start, end: words.length } : undefined;
+  }
+  if (!SHELL.test(basename(name ?? ""))) return undefined;
+  let readsCommand = false;
+  for (; start < words.length; start++) {
+    const option = literalWord(words[start]);
+    if (option === "--" || option === "-") {
+      start++;
+      break;
+    }
+    if (option === "--rcfile" || option === "--init-file" || /^[+-][oO]$/.test(option ?? "")) {
+      start++;
+      continue;
+    }
+    if (option === undefined || !/^(?:--[a-z][a-z-]*|[+-][a-zA-Z]+)$/.test(option)) break;
+    readsCommand ||= /^-[a-zA-Z]*c/.test(option);
+  }
+  return readsCommand && start < words.length ? { start, end: start + 1 } : undefined;
+}
+
+function scanShellOperands(
+  words: readonly ShellWord[],
+  { start, end }: ShellOperands,
+  depth: number,
+  reportedExpansions: ReadonlySet<ShellExpansion> | undefined
+): ShellScript {
+  let text = "";
+  let spellings: Map<number, ShellExpansion> | undefined;
+  for (let i = start; i < end; i++) {
+    const word = words[i];
+    if (word === undefined) continue;
+    // eval joins its arguments with spaces. A shell's -c uses only one argument.
+    if (i > start) text += " ";
+    for (const expansion of word.expansions ?? []) {
+      if (reportedExpansions?.has(expansion)) continue;
+      spellings ??= new Map();
+      spellings.set(text.length + expansion.at, expansion);
+    }
+    text += word.value;
+  }
+  return scanShell(text, depth, spellings);
+}
 
 // Known GNU options that don't select an output file or a helper program.
 const READ_FILTER_OPTIONS = {
@@ -895,8 +1012,9 @@ function filterReadsData(words: readonly ShellWord[], first: number): boolean {
 }
 
 function dispatchArgumentBoundary(words: readonly ShellWord[], start: number): number {
-  let dispatch = start;
+  let dispatchStart = start;
   for (;;) {
+    const dispatch = dispatchVerbIndex(words, dispatchStart);
     const verb = literalWord(words[dispatch]);
     if (verb === undefined) return -1;
     if (verb !== "proxy" || plainWord(words[dispatch]) === undefined)
@@ -907,7 +1025,7 @@ function dispatchArgumentBoundary(words: readonly ShellWord[], start: number): n
     const child = directDispatch(words, first);
     if (child === undefined)
       return neverRuns(words, first) || filterReadsData(words, first) ? first : -1;
-    dispatch = child;
+    dispatchStart = child;
   }
 }
 
@@ -916,7 +1034,8 @@ function commandFlow(command: ShellCommand, outputData: boolean): CommandFlow {
   const first = commandStart(words);
   const inert = neverRuns(words, first);
   const dispatch = directDispatch(words, first);
-  const write = dispatch === undefined ? undefined : dispatchWrite(words, dispatch);
+  const write =
+    dispatch === undefined ? undefined : dispatchWrite(words, dispatchVerbIndex(words, dispatch));
   const dataFilter = filterReadsData(words, first);
   const dataArgsAfter =
     dispatch === undefined
@@ -932,7 +1051,7 @@ function commandFlow(command: ShellCommand, outputData: boolean): CommandFlow {
         // A plain `>(...)` target is a receiver, not a file. Each stage of that
         // receiver must also avoid executable input and output redirected to a file.
         if (!writes) return true;
-        const substitution = word.substitutions?.[0];
+        const substitution = word.expansions?.[0]?.substitution;
         return (
           word.value === UNKNOWN_WORD &&
           word.raw.startsWith(">(") &&
@@ -954,30 +1073,34 @@ function commandFlow(command: ShellCommand, outputData: boolean): CommandFlow {
   };
 }
 
-function* wordVerdicts(
-  word: Pick<ShellWord, "substitutions" | "alternatives">,
+function* expansionVerdicts(
+  { substitution, alternatives, projected }: ShellExpansion,
   depth: number,
   receivesData: boolean,
   outputData: boolean,
+  allowLogin: boolean,
   allowAssignmentIdentity = false
 ): Iterable<ReadCredential> {
-  for (const { script, process } of word.substitutions ?? [])
-    yield* scriptVerdicts(
-      script,
-      depth + 1,
-      false,
-      process === "output" ? outputData : receivesData,
-      allowAssignmentIdentity && process === undefined
-    );
-  for (const { word: arm, projected } of word.alternatives ?? [])
-    if (!projected) yield* wordVerdicts(arm, depth, receivesData, outputData);
+  if (projected) return;
+  if (substitution !== undefined) {
+    const { script, process } = substitution;
+    yield* scriptVerdicts(script, depth + 1, {
+      outputData: process === "output" ? outputData : receivesData,
+      assignmentCapture: allowAssignmentIdentity && process === undefined,
+      allowLogin,
+    });
+  }
+  for (const { word: arm } of alternatives ?? [])
+    for (const expansion of activeShellExpansions(arm))
+      yield* expansionVerdicts(expansion, depth, receivesData, outputData, allowLogin);
 }
 
 function* inputVerdicts(
   { words, targets, inputs, stdin }: ShellCommand,
   flow: CommandFlow,
   depth: number,
-  opaqueInput: boolean
+  opaqueInput: boolean,
+  allowLogin: boolean
 ): Iterable<ReadCredential> {
   const inert = !opaqueInput && flow.outputData && flow.neverRuns;
   const program = basename(plainWord(words[flow.first]) ?? "");
@@ -992,11 +1115,15 @@ function* inputVerdicts(
     let spellings = input.expand ? undefined : input.spellings;
     for (const expansion of expansions ?? []) {
       let reported = false;
-      if (!expansion.projected) {
-        for (const verdict of wordVerdicts(expansion, depth, data, flow.outputData)) {
-          reported ||= !verdict.own;
-          yield verdict;
-        }
+      for (const verdict of expansionVerdicts(
+        expansion,
+        depth,
+        data,
+        flow.outputData,
+        allowLogin
+      )) {
+        reported ||= !verdict.own;
+        yield verdict;
       }
       // Bash still reads the resulting text, but an expansion already reported
       // above should not yield a second verdict based on its source spelling.
@@ -1007,12 +1134,11 @@ function* inputVerdicts(
     }
     if (!scansBody) continue;
     let found = false;
-    for (const result of scriptVerdicts(
-      scanShell(text, depth + 1, spellings),
-      depth + 1,
-      !shellInput,
-      false
-    )) {
+    for (const result of scriptVerdicts(scanShell(text, depth + 1, spellings), depth + 1, {
+      opaqueInput: !shellInput,
+      outputData: false,
+      allowLogin,
+    })) {
       found = true;
       yield result;
     }
@@ -1022,26 +1148,39 @@ function* inputVerdicts(
     }
   }
   for (const { word, writes } of targets)
-    yield* wordVerdicts(
-      word,
-      depth,
-      !writes && !opaqueInput && flow.outputData && flow.inputData,
-      flow.outputData
-    );
+    for (const expansion of activeShellExpansions(word))
+      yield* expansionVerdicts(
+        expansion,
+        depth,
+        !writes && !opaqueInput && flow.outputData && flow.inputData,
+        flow.outputData,
+        allowLogin
+      );
   if (!inert && targets.length > 0) {
     const mention = credentialMention(targets.map(({ word }) => word));
     if (mention !== undefined) yield mention;
   }
 }
 
+interface ScriptPolicy {
+  opaqueInput?: boolean;
+  outputData?: boolean;
+  assignmentCapture?: boolean;
+  allowLogin?: boolean;
+}
+
 function* scriptVerdicts(
   script: ShellScript,
   depth: number,
-  opaqueInput = false,
-  outputData = true,
-  assignmentCapture = false
+  {
+    opaqueInput = false,
+    outputData = true,
+    assignmentCapture = false,
+    allowLogin = true,
+  }: ScriptPolicy = {}
 ): Iterable<ReadCredential> {
-  for (const expansion of script.expansions) yield* scriptVerdicts(expansion, depth + 1);
+  for (const expansion of script.expansions)
+    yield* scriptVerdicts(expansion, depth + 1, { allowLogin });
   for (const source of script.opaque) {
     const mention = collectCredentialMention(scanLiteralShellWords(source));
     if (mention !== undefined) yield mention;
@@ -1092,6 +1231,7 @@ function* scriptVerdicts(
         plainWord(words[flow.first]) ?? ""
       );
       let rawWords: Set<ShellWord> | undefined;
+      let reportedExpansions: Set<ShellExpansion> | undefined;
       for (let j = 0; j < words.length; j++) {
         const word = words[j];
         if (word === undefined) continue;
@@ -1102,16 +1242,23 @@ function* scriptVerdicts(
           j >= flow.first &&
           (word.raw !== word.value || word.rawForMention !== undefined) &&
           !(assignmentBuiltin && SHELL_ASSIGNMENT.test(word.value));
-        for (const verdict of wordVerdicts(
-          word,
-          depth,
-          data,
-          flow.outputData,
-          allowAssignmentIdentity
-        )) {
-          // A failing child already supplied evidence for this substitution's spelling.
-          checkRaw &&= verdict.own;
-          yield verdict;
+        for (const expansion of activeShellExpansions(word)) {
+          for (const verdict of expansionVerdicts(
+            expansion,
+            depth,
+            data,
+            flow.outputData,
+            allowLogin,
+            allowAssignmentIdentity
+          )) {
+            // The child supplied the evidence; do not match the spelling again.
+            if (!verdict.own) {
+              checkRaw = false;
+              reportedExpansions ??= new Set();
+              reportedExpansions.add(expansion);
+            }
+            yield verdict;
+          }
         }
         if (checkRaw) {
           rawWords ??= new Set();
@@ -1119,28 +1266,47 @@ function* scriptVerdicts(
         }
       }
       if (command.group !== undefined)
-        yield* scriptVerdicts(command.group, depth + 1, opaqueInput, flow.outputData);
+        yield* scriptVerdicts(command.group, depth + 1, {
+          opaqueInput,
+          outputData: flow.outputData,
+          allowLogin,
+        });
 
-      let result = opaqueInput
-        ? credentialMention(words, rawWords)
-        : transcriptCommand(words, flow.first, {
-            podPosition: i === 0 ? podPosition : undefined,
-            loginPosition: i !== 0 || directFilters,
-            allowInert: flow.outputData,
-            rawWords,
-          });
-      if (result === undefined) {
+      let found = false;
+      if (opaqueInput) {
+        const mention = credentialMention(words, rawWords);
+        if (mention !== undefined) {
+          found = true;
+          yield mention;
+        }
+      } else {
+        for (const verdict of transcriptCommand(words, flow.first, {
+          podPosition: i === 0 ? podPosition : undefined,
+          loginPosition: allowLogin && (i !== 0 || directFilters),
+          allowInert: flow.outputData,
+          rawWords,
+          depth,
+          outputData: flow.outputData,
+          reportedExpansions,
+        })) {
+          found = true;
+          yield verdict;
+        }
+      }
+      if (!found) {
         const split = splitString(words, flow.first);
         if (split !== undefined) {
-          for (const child of scriptVerdicts(scanShell(split, depth + 1), depth + 1, true, false)) {
-            result = { own: false, description: child.description };
+          for (const child of scriptVerdicts(scanShell(split, depth + 1), depth + 1, {
+            opaqueInput: true,
+            outputData: false,
+          })) {
+            yield { own: false, description: child.description };
             break;
           }
         }
       }
-      if (result !== undefined) yield result;
       if (command.inputs.length > 0 || command.targets.length > 0)
-        yield* inputVerdicts(command, flow, depth, opaqueInput);
+        yield* inputVerdicts(command, flow, depth, opaqueInput, allowLogin);
     }
   }
 }

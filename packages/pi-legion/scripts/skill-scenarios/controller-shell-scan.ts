@@ -5,19 +5,18 @@ export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export interface ShellWord {
   value: string;
   raw: string;
-  // The original spelling, with ANSI-C escapes and pre-expanded here-text restored.
+  // The original spelling, with ANSI-C escapes and pre-expanded text restored.
   rawForMention?: () => string;
   dynamic?: true;
   glob?: true;
   alternatives?: readonly WordAlternative[];
-  substitutions?: readonly Substitution[];
+  expansions?: readonly ShellExpansion[];
 }
 
 interface WordAlternative {
   word: ShellWord;
   // Position of the expansion marker when this is an explicit parameter arm.
   at?: number;
-  projected?: true;
 }
 
 interface Substitution {
@@ -31,11 +30,11 @@ interface SpellingSpan {
   text: string | (() => string);
 }
 
-// The text passed to the next shell holds one unknown character per expansion.
-interface HereExpansion {
+// A command word or here-text holds one unknown character per expansion.
+export interface ShellExpansion {
   at: number;
-  spelling: () => string;
-  substitutions?: readonly Substitution[];
+  spelling: SpellingSpan["text"];
+  substitution?: Substitution;
   alternatives?: readonly WordAlternative[];
   projected?: true;
 }
@@ -44,13 +43,18 @@ interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
-  expansions?: HereExpansion[];
-  spellings?: Map<number, HereExpansion>;
+  expansions?: readonly ShellExpansion[];
+  spellings?: Map<number, ShellExpansion>;
 }
 
 interface HereDoc extends HereInput {
   delimiter: string;
   stripTabs: boolean;
+}
+
+function projectExpansion({ spelling, alternatives }: ShellExpansion, at: number): ShellExpansion {
+  // The outer expansion's commands have already been read. Carry only its spelling.
+  return { at, spelling, alternatives, projected: true };
 }
 
 export interface ShellCommand {
@@ -152,7 +156,7 @@ class Scanner {
   #spellingSpans?: SpellingSpan[];
   constructor(
     private readonly source: string,
-    private readonly expandedSpellings?: ReadonlyMap<number, HereExpansion>
+    private readonly expandedSpellings?: ReadonlyMap<number, ShellExpansion>
   ) {}
 
   #spelling(start: number, end: number, from: number): () => string {
@@ -172,19 +176,12 @@ class Scanner {
     };
   }
 
-  #retainSpelling(at: number, offset: number, here?: HereExpansion[]) {
+  #retainSpelling(at: number) {
     const expansion = this.expandedSpellings?.get(at);
     if (expansion === undefined) return undefined;
-    const { spelling, alternatives } = expansion;
+    const { spelling } = expansion;
     this.#spellingSpans ??= [];
     this.#spellingSpans.push({ start: at, end: at + 1, text: spelling });
-    // The old expansion's commands have already been read. Carry only its spelling.
-    here?.push({
-      at: offset,
-      spelling,
-      ...(alternatives !== undefined && { alternatives }),
-      projected: true,
-    });
     return expansion;
   }
 
@@ -198,7 +195,7 @@ class Scanner {
     for (const doc of docs) {
       while (this.#at < source.length) {
         let line = "";
-        let lineSpellings: [number, HereExpansion][] | undefined;
+        let lineSpellings: [number, ShellExpansion][] | undefined;
         for (;;) {
           const end = source.indexOf("\n", this.#at);
           const part = source.slice(this.#at, end === -1 ? source.length : end);
@@ -264,8 +261,7 @@ class Scanner {
     depth: number,
     end?: "}" | "/" | "`",
     delimiter = false,
-    globQuoted = false,
-    here?: HereExpansion[]
+    globQuoted = false
   ): ShellWord & { delimiterQuoted?: boolean } {
     const { source } = this;
     const start = this.#at;
@@ -276,7 +272,7 @@ class Scanner {
     let dynamic = false;
     let glob = false;
     let alternatives: WordAlternative[] | undefined;
-    let substitutions: Substitution[] | undefined;
+    let expansions: ShellExpansion[] | undefined;
     const parameterArm = end === "}" || end === "/";
     const readExpansions = script !== undefined && !delimiter;
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
@@ -285,16 +281,12 @@ class Scanner {
         script: this.read(depth + 1, close),
         ...(process !== undefined && { process }),
       };
-      if (here === undefined) {
-        substitutions ??= [];
-        substitutions.push(substitution);
-      } else {
-        here.push({
-          at: value.length,
-          spelling: this.#spelling(start, this.#at, from),
-          substitutions: [substitution],
-        });
-      }
+      expansions ??= [];
+      expansions.push({
+        at: value.length,
+        spelling: this.#spelling(start, this.#at, from),
+        substitution,
+      });
       dynamic = true;
       value += UNKNOWN_WORD;
     };
@@ -315,16 +307,19 @@ class Scanner {
         (char === "\\" && quote === undefined && next === UNKNOWN_WORD)
       ) {
         const at = char === UNKNOWN_WORD ? this.#at - 1 : this.#at;
-        const expansion = this.#retainSpelling(at, value.length, here);
+        const expansion = this.#retainSpelling(at);
         const arms = expansion?.alternatives;
-        dynamic ||= expansion !== undefined;
-        if (here === undefined && !delimiter && arms !== undefined) {
+        if (expansion !== undefined && !delimiter) {
+          expansions ??= [];
+          expansions.push(projectExpansion(expansion, value.length));
+          dynamic = true;
+        }
+        if (!delimiter && arms !== undefined) {
           alternatives ??= [];
           for (const arm of arms) {
             alternatives.push({
               word: arm.word,
               ...(arm.at !== undefined && { at: value.length }),
-              projected: true,
             });
           }
         }
@@ -362,7 +357,8 @@ class Scanner {
             if (expansion === undefined) continue;
             const segment = ansiText(raw.slice(offset, i));
             decoded += segment;
-            here?.push({ ...expansion, at: value.length + decoded.length, projected: true });
+            expansions ??= [];
+            expansions.push(projectExpansion(expansion, value.length + decoded.length));
             decoded += UNKNOWN_WORD;
             restored ??= [];
             restored.push(segment, expansion.spelling);
@@ -399,16 +395,14 @@ class Scanner {
           break;
         }
         const arms = this.#parameter(script, depth + 1, globQuoted || quote === '"', value.length);
-        if (here === undefined) {
-          alternatives ??= [];
-          alternatives.push(...arms);
-        } else {
-          here.push({
-            at: value.length,
-            spelling: this.#spelling(expansionStart, this.#at, from),
-            alternatives: arms,
-          });
-        }
+        alternatives ??= [];
+        alternatives.push(...arms);
+        expansions ??= [];
+        expansions.push({
+          at: value.length,
+          spelling: this.#spelling(expansionStart, this.#at, from),
+          alternatives: arms,
+        });
         dynamic = true;
         value += UNKNOWN_WORD;
       } else if (readExpansions && char === "$" && EXPANSION_CHAR.test(next)) {
@@ -417,16 +411,13 @@ class Scanner {
         if (/[A-Za-z_]/.test(next)) {
           do this.#at++;
           while (/\w/.test(source.charAt(this.#at)));
-          if (here === undefined) {
-            const raw = source.slice(name, this.#at);
-            alternatives ??= [];
-            alternatives.push({ word: { value: raw, raw } });
-          }
+          const raw = source.slice(name, this.#at);
+          alternatives ??= [];
+          alternatives.push({ word: { value: raw, raw } });
         } else this.#at++;
-        if (here !== undefined) {
-          const raw = source.slice(name - 1, this.#at);
-          here.push({ at: value.length, spelling: () => raw });
-        }
+        const raw = source.slice(name - 1, this.#at);
+        expansions ??= [];
+        expansions.push({ at: value.length, spelling: raw });
         dynamic = true;
         value += UNKNOWN_WORD;
       } else {
@@ -443,11 +434,11 @@ class Scanner {
       raw,
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
       ...(glob && { glob: true }),
-      ...(substitutions !== undefined && { substitutions }),
+      ...(expansions !== undefined && { expansions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
     };
-    if (here === undefined && !delimiter && spanStart < (this.#spellingSpans?.length ?? 0))
+    if (!delimiter && spanStart < (this.#spellingSpans?.length ?? 0))
       word.rawForMention = this.#spelling(start, this.#at, spanStart);
     return word;
   }
@@ -562,15 +553,7 @@ class Scanner {
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
         const [, fd = "", op = ""] = /^(\d*)(.*)$/.exec(redirect) ?? [];
         const doc = op === "<<" || op === "<<-";
-        const expansions: HereExpansion[] | undefined = op === "<<<" ? [] : undefined;
-        const word = this.#word(
-          currentScript(),
-          depth,
-          close === "`" ? close : undefined,
-          doc,
-          false,
-          expansions
-        );
+        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined, doc);
         let input: HereInput | undefined;
         if (doc) {
           const quoted = word.delimiterQuoted === true;
@@ -588,7 +571,7 @@ class Scanner {
             text: word.value,
             quoted: quotedText(word.raw),
             expand: false,
-            ...(expansions !== undefined && { expansions }),
+            expansions: word.expansions,
           };
         } else {
           const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
@@ -690,8 +673,8 @@ class Scanner {
     }
   }
 
-  hereText(depth: number): { text: string; expansions: HereExpansion[] } {
-    const expansions: HereExpansion[] = [];
+  hereText(depth: number): { text: string; expansions: ShellExpansion[] } {
+    const expansions: ShellExpansion[] = [];
     let text = "";
     while (this.#at < this.source.length) {
       const start = this.#at;
@@ -709,11 +692,14 @@ class Scanner {
         expansions.push({
           at: text.length,
           spelling: this.#spelling(start, this.#at, from),
-          substitutions: [substitution],
+          substitution,
         });
         text += UNKNOWN_WORD;
       } else {
-        if (char === UNKNOWN_WORD) this.#retainSpelling(start, text.length, expansions);
+        if (char === UNKNOWN_WORD) {
+          const expansion = this.#retainSpelling(start);
+          if (expansion !== undefined) expansions.push(projectExpansion(expansion, text.length));
+        }
         text += char;
       }
     }
@@ -722,15 +708,24 @@ class Scanner {
 }
 
 function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
-  for (const substitution of word.substitutions ?? []) into.push(substitution.script);
-  for (const alternative of word.alternatives ?? [])
-    if (!alternative.projected) detachedExpansions(alternative.word, into);
+  for (const { substitution, alternatives } of activeShellExpansions(word)) {
+    if (substitution !== undefined) into.push(substitution.script);
+    for (const { word: arm } of alternatives ?? []) detachedExpansions(arm, into);
+  }
+}
+
+export function* activeShellExpansions({ expansions }: ShellWord): Iterable<ShellExpansion> {
+  if (expansions === undefined) return;
+  // Keep the reader's order: top-level substitutions, then parameter arms.
+  for (const expansion of expansions) if (expansion.substitution !== undefined) yield expansion;
+  for (const expansion of expansions)
+    if (!expansion.projected && expansion.alternatives !== undefined) yield expansion;
 }
 
 export function scanShell(
   source: string,
   depth = 0,
-  expandedSpellings?: ReadonlyMap<number, HereExpansion>
+  expandedSpellings?: ReadonlyMap<number, ShellExpansion>
 ): ShellScript {
   return new Scanner(source, expandedSpellings).read(depth);
 }
@@ -742,7 +737,7 @@ export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
 export function scanHereExpansions(
   source: string,
   depth: number,
-  expandedSpellings?: ReadonlyMap<number, HereExpansion>
+  expandedSpellings?: ReadonlyMap<number, ShellExpansion>
 ) {
   return new Scanner(source, expandedSpellings).hereText(depth);
 }
