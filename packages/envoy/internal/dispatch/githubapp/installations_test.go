@@ -52,9 +52,9 @@ func TestASuspendedInstallationIsNotLive(t *testing.T) {
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app/installations":
-			fmt.Fprintf(w, "[%s,%s]", active, suspended)
+			_, _ = fmt.Fprintf(w, "[%s,%s]", active, suspended)
 		case "/repos/acme/widgets/installation":
-			w.Write(suspended)
+			_, _ = w.Write(suspended)
 		default:
 			githubtest.Unexpected(t, w, r)
 		}
@@ -79,10 +79,10 @@ func installationListing(t *testing.T, total int) *Client {
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app/installations/7":
-			fmt.Fprint(w, `{"id":7,"permissions":{"metadata":"read"}}`)
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"metadata":"read"}}`)
 		case "/app/installations/7/access_tokens":
 			w.WriteHeader(http.StatusCreated)
-			fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+			_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case "/app/installations", "/installation/repositories":
 			q := r.URL.Query()
 			page, _ := strconv.Atoi(q.Get("page"))
@@ -103,13 +103,13 @@ func installationListing(t *testing.T, total int) *Client {
 				}
 			}
 			if isRepo {
-				fmt.Fprintf(w, `{"total_count":%d,"repositories":`, total)
+				_, _ = fmt.Fprintf(w, `{"total_count":%d,"repositories":`, total)
 			}
 			if err := json.NewEncoder(w).Encode(entries); err != nil {
 				t.Errorf("encode installation page: %v", err)
 			}
 			if isRepo {
-				fmt.Fprint(w, "}")
+				_, _ = fmt.Fprint(w, "}")
 			}
 		default:
 			githubtest.Unexpected(t, w, r)

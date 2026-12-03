@@ -72,9 +72,9 @@ func (e *ResponseReadError) Error() string {
 
 func (e *ResponseReadError) Unwrap() error { return e.err }
 
-// restStatus stops go-github's own status handling. The REST transport has already
+// errRESTStatusHandled stops go-github's own status handling. The REST transport has already
 // read the answer and classified it, and raw readers need the complete body even on errors.
-var restStatus = errors.New("Dispatch handled the GitHub REST status")
+var errRESTStatusHandled = errors.New("dispatch handled the GitHub REST status")
 
 type restTransport func(*http.Request) (*http.Response, error)
 
@@ -159,7 +159,7 @@ func (c *Client) buildREST() error {
 		if answer.limited != nil {
 			return nil, answer.limited
 		}
-		return nil, restStatus
+		return nil, errRESTStatusHandled
 	})
 	c.http = &httpClient
 	options := []github.ClientOptionsFunc{

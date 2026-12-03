@@ -53,7 +53,7 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	response, err := c.http.Transport.RoundTrip(call.request)
 	var data []byte
 	if response != nil {
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		if call.answer == nil {
 			data, err = io.ReadAll(response.Body)
 		}

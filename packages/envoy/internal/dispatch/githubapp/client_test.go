@@ -513,7 +513,7 @@ func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 					w.Header().Set("Content-Length", "2")
 				}
 				w.WriteHeader(wantStatus)
-				fmt.Fprint(w, strings.Repeat("x", tc.size))
+				_, _ = fmt.Fprint(w, strings.Repeat("x", tc.size))
 			})
 			body, status, header, err := client.Read(context.Background(), "installation-token", "/repos/acme/web/pulls/7")
 			if body != nil || status != 0 || header != nil {
@@ -565,7 +565,7 @@ func TestARedirectSendsNoAuthorizationOutsideTheAPIOrigin(t *testing.T) {
 		if auth := r.Header.Get("Authorization"); auth != "" {
 			t.Errorf("the other origin received Authorization %q, want none", auth)
 		}
-		fmt.Fprint(w, "answer from the other origin")
+		_, _ = fmt.Fprint(w, "answer from the other origin")
 	}})
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if auth := r.Header.Get("Authorization"); auth != "Bearer installation-token" {

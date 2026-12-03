@@ -39,7 +39,7 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 				t.Fatal(err)
 			}
 			body, err := io.ReadAll(answer.Body)
-			answer.Body.Close()
+			_ = answer.Body.Close()
 			if err != nil {
 				t.Fatal(err)
 			}

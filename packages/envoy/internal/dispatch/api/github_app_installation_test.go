@@ -67,7 +67,7 @@ func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 			return
 		}
-		w.Write(body)
+		_, _ = w.Write(body)
 	})
 	response := agentRequest(t, handler, http.MethodGet, "/api/v1/github/app-installation/acme/widgets", nil, "agent-token")
 	if response.Code != http.StatusOK {

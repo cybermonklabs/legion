@@ -47,7 +47,7 @@ func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.Response
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
-			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
+			_, _ = fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 		}
 	}
 	return func() *httptest.ResponseRecorder { return cacheRequest(client, cache, upstreamPull) }, &now
@@ -142,7 +142,7 @@ func TestAGitHub5xxWhoseBodyExceedsTheBoundStillNamesItsStatus(t *testing.T) {
 					return
 				}
 				w.WriteHeader(http.StatusGatewayTimeout)
-				fmt.Fprint(w, strings.Repeat("x", proxyResponseLimit+1))
+				_, _ = fmt.Fprint(w, strings.Repeat("x", proxyResponseLimit+1))
 			}
 			if kept {
 				wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")

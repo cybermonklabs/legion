@@ -81,10 +81,10 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case repoPath + "/installation", "/app/installations/7":
-					fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","metadata":"read"}}`)
+					_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","metadata":"read"}}`)
 				case "/app/installations/7/access_tokens":
 					w.WriteHeader(http.StatusCreated)
-					fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, now.Add(time.Hour).Format(time.RFC3339))
+					_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, now.Add(time.Hour).Format(time.RFC3339))
 				case row.path:
 					q := r.URL.Query()
 					cursor := row.name == "webhook deliveries"
@@ -103,12 +103,12 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 							linkPath = "/repositories/123/commits/c0ffee/check-runs"
 						}
 						w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, linkPath, q.Encode()))
-						fmt.Fprint(w, row.first)
+						_, _ = fmt.Fprint(w, row.first)
 					case 2:
 						if cursor && q.Get("cursor") != "v1_7+next" || !cursor && q.Get("page") != "7" {
 							t.Errorf("second request query = %s, want the page or cursor from Link", r.URL.RawQuery)
 						}
-						fmt.Fprint(w, row.second)
+						_, _ = fmt.Fprint(w, row.second)
 					default:
 						githubtest.Unexpected(t, w, r)
 					}

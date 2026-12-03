@@ -18,7 +18,7 @@ func clientForMintAnswer(t *testing.T, mint http.HandlerFunc) *Client {
 	return branchServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /app/installations/7":
-			fmt.Fprint(w, `{"permissions":{"contents":"read","issues":"write"}}`)
+			_, _ = fmt.Fprint(w, `{"permissions":{"contents":"read","issues":"write"}}`)
 		case "POST /app/installations/7/access_tokens":
 			mint(w, r)
 		default:
@@ -66,7 +66,7 @@ func TestATokenAnswerPastItsBoundFailsWithResponseTooLarge(t *testing.T) {
 func TestAMintAnswerWiderThanAskedByAnInventedPermissionIsRefused(t *testing.T) {
 	client := clientForMintAnswer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{"token":"test-installation-token","permissions":{"contents":"read","future_permission":"write"}}`)
+		_, _ = fmt.Fprint(w, `{"token":"test-installation-token","permissions":{"contents":"read","future_permission":"write"}}`)
 	})
 	if token, err := client.Token(context.Background(), 7); token != "" || err == nil || !strings.Contains(err.Error(), "wider than the reads asked for: it holds future_permission: write") {
 		t.Fatalf("mint with unknown write permission: token = %q, error = %v; want a refusal naming future_permission: write", token, err)

@@ -113,7 +113,7 @@ func objectListing(t *testing.T, bodies map[string][]byte) *Client {
 			githubtest.Unexpected(t, w, r)
 			return
 		}
-		w.Write(bodies[endpoint])
+		_, _ = w.Write(bodies[endpoint])
 	}})
 	return pageTestClient(t, base)
 }
