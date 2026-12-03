@@ -451,6 +451,7 @@ test("a machine login approved on the page joins the list", async () => {
     identifiers: ["devbox.example.com"],
     kind: "launcher_credential",
     lifetime_seconds: 604800,
+    machine_account: null,
     reason: "",
     record_id: "req-1",
     requested_at: "2026-10-03T12:00:00Z",
@@ -458,6 +459,7 @@ test("a machine login approved on the page joins the list", async () => {
     service: null,
     session: { enrollment: null, request: null },
     state: "pending",
+    thumbprint: null,
   };
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(pending);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockImplementation(

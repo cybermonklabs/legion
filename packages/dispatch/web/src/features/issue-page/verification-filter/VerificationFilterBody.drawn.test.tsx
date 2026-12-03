@@ -19,6 +19,7 @@ import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckV2, IssueCoverage } from "../../../api/types";
 import type { WholeList } from "../../../api/whole-list";
+import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { documentRow, issueSummary } from "../../refs/reference-fixture";
@@ -52,7 +53,6 @@ import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
-import { shortCommit } from "./statement-state";
 import {
   type FailedRead,
   queryTyped,

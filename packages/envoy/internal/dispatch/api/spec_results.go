@@ -265,8 +265,12 @@ func (s *server) writeSpecCheckResult(
 	row := specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
-		Session: actor.Credential.Session,
-		Test:    model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
+		Test: model.SpecCheckTest{Runner: check.Runner, Selector: check.Selector, Job: check.Job},
+		// The principal is the broker's own spelling of the run's workflow (oauthwire.ResultPrincipal),
+		// so the identity on a result is the one the broker authenticated.
+		Recorder: model.SpecCheckRecorder{
+			Session: actor.Credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
+		},
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {

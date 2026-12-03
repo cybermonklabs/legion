@@ -13,13 +13,18 @@ import {
   primaryButtonEnabledHoverBg,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { signInScopeStartsTicked, signInScopesText } from "../settings/dispatch-scope-choices";
+import {
+  BOX_SIGN_IN_APPROVE,
+  signInScopeStartsTicked,
+  signInScopesText,
+} from "../settings/dispatch-scope-choices";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialDecisionButtons } from "./CredentialDecisionButtons";
 import { CredentialRecordFacts } from "./CredentialRecordFacts";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";
+import { signInsQuery } from "./logic/signins";
 import { MachineLoginsSection } from "./MachineLoginsSection";
 
 /** What the login's decision was, in place of the buttons that decide it: one just made on this
@@ -70,6 +75,29 @@ function MachineLoginDecision({
   );
 }
 
+/** The box already signed in. The decision changes only whether it holds approve. */
+function BoxApproveDecision({ state }: { state: RecordResponse["state"] }): ReactNode {
+  let message: string;
+  switch (state) {
+    case "approved":
+      message =
+        "Approved. This box sign-in was given approve, which it keeps until the sign-in is revoked in Settings.";
+      break;
+    case "denied":
+      message = "Denied. This request granted no approve scope.";
+      break;
+    case "expired":
+      message = "This request expired before anyone decided it.";
+      break;
+    case "revoked":
+      message = "This box sign-in was revoked.";
+      break;
+    default:
+      return null;
+  }
+  return <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>{message}</p>;
+}
+
 /** What an Approve press sends, read from the page when it is pressed: the record and the code it
  *  was looked up by, and the scopes ticked, null for a machine login, which sends none. */
 interface ApprovalPress {
@@ -99,6 +127,10 @@ interface ApprovalPress {
  * unticked. Approve sends only ticked boxes of scopes the record asked for, so the page never
  * sends a scope it did not show. The list below marks each sign-in with its approved scopes; it
  * starts no agent session and reads no secret.
+ *
+ * A box-approve request starts unticked. Its approval adds the scope to an existing sign-in,
+ * mints no credential, and uses the same decision route
+ * (`PUT /api/v2/credential-requests/{id}/state`) as the other approvals.
  */
 export function MachineLoginPage(): ReactNode {
   const [code, setCode] = useState("");
@@ -121,6 +153,7 @@ export function MachineLoginPage(): ReactNode {
   });
   // A lookup Dispatch answered with nothing it kept shows nothing until it is looked up again.
   const record = lookup.data ?? undefined;
+  const boxApprove = record?.kind === "person_signin_approve";
   // The code the shown record was looked up by, not whatever the field holds now.
   const lookedUpCode = lookup.variables ?? "";
 
@@ -138,8 +171,12 @@ export function MachineLoginPage(): ReactNode {
     label: () => "Approval of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided, press) => {
-      void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
-      void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
+      if (boxApprove) {
+        void queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey });
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+        void queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
+      }
       // Decided, with no answer to say how: the record is looked up again for its decision.
       if (decided === null) lookup.mutate(press.code);
     },
@@ -155,7 +192,11 @@ export function MachineLoginPage(): ReactNode {
       approve.mutate({
         code: lookedUpCode,
         recordId: record?.record_id ?? "",
-        scopes: askedScopes === null ? null : ticked.filter((scope) => askedScopes.includes(scope)),
+        scopes: boxApprove
+          ? ticked.filter((scope) => scope === BOX_SIGN_IN_APPROVE.id)
+          : askedScopes === null
+            ? null
+            : ticked.filter((scope) => askedScopes.includes(scope)),
       }),
   };
   const deny = useKeyedWrite<RecordResponse>({
@@ -165,7 +206,9 @@ export function MachineLoginPage(): ReactNode {
     label: () => "Denial of a machine login",
     onSettled: () => submitGuard.release(),
     onSuccess: (decided) => {
-      void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+      if (!boxApprove) {
+        void queryClient.invalidateQueries({ queryKey: ["credential-pending"] });
+      }
       if (decided === null) lookup.mutate(lookedUpCode);
     },
   });
@@ -181,11 +224,12 @@ export function MachineLoginPage(): ReactNode {
     });
   };
   // What a decision made on this page left: the route answers the record as the broker left it,
-  // decided with the launcher credential an approval minted or none for a denial.
+  // decided with the credential a machine login or Dispatch sign-in approval minted. A box
+  // approval and every denial name none.
   const approved = approve.data ?? undefined;
   const denied = deny.data ?? undefined;
   // The looked-up record and its decision as the page now knows them: a decision made here leaves
-  // the record decided, with the credential an approval minted.
+  // the record decided, with the credential an approval minted, if any.
   const shown = record === undefined ? undefined : (approved ?? denied ?? record);
   const view = shown === undefined ? undefined : { decided: shown.decided, record: shown };
 
@@ -236,7 +280,9 @@ export function MachineLoginPage(): ReactNode {
       {view === undefined ? null : (
         <div className="max-w-2xl space-y-4">
           <CredentialRecordFacts onTickedChange={setTicked} record={view.record} ticked={ticked} />
-          {view.record.state === "expired" ? (
+          {boxApprove && view.record.state !== "pending" ? (
+            <BoxApproveDecision state={view.record.state} />
+          ) : view.record.state === "expired" ? (
             <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
               This login expired before anyone decided it.
             </p>

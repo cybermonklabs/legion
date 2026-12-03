@@ -54,8 +54,10 @@ margin holds Comments and Pinned. Each issue-owned anchored comment thread is on
 replies, inline reply and author-edit controls, mark-aligned cross-hover, and resolved history
 behind `Resolved (N)`. Project-document thread replies are handled by the margin-by-owner
 surface. Below the `xl` breakpoint, navigation is a drawer and the margin is a bottom sheet;
-opening a thread uses a full-height view with a bottom-pinned composer. Controls use 44 px
-minimum touch targets.
+opening a thread uses a full-height view with a bottom-pinned composer. Below the `xl` breakpoint
+(1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
+is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
+by its own classes.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload, from the owner's list of documents read at that name (`GET /api/v2/issues/{key}/artifacts?include=text&slug=<name>` or, for a project's own document, `GET /api/v2/projects/{key}/artifacts?issue=none&include=text&slug=<name>`, whose `slug` takes a slug or a filename), and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.

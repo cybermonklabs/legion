@@ -12,19 +12,21 @@ import type {
 import { usesFakeBroker } from "./harness-broker";
 import { harnessPorts } from "./harness-ports";
 
-function fixtureUrl(path: string): string {
-  return `http://127.0.0.1:${harnessPorts().fakeBroker.port}${path}`;
-}
-
-async function fixtureRequest(path: string, body: unknown): Promise<void> {
-  const response = await fetch(fixtureUrl(path), {
-    body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
-    method: "PUT",
-  });
+async function fixtureRequest(path: string, body?: unknown): Promise<Response> {
+  const response = await fetch(
+    `http://127.0.0.1:${harnessPorts().fakeBroker.port}${path}`,
+    body === undefined
+      ? { method: "GET" }
+      : {
+          body: JSON.stringify(body),
+          headers: { "Content-Type": "application/json" },
+          method: "PUT",
+        }
+  );
   if (!response.ok) {
     throw new Error(`fake broker ${path}: ${response.status}`);
   }
+  return response;
 }
 
 /** Replaces the fake broker's listed credential requests wholesale, pending and expired, and
@@ -116,6 +118,7 @@ export async function seedDispatchSignIn(asked: readonly string[]): Promise<void
         identifiers,
         kind: "launcher_credential",
         lifetime_seconds: 900,
+        machine_account: null,
         reason,
         record_id: dispatchSignIn.recordId,
         requested_at: requestedAt,
@@ -123,6 +126,7 @@ export async function seedDispatchSignIn(asked: readonly string[]): Promise<void
         service: null,
         session: { enrollment: null, request: null },
         state: "pending",
+        thumbprint: null,
       },
     },
   ]);
@@ -167,10 +171,7 @@ export async function setBrokerDeviceGrant(served: boolean): Promise<void> {
  *  `setPendingCredentialRequests` is. */
 export async function fakeBrokerDecisions(): Promise<FakeDecision[]> {
   test.skip(!usesFakeBroker, "this run's server reads no fake broker (e2e/harness-broker.ts)");
-  const response = await fetch(fixtureUrl("/__fixture/decisions"));
-  if (!response.ok) {
-    throw new Error(`fake broker /__fixture/decisions: ${response.status}`);
-  }
+  const response = await fixtureRequest("/__fixture/decisions");
   return (await response.json()) as FakeDecision[];
 }
 

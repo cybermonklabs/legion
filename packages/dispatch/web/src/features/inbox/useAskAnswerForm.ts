@@ -121,7 +121,7 @@ function changesAnswer({ input }: AnswerPress): boolean {
 
 /** The versions a press of an answer to `ask` judges: each document the request names, at the
  *  version the request names (`requestVersions`). */
-function formRefusalVersionsOf(ask: AskWriteV2): string | undefined {
+export function formRefusalVersionsOf(ask: AskWriteV2): string | undefined {
   return ask.approval === undefined
     ? undefined
     : requestVersions(ask.approval.documents, {

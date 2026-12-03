@@ -50,6 +50,8 @@ import { harnessPorts } from "./harness-ports";
 // token is not. It verifies no caller: the token the server presents,
 // e2e/fake-broker-account-token's, is never read. Every decision it receives of a machine login
 // (`FakeDecision`) is listed by `GET /__fixture/decisions`. Every other broker route answers 404.
+// A box-approve request seeded through /__fixture/machine-logins names its sign-in by id, and its
+// decision is refused unless Dispatch relays the browser header it relays for a human caller.
 
 /** A credential request as the broker lists it, beside the approver it waits on: the row is the
  *  SPA's own type, so a change to the contract fails the typecheck here too. Its `state` is the
@@ -65,6 +67,8 @@ export type FakePendingRequest = CredentialPendingRow & { readonly approver: str
 export interface FakeMachineLogin {
   readonly code: string;
   record: RecordResponse;
+  /** The sign-in a box-approve request can change. Other machine-code records name none. */
+  readonly signInId?: string;
 }
 
 /** The body of a decision as Dispatch sends it to the broker (`cipher.Decision`): the person
@@ -89,7 +93,7 @@ export interface FakeDecision {
 
 /** One person's sign-in on one machine, as `GET /v1/person-signins` lists it beside the person it
  *  belongs to: the row is the SPA's own type, so a change to the contract fails the typecheck
- *  here too. Revoking it drops it from the list, as the real broker's revoke does. */
+ *  here too, including `approve`. Revoking it drops it from the list, as the real broker's revoke does. */
 export type FakeSignIn = PersonSignInResp & { readonly person: string };
 
 /** A live grant as `GET /v1/grants?approver=<login>` lists it, beside the login whose list holds
@@ -156,6 +160,24 @@ function rowState(row: FakePendingRequest): NonNullable<FakePendingRequest["stat
   return awaitsDecision(row) ? "pending" : "expired";
 }
 
+/** The browser proof Dispatch relays on lookup and on decisions for a box sign-in. */
+const BROWSER_HEADER = "Dispatch-Approver-Browser";
+
+function boxSignIn(login: FakeMachineLogin): FakeSignIn | undefined {
+  // The seed must name the sign-in under the request's person and key.
+  return state.signIns.find(
+    (row) =>
+      row.signin_id === login.signInId &&
+      row.person === login.record.approver &&
+      row.thumbprint === login.record.thumbprint
+  );
+}
+
+/** Lookup and decision refuse the same way when Dispatch did not relay its human caller. */
+function browserSignInRequired(): Response {
+  return brokerError(403, "BROWSER_SIGN_IN_REQUIRED", "sign in to Dispatch in your browser");
+}
+
 /** A machine login's record as the broker reads it now: one nobody decided whose deadline has
  *  passed is expired, with no decision, before the broker's sweep ends it and after
  *  (internal/cipher/requests's ReadRecord). */
@@ -163,6 +185,9 @@ function currentRecord(login: FakeMachineLogin): RecordResponse {
   const { record } = login;
   if (record.decided === null && Date.parse(record.expires_at) <= Date.now()) {
     return { ...record, state: "expired" };
+  }
+  if (record.state === "pending" && record.kind === "person_signin_approve" && !boxSignIn(login)) {
+    return { ...record, state: "revoked" };
   }
   return record;
 }
@@ -178,17 +203,33 @@ function currentRecord(login: FakeMachineLogin): RecordResponse {
  *  SCOPES_ON_DENIAL. The broker's other refusals of a machine login (a missing approver or code,
  *  a code that does not match, a record already decided, a scope that is not asked for or not
  *  consentable) are gone, since nothing drives this listener into them. An approval mints the
- *  credential the login then holds, named after the record so a test can read it. */
+ *  credential the login then holds, named after the record so a test can read it.
+ *  A box-approve decision also checks the browser proof (`browserHeader`, the header Dispatch
+ *  relays for its human caller), code and scope, and changes only its sign-in. It never mints a
+ *  credential. */
 function applyDecision(
   login: FakeMachineLogin,
   approve: boolean,
-  body: FakeDecisionBody
+  body: FakeDecisionBody,
+  browserHeader: string | null
 ): Response {
   const { record } = login;
+  const boxApprove = record.kind === "person_signin_approve";
+  if (boxApprove) {
+    if (browserHeader !== "true") return browserSignInRequired();
+    if (!body.code) return brokerError(400, "CODE_REQUIRED", "code is required");
+    if (normalizeCode(body.code) !== normalizeCode(login.code)) {
+      return brokerError(403, "CODE_MISMATCH", "the code does not match this request");
+    }
+  }
   if (record.approver !== "anyone" && record.approver !== body.approver) {
     return brokerError(403, "NOT_APPROVER", `${body.approver} may not decide this request`);
   }
-  if (currentRecord(login).state === "expired") {
+  const current = currentRecord(login).state;
+  if (boxApprove && current !== "pending") {
+    return brokerError(409, "RECORD_TERMINAL", `this box-approve request is ${current}`);
+  }
+  if (current === "expired") {
     return brokerError(
       409,
       "RECORD_TERMINAL",
@@ -204,7 +245,18 @@ function applyDecision(
       return brokerError(400, "SCOPES_ON_DENIAL", "a denial takes no scopes");
     }
   }
-  const credentialID = approve ? `cred-${record.record_id}` : null;
+  if (boxApprove && approve) {
+    if (body.scopes?.length !== 1 || body.scopes[0] !== "approve") {
+      return brokerError(
+        400,
+        "SCOPES_REQUIRED",
+        'a box-approve approval requires scopes: ["approve"]'
+      );
+    }
+    const signIn = boxSignIn(login);
+    state.signIns = state.signIns.map((row) => (row === signIn ? { ...row, approve: true } : row));
+  }
+  const credentialID = approve && !boxApprove ? `cred-${record.record_id}` : null;
   login.record = {
     ...record,
     decided: {
@@ -214,8 +266,8 @@ function applyDecision(
     },
     state: approve ? "approved" : "denied",
   };
-  // The two decisions answer two different shapes: an approval names the credential it
-  // minted (DecisionResponse), a denial names the state alone (StateResponse).
+  // The two decisions answer two different shapes: an approval names the credential it minted,
+  // or null for a box sign-in (DecisionResponse). A denial names the state alone (StateResponse).
   const answer: DecisionResponse | StateResponse = approve
     ? { credential_id: credentialID, state: "approved" }
     : { state: "denied" };
@@ -231,7 +283,7 @@ async function decide(recordID: string, approve: boolean, request: Request): Pro
     return brokerError(404, "NOT_FOUND", "no such credential request");
   }
   const body = (await request.json()) as FakeDecisionBody;
-  const answer = applyDecision(login, approve, body);
+  const answer = applyDecision(login, approve, body, request.headers.get(BROWSER_HEADER));
   const decision: FakeDecision = {
     body,
     decision: approve ? "approve" : "deny",
@@ -399,6 +451,7 @@ const server = Bun.serve({
     // Only the typed code selects a machine login (decision 13), so this answers that login's
     // record whole, decided, expired or neither, as internal/cipher/api/handlers_ui_machinelogin.go
     // does.
+    // A box-approve code selects its own record, visible only to a signed-in browser caller.
     if (request.method === "POST" && url.pathname === "/v1/machine-logins/lookup") {
       const { code } = (await request.json()) as { code?: string };
       if ((code ?? "") === "") {
@@ -409,6 +462,12 @@ const server = Bun.serve({
       );
       if (login === undefined) {
         return brokerError(404, "NO_SUCH_CODE", "no pending machine login has this code");
+      }
+      if (
+        login.record.kind === "person_signin_approve" &&
+        request.headers.get(BROWSER_HEADER) !== "true"
+      ) {
+        return browserSignInRequired();
       }
       return Response.json(currentRecord(login));
     }

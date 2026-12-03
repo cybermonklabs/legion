@@ -172,9 +172,10 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
       {...attributes}
       {...listeners}
     >
-      {/* Below `xl` every anchor is `inline-flex` with centred items (the 44 px touch rule in
-          styles.css), so the key and title are stacked and start-aligned explicitly, and bounded
-          to the card: a title with no break in it wraps inside the card rather than past it. */}
+      {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
+          `styles.css` makes the link `inline-flex` with centred items. The key and title are
+          stacked and start-aligned explicitly and bounded to the card, so even an unbroken
+          title wraps inside the card rather than past it. */}
       <Link
         className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
         data-issue-link

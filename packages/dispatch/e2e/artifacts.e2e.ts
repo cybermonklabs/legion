@@ -455,144 +455,150 @@ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, 
   await expect(page.getByTestId("artifact-notes-md")).toBeVisible();
 });
 
-// SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
-// tabs with each tab's box measured, at 390 px and back, then the comment margin hidden and shown
-// again.
-test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
-  page,
-}, testInfo) => {
-  await createProject({ key: "OPS", name: "Ops" });
-  const issue = await createIssue({ project: "OPS", title: "Customer update" });
-  await page.goto(`/issues/${issue.key}/conversation`);
-  // Every issue has its own document, so the tab opens counting one.
-  await expect(page.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
+// The tour's 390 px read is a phone's: with touch on, as a phone has it, below 1280 px each tab
+// keeps the 44 px floor, which holds only for a coarse pointer.
+test.describe("with touch on, as on a phone", () => {
+  test.use({ hasTouch: true });
 
-  const name = "cu-update-2026-09-15.md";
-  const upload = await createIssueArtifact(issue.key, {
-    content: "# Draft\n\nHi team, here is this week's update.\n",
-    name,
+  // SLOW(>=2s): a real upload the live feed counts into the tab, and the keyboard tour of eleven
+  // tabs with each tab's box measured, at 390 px and back, then the comment margin hidden and shown
+  // again.
+  test("an uploaded document is linked from the Activity tab and counted on its own tab", async ({
+    page,
+  }, testInfo) => {
+    await createProject({ key: "OPS", name: "Ops" });
+    const issue = await createIssue({ project: "OPS", title: "Customer update" });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    // Every issue has its own document, so the tab opens counting one.
+    await expect(page.getByRole("tab", { exact: true, name: "Artifacts 1" })).toBeVisible();
+
+    const name = "cu-update-2026-09-15.md";
+    const upload = await createIssueArtifact(issue.key, {
+      content: "# Draft\n\nHi team, here is this week's update.\n",
+      name,
+    });
+
+    // The live event feed refreshes the issue and its tabs: no reload.
+    await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
+    const tablist = page.getByRole("tablist", { name: "Issue detail" });
+    const tabs = tablist.getByRole("tab");
+    await expect(tabs).toHaveCount(11);
+    // Every tab lies whole inside the tablist, which never scrolls sideways: eleven tabs that do not
+    // fit its width wrap onto a further line (dispatch://INFRA-5200, the layout rule's 4). A tab is
+    // one line, at most 48 px tall: the tabs wrap between tabs, never inside one.
+    const wholeInTablist = (tab: Locator) =>
+      expect
+        .poll(async () => {
+          const [listBox, box, scrolls] = await Promise.all([
+            tablist.boundingBox(),
+            tab.boundingBox(),
+            tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
+          ]);
+          const listLeft = listBox?.x ?? 0;
+          const listRight = listLeft + (listBox?.width ?? 0);
+          const left = box?.x ?? Number.NEGATIVE_INFINITY;
+          const right = left + (box?.width ?? 0);
+          return (
+            !scrolls &&
+            left >= listLeft - 0.5 &&
+            right <= listRight + 0.5 &&
+            (box?.height ?? Number.POSITIVE_INFINITY) <= 48
+          );
+        })
+        .toBe(true);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
+    await expect(tabs).toHaveText([
+      "Dashboard",
+      "Spec",
+      "Verification",
+      "Plan",
+      "Steps",
+      "Conversation",
+      "Children",
+      "Artifacts 2",
+      "Activity",
+      "Decisions",
+      "Collaborators",
+    ]);
+    // At 390 px the eleven tabs take more than one line.
+    const tops = await tabs.evaluateAll((nodes) =>
+      nodes.map((node) => Math.round(node.getBoundingClientRect().top))
+    );
+    expect(new Set(tops).size).toBeGreaterThan(1);
+    const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
+    await expect(conversationTab).toHaveAttribute("aria-selected", "true");
+    await wholeInTablist(conversationTab);
+    await page.getByRole("tab", { name: "Spec" }).focus();
+    for (const label of [
+      "Verification",
+      "Plan",
+      "Steps",
+      "Conversation",
+      "Children",
+      "Artifacts 2",
+      "Activity",
+      "Decisions",
+      "Collaborators",
+    ] as const) {
+      await page.keyboard.press("ArrowRight");
+      const tab = page.getByRole("tab", { exact: true, name: label });
+      await expect(tab).toBeFocused();
+      await wholeInTablist(tab);
+      expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    }
+    await page.keyboard.press("Home");
+    const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
+    await expect(dashboardTab).toBeFocused();
+    await wholeInTablist(dashboardTab);
+    expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await page.keyboard.press("End");
+    await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
+    await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
+    // The comment margin coming back narrows the tablist with no change of tab, and Activity, chosen
+    // with the margin hidden, is still whole inside it.
+    await page.getByRole("button", { name: "Hide margin" }).click();
+    await expect(page.getByTestId("margin-rail")).toBeVisible();
+    const activityTab = page.getByRole("tab", { name: "Activity" });
+    await activityTab.click();
+    await expect(activityTab).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("button", { name: "Show margin" }).click();
+    // The count of eleven above settled the tabs, so one read lists them all.
+    for (const tab of await tabs.all()) {
+      await wholeInTablist(tab);
+    }
+
+    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const added = rows.filter({ hasText: `added ${name}` });
+    await expect(added).toHaveCount(1);
+    await page.screenshot({ path: testInfo.outputPath("activity-added-artifact.png") });
+
+    // A second upload under the same name is a new version; its line links that version. It
+    // replaces the whole document, so it names the token of the version it replaces.
+    await createIssueArtifact(issue.key, {
+      content: "# Draft\n\nRevised.\n",
+      name,
+      precondition: await documentBase(upload.artifact.id),
+    });
+    const saved = rows.filter({ hasText: `saved ${name} v2` });
+    await expect(saved).toHaveCount(1);
+    await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
+    await expect(saved.getByRole("link", { name })).toHaveAttribute(
+      "href",
+      `/issues/${issue.key}/artifacts/${upload.artifact.slug}?v=2`
+    );
+
+    // The upload is an Activity line and nothing else: the Conversation draws no row for it.
+    await page.getByRole("tab", { name: "Conversation" }).click();
+    await expect(
+      page.getByRole("list", { name: "Conversation turns" }).getByText(`added ${name}`)
+    ).toHaveCount(0);
+    await page.getByRole("tab", { name: "Activity" }).click();
+
+    await added.getByRole("link", { name }).click();
+    await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
+    await expect(page.getByTestId("artifact-header")).toContainText(name);
   });
-
-  // The live event feed refreshes the issue and its tabs: no reload.
-  await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
-  const tablist = page.getByRole("tablist", { name: "Issue detail" });
-  const tabs = tablist.getByRole("tab");
-  await expect(tabs).toHaveCount(11);
-  // Every tab lies whole inside the tablist, which never scrolls sideways: eleven tabs that do not
-  // fit its width wrap onto a further line (dispatch://INFRA-5200, the layout rule's 4). A tab is
-  // one line, at most 48 px tall: the tabs wrap between tabs, never inside one.
-  const wholeInTablist = (tab: Locator) =>
-    expect
-      .poll(async () => {
-        const [listBox, box, scrolls] = await Promise.all([
-          tablist.boundingBox(),
-          tab.boundingBox(),
-          tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
-        ]);
-        const listLeft = listBox?.x ?? 0;
-        const listRight = listLeft + (listBox?.width ?? 0);
-        const left = box?.x ?? Number.NEGATIVE_INFINITY;
-        const right = left + (box?.width ?? 0);
-        return (
-          !scrolls &&
-          left >= listLeft - 0.5 &&
-          right <= listRight + 0.5 &&
-          (box?.height ?? Number.POSITIVE_INFINITY) <= 48
-        );
-      })
-      .toBe(true);
-  const viewport = page.viewportSize();
-  await page.setViewportSize({ height: viewport?.height ?? 800, width: 390 });
-  await expect(tabs).toHaveText([
-    "Dashboard",
-    "Spec",
-    "Verification",
-    "Plan",
-    "Steps",
-    "Conversation",
-    "Children",
-    "Artifacts 2",
-    "Activity",
-    "Decisions",
-    "Collaborators",
-  ]);
-  // At 390 px the eleven tabs take more than one line.
-  const tops = await tabs.evaluateAll((nodes) =>
-    nodes.map((node) => Math.round(node.getBoundingClientRect().top))
-  );
-  expect(new Set(tops).size).toBeGreaterThan(1);
-  const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
-  await expect(conversationTab).toHaveAttribute("aria-selected", "true");
-  await wholeInTablist(conversationTab);
-  await page.getByRole("tab", { name: "Spec" }).focus();
-  for (const label of [
-    "Verification",
-    "Plan",
-    "Steps",
-    "Conversation",
-    "Children",
-    "Artifacts 2",
-    "Activity",
-    "Decisions",
-    "Collaborators",
-  ] as const) {
-    await page.keyboard.press("ArrowRight");
-    const tab = page.getByRole("tab", { exact: true, name: label });
-    await expect(tab).toBeFocused();
-    await wholeInTablist(tab);
-    expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-  }
-  await page.keyboard.press("Home");
-  const dashboardTab = page.getByRole("tab", { exact: true, name: "Dashboard" });
-  await expect(dashboardTab).toBeFocused();
-  await wholeInTablist(dashboardTab);
-  expect((await dashboardTab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-  await page.keyboard.press("End");
-  await expect(page.getByRole("tab", { exact: true, name: "Collaborators" })).toBeFocused();
-  await page.setViewportSize({ height: viewport?.height ?? 800, width: viewport?.width ?? 1280 });
-  // The comment margin coming back narrows the tablist with no change of tab, and Activity, chosen
-  // with the margin hidden, is still whole inside it.
-  await page.getByRole("button", { name: "Hide margin" }).click();
-  await expect(page.getByTestId("margin-rail")).toBeVisible();
-  const activityTab = page.getByRole("tab", { name: "Activity" });
-  await activityTab.click();
-  await expect(activityTab).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "Show margin" }).click();
-  // The count of eleven above settled the tabs, so one read lists them all.
-  for (const tab of await tabs.all()) {
-    await wholeInTablist(tab);
-  }
-
-  const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-  const added = rows.filter({ hasText: `added ${name}` });
-  await expect(added).toHaveCount(1);
-  await page.screenshot({ path: testInfo.outputPath("activity-added-artifact.png") });
-
-  // A second upload under the same name is a new version; its line links that version. It
-  // replaces the whole document, so it names the token of the version it replaces.
-  await createIssueArtifact(issue.key, {
-    content: "# Draft\n\nRevised.\n",
-    name,
-    precondition: await documentBase(upload.artifact.id),
-  });
-  const saved = rows.filter({ hasText: `saved ${name} v2` });
-  await expect(saved).toHaveCount(1);
-  await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
-  await expect(saved.getByRole("link", { name })).toHaveAttribute(
-    "href",
-    `/issues/${issue.key}/artifacts/${upload.artifact.slug}?v=2`
-  );
-
-  // The upload is an Activity line and nothing else: the Conversation draws no row for it.
-  await page.getByRole("tab", { name: "Conversation" }).click();
-  await expect(
-    page.getByRole("list", { name: "Conversation turns" }).getByText(`added ${name}`)
-  ).toHaveCount(0);
-  await page.getByRole("tab", { name: "Activity" }).click();
-
-  await added.getByRole("link", { name }).click();
-  await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
-  await expect(page.getByTestId("artifact-header")).toContainText(name);
 });
 
 test("the Artifacts badge counts the rows the tab lists, and a row's details are not truncated @phone", async ({

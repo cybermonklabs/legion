@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import type { Actor, CheckV2 } from "../../../api/types";
+import { shortCommit } from "../../../lib/commits";
 import {
   forcedColorsPressedOutline,
   pageFailedText,
@@ -75,7 +76,6 @@ import {
   type CheckReading,
   STATEMENT_STATES,
   type StatementReading,
-  shortCommit,
   statementCounts,
   type VerificationReading,
   verificationReading,

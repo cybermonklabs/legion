@@ -205,6 +205,21 @@ test("VersionView renders the version read-only with the highlighted quote focus
   }
 });
 
+test("VersionView reveals the editor's root once the past version is drawn", async () => {
+  const { editors, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the past specification",
+  });
+
+  try {
+    await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("VersionView renders a typed callout with the manifest the page was built with", async () => {
   const markdown = ':::callout{#callout-1 kind="warning" title="Read this"}\nBody text.\n:::\n';
   const markdownTree = treeOf(markdown);
