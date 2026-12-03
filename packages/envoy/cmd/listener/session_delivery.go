@@ -206,12 +206,8 @@ type sessionDelivery struct {
 	// delivery without one.
 	privateProjects *privateProjects
 	// sessions is the session registry whose stored record of a session (session.SessionEntry)
-	// the rewind rule reads at each write that gives the session's consumer the private form of a
-	// project it did not carry (gainedKeys), for the projects that record lists: a project the write
-	// names restarts the consumer only where the record lists it, lists no projects (nil) or is
-	// missing, and "*" restarts it for each project the record lists, judged with the record's
-	// person. privateFilterProjects reads the record for a session this replica has not admitted.
-	// connectSessionDelivery takes the registry, and refuses a delivery without one.
+	// the rewind rule (gainedKeys) reads, and privateFilterProjects reads for a session this
+	// replica has not admitted: connectSessionDelivery takes it, and refuses a delivery without one.
 	sessions *session.SessionRegistry
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
@@ -501,9 +497,8 @@ func (m *sessionDelivery) carriedPrivateProjects(ctx context.Context, sessionID 
 // a session that gains no private filter is never restarted, and neither is one whose gain comes
 // only from its token newly listing the project (gainedKeys). The filter rule
 // (privateFilterProjects) reads the same answer of the view, so every gain the rewind rule
-// restarts the consumer for is a gain of the filter, and the filter's gains that restart nothing
-// are those of a project with no key time and those that come only from the token newly listing
-// the project.
+// restarts the consumer for is a gain of the filter; gainedKeys names the gains that restart
+// nothing.
 //
 // Every private-form message of a project is stored at or after its private_since: Dispatch sets
 // it before it writes the key, writes the key before the closing commits, and stores the project's
