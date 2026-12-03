@@ -36,7 +36,7 @@ type seedPlan struct {
 	issueAsks     []int
 	issueComments []int
 
-	// The first open issue-owned asks get long reply threads and stay open for the answer trace.
+	// The first open standalone issue asks get long reply threads for the answer trace.
 	hotAskThreads []int
 
 	// hub is the issue with HubLinks children and HubLinks blockers, the heavily linked node
@@ -95,9 +95,9 @@ type documentPlan struct {
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask
-// is owned by the document it is anchored in, and a block ask names a document and a block of it
-// through block_artifact_id. Options is how many options it offers, each of them a part of the
-// ask beside its question (refs.AskParts); an ask with none takes a free-text answer alone.
+// is owned by the document it is anchored in. A block ask belongs to its block document's issue,
+// or to the block document itself if it has no issue. Options is how many options it offers.
+// Each is a part beside its question (refs.AskParts). An ask with none takes a free-text answer alone.
 type askPlan struct {
 	ID        string
 	Issue     int
@@ -411,20 +411,23 @@ func (p *seedPlan) planAsks() {
 		case 1:
 			ask.Document = index % len(p.documents)
 		case 2:
-			ask.Issue = index % len(p.issues)
 			// asks_block_id_unique holds one ask to a block, so each block ask takes a
 			// document of its own and, once the documents run out, the next paragraph of it.
 			ask.BlockDoc = index % len(p.documents)
 			ask.BlockID = fmt.Sprintf("b%d", 2+(index/len(p.documents))%paragraphsPerVersion)
+			ask.Issue = p.documents[ask.BlockDoc].Issue
+			if ask.Issue < 0 {
+				ask.Document = ask.BlockDoc
+			}
 		default:
-			ask.Issue = index % len(p.issues)
-		}
-		if s.expertPress && ask.Issue >= 0 {
-			// Reserve a few issue-owned questions that the write trace can answer.
-			if ask.State == "open" && ask.BlockDoc < 0 && len(p.hotAskThreads) < len(expertPressThreadRoots) {
+			switch {
+			case !s.expertPress:
+				ask.Issue = index % len(p.issues)
+			case ask.State == "open" && len(p.hotAskThreads) < len(expertPressThreadRoots):
+				// Reserve standalone questions that the write trace can answer.
 				ask.Issue = p.hub
 				p.hotAskThreads = append(p.hotAskThreads, index)
-			} else {
+			default:
 				ask.Issue = pickIssue()
 			}
 		}

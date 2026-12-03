@@ -310,6 +310,27 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	plan := newPlan(newSizes(testScale))
+	var issueBlocks, projectBlocks int
+	for index, ask := range plan.asks {
+		if ask.BlockDoc < 0 {
+			continue
+		}
+		wantIssue := plan.documents[ask.BlockDoc].Issue
+		wantDocument := -1
+		if wantIssue < 0 {
+			wantDocument = ask.BlockDoc
+			projectBlocks++
+		} else {
+			issueBlocks++
+		}
+		if ask.Issue != wantIssue || ask.Document != wantDocument {
+			t.Errorf("ask %d on block document %d has owner (%d,%d), want (%d,%d)",
+				index, ask.BlockDoc, ask.Issue, ask.Document, wantIssue, wantDocument)
+		}
+	}
+	if issueBlocks == 0 || projectBlocks == 0 {
+		t.Errorf("block asks: issue-owned=%d project-owned=%d, want both", issueBlocks, projectBlocks)
+	}
 	for index, comment := range plan.comments {
 		parent := comment.ReplyTo
 		if comment.RepliesTo >= 0 {

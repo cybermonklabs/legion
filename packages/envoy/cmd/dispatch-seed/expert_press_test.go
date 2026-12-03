@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -98,6 +100,21 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		t.Errorf("stored subjects: long open thread=%t both anchor kinds=%t wrong owners=%d private targets=%d",
 			longThread, anchors, wrongOwners, privateTargets)
 	}
+
+	var issueBlockAsks, wrongBlockOwners int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(d.issue_key), count(*) filter (where d.id is null or
+			(a.issue_key, a.artifact_id) is distinct from
+			(d.issue_key, case when d.issue_key is null then d.id end))
+		from asks a left join artifacts d on d.id = a.block_artifact_id
+		where a.block_artifact_id is not null
+	`).Scan(&issueBlockAsks, &wrongBlockOwners); err != nil {
+		t.Fatal(err)
+	}
+	if issueBlockAsks != 1 || wrongBlockOwners != 0 {
+		t.Errorf("stored block asks: issue-owned=%d wrong owners=%d, want 1 and 0", issueBlockAsks, wrongBlockOwners)
+	}
+
 	viewer, err := access.RecordedViewer(ctx, database.Pool, model.Actor{Kind: "user", ID: expertPressReader})
 	if err != nil {
 		t.Fatal(err)
@@ -111,4 +128,50 @@ func TestExpertPressSeedProfile(t *testing.T) {
 	assertEveryAskHasItsOpeningEvent(t, database)
 	assertEventCountersMatch(t, database)
 	assertNoOwedWork(t, database)
+
+	t.Run("closed issue is excluded from comment subjects", func(t *testing.T) {
+		ctx := t.Context()
+		type subject struct {
+			Key  string
+			Rows int
+			Open bool
+		}
+		rows, err := database.Pool.Query(ctx, `
+			select i.key, count(*), i.closed_at is null
+			from issues i join projects p on p.key = i.project_key
+			join comments c on c.issue_key = i.key
+			where p.visibility = 'public'
+			group by i.key order by count(*), i.key`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		subjects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[subject])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(subjects) < 3 {
+			t.Fatalf("found %d public issues with comments, want at least three", len(subjects))
+		}
+		// The busiest public issue would take the busy slot if the report included closed issues.
+		closed := subjects[len(subjects)-1]
+		if closed.Open {
+			if _, err := database.Pool.Exec(ctx, `update issues set closed_at = created_at where key = $1`, closed.Key); err != nil {
+				t.Fatalf("close %s: %v", closed.Key, err)
+			}
+		}
+		open := slices.DeleteFunc(subjects[:len(subjects)-1], func(s subject) bool { return !s.Open })
+		if len(open) < 2 {
+			t.Fatalf("found %d open public issues with comments after closing %s, want at least two", len(open), closed.Key)
+		}
+		typical, busy := open[(len(open)-1)/2], open[len(open)-1]
+		want := fmt.Sprintf("\n  %-32s %s=%d, %s=%d\n", "issue comments", typical.Key, typical.Rows, busy.Key, busy.Rows)
+		var report bytes.Buffer
+		r.plan, r.out = newPlan(r.sizes), &report
+		if err := r.reportExpertPressSubjects(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(report.String(), want) {
+			t.Errorf("after closing %s, report does not contain %q:\n%s", closed.Key, strings.TrimSpace(want), &report)
+		}
+	})
 }

@@ -1344,10 +1344,14 @@ The report compares stored counts for these tables and for `graph_nodes` and `gr
 This profile does not run the separate display-tree fill.
 
 The issue and thread distributions are synthetic, not measured production percentiles.
-For independently assigned issue-owned asks and comments, the hub has weight 320, every hundredth other issue has weight 40, every tenth remaining issue has weight 8, and other issues have weight 1; odd-indexed issues get no direct asks from that draw.
-Document-owned items and replies keep their owners.
+For standalone issue asks and independently assigned issue comments, the hub has weight 320, every hundredth other issue has weight 40, every tenth remaining issue has weight 8, and other issues have weight 1.
+Odd-indexed issues get no standalone asks from that draw.
+An ask in a document block belongs to the document's issue, or to the document itself if it has no issue.
+Replies keep the owner of their thread.
 Three open asks on the hub have at least 512, 256, and 128 comments at scale 1.
 The report lists measured distributions and the issue keys and ask IDs for typical nonempty and busy public reads.
+The comment subjects are open issues in public projects with at least one comment.
+The ranking counts every row with the issue's key, including ask replies, and breaks ties by issue key.
 The hub's spec cites issues in two private projects; the restricted test reader can see the spec and only one of those projects.
 
 Use a fresh, disposable Postgres for a full seed; the default profile's size and runtime measurements above do not apply.
@@ -1382,7 +1386,8 @@ The listener's first-byte marks are for its fake registry GET and send POST, not
 The first-attempt span uses the pending lookup and settlement commit where those SQL markers are present.
 The census and subject selection read the clone before measurement, so this is not a cold PostgreSQL cache or production latency check.
 
-The log records each response's byte count and SHA-256, not its body.
+By default, the log records only the byte count and SHA-256 of each successful response body.
+An unexpected status can print the first 512 response bytes even when raw capture is disabled.
 To keep the raw bytes for comparison, set `DISPATCH_EXPERT_PRESS_RESPONSE_DIR` to an existing private output directory outside the repository, such as one under `$TMPDIR`.
 The test logs the files it writes in a new subdirectory there; delete them when the comparison is complete.
 

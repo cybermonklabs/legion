@@ -448,10 +448,10 @@ func (r *seedRun) reportExpertPressSubjects(ctx context.Context) error {
 		query string
 	}{
 		{"issue comments", `
-			select c.issue_key as id, count(*) as n
+			select i.key as id, count(*) as n
 			from comments c join issues i on i.key = c.issue_key
 			join projects p on p.key = i.project_key
-			where p.visibility = 'public' group by c.issue_key`},
+			where i.closed_at is null and p.visibility = 'public' group by i.key`},
 		{"open issue ask replies", `
 			select a.id::text as id, count(*) as n
 			from comments c join asks a on a.id = c.ask_id
