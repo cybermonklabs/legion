@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
-import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
@@ -201,11 +200,7 @@ export function IssueUnit({
   const tooltips = useTooltips();
   return (
     <Link
-      className={`${
-        keyMayShorten
-          ? `${stripTextLine} min-w-0 gap-x-0`
-          : "flex min-w-0 items-center overflow-hidden"
-      } text-sm hover:underline ${className}`}
+      className={`flex min-w-0 items-center overflow-hidden text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={tooltips ? `${issueKey} ${title}` : undefined}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
@@ -213,23 +208,12 @@ export function IssueUnit({
       {status === undefined ? null : (
         <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
       )}
-      {keyMayShorten ? (
-        <>
-          <span
-            className={`max-w-full shrink-0 truncate ${pageMutedText}`}
-          >{`${issueKey}\u00a0`}</span>
-          <span className={`contents font-medium ${pageInkText}`}>
-            <StripText>{title}</StripText>
-          </span>
-        </>
-      ) : (
-        <>
-          <span
-            className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
-          >{`${issueKey}\u00a0`}</span>
-          <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
-        </>
-      )}
+      <span
+        className={`${
+          keyMayShorten ? "max-w-full shrink-0 truncate" : "shrink-0 whitespace-nowrap"
+        } ${pageMutedText}`}
+      >{`${issueKey}\u00a0`}</span>
+      <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
     </Link>
   );
 }

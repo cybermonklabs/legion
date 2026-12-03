@@ -869,6 +869,10 @@ test("a title another person's change refused goes once the page reads it, so le
   await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
   expect(keptWrites()).toEqual([]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+  // The description's editor finishes after its first batch, and its text goes in then
+  // (`PriorityDescription`'s `reveal`): the row waits for it before it leaves the page, so no
+  // render of the page lands outside the row.
+  await screen.findByRole("textbox", { name: "Description" });
 
   await user.click(screen.getByRole("link", { name: "‹ Priorities" }));
   await screen.findByRole("link", { name: "Back to the priority" });
