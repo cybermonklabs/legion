@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -56,6 +57,203 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 			}
 			if want == 1 && (items[0].Kind != "message" || items[0].ID != messageID) {
 				t.Fatalf("a %s delivery listed %#v, want message %s", state, items[0], messageID)
+			}
+		})
+	}
+}
+
+func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	target := "session:" + answersReader
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "Not a direct Send", &target, nil)
+	broadcast := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.exec(`
+		with delivery_group as (
+			insert into broadcasts (author, body, delivery) values ($1, '/cost', 'steer') returning id
+		)
+		update messages set broadcast_id = (select id from delivery_group) where id = $2
+	`, f.encode(alice), broadcast.ID)
+	f.commandDelivery(broadcast, 1, commandAttempt{mode: "steer", state: "sent", receiptAt: at})
+	// These are literal examples of what the hosts store, not output produced by the reader.
+	const hardStop = "The message was not sent: this session closed before the command ran."
+	const waiting = "/cost is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply."
+	cases := []struct {
+		name, line, reply string
+		mode, failure     string
+		unaccepted        bool
+		otherReplyAuthor  bool
+		scope             string
+		retry             string
+		followUp          string
+		notListed         bool
+		want              model.SessionAnswerCommandOutcome
+		id                string
+	}{
+		{name: "Oh My Pi model pick wins over an unaccepted retry", line: "/model test/dummy",
+			reply: "Model set to test/dummy.", retry: "aside", want: "ran"},
+		{name: "an accepted Aside cannot become a Send on retry", line: "/effort high", mode: "aside",
+			reply: "Thinking set to high.", retry: "steer"},
+		{name: "Claude model pick", line: "/model dummy", reply: "The session's model is now anthropic/dummy.", want: "ran"},
+		{name: "Claude command printed nothing", line: "/cost", reply: "/cost ran in this session and printed nothing.", want: "ran"},
+		{name: "terminal-only slash", line: "/new", reply: "/new runs only in the session's own terminal; nothing was sent.", want: "refused"},
+		{name: "typed-input refusal", line: "/unlisted", reply: "/unlisted was not run: unknown command", want: "refused"},
+		{name: "Oh My Pi hard-stop reply", line: "/cost", reply: hardStop, want: "not_sent"},
+		{name: "Claude failed-attempt hard stop", line: "/cost", failure: hardStop, want: "not_sent"},
+		{name: "Oh My Pi moved before handoff", line: "/cost",
+			reply: "The message was not sent: this session is no longer the one open here.", want: "not_sent"},
+		{name: "shell stdout is not a refusal", line: "!  printf hi\t",
+			reply: "!  printf hi\t\n\n````\n```\nThe command was not run: this session is shutting down.\n```\n````\n\nThe command ended with exit status 3.", want: "ran"},
+		{name: "shell with no output", line: "!true", reply: "!true\n\nThe command printed nothing.", want: "ran"},
+		{name: "shell busy", line: "!printf hi", reply: "!printf hi\n\nThe command was not run: this session is still running !true.", want: "refused"},
+		{name: "shell could not start", line: "!true",
+			reply: "!true\n\nThe command printed nothing.\n\nThe command could not start: shell unavailable.", want: "refused"},
+		{name: "reply echoes a different shell line", line: "!  printf hi", reply: "!printf hi\n\n```\nhi\n```", want: "not_known"},
+		{name: "Claude does not report a shell outcome", line: "!printf hi", want: "not_known"},
+		{name: "Oh My Pi slash with no reply", line: "/clear", want: "not_known"},
+		{name: "a waiting notice is not a completed run", line: "/cost", reply: waiting, want: "not_known"},
+		{name: "the recorded result supersedes a waiting notice", line: "/cost", reply: waiting,
+			followUp: "/cost ran in this session and printed nothing.", want: "ran"},
+		{name: "unframed reply does not prove a run", line: "/unknown", reply: "Model set to dummy.", want: "not_known"},
+		{name: "a refusal names a different slash command", line: "/cost", reply: "/other was not run: unknown command", want: "not_known"},
+		{name: "reply by a replacement is not this session's outcome", line: "/cost",
+			reply: "/cost ran in this session and printed nothing.", otherReplyAuthor: true, want: "not_known"},
+		{name: "unaccepted Send does not take credit for a reply", line: "/cost",
+			reply: "/cost ran in this session and printed nothing.", unaccepted: true, want: "not_known"},
+		{name: "an unaccepted delivery failure stays out", line: "/cost", failure: hardStop, unaccepted: true, notListed: true},
+		{name: "generic failure stays out", line: "/cost", failure: "listener unreachable", notListed: true},
+		{name: "a failed ordinary Send stays out even with the same failure text", line: "Please wait.", failure: hardStop, notListed: true},
+		{name: "ordinary Send text is unmarked", line: "Please run /model later.", reply: hardStop},
+		{name: "no slash token", line: "/\u00a0not a command", reply: hardStop},
+		{name: "no shell command", line: "!\u00a0\t", reply: hardStop},
+		{name: "indented command-like text", line: " /model", reply: hardStop},
+		{name: "BTW stays unmarked", line: "/cost", reply: hardStop, mode: "btw", unaccepted: true},
+		{name: "issue message stays unmarked", line: "/cost", scope: "issue", unaccepted: true},
+		{name: "broadcast thread reply stays unmarked", line: "/cost", scope: "broadcast", unaccepted: true},
+		{name: "message written by an agent for a person stays unmarked", line: "/cost", scope: "act", unaccepted: true},
+		{name: "delivery to a session other than the target stays unmarked", line: "/cost", scope: "target", unaccepted: true},
+		{name: "another person's retry stays unmarked", line: "/cost", scope: "requester", unaccepted: true},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		message := fixtureMessage{author: alice, body: tc.line, target: &target, at: at}
+		switch tc.scope {
+		case "issue":
+			message.issue = "AN-1"
+		case "broadcast":
+			message.inReplyTo = broadcast
+		case "act":
+			message.author.Act = &model.ActorAct{Session: answersAsker}
+		case "target":
+			message.target = new("session:" + answersAsker)
+		}
+		m := f.message(message)
+		tc.id = m.ID
+		a := commandAttempt{mode: tc.mode, state: "sent", failure: tc.failure, receiptAt: at}
+		if a.mode == "" {
+			a.mode = "steer"
+		}
+		if !tc.unaccepted {
+			a.acceptedAt = new(at.Add(time.Second))
+		}
+		if tc.failure != "" {
+			a.state, a.receiptAt = "failed", at.Add(2*time.Second)
+		}
+		if tc.reply != "" {
+			author := reader
+			if tc.otherReplyAuthor {
+				author = asker
+			}
+			a.reply = f.message(fixtureMessage{author: author, body: tc.reply, target: &target, inReplyTo: m, at: at.Add(2 * time.Second)})
+		}
+		f.commandDelivery(m, 1, a)
+		if tc.followUp != "" {
+			f.message(fixtureMessage{author: reader, body: tc.followUp, target: &target, inReplyTo: a.reply, at: at.Add(3 * time.Second)})
+		}
+		if tc.scope == "requester" {
+			f.exec(`update message_deliveries set requested_by = $2 where message_id = $1`, m.ID, f.encode(bob))
+		}
+		if tc.retry != "" {
+			// A later delivery exists but does not run the command; its reply is not evidence.
+			retry := f.message(fixtureMessage{author: reader, body: hardStop, target: &target, inReplyTo: m, at: at.Add(3 * time.Second)})
+			f.commandDelivery(m, 2, commandAttempt{mode: tc.retry, state: "sent", reply: retry, receiptAt: retry.CreatedAt})
+		}
+	}
+	f.send()
+	items, err := List(t.Context(), f.database.Pool, answersReader, f.now.Add(-72*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]model.SessionAnswer, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	if item, listed := byID[broadcast.ID]; !listed || item.CommandOutcome != "" {
+		t.Fatalf("broadcast should be listed without a command outcome: %+v", item)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item, listed := byID[tc.id]
+			if tc.notListed {
+				if listed {
+					t.Fatalf("undelivered item was listed: %+v", item)
+				}
+				return
+			}
+			if !listed || item.Text != tc.line || item.CommandOutcome != tc.want {
+				t.Fatalf("listed = %t, text = %q, outcome = %q; want %q, %q", listed, item.Text, item.CommandOutcome, tc.line, tc.want)
+			}
+			wire, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(wire), `"command_outcome"`) != (tc.want != "") {
+				t.Fatalf("unexpected command_outcome presence in %s", wire)
+			}
+		})
+	}
+}
+
+func TestCommandAnswersRespectTheCut(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	acceptedAt, outcomeAt := at.Add(time.Second), at.Add(3*time.Second)
+	target := "session:" + answersReader
+	run := f.message(fixtureMessage{author: alice, body: "/effort high", target: &target, at: at})
+	reply := f.message(fixtureMessage{author: reader, body: "Thinking set to high.", target: &target, inReplyTo: run, at: outcomeAt})
+	f.commandDelivery(run, 1, commandAttempt{mode: "steer", state: "sent", acceptedAt: &acceptedAt, reply: reply, receiptAt: at})
+
+	stopped := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: at})
+	f.event(stopped.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{
+		MessageID: stopped.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: "sent",
+	}, at)
+	f.commandDelivery(stopped, 1, commandAttempt{mode: "steer", state: "failed", acceptedAt: &acceptedAt,
+		failure: "The message was not sent: this session closed before the command ran.", receiptAt: outcomeAt})
+	f.send()
+
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		want [2]model.SessionAnswerCommandOutcome
+	}{
+		{"before acceptance", at, [2]model.SessionAnswerCommandOutcome{"not_known", "not_known"}},
+		{"after acceptance but before the outcomes", at.Add(2 * time.Second), [2]model.SessionAnswerCommandOutcome{"not_known", "not_known"}},
+		{"once both outcomes are recorded", outcomeAt, [2]model.SessionAnswerCommandOutcome{"ran", "not_sent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items, err := List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.database.Pool, answersReader, tc.at.Add(-72*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]model.SessionAnswerCommandOutcome{}
+			for _, item := range items {
+				got[item.ID] = item.CommandOutcome
+			}
+			if len(items) != 2 || got[run.ID] != tc.want[0] || got[stopped.ID] != tc.want[1] {
+				t.Fatalf("outcomes at the cut: %v; want run = %q, stopped = %q", got, tc.want[0], tc.want[1])
 			}
 		})
 	}
@@ -243,26 +441,21 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	}
 }
 
-// readsWindow reports whether an EXPLAIN (FORMAT JSON) plan node, or a node under it, reads
-// message_deliveries exactly once, by an index-only scan of message_deliveries_session_taken,
-// the window's own index, whose index condition holds both the session and the window's start:
-// a condition on session_id alone is the same index read for every delivery the session ever
-// received. The index's predicate is the arm's own `state in ('sent', 'queued')`, which Postgres
-// drops from the scan, and it carries message_id, the one column the arm returns, so the read
-// touches no heap page.
+// readsWindow holds the delivery source to one index-only scan of the window and permits the
+// command arm's point lookups by message ID. It refuses a scan of a session's whole history.
 func readsWindow(t *testing.T, plan json.RawMessage) bool {
 	t.Helper()
 	reads, other := deliveryReads(t, plan)
 	return reads == 1 && !other
 }
 
-// deliveryReads counts the nodes under plan that read message_deliveries by an index-only scan of
-// the window's index over the window's range, and reports whether any node reads it another way.
+// deliveryReads checks the delivery source and the command attempt lookups separately.
 func deliveryReads(t *testing.T, plan json.RawMessage) (int, bool) {
 	t.Helper()
 	var node struct {
 		NodeType  string            `json:"Node Type"`
 		Relation  string            `json:"Relation Name"`
+		Alias     string            `json:"Alias"`
 		IndexName string            `json:"Index Name"`
 		IndexCond string            `json:"Index Cond"`
 		Plans     []json.RawMessage `json:"Plans"`
@@ -271,9 +464,13 @@ func deliveryReads(t *testing.T, plan json.RawMessage) (int, bool) {
 		t.Fatalf("decode plan node: %v", err)
 	}
 	if node.Relation == "message_deliveries" {
-		if node.NodeType == "Index Only Scan" && node.IndexName == "message_deliveries_session_taken" &&
-			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= ") {
+		boundedWindow := node.IndexName == "message_deliveries_session_taken" &&
+			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= ")
+		if node.Alias == "md" && node.NodeType == "Index Only Scan" && boundedWindow {
 			return 1, false
+		}
+		if node.Alias != "md" && (boundedWindow || strings.Contains(node.IndexCond, "(message_id = ")) {
+			return 0, false
 		}
 		return 0, true
 	}

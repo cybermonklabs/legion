@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch answers` and the session context show marked `/` and `!` Sends as command history, not as requests to the agent. Each shows the recorded outcome. Items from servers that do not send an outcome keep their previous format.
+time: 2026-12-03T21:43:43Z
+custom:
+    Issue: session-command-answers

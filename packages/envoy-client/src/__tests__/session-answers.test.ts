@@ -131,6 +131,37 @@ describe("renderSessionAnswers", () => {
     );
   });
 
+  test("both answers renderers label every command outcome as history, not a request", () => {
+    const cases = [
+      ["ran", "ran", "/model example/test"],
+      ["refused", "refused", "/new"],
+      ["not_sent", "not sent", "/effort high"],
+      ["not_known", "not known", "!printf hello\nprintf world"],
+    ] as const;
+    for (const [outcome, label, text] of cases) {
+      const item = { ...message("cmd", hoursAgo(1), text), command_outcome: outcome };
+      const expected = [
+        `${item.at} · user cy@example.com · sent a command`,
+        `Command history cmd, on no issue · outcome: ${label}`,
+        "Command (not a request to you):",
+        ...text.split("\n").map((line) => `    ${line}`),
+      ].join("\n");
+      expect(renderSessionAnswers([item], { now: NOW })).toBe(
+        `${SESSION_ANSWERS_MARKER}\n\n${expected}`
+      );
+      expect(renderSessionAnswersList([item], { now: NOW })).toBe(
+        `1 item people wrote to this session in the last 72 hours, newest first, word for word:\n\n${expected}`
+      );
+    }
+  });
+
+  test("a command-looking message from an old server still renders word for word", () => {
+    const legacy = message("old", hoursAgo(1), "/effort high");
+    expect(renderSessionAnswerItem(legacy)).toBe(
+      `${legacy.at} · user cy@example.com · sent you a message\nDirect message old, on no issue\n/effort high`
+    );
+  });
+
   // An agent that answers for its person is recorded as the person, so the item names the agent
   // beside them: a session reading its list must not take an agent's answer for the person's
   // own words.
@@ -346,6 +377,16 @@ describe("sessionAnswersWords and sessionAnswersChanged", () => {
     after: readonly SessionAnswer[],
     since = SINCE
   ) => sessionAnswersChanged(sessionAnswersWords(before), sessionAnswersWords(after), since);
+
+  test("recording or changing only a command outcome refreshes the context", () => {
+    const unmarked = message("cmd", hoursAgo(1), "/effort high");
+    const unknown = { ...unmarked, command_outcome: "not_known" } as const;
+    const ran = { ...unmarked, command_outcome: "ran" } as const;
+    expect(changed([unmarked], [unknown])).toBe(true);
+    expect(changed([unknown], [ran])).toBe(true);
+    expect(changed([ran], [{ ...ran }])).toBe(false);
+    expect(changed([ran], [unmarked])).toBe(true);
+  });
 
   test("a new item, a changed answer or an edited comment is a change", () => {
     expect(changed([comment, direct], [answer, comment, direct])).toBe(true);

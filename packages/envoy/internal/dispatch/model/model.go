@@ -3279,7 +3279,17 @@ type SessionAnswerAsk struct {
 	Question string `json:"question"`
 }
 
-// SessionAnswer is one thing a person wrote that Dispatch delivered to a session, on
+// SessionAnswerCommandOutcome is the recorded outcome of a person's direct command Send.
+type SessionAnswerCommandOutcome string
+
+const (
+	SessionAnswerCommandRan      SessionAnswerCommandOutcome = "ran"
+	SessionAnswerCommandRefused  SessionAnswerCommandOutcome = "refused"
+	SessionAnswerCommandNotSent  SessionAnswerCommandOutcome = "not_sent"
+	SessionAnswerCommandNotKnown SessionAnswerCommandOutcome = "not_known"
+)
+
+// SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
 // GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
 // ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
 // each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an
@@ -3310,6 +3320,8 @@ type SessionAnswer struct {
 	Owner         *OpenAskOwner     `json:"owner"`
 	Ref           *string           `json:"ref"`
 	Href          string            `json:"href"`
+	// CommandOutcome marks a person's direct / or ! Send as command history, not a request.
+	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
 }
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,

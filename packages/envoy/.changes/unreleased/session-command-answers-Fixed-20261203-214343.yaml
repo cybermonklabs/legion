@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The answers API marks a person's direct `/` or `!` Send as a command and reports what the session recorded for the attempt that took it. A command stopped before handoff can be listed even after its delivery is marked failed. Other answers are unchanged.
+time: 2026-12-03T21:43:43Z
+custom:
+    Issue: session-command-answers
