@@ -718,6 +718,26 @@ def legion_release_paths_runs():
     return out
 
 
+# lint's boundary step: golangci-lint, at the version the quality report installs
+# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin), with the envoy
+# module's boundary configuration, over Dispatch's server
+# (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages). Its version read, its
+# install and its run are outside the simple form, so .github/ci-gates/lint.go_notices.py pins the
+# step whole. The install names a version, so go builds golangci-lint outside the workspace and
+# reads no file of this repository. It installs into the directory the quality report later in
+# the job installs that version into (`tools/quality/internal/tools/golangci.go#golangciInstall`),
+# so the report finds the binary there and builds none. The run loads BOUNDARY_PACKAGES without
+# their tests: BOUNDARY_CONFIG sets run.tests to false.
+BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
+BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
+BOUNDARY_PACKAGES = ["./internal/dispatch/...", "./cmd/dispatch/..."]
+BOUNDARY_SCRIPT = r"""version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
+[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
+GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
+"$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml """ + " ".join(BOUNDARY_PACKAGES)
+
+
 # The steps whose go commands are not in the simple form, pinned whole: envoy-go-build's
 # pack step, envoy-smoke's schema step, and the tag steps below.
 PACK_STEP = "Pack envoy binaries"
@@ -2438,7 +2458,7 @@ def race_impossible_tests_of(path: Path) -> set:
     tests = [] if constraint == "race" else [(m.start(), m.group(1)) for m in GO_TEST_FUNC.finditer(code)
                                              if m.group(1) != "TestMain"]
     names = {name for _, name in tests} if constraint == "!race" else set()
-    enclosing = dict(tests)  # the start of a top-level test -> its name
+    enclosing = dict(tests)
     spans = go_top_level_spans(code, path)
     # Each declaration's own line, read from the declaration rather than from the use, so a file
     # that declares the constant and also reads it in a test has that read attributed, not passed

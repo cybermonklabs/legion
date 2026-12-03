@@ -10,10 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // collaboratorReason is one way a person or an agent worked an issue. The values are bits so a
@@ -54,14 +55,11 @@ var collaboratorEventReasons = map[string]collaboratorReason{
 }
 
 // collaboratorEventTypes is collaboratorEventReasons' keys, the type list the one events read
-// binds.
+// binds beside issue.role_holders_changed.
 var collaboratorEventTypes = slices.Sorted(maps.Keys(collaboratorEventReasons))
 
-// Registry states the collaborators answer names.
-const (
-	legionRegistryOK          = "ok"
-	legionRegistryUnavailable = "unavailable"
-)
+// legionRegistryOK is the one state of legion_registry this build answers (issueCollaborators).
+const legionRegistryOK = "ok"
 
 // issueCollaborators is GET /api/v1/issues/{key}/collaborators, and the read GET
 // /api/v2/issues/{key}/collaborators pages into its own answer (issueCollaboratorsOf,
@@ -70,9 +68,11 @@ type issueCollaborators struct {
 	IssueKey string               `json:"issue_key"`
 	People   []collaboratorPerson `json:"people"`
 	Agents   []collaboratorAgent  `json:"agents"`
-	// LegionRegistry is "unavailable" when the listener's Legion agent registry did not answer
-	// (no listener configured, an error, a timeout): agents then holds only the sessions the
-	// issue's events name.
+	// LegionRegistry is "ok" whenever the read succeeds: the issue's Legion agents come from
+	// Dispatch's own records of its role holders, and the view asks no listener. The enum keeps
+	// "unavailable": while a release rolls, a reader can still be answered by the build before
+	// this one, which says "unavailable" when its listener does not answer, and then lists only
+	// the sessions the issue's events name, so a reader keeps reading the value.
 	LegionRegistry string `json:"legion_registry" enum:"ok,unavailable"`
 }
 
@@ -87,31 +87,42 @@ type collaboratorPerson struct {
 }
 
 // collaboratorAgent is one agent session, by id. It carries no running state: a reader takes
-// that from the live agents registry, so one agent never shows two states on one page.
+// that from the agent list (GET /api/v1/agents), so one agent never shows two states on one page.
 type collaboratorAgent struct {
 	Kind      string `json:"kind" enum:"session"`
 	SessionID string `json:"session_id"`
-	// Title is the registry entry's title, else the newest title the session stamped on anything
-	// it wrote, which a later write carrying none does not take away; null for a session that
-	// never stamped one.
+	// Title is the newest title the session stamped on anything it wrote, which a later write
+	// carrying none does not take away; null for a session that never stamped one.
 	Title   *string  `json:"title"`
 	Reasons []string `json:"reasons" enum:"assignee,claimed,posted,answered"`
-	// LastAt is the newest event that made the session a collaborator; null for a registry
-	// entry with no such event on the issue.
+	// LastAt is the newest event that made the session a collaborator; null for a session that
+	// holds or held a role of the issue and wrote no such event on it.
 	LastAt *string `json:"last_at"`
-	// Legion is the session's Legion agent registry entry; null for a session the registry does
-	// not record for this issue, or when the registry did not answer.
+	// Legion is the role of the issue the session holds or held (collaboratorLegion); null for a
+	// session the issue's role holders never named.
 	Legion *collaboratorLegion `json:"legion"`
 }
 
-// collaboratorLegion is the part of a Legion agent registry entry the answer carries.
-// ReplacedBy and ReplacedAt name the role token's next session, null for its newest.
+// collaboratorLegion is one pair of the issue's role holders, a role and a session that holds or
+// held it: the role, its token (legionRoleTokenOf), and StartedAt, the first time Dispatch
+// recorded the pair. ReplacedBy and ReplacedAt name the session that took the role after it and
+// the first time that session took the role after this one's last hold, null for the role's last
+// session.
 type collaboratorLegion struct {
 	Role       string  `json:"role"`
 	RoleToken  string  `json:"role_token"`
 	StartedAt  string  `json:"started_at"`
 	ReplacedBy *string `json:"replaced_by"`
 	ReplacedAt *string `json:"replaced_at"`
+}
+
+// collaboratorLegionAgent is one Legion entry of the view: a session, the times of its pair and
+// whether the stored set names it (collaboratorRoleHolderRecord), and the role of the issue the
+// session holds or held (roleHolderAgentsOf).
+type collaboratorLegionAgent struct {
+	sessionID string
+	collaboratorRoleHolderRecord
+	legion collaboratorLegion
 }
 
 // collaboratorTally is what the events say about one person or session.
@@ -148,9 +159,9 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 
 // getIssueCollaborators answers everyone who worked an issue: the assignee, and every actor of
 // the issue's claim, writing and answer events, people by login and sessions by id, merged with
-// the sessions the listener's Legion agent registry records for the issue. The cost is fixed: the
-// assignee, one events read by issue_key and type (the (issue_key, seq) index), one listener call
-// and, for sessions the registry names no title for, one title read.
+// every session that holds or held a role of the issue (roleHolderAgentsOf). It asks no listener.
+// The cost is fixed: the assignee, one events read by issue_key and type (the (issue_key, seq)
+// index), the role-holder read and one title read.
 func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -164,25 +175,44 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 }
 
 // issueCollaboratorsOf is everyone who worked the issue key, as both versions of GET
-// collaborators read them: the people, newest first, and the agent sessions, with the state of
-// the listener's Legion agent registry. A key no issue carries is pgx.ErrNoRows.
+// collaborators read them: the people, newest first, and the agent sessions, those that hold or
+// held a role of the issue first. A key no issue carries is pgx.ErrNoRows.
+//
+// The issue's Legion agents are Dispatch's own records: the stored set of its role holders
+// (readIssueRoleHolders) and the sets its issue.role_holders_changed events name
+// (tallyCollaboratorEvents). The assignee, the events read and the role-holder read run in one
+// read-only, repeatable-read transaction, so the events and the stored set answer one moment: a
+// publication that commits between the two reads is in neither. The titles are read after it.
 func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return issueCollaborators{}, err
+	}
+	defer tx.Rollback(ctx)
 	var assignee *string
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
 	}
 	people := map[string]*collaboratorTally{}
 	sessions := map[string]*collaboratorTally{}
+	held := collaboratorRoleHolders{}
 	if assignee != nil {
 		if login := model.CanonicalLogin(*assignee); login != "" {
 			tallyOf(people, login).add(reasonAssignee, nil)
 		}
 	}
-	if err := s.tallyCollaboratorEvents(ctx, key, people, sessions); err != nil {
+	if err := tallyCollaboratorEvents(ctx, tx, key, people, sessions, held); err != nil {
 		return issueCollaborators{}, err
 	}
-	registry, registryState := s.issueLegionAgents(ctx, key)
-	agents, err := s.collaboratorAgents(ctx, sessions, registry)
+	stored, _, err := readIssueRoleHolders(ctx, tx, key)
+	if err != nil {
+		return issueCollaborators{}, fmt.Errorf("read issue role holders: %w", err)
+	}
+	held.addStored(stored.Holders...)
+	if err := tx.Commit(ctx); err != nil {
+		return issueCollaborators{}, err
+	}
+	agents, err := s.collaboratorAgents(ctx, sessions, roleHolderAgentsOf(key, held))
 	if err != nil {
 		return issueCollaborators{}, err
 	}
@@ -190,20 +220,24 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		IssueKey:       key,
 		People:         collaboratorPeople(people),
 		Agents:         agents,
-		LegionRegistry: registryState,
+		LegionRegistry: legionRegistryOK,
 	}, nil
 }
 
-// tallyCollaboratorEvents reads the issue's claim, writing and answer events, one row per actor
-// and type, into people (by canonical login) and sessions (by id). A session acting for a
-// person's token is an agent; the daemon's lifecycle writer and system writers are nobody.
-func (s *server) tallyCollaboratorEvents(
-	ctx context.Context, key string, people, sessions map[string]*collaboratorTally,
+// tallyCollaboratorEvents is the view's one events read. It reads the issue's claim, writing and
+// answer events, one row per actor and type, into people (by canonical login) and sessions (by
+// id). A session acting for a person's token is an agent; the daemon's lifecycle writer and system
+// writers are nobody. The same statement reads the payload (issueRoleHoldersChange) of each of the
+// issue's issue.role_holders_changed events, whose actor is the daemon and so nobody, into held:
+// every pair the set an event stored or the set it replaced names.
+func tallyCollaboratorEvents(
+	ctx context.Context, q queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
 ) error {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select coalesce(actor->>'kind', ''), coalesce(actor->>'id', ''), type, max(created_at)
+	rows, err := q.Query(ctx, `
+		select coalesce(actor->>'kind', ''), coalesce(actor->>'id', ''), type, max(created_at),
+			jsonb_agg(payload) filter (where type = 'issue.role_holders_changed')
 		from events
-		where issue_key = $1 and type = any($2)
+		where issue_key = $1 and (type = any($2) or type = 'issue.role_holders_changed')
 		group by 1, 2, 3
 	`, key, collaboratorEventTypes)
 	if err != nil {
@@ -213,10 +247,18 @@ func (s *server) tallyCollaboratorEvents(
 	for rows.Next() {
 		var kind, id, eventType string
 		var at time.Time
-		if err := rows.Scan(&kind, &id, &eventType, &at); err != nil {
+		var changes []issueRoleHoldersChange
+		if err := rows.Scan(&kind, &id, &eventType, &at, &changes); err != nil {
 			return fmt.Errorf("scan issue collaborator: %w", err)
 		}
-		reason := collaboratorEventReasons[eventType]
+		reason, collaborator := collaboratorEventReasons[eventType]
+		if !collaborator {
+			for _, change := range changes {
+				held.add(change.Holders...)
+				held.add(change.PreviousHolders...)
+			}
+			continue
+		}
 		switch kind {
 		case "user":
 			if login := model.CanonicalLogin(id); login != "" {
@@ -236,50 +278,157 @@ func (s *server) tallyCollaboratorEvents(
 	return nil
 }
 
-// issueLegionAgents is the listener's Legion agent registry entries for the issue, or
-// "unavailable" when there is no listener or it did not answer within the client's window.
-func (s *server) issueLegionAgents(ctx context.Context, key string) ([]listenerwire.LegionAgentAnswer, string) {
-	if s.deps.Envoy == nil {
-		return nil, legionRegistryUnavailable
-	}
-	entries, err := s.deps.Envoy.IssueAgents(ctx, key)
-	if err != nil {
-		return nil, legionRegistryUnavailable
-	}
-	return entries, legionRegistryOK
+// collaboratorRoleHolderRecord is the times of one (role, session) pair of an issue's role
+// holders: every distinct time Dispatch recorded the pair, ascending, since a pair that leaves the
+// set and comes back is recorded again, and whether the issue's stored set names it.
+type collaboratorRoleHolderRecord struct {
+	times   []time.Time
+	current bool
 }
 
-// collaboratorAgents merges the event-derived sessions with the registry's entries by session id:
-// the registry's sessions first, in its order (by role in workflow order, then newest first), then
-// the other sessions newest first. Each agent's title is the registry entry's title, else the
+// first is the first time Dispatch recorded the pair, when the session first took the role.
+func (record collaboratorRoleHolderRecord) first() time.Time {
+	return record.times[0]
+}
+
+// newest is the newest time Dispatch recorded the pair, when the session last took the role.
+func (record collaboratorRoleHolderRecord) newest() time.Time {
+	return record.times[len(record.times)-1]
+}
+
+// takenAfter is the earliest time Dispatch recorded the pair after at, or the pair's newest time
+// where none is after at.
+func (record collaboratorRoleHolderRecord) takenAfter(at time.Time) time.Time {
+	index, found := slices.BinarySearchFunc(record.times, at, time.Time.Compare)
+	if found {
+		index++
+	}
+	if index == len(record.times) {
+		return record.newest()
+	}
+	return record.times[index]
+}
+
+// collaboratorRoleHolders is every pair (role, session) the role holders of an issue name, in its
+// stored set or in either set of one of its issue.role_holders_changed events, with every distinct
+// time Dispatch recorded the pair and whether the stored set names it.
+type collaboratorRoleHolders map[issueRoleHolder]collaboratorRoleHolderRecord
+
+// add records each of pairs an event names (keep).
+func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
+	held.keep(false, pairs)
+}
+
+// addStored records each of pairs of the issue's stored set (keep) and marks it current.
+func (held collaboratorRoleHolders) addStored(pairs ...issueRoleHolderRecord) {
+	held.keep(true, pairs)
+}
+
+// keep records, for each of pairs, its time among the times already recorded for the pair, once
+// and in ascending order, and marks it current when current is true. A pair that stays in the set
+// is named at its one time by every set that holds it, so each time is kept once.
+func (held collaboratorRoleHolders) keep(current bool, pairs []issueRoleHolderRecord) {
+	for _, pair := range pairs {
+		named := issueRoleHolder{Role: pair.Role, Session: pair.Session}
+		record := held[named]
+		if index, found := slices.BinarySearchFunc(record.times, pair.RecordedAt, time.Time.Compare); !found {
+			record.times = slices.Insert(record.times, index, pair.RecordedAt)
+		}
+		record.current = record.current || current
+		held[named] = record
+	}
+}
+
+// roleHolderAgentsOf is the Legion entries of the issue key, one for each pair of held, whose
+// StartedAt is the pair's first recorded time. The entries are ordered by role, Legion's six in the
+// order of legionclaim.Roles and then every other role by name (legionclaim.CompareRoles), then by
+// role token, which is one for each role of one issue (legionRoleTokenOf), then newest first.
+// Within a role the session the stored set names is the current one and stands last, whatever the
+// times, since two writes of one issue that overlap can record the pair they replace later than
+// the pair they store. The other sessions stand before it in the order each last took the role:
+// by the pair's newest recorded time, then by session id. Each entry's ReplacedBy names the
+// session that comes after it in that order, and its ReplacedAt the first time that session took
+// the role after this one's last hold: the earliest recorded time of the next pair after this
+// pair's newest, or the next pair's newest where none is after it. Both are null for the role's
+// last (current) session.
+func roleHolderAgentsOf(key string, held collaboratorRoleHolders) []collaboratorLegionAgent {
+	type roleHolder struct {
+		session string
+		collaboratorRoleHolderRecord
+	}
+	byRole := map[string][]roleHolder{}
+	for pair, record := range held {
+		byRole[pair.Role] = append(byRole[pair.Role], roleHolder{session: pair.Session, collaboratorRoleHolderRecord: record})
+	}
+	roles := slices.SortedFunc(maps.Keys(byRole), legionclaim.CompareRoles)
+	agents := make([]collaboratorLegionAgent, 0, len(held))
+	for _, role := range roles {
+		holders := byRole[role]
+		slices.SortFunc(holders, func(left, right roleHolder) int {
+			return cmp.Or(
+				boolOrder(left.current, right.current),
+				left.newest().Compare(right.newest()),
+				strings.Compare(left.session, right.session),
+			)
+		})
+		token := legionRoleTokenOf(key, role)
+		for index := len(holders) - 1; index >= 0; index-- {
+			holder := &holders[index]
+			agent := collaboratorLegionAgent{
+				sessionID:                    holder.session,
+				collaboratorRoleHolderRecord: holder.collaboratorRoleHolderRecord,
+				legion: collaboratorLegion{
+					Role:      role,
+					RoleToken: token,
+					StartedAt: timestampValue(holder.first()),
+				},
+			}
+			if index+1 < len(holders) {
+				next := &holders[index+1]
+				replacedAt := timestampValue(next.takenAfter(holder.newest()))
+				agent.legion.ReplacedBy, agent.legion.ReplacedAt = &next.session, &replacedAt
+			}
+			agents = append(agents, agent)
+		}
+	}
+	return agents
+}
+
+// collaboratorAgents merges the event-derived sessions with the issue's Legion entries by session
+// id: the Legion entries' sessions first, in the order of their chosen entries
+// (roleHolderAgentsOf), then the other sessions newest first. A session that appears in more than
+// one role carries the entry of the role the stored set names for it, or, where the stored set
+// names it for none, the pair it took last (newest recorded time, ties to the entry that comes
+// first in roleHolderAgentsOf), standing where that chosen entry stands. Each agent's title is the
 // newest title the session stamped on anything it wrote (delivery.ResolveSessionTitles), which a
 // later write carrying none does not take away; null for a session that never stamped one.
 func (s *server) collaboratorAgents(
-	ctx context.Context, sessions map[string]*collaboratorTally, registry []listenerwire.LegionAgentAnswer,
+	ctx context.Context, sessions map[string]*collaboratorTally, roleHolderAgents []collaboratorLegionAgent,
 ) ([]collaboratorAgent, error) {
-	agents := make([]collaboratorAgent, 0, len(sessions)+len(registry))
-	listed := make(map[string]struct{}, len(sessions)+len(registry))
-	for _, entry := range registry {
-		if _, seen := listed[entry.SessionID]; seen {
+	chosen := make(map[string]int, len(roleHolderAgents))
+	for index, entry := range roleHolderAgents {
+		prev, seen := chosen[entry.sessionID]
+		if !seen {
+			chosen[entry.sessionID] = index
 			continue
 		}
-		listed[entry.SessionID] = struct{}{}
-		agent := newCollaboratorAgent(entry.SessionID, sessions[entry.SessionID])
-		if entry.Title != "" {
-			agent.Title = &entry.Title
+		incumbent := roleHolderAgents[prev]
+		if !incumbent.current && (entry.current || entry.newest().After(incumbent.newest())) {
+			chosen[entry.sessionID] = index
 		}
-		agent.Legion = &collaboratorLegion{
-			Role:       entry.Role,
-			RoleToken:  entry.RoleToken,
-			StartedAt:  entry.StartedAt,
-			ReplacedBy: entry.ReplacedBy,
-			ReplacedAt: entry.ReplacedAt,
+	}
+	agents := make([]collaboratorAgent, 0, len(sessions)+len(chosen))
+	for index, entry := range roleHolderAgents {
+		if chosen[entry.sessionID] != index {
+			continue
 		}
+		agent := newCollaboratorAgent(entry.sessionID, sessions[entry.sessionID])
+		agent.Legion = &roleHolderAgents[index].legion
 		agents = append(agents, agent)
 	}
 	others := make([]string, 0, len(sessions))
 	for id := range sessions {
-		if _, seen := listed[id]; !seen {
+		if _, seen := chosen[id]; !seen {
 			others = append(others, id)
 		}
 	}
@@ -289,17 +438,11 @@ func (s *server) collaboratorAgents(
 	for _, id := range others {
 		agents = append(agents, newCollaboratorAgent(id, sessions[id]))
 	}
-
-	untitled := []string{}
-	for _, agent := range agents {
-		if agent.Title == nil {
-			untitled = append(untitled, agent.SessionID)
-		}
+	ids := make([]string, len(agents))
+	for index, agent := range agents {
+		ids[index] = agent.SessionID
 	}
-	if len(untitled) == 0 {
-		return agents, nil
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, untitled)
+	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve collaborator titles: %w", err)
 	}
