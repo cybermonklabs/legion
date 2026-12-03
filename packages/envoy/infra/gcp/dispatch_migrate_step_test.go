@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
-	"go/token"
+	gotoken "go/token"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -129,7 +129,7 @@ func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
 // source that could mention a variable which no setting reads.
 func dispatchServerSettingNames(t *testing.T) map[string]bool {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), "../../cmd/dispatch/settings.go", nil, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(gotoken.NewFileSet(), "../../cmd/dispatch/settings.go", nil, parser.SkipObjectResolution)
 	require.NoError(t, err)
 	names := map[string]bool{}
 	for node := range ast.Preorder(f) {
