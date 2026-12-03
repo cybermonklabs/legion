@@ -192,6 +192,19 @@ func TestResponseShapes(t *testing.T) {
 			}{Markdown: "# Spec", Version: version},
 		},
 		{
+			name:  "ApprovalGateLine (primary document alone)",
+			named: model.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &approval},
+			before: struct {
+				ArtifactID string                 `json:"artifact_id"`
+				Approval   model.ArtifactApproval `json:"approval"`
+			}{ArtifactID: artifact.ID, Approval: approval},
+		},
+		{
+			name:   "ApprovalGateLine (missing decisions document)",
+			named:  model.ApprovalGateLine{Step: model.GatedStepDecisions},
+			before: json.RawMessage(`{"step":"decisions","artifact_id":null,"approval":null}`),
+		},
+		{
 			name: "approvalRequestResponse",
 			named: approvalRequestResponse{
 				Ask: &shapedAskRow, ArtifactID: "art-1", Version: 7,

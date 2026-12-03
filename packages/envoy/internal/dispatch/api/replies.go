@@ -743,6 +743,26 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
+	if state == myRepliesStateInbox || state == myRepliesStateDismissed {
+		var issueKeys []string
+		for index := range rows {
+			if issue := rows[index].Issue; issue != nil {
+				issueKeys = append(issueKeys, issue.Key)
+			}
+		}
+		if len(issueKeys) != 0 {
+			batch := &pgx.Batch{}
+			gates := queueApprovalGates(ctx, batch, issueKeys)
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return model.MyRepliesResponse{}, fmt.Errorf("read my replies' approval gates: %w", err)
+			}
+			for index := range rows {
+				if issue := rows[index].Issue; issue != nil {
+					rows[index].ApprovalGate = gates[issue.Key]
+				}
+			}
+		}
+	}
 	if err := nameAgentSessions(ctx, tx, rows); err != nil {
 		return model.MyRepliesResponse{}, err
 	}

@@ -12,5 +12,9 @@ The row and read shapes the API and the document service share (`model`, a searc
 
 `identity.Refusal` names an identity error's code from the API's code list (`api/apicode`). A `/api/v2` route, served from the first `legion-envoy` release that carries pull request #4274, answers it. `WriteError` answers it outside the API's routes under the name and status `/api/v1` gives it, and `/api/v1` is deprecated from that release.
 
+`model.ApprovalGateLine` pairs a step with the document's ID and its `ArtifactApproval`.
+A line for the primary document alone has no `step`, and a step with no document answers null for `artifact_id` and `approval`.
+`model.MyReplyRow` carries these lines on issue threads in the Inbox and Dismissed reads, not on Agent rows, project-document rows or the unread-only read.
+
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.

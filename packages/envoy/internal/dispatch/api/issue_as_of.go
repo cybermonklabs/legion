@@ -90,6 +90,7 @@ func (s *server) issueAtTheCut(ctx context.Context, read *issueDetail, trees boo
 			approvalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
 	}
+	approvalGateAtTheCut(ctx, read.ApprovalGate, "")
 	_, err = s.askFieldsAtTheCut(ctx, asks, elementsOf("/open_asks"), trees)
 	return err
 }
