@@ -131,8 +131,8 @@ var roleForReaders = map[readerSite]roleForReader{
 	// claim the start of a step names (Engine.startAgent, Engine.upgradedStart), which runs no step
 	// at admitted, the role the notice of a task its owner stopped names (Engine.taskStopped), the
 	// architect at admitted as at accepting, where the stop ends no process, and the role of a held
-	// or stopped task's step that a fact of a role is read on (Engine.scopeOfRole), which picks a
-	// task and starts nothing.
+	// or stopped task's step that a fact of a role is read on (heldOrStoppedOf, reached by
+	// Engine.scopeOfRole and Engine.completionScope), which picks a task and starts nothing.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.
