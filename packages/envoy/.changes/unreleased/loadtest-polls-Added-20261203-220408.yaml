@@ -11,6 +11,10 @@ body: |-
   reset and refuses the step before its window when the check fails, and `polls-check.sh` is that
   check for a polls step. Each route's entry in `summary.json` counts the arrivals scheduled in the
   window (`scheduled`) and those the in-flight cap dropped (`dropped_inflight_cap`).
+  `loadgen server-latency` reads a step's `dispatch.log` and judges each listed route's server
+  time (p95 at most 300 ms, p99 at most 1 s, at most one 5xx in 1,000), and with `--scheduled`
+  its 200s against 95% of what the step scheduled; a step `summary.json` sets aside gets no
+  verdict. `polls-limits.sh` runs both polls and a writes step at two commits on one seed.
 time: 2026-12-03T22:04:08Z
 custom:
     Issue: loadtest-polls
