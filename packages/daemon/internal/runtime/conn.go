@@ -159,6 +159,11 @@ type Conn interface {
 	// and its wait for the answer. The transport's own write bound can end the write sooner. A
 	// read of a shim that does not count fails at once.
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
+	// MakesFixCopy is whether the agent's shim said in its hello that it makes a fix's working
+	// copy (shimwire.Hello2.FixCopy): it makes or moves that copy beside its own workspace at an
+	// adoption's FixFrom, moves the task's working copy to MoveTo, and echoes each. A shim built
+	// before those members says nothing of them, and is answered false.
+	MakesFixCopy() bool
 	// Sequence is the order the connection was registered in: one registered later has a larger
 	// sequence, so a caller can tell a connection newer than another.
 	Sequence() uint64

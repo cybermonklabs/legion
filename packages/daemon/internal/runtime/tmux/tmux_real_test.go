@@ -471,6 +471,9 @@ func (c *stubConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
 	return runtime.LaunchTotals{}, errors.New("the stream stub reads no model totals")
 }
 
+// MakesFixCopy answers that the stub makes no fix's working copy: it adopts no working copy at all.
+func (c *stubConn) MakesFixCopy() bool { return false }
+
 func (c *stubConn) awaitEvent(t *testing.T, want string) {
 	t.Helper()
 	for {
