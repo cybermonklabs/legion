@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,7 +30,7 @@ import (
 
 // probeServiceActor is the session actor sent in write bodies when authenticating with a bearer
 // token rather than X-Dispatch-User.
-var probeServiceActor = map[string]string{"kind": "session", "id": "loadgen-copy"}
+var probeServiceActor = sessionActor("loadgen-copy")
 
 // probeIssueSizeCaps bound synthetic P50/P95 probe issue sizes so every write stays comfortably
 // below Dispatch's 1 MiB request-body cap while matching the clone's distribution.
@@ -142,6 +143,37 @@ func probeSpecText(heading string, targetBytes int, required []string, seed uint
 	return b.String()
 }
 
+// writeProbeNotes creates probe-notes.md on issueKey with content and summary, then revises its
+// revision token to docVersions versions, each edit's summary carrying summarySuffix. It returns
+// the artifact's id. The a1 and b1 probe projects share this loop.
+func writeProbeNotes(ctx context.Context, api *probeAPIClient, issueKey, content, summary, summarySuffix string, docVersions int) (string, error) {
+	var notes struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+		"name":    "probe-notes.md",
+		"content": content,
+		"summary": summary,
+	}, &notes); err != nil {
+		return "", fmt.Errorf("create probe-notes.md on %s: %w", issueKey, err)
+	}
+	for v := 2; v <= docVersions; v++ {
+		if err := api.doJSON(ctx, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/edits", map[string]any{
+			"ops": []map[string]any{{
+				"op":   "replace",
+				"find": fmt.Sprintf("Revision token r%d.", v-1),
+				"with": fmt.Sprintf("Revision token r%d.", v),
+			}},
+			"summary": fmt.Sprintf("probe notes revision %d", v) + summarySuffix,
+		}, nil); err != nil {
+			return "", fmt.Errorf("add version %d on %s probe-notes.md: %w", v, issueKey, err)
+		}
+	}
+	return notes.Artifact.ID, nil
+}
+
 // writeProbeProjects executes Part B step 6: creates PROBEA and PROBEB through the server's HTTP
 // API using the clone's size distributions (with one issue in each project sized to the clone's
 // 95th percentile of issue bytes), marks both private and grants project_access by SQL, and fills
@@ -220,12 +252,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	type createdIssue struct {
 		Key string `json:"key"`
 	}
-	type createdArtifact struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}
-
 	// --- Project PROBEA ---
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key":              probeProjectA,
@@ -256,25 +282,8 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	}, nil); err != nil {
 		return fmt.Errorf("move %s to in_progress: %w", a1.Key, err)
 	}
-	var a1Notes createdArtifact
-	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+a1.Key+"/artifacts", map[string]any{
-		"name":    "probe-notes.md",
-		"content": fmt.Sprintf("# Probe Notes\n\nRevision token r1.\n\nPopulation marker %s.\n", popWord),
-		"summary": "initial probe notes",
-	}, &a1Notes); err != nil {
-		return fmt.Errorf("create probe-notes.md on %s: %w", a1.Key, err)
-	}
-	for v := 2; v <= docVersions; v++ {
-		if err := api.doJSON(ctx, http.MethodPost, "/api/v1/artifacts/"+a1Notes.Artifact.ID+"/edits", map[string]any{
-			"ops": []map[string]any{{
-				"op":   "replace",
-				"find": fmt.Sprintf("Revision token r%d.", v-1),
-				"with": fmt.Sprintf("Revision token r%d.", v),
-			}},
-			"summary": fmt.Sprintf("probe notes revision %d", v),
-		}, nil); err != nil {
-			return fmt.Errorf("add version %d on %s probe-notes.md: %w", v, a1.Key, err)
-		}
+	if _, err := writeProbeNotes(ctx, api, a1.Key, fmt.Sprintf("# Probe Notes\n\nRevision token r1.\n\nPopulation marker %s.\n", popWord), "initial probe notes", "", docVersions); err != nil {
+		return err
 	}
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+a1.Key+"/comments", map[string]any{
 		"body": "Observation recorded for " + popWord + ".",
@@ -360,25 +369,8 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	}, nil); err != nil {
 		return fmt.Errorf("move %s to in_progress: %w", b1.Key, err)
 	}
-	var b1Notes createdArtifact
-	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+b1.Key+"/artifacts", map[string]any{
-		"name":    "probe-notes.md",
-		"content": fmt.Sprintf("# Probe Notes %s\n\nRevision token r1.\n\nPopulation marker %s %s.\n", markerB, markerB, popWord),
-		"summary": "initial probe notes " + markerB,
-	}, &b1Notes); err != nil {
-		return fmt.Errorf("create probe-notes.md on %s: %w", b1.Key, err)
-	}
-	for v := 2; v <= docVersions; v++ {
-		if err := api.doJSON(ctx, http.MethodPost, "/api/v1/artifacts/"+b1Notes.Artifact.ID+"/edits", map[string]any{
-			"ops": []map[string]any{{
-				"op":   "replace",
-				"find": fmt.Sprintf("Revision token r%d.", v-1),
-				"with": fmt.Sprintf("Revision token r%d.", v),
-			}},
-			"summary": fmt.Sprintf("probe notes revision %d %s", v, markerB),
-		}, nil); err != nil {
-			return fmt.Errorf("add version %d on %s probe-notes.md: %w", v, b1.Key, err)
-		}
+	if _, err := writeProbeNotes(ctx, api, b1.Key, fmt.Sprintf("# Probe Notes %s\n\nRevision token r1.\n\nPopulation marker %s %s.\n", markerB, markerB, popWord), "initial probe notes "+markerB, " "+markerB, docVersions); err != nil {
+		return err
 	}
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+b1.Key+"/comments", map[string]any{
 		"body": "Private note " + markerB + " for " + popWord + " citing dispatch://" + a1.Key + ".",
@@ -507,7 +499,7 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		ID string `json:"id"`
 	}
 	answersSession := "probe-session-a-" + nonce
-	sessionTopic := "notifications.agent." + answersSession
+	sessionTopic := contracts.LegacyAgentSubject(answersSession)
 	var answerCommentA, answerCommentB createdComment
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+a1.Key+"/comments", map[string]any{
 		"body": "Delivered answer note for the probe session.",
@@ -589,29 +581,34 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 }
 
 func readProbeProjectCounts(ctx context.Context, pool *store.Pool) ([]copyProbeCount, error) {
+	// Each kind is counted for both probe projects in one pass, a filter per project.
 	queries := []struct {
 		kind string
 		sql  string
 	}{
-		{copyKindIssues, `select count(*) from issues where project_key = $1`},
-		{copyKindDocuments, `select count(*) from artifacts where project_key = $1`},
-		{copyKindDocumentVersions, `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.project_key = $1`},
-		{copyKindComments, `select count(*) from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id where coalesce(i.project_key, a.project_key) = $1`},
-		{copyKindEvents, `select count(*) from events e left join issues i on i.key = e.issue_key left join artifacts a on a.id = e.artifact_id where coalesce(e.project_key, i.project_key, a.project_key) = $1`},
-		{copyKindAsks, `select count(*) from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id where coalesce(i.project_key, a.project_key) = $1`},
-		{copyKindResults, `select count(*) from check_results r join issues i on i.key = r.issue_key where i.project_key = $1`},
-		{copyKindSessionTitles, `select 0::bigint where $1 <> ''`},
-		{copyKindSessionOwners, `select 0::bigint where $1 <> ''`},
+		{copyKindIssues, `select count(*) filter (where project_key = $1), count(*) filter (where project_key = $2) from issues`},
+		{copyKindDocuments, `select count(*) filter (where project_key = $1), count(*) filter (where project_key = $2) from artifacts`},
+		{copyKindDocumentVersions, `select count(*) filter (where a.project_key = $1), count(*) filter (where a.project_key = $2) from artifact_versions v join artifacts a on a.id = v.artifact_id`},
+		{copyKindComments, `select count(*) filter (where coalesce(i.project_key, a.project_key) = $1), count(*) filter (where coalesce(i.project_key, a.project_key) = $2) from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`},
+		{copyKindEvents, `select count(*) filter (where coalesce(e.project_key, i.project_key, a.project_key) = $1), count(*) filter (where coalesce(e.project_key, i.project_key, a.project_key) = $2) from events e left join issues i on i.key = e.issue_key left join artifacts a on a.id = e.artifact_id`},
+		{copyKindAsks, `select count(*) filter (where coalesce(i.project_key, a.project_key) = $1), count(*) filter (where coalesce(i.project_key, a.project_key) = $2) from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`},
+		{copyKindResults, `select count(*) filter (where i.project_key = $1), count(*) filter (where i.project_key = $2) from check_results r join issues i on i.key = r.issue_key`},
 	}
-	out := make([]copyProbeCount, 0, len(queries)*2)
-	for _, project := range []string{probeProjectA, probeProjectB} {
-		for _, q := range queries {
-			var n int64
-			if err := pool.QueryRow(ctx, q.sql, project).Scan(&n); err != nil {
-				return nil, fmt.Errorf("count probe %s %s: %w", project, q.kind, err)
-			}
-			out = append(out, copyProbeCount{Project: project, Kind: q.kind, Count: n})
+	out := make([]copyProbeCount, 0, (len(queries)+2)*2)
+	for _, q := range queries {
+		var a, b int64
+		if err := pool.QueryRow(ctx, q.sql, probeProjectA, probeProjectB).Scan(&a, &b); err != nil {
+			return nil, fmt.Errorf("count probe %s: %w", q.kind, err)
 		}
+		out = append(out,
+			copyProbeCount{Project: probeProjectA, Kind: q.kind, Count: a},
+			copyProbeCount{Project: probeProjectB, Kind: q.kind, Count: b})
+	}
+	// A probe project seeds no agent sessions, so these kinds are 0 with no read.
+	for _, kind := range []string{copyKindSessionTitles, copyKindSessionOwners} {
+		out = append(out,
+			copyProbeCount{Project: probeProjectA, Kind: kind, Count: 0},
+			copyProbeCount{Project: probeProjectB, Kind: kind, Count: 0})
 	}
 	return out, nil
 }
@@ -686,7 +683,6 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 	const parkedA, parkedB int64 = 0, 0
 
 	// 7. GET /api/v1/issues/PROBEA-1/references (count of linked_from nodes referencing PROBEA-1)
-	probeA1 := probeProjectA + "-1"
 	var refsA, refsB int64
 	if err := pool.QueryRow(ctx, `
 		with incoming as (

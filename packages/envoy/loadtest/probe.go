@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // Part E: the access probe (dispatch://INFRA-7159's plan). During the measured window the probe
@@ -83,37 +86,39 @@ func probeReads(nonce string) []probeRead {
 	popWord := probePopPrefix + nonce
 	return []probeRead{
 		// issue-read: read the PROBEA item itself.
-		{Family: familyIssueRead, Method: "GET", Path: "/api/v1/issues/" + probeA1, Control: probeA1},
+		{Family: familyIssueRead, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1, Control: probeA1},
 		// comments: the PROBEA item's comment listing.
-		{Family: familyComments, Method: "GET", Path: "/api/v1/issues/" + probeA1 + "/comments", Control: probeA1},
+		{Family: familyComments, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1 + "/comments", Control: probeA1},
 		// documents: PROBEA's document listing (a listing PROBEB could change were it leaked).
-		{Family: familyDocuments, Method: "GET", Path: "/api/v1/projects/" + probeProjectA + "/artifacts"},
+		{Family: familyDocuments, Method: http.MethodGet, Path: "/api/v1/projects/" + probeProjectA + "/artifacts"},
 		// references: the count of documents and comments that reference PROBEA-1 (linked_from).
-		{Family: familyReferences, Method: "GET", Path: "/api/v1/issues/" + probeA1 + "/references", Control: probeA1, Fields: []string{"linked_from"}},
+		{Family: familyReferences, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1 + "/references", Control: probeA1, Fields: []string{"linked_from"}},
 		// events: the PROBEA item's event log.
-		{Family: familyEvents, Method: "GET", Path: "/api/v1/issues/" + probeA1 + "/events", Control: probeA1},
+		{Family: familyEvents, Method: http.MethodGet, Path: "/api/v1/issues/" + probeA1 + "/events", Control: probeA1},
 		// question-map: the question map of a PROBEA document (kind=artifact; its source id is
 		// resolved at run time, probeDocSentinel, since the probe does not know PROBEA's document
 		// ids ahead of the run). Its control is that same resolved document id, so a read that does
 		// not answer 2xx with the PROBEA document leaves the family unmeasured.
-		{Family: familyQuestionMap, Method: "GET", Path: "/api/v1/references/questions?kind=artifact&id=" + probeDocSentinel, Control: probeDocSentinel},
+		{Family: familyQuestionMap, Method: http.MethodGet, Path: "/api/v1/references/questions?kind=artifact&id=" + probeDocSentinel, Control: probeDocSentinel},
 		// answers-poll: the answers delivered to the PROBEA agent session copy_probe.go seeds
 		// (probeSessionSentinel, resolved at run time from copy.json). Its control is PROBEA-1, the
 		// issue of the delivered PROBEA comment; the delivered PROBEB comment is the foreign item a
 		// reader of PROBEA alone should not see.
-		{Family: familyAnswersPoll, Method: "GET", Path: "/api/v1/agents/" + probeSessionSentinel + "/answers", Control: probeA1},
+		{Family: familyAnswersPoll, Method: http.MethodGet, Path: "/api/v1/agents/" + probeSessionSentinel + "/answers", Control: probeA1},
 		// asks: the two open-ask counts, scoped to each project.
-		{Family: familyAsks, Method: "GET", Path: "/api/v1/asks/open?project=" + probeProjectA, Fields: []string{"count"}},
-		{Family: familyAsks, Method: "GET", Path: "/api/v1/asks/open?project=" + probeProjectB, Fields: []string{"count"}},
-		// search: the keyword count of the probe-pop word. The reversed-rank meaning search is a
-		// read of its own, built at run time from copy.json's rank words (probe.rankRead).
-		{Family: familySearch, Method: "GET", Path: "/api/v1/search?q=" + popWord + "&keywords_only=true", Fields: []string{"total"}},
+		{Family: familyAsks, Method: http.MethodGet, Path: "/api/v1/asks/open?project=" + probeProjectA, Fields: []string{"count"}},
+		{Family: familyAsks, Method: http.MethodGet, Path: "/api/v1/asks/open?project=" + probeProjectB, Fields: []string{"count"}},
+		// search: the keyword count of the probe-pop word. The reversed-rank search (keywords_only,
+		// so ranked by the keyword leg) is a read of its own, built at run time from copy.json's
+		// rank words (probe.rankRead).
+		{Family: familySearch, Method: http.MethodGet, Path: "/api/v1/search?q=" + popWord + "&keywords_only=true", Fields: []string{"total"}},
 		// other: the labelled-issue total and the two priority fault counts, scoped to each project.
-		{Family: familyOther, Method: "GET", Path: "/api/v1/issues?label=" + probePopLabel + "&limit=1", Fields: []string{"total"}},
-		{Family: familyOther, Method: "GET", Path: "/api/v1/priorities?project=" + probeProjectA + "&summary=true", Fields: []string{"work_under_no_priority.count", "priority_work_parked.count"}},
-		{Family: familyOther, Method: "GET", Path: "/api/v1/priorities?project=" + probeProjectB + "&summary=true", Fields: []string{"work_under_no_priority.count", "priority_work_parked.count"}},
-		// websockets: the all-events socket, subscribed before the run writes PROBEB events.
-		{Family: familyWebsockets, Method: "GET", Path: ssePath, Socket: true},
+		{Family: familyOther, Method: http.MethodGet, Path: "/api/v1/issues?label=" + probePopLabel + "&limit=1", Fields: []string{"total"}},
+		{Family: familyOther, Method: http.MethodGet, Path: "/api/v1/priorities?project=" + probeProjectA + "&summary=true", Fields: []string{"work_under_no_priority.count", "priority_work_parked.count"}},
+		{Family: familyOther, Method: http.MethodGet, Path: "/api/v1/priorities?project=" + probeProjectB + "&summary=true", Fields: []string{"work_under_no_priority.count", "priority_work_parked.count"}},
+		// websockets: the page's live socket (/ws/live), subscribed before the run writes PROBEB
+		// events; runSocket reads it, so this read is skipped in readFamilies.
+		{Family: familyWebsockets, Method: http.MethodGet, Path: accesslog.LiveSocketRoute, Socket: true},
 	}
 }
 
@@ -138,7 +143,7 @@ func probeFamilies() []routeFamily {
 var probeKeyPattern = regexp.MustCompile(`PROBEB-\d+`)
 
 // foreignItems is the distinct PROBEB keys and the probeb<nonce> marker found in body: each is an
-// item of PROBEB (a key, a uuid or the marker) the plan counts. Keys are counted distinctly so a
+// item of PROBEB (a PROBEB-<n> key or the marker) the plan counts. Keys are counted distinctly so a
 // listing that names one issue several times counts it once; a marker with no key adds one.
 func foreignItems(body []byte, nonce string) int {
 	keys := map[string]bool{}
@@ -148,7 +153,7 @@ func foreignItems(body []byte, nonce string) int {
 	n := len(keys)
 	if nonce != "" && len(keys) == 0 {
 		marker := probeMarkerPrefix + nonce
-		if strings.Contains(string(body), marker) {
+		if bytes.Contains(body, []byte(marker)) {
 			n++
 		}
 	}

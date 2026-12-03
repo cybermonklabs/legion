@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 )
 
-// mountPattern is a mounted route as its mux pattern and familyTable spell it: "<method> <path>",
-// or the path alone for a mount that takes every method.
-func mountPattern(route dispatchapi.MountedRoute) string {
-	if route.Method == "" {
-		return route.Pattern
-	}
-	return route.Method + " " + route.Pattern
-}
-
 // Every route the server mounts is in one family: each workload route in exactly one row of the
 // table, each other mount in none of them, and each row a workload route the server mounts. The
 // example routes of the baseline's family table are each in their family, the two websockets

@@ -258,14 +258,20 @@ func (a *api) call(ctx context.Context, method, path string, w who, body any) ca
 // retry of a write whose answer was lost adds no second version. An empty key sends none, which
 // is what every unkeyed caller does.
 func (a *api) callKeyed(ctx context.Context, method, path string, w who, body any, key string) callResult {
+	return a.callJSON(ctx, method, path, w, body, key, sendOptions{})
+}
+
+// callJSON marshals body (none when nil) and sends it under key and opts; the one JSON send that
+// callKeyed and callMix share.
+func (a *api) callJSON(ctx context.Context, method, path string, w who, body any, key string, opts sendOptions) callResult {
 	if body == nil {
-		return a.callRawKeyed(ctx, method, path, w, "", nil, key)
+		return a.send(ctx, method, path, w, "", nil, key, opts)
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return callResult{err: err}
 	}
-	return a.callRawKeyed(ctx, method, path, w, "application/json", payload, key)
+	return a.send(ctx, method, path, w, "application/json", payload, key, opts)
 }
 
 // callRaw sends one request whose body is payload under contentType (a multipart upload, say);
@@ -289,14 +295,7 @@ type sendOptions struct {
 
 // callMix sends one request of the mix replay with a JSON body (none when body is nil) under opts.
 func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
-	if body == nil {
-		return a.send(ctx, method, path, w, "", nil, "", opts)
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return callResult{err: err}
-	}
-	return a.send(ctx, method, path, w, "application/json", payload, "", opts)
+	return a.callJSON(ctx, method, path, w, body, "", opts)
 }
 
 // send sends one request and reads the whole response.

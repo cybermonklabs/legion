@@ -343,12 +343,8 @@ func requestLinesByFamily(r io.Reader, byFamily map[routeFamily][]int64) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
 	for sc.Scan() {
-		fields, err := parseLineFields(strings.TrimSpace(sc.Text()))
-		if err != nil {
-			continue
-		}
-		line, err := requestLineOf(time.Time{}, fields)
-		if err != nil {
+		line, ok := parseRequestLine(time.Time{}, strings.TrimSpace(sc.Text()))
+		if !ok {
 			continue
 		}
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {

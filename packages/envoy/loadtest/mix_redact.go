@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // The redaction of a request line, which mix-fetch applies to every line before it counts it and
@@ -88,7 +90,7 @@ func (r *redactor) caller(kind, id string) string {
 	switch {
 	case id == "":
 		return ""
-	case uuidShape.MatchString(id), kind == "session":
+	case uuidShape.MatchString(id), kind == accesslog.KindSession:
 		return r.session(id)
 	case strings.Contains(id, "@"):
 		return r.person(id)
@@ -163,33 +165,34 @@ func (r *redactor) hole(name, value string) string {
 // its route's shape (an unmatched path) is caller text: a fixture replaces every key, uuid and
 // email in it, and the mix keeps it, since no part of the mix reads it.
 func (r *redactor) path(route, path string) string {
+	var holes []lineField
 	if strings.Contains(route, "{") {
-		if holes := pathHoles(route, path); holes != nil {
-			pattern := strings.Split(strings.TrimPrefix(route, "/"), "/")
-			segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
-			for i, part := range pattern {
-				if !strings.HasPrefix(part, "{") {
-					continue
-				}
-				hole := holes[0]
-				holes = holes[1:]
-				if strings.HasSuffix(part, "...}") {
-					segments = append(segments[:i], r.hole(hole.Key, hole.Value))
-					break
-				}
-				segments[i] = r.hole(hole.Key, hole.Value)
-			}
-			return "/" + strings.Join(segments, "/")
+		holes = pathHoles(route, path)
+	}
+	if holes == nil {
+		if r.fixture {
+			return r.text(path)
 		}
+		return path
 	}
-	if r.fixture {
-		return r.text(path)
+	pattern := strings.Split(strings.TrimPrefix(route, "/"), "/")
+	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	for i, part := range pattern {
+		if !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") {
+			continue
+		}
+		hole := holes[0]
+		holes = holes[1:]
+		if strings.HasSuffix(part, "...}") {
+			segments = append(segments[:i], r.hole(hole.Key, hole.Value))
+			break
+		}
+		segments[i] = r.hole(hole.Key, hole.Value)
 	}
-	return path
+	return "/" + strings.Join(segments, "/")
 }
 
 var (
-	textUUID     = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
 	textEmail    = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 	textIssueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]*-[0-9]+\b`)
 	textTailnet  = regexp.MustCompile(`[A-Za-z0-9.-]+\.ts\.net`)
@@ -197,7 +200,7 @@ var (
 
 // text is free text with every uuid, email, issue key and tailnet name in it replaced.
 func (r *redactor) text(s string) string {
-	s = textUUID.ReplaceAllStringFunc(s, r.uuid)
+	s = uuidPattern.ReplaceAllStringFunc(s, r.uuid)
 	s = textEmail.ReplaceAllStringFunc(s, r.person)
 	s = textIssueKey.ReplaceAllStringFunc(s, r.issueKey)
 	return textTailnet.ReplaceAllStringFunc(s, r.host)
@@ -332,36 +335,13 @@ func (r *redactor) answerJSON(dec *json.Decoder, out *bytes.Buffer, key string) 
 	case json.Delim:
 		switch t {
 		case '{':
-			out.WriteByte('{')
-			for first := true; dec.More(); first = false {
-				name, err := dec.Token()
-				if err != nil {
-					return err
-				}
-				if !first {
-					out.WriteByte(',')
-				}
-				writeJSONString(out, name.(string))
-				out.WriteByte(':')
-				if err := r.answerJSON(dec, out, name.(string)); err != nil {
-					return err
-				}
+			if err := r.answerObject(dec, out); err != nil {
+				return err
 			}
-			out.WriteByte('}')
 		case '[':
-			out.WriteByte('[')
-			if dec.More() {
-				if err := r.answerJSON(dec, out, key); err != nil {
-					return err
-				}
-				for dec.More() {
-					var skipped json.RawMessage
-					if err := dec.Decode(&skipped); err != nil {
-						return err
-					}
-				}
+			if err := r.answerList(dec, out, key); err != nil {
+				return err
 			}
-			out.WriteByte(']')
 		}
 		if _, err := dec.Token(); err != nil {
 			return err
@@ -383,6 +363,47 @@ func (r *redactor) answerJSON(dec *json.Decoder, out *bytes.Buffer, key string) 
 	case nil:
 		out.WriteString("null")
 	}
+	return nil
+}
+
+// answerObject redacts a JSON object's values (the opening '{' already read, the closing '}' left
+// for answerJSON's delim token read).
+func (r *redactor) answerObject(dec *json.Decoder, out *bytes.Buffer) error {
+	out.WriteByte('{')
+	for first := true; dec.More(); first = false {
+		name, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if !first {
+			out.WriteByte(',')
+		}
+		writeJSONString(out, name.(string))
+		out.WriteByte(':')
+		if err := r.answerJSON(dec, out, name.(string)); err != nil {
+			return err
+		}
+	}
+	out.WriteByte('}')
+	return nil
+}
+
+// answerList redacts a JSON array's first element and drops the rest (the opening '[' already read,
+// the closing ']' left for answerJSON's delim token read).
+func (r *redactor) answerList(dec *json.Decoder, out *bytes.Buffer, key string) error {
+	out.WriteByte('[')
+	if dec.More() {
+		if err := r.answerJSON(dec, out, key); err != nil {
+			return err
+		}
+		for dec.More() {
+			var skipped json.RawMessage
+			if err := dec.Decode(&skipped); err != nil {
+				return err
+			}
+		}
+	}
+	out.WriteByte(']')
 	return nil
 }
 

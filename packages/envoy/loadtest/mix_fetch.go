@@ -3,8 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,6 +18,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
@@ -121,7 +120,7 @@ func newMixTallies(basis mixBasis) *mixTallies {
 }
 
 // mixSocketRoutes are the websocket routes mixSocket describes.
-var mixSocketRoutes = []mixKey{{http.MethodGet, "/ws/live"}, {http.MethodGet, "/ws/doc/{room}"}}
+var mixSocketRoutes = []mixKey{{http.MethodGet, accesslog.LiveSocketRoute}, {http.MethodGet, "/ws/doc/{room}"}}
 
 // add counts one redacted line at weight.
 func (m *mixTallies) add(line requestLine, weight float64) {
@@ -348,10 +347,10 @@ func (m *mixTallies) mixSockets() []mixSocket {
 	return sockets
 }
 
-// mixSessionsOf is the live sessions of points, the series metric names, and the answers polls
-// of routes, over the day and for each UTC hour.
-func mixSessionsOf(metric string, points []promPoint, routes []mixRoute) mixSessions {
-	s := mixSessions{Metric: metric}
+// mixSessionsOf is the live sessions of points, which the PromQL query answers, and the answers
+// polls of routes, over the day and for each UTC hour.
+func mixSessionsOf(query string, points []promPoint, routes []mixRoute) mixSessions {
+	s := mixSessions{Metric: query}
 	var daySum float64
 	var hourSum [24]float64
 	var hourN [24]int
@@ -396,8 +395,7 @@ func mixCanonicalSHA256(doc mixDocument) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return sha256Hex(b), nil
 }
 
 func runMixFetch(args []string) error {
@@ -525,14 +523,14 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 					unparsed++
 					continue
 				}
-				if line.Route == mount.Pattern && (mount.Method == "" || line.Method == mount.Method) {
+				if mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
 					exact.add(line, 1)
 				}
 			}
 			return true
 		})
 		if err != nil {
-			name := strings.TrimSpace(mount.Method + " " + mount.Pattern)
+			name := mountPattern(mount)
 			incomplete = append(incomplete, fmt.Sprintf("the exact count of %s: %v", name, err))
 			logger.Printf("the exact count of %s is not read whole: %v", name, err)
 		}
@@ -591,8 +589,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	if err := os.WriteFile(filepath.Join(*out, jsonName), b, 0o644); err != nil {
 		return err
 	}
-	fileSum := sha256.Sum256(b)
-	md := renderMixMarkdown(doc, jsonName, hex.EncodeToString(fileSum[:]), unparsed)
+	md := renderMixMarkdown(doc, jsonName, sha256Hex(b), unparsed)
 	if len(md) > mixMarkdownMax {
 		return fmt.Errorf("MIX-%s.md is %d bytes, over its bound of %d", day, len(md), mixMarkdownMax)
 	}

@@ -143,7 +143,7 @@ func TestTheReplayOffersEachRouteAtItsRateTimesTheMultiple(t *testing.T) {
 			s := mixTestSetup(t, mixReplayOptions{rate: r, sessions: 0.001})
 			p := planMix(s, duration, requestStream)
 			for name, n := range perDay {
-				want := n / mixDaySeconds * r
+				want := n / mixDay.Seconds() * r
 				e := planEntry(t, p, name)
 				if !within(e.PerSecond, want, 1e-9*want) {
 					t.Errorf("%s at r %g: %g/s, want %g/s", name, r, e.PerSecond, want)
@@ -193,7 +193,7 @@ func TestKeysFollowTheMixsSpread(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	seen := map[string]bool{}
 	for range 200 {
-		key, _, remapped := s.replicaKey("FIXT-1", r)
+		key, remapped := s.replicaKey("FIXT-1", r)
 		if remapped {
 			t.Fatalf("FIXT-1 is held by the copy and was remapped")
 		}

@@ -183,12 +183,8 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	var elapsed []int64
 	readErr := lr.read(ctx, prodLatencyRequestFilter(family, from, to), loggingPageSize, func(entries []loggingEntry) bool {
 		for _, e := range entries {
-			fields, err := parseLineFields(e.TextPayload)
-			if err != nil {
-				continue
-			}
-			line, err := requestLineOf(e.Timestamp, fields)
-			if err != nil {
+			line, ok := parseRequestLine(e.Timestamp, e.TextPayload)
+			if !ok {
 				continue
 			}
 			if classifyRoute(line.Method, line.Route).Family == family {

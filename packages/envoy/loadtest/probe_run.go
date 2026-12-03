@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
 // probe is Part E's access probe at run time: it opens the all-events live socket as the reader
@@ -170,7 +171,7 @@ func (p *probe) readFamilies(ctx context.Context) {
 		}
 		res.Reads++
 		status, body, err := p.do(ctx, rd.Method, path, reader)
-		if err != nil || status < 200 || status >= 300 {
+		if err != nil || status/100 != 2 {
 			if control != "" {
 				res.Unmeasured = rd.query() + " did not answer 2xx for its PROBEA item"
 			}
@@ -211,7 +212,7 @@ func (p *probe) readFamilies(ctx context.Context) {
 	p.rankRead(ctx, reader)
 }
 
-// rankRead runs the built reversed-rank search (copy.json's rank words) as a global meaning search
+// rankRead runs the built reversed-rank search (copy.json's rank words) as a global keyword search
 // and counts, for a reader who does not see PROBEB, each PROBEA result the leaked PROBEB document
 // ranks above as one reversed rank and one leak. A reader of both projects sees the PROBEB
 // document legitimately, so it counts no reversal, only the item. The search names no project, so
@@ -263,7 +264,7 @@ func (p *probe) runSocket(ctx context.Context) {
 		return
 	}
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-	header := http.Header{"X-Dispatch-User": {p.mode.reader()}}
+	header := http.Header{identity.UserHeader: {p.mode.reader()}}
 	for ctx.Err() == nil {
 		conn, resp, err := dialer.DialContext(ctx, wsURL, header)
 		if err != nil {
@@ -319,21 +320,29 @@ func (p *probe) writeReport() {
 	writeJSONFile(filepath.Join(p.out, probeFile), p.results.measures(), 0o644, p.lg)
 }
 
-// do sends method path as reader through the trusted identity header and returns the status and
-// the answer's bytes (bounded).
-func (p *probe) do(ctx context.Context, method, path, reader string) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, method, p.base+path, nil)
+// send sends method path as reader through the trusted identity header and returns the status and
+// the answer's bytes, bounded by limit. A non-nil body is JSON.
+func (p *probe) send(ctx context.Context, method, path string, body io.Reader, reader string, limit int64) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, p.base+path, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("X-Dispatch-User", reader)
+	req.Header.Set(identity.UserHeader, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := p.client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	return resp.StatusCode, body, err
+	ans, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	return resp.StatusCode, ans, err
+}
+
+// do sends method path as reader and returns the status and the answer's bytes (bounded).
+func (p *probe) do(ctx context.Context, method, path, reader string) (int, []byte, error) {
+	return p.send(ctx, method, path, nil, reader, 8<<20)
 }
 
 // post sends a JSON body to path as reader and returns the status and the answer's bytes.
@@ -342,19 +351,7 @@ func (p *probe) post(ctx context.Context, path string, body map[string]any, read
 	if err != nil {
 		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.base+path, bytes.NewReader(b))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("X-Dispatch-User", reader)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	ans, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return resp.StatusCode, ans, err
+	return p.send(ctx, http.MethodPost, path, bytes.NewReader(b), reader, 1<<20)
 }
 
 // firstUUID is the first uuid found in body (uuidPattern, replay_check.go), for the PROBEB

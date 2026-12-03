@@ -56,6 +56,16 @@ const (
 // failed.
 const editorReconnectDelay = time.Second
 
+// hocuspocusFrame is one Hocuspocus frame for the named document: VarString(document name),
+// VarUint(tag), then the tag's payload.
+func hocuspocusFrame(document string, tag uint64, payload []byte) []byte {
+	return encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString(document)
+		e.WriteVarUint(tag)
+		e.WriteRaw(payload)
+	})
+}
+
 type editorConfig struct {
 	editors int
 	rate    float64 // updates per second per editor
@@ -185,11 +195,7 @@ func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st 
 
 // write sends one frame; ack, when not nil, is what the room's SyncStatus for it will answer.
 func (c *editorConn) write(tag uint64, payload []byte, ack *ackWait) error {
-	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
-		e.WriteVarString(c.doc.artifactID)
-		e.WriteVarUint(tag)
-		e.WriteRaw(payload)
-	})
+	frame := hocuspocusFrame(c.doc.artifactID, tag, payload)
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if ack != nil {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -134,7 +135,7 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 		}
 		route := censusRoute{Method: mount.Method, Pattern: mount.Pattern, Class: classifyRoute(mount.Method, mount.Pattern)}
 		for _, r := range mix.Routes {
-			if r.Route == mount.Pattern && (mount.Method == "" || r.Method == mount.Method) {
+			if mountMatches(mount.Method, mount.Pattern, r.Method, r.Route) {
 				route.PerDay += r.RequestsPerDay
 				route.Basis = r.Basis
 			}
@@ -142,19 +143,15 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 		filter := requestFilter + " " + routeFilter(mount.Method, mount.Pattern) + " " + timeFilter(from, to)
 		err := lr.read(ctx, filter, 1, func(entries []loggingEntry) bool {
 			for _, entry := range entries {
-				fields, err := parseLineFields(entry.TextPayload)
-				if err != nil {
-					continue
-				}
-				line, err := requestLineOf(entry.Timestamp, fields)
-				if err == nil && line.Route == mount.Pattern && (mount.Method == "" || line.Method == mount.Method) {
+				line, ok := parseRequestLine(entry.Timestamp, entry.TextPayload)
+				if ok && mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
 					route.Called = true
 				}
 			}
 			return !route.Called
 		})
 		if err != nil {
-			unread = append(unread, fmt.Sprintf("the route %s: %v", strings.TrimSpace(mount.Method+" "+mount.Pattern), err))
+			unread = append(unread, fmt.Sprintf("the route %s: %v", mountPattern(mount), err))
 		} else {
 			route.Read = true
 		}
@@ -200,7 +197,7 @@ func renderRouteCensus(f routeCensusFacts) string {
 	fmt.Fprintf(&b, "The request log held request lines on %d of the %d days: %s.\n", len(f.Held), f.Days, dayRanges(f.Held))
 	var empty []time.Time
 	for day := f.From; day.Before(f.To); day = day.AddDate(0, 0, 1) {
-		if !containsDay(f.Held, day) && !containsDay(f.UnreadDays, day) {
+		if !slices.ContainsFunc(f.Held, day.Equal) && !slices.ContainsFunc(f.UnreadDays, day.Equal) {
 			empty = append(empty, day)
 		}
 	}
@@ -263,13 +260,4 @@ func dayRanges(days []time.Time) string {
 	}
 	flush()
 	return strings.Join(runs, ", ")
-}
-
-func containsDay(days []time.Time, day time.Time) bool {
-	for _, d := range days {
-		if d.Equal(day) {
-			return true
-		}
-	}
-	return false
 }

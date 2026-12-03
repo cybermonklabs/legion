@@ -3,7 +3,24 @@ package main
 import (
 	"net/http"
 	"sync"
+
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
+
+// mountPattern is a mounted route as its mux pattern and familyTable spell it: "<method> <path>",
+// or the path alone for a mount that takes every method.
+func mountPattern(route dispatchapi.MountedRoute) string {
+	if route.Method == "" {
+		return route.Pattern
+	}
+	return route.Method + " " + route.Pattern
+}
+
+// mountMatches is whether a request line's (or mix route's) method and route are the mount's: its
+// pattern, and its method unless the mount names every method.
+func mountMatches(mountMethod, mountPattern, method, route string) bool {
+	return route == mountPattern && (mountMethod == "" || method == mountMethod)
+}
 
 // The route families (K2 of dispatch://INFRA-7159's plan): the ten named families of the baseline
 // (dispatch://INFRA-6722/artifact/baseline-md, "Route families"), "other" for every other route of

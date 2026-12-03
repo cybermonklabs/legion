@@ -176,7 +176,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	p.words = mixWords(titles)
 	var keys []string
-	if h := s.issueReadDraw(); h != nil {
+	if h := s.issueRead; h != nil {
 		keys = append(slices.Clone(h.top), h.rest...)
 	}
 	if len(keys) > 0 {
@@ -325,23 +325,6 @@ func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, e
 		return nil
 	})
 	return out, err
-}
-
-// issueReadDraw is the issue read's key hole as the setup plans it, nil without one.
-func (s *mixSetup) issueReadDraw() *mixHoleDraw {
-	if s.issueRead != nil {
-		return s.issueRead
-	}
-	for _, r := range s.doc.Routes {
-		if r.Method == "GET" && r.Route == "/api/v1/issues/{key}" {
-			for _, k := range r.Keys {
-				if k.Hole == "key" {
-					return s.newHoleDraw(r.Route, k)
-				}
-			}
-		}
-	}
-	return nil
 }
 
 var mixWordShape = regexp.MustCompile(`[A-Za-z]{4,}`)
@@ -614,7 +597,7 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 			for ctx.Err() == nil {
 				conn, _, err := dialer.DialContext(ctx, url, header)
 				if err != nil {
-					sleepUntil(ctx, time.Now().Add(time.Second))
+					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 					continue
 				}
 				if opened {
@@ -627,7 +610,7 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 				if err := mixDocHandshake(conn, room, schema); err != nil {
 					_ = conn.Close()
 					mr.docOpen.Add(-1)
-					sleepUntil(ctx, time.Now().Add(time.Second))
+					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 					continue
 				}
 				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -639,7 +622,7 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 				stop()
 				_ = conn.Close()
 				mr.docOpen.Add(-1)
-				sleepUntil(ctx, time.Now().Add(time.Second))
+				sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
 			}
 		})
 	}
@@ -651,22 +634,15 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 // schema version, and sync step 1, so the server admits the socket and answers the room's sync.
 // The socket is read-only: the replay observes the room and never writes an update to it.
 func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
-	frame := func(tag uint64, payload []byte) []byte {
-		return encoding.EncodeBytes(func(e *encoding.Encoder) {
-			e.WriteVarString(room)
-			e.WriteVarUint(tag)
-			e.WriteRaw(payload)
-		})
-	}
 	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(hocuspocusAuthToken)
 		e.WriteVarString(schema)
 	})
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := conn.WriteMessage(websocket.BinaryMessage, frame(hocuspocusAuth, auth)); err != nil {
+	if err := conn.WriteMessage(websocket.BinaryMessage, hocuspocusFrame(room, hocuspocusAuth, auth)); err != nil {
 		return err
 	}
-	return conn.WriteMessage(websocket.BinaryMessage, frame(hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New())))
+	return conn.WriteMessage(websocket.BinaryMessage, hocuspocusFrame(room, hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New())))
 }
 
 // docRooms are n rooms: the room hole's source values by its spread, each mapped to a replica,
