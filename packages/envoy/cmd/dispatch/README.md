@@ -2639,7 +2639,7 @@ For a file with no `-- replaces:` line that identity is the file's own; for one 
 A row the runner fills, which an earlier runner wrote, records no applied text, since nothing says which text ran.
 The runner adds the nullable columns itself to a table an earlier runner made, in the locked transaction that creates the table (`prepareVersionTable`), reading the columns first so that the `alter table` runs once per database:
 it takes `ACCESS EXCLUSIVE` on `schema_migrations`, and its wait is bounded by `pgmigrate.LockTimeout`, five seconds.
-A wait that outlasts it, behind a `pg_dump` or a census, rolls the transaction back and tries it again after a pause, for up to five minutes and at least `pgmigrate.LockTimeoutAttempts` times, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`, `pgmigrate.LockTimeoutRetryBudget`); a holder that outlives every attempt fails the boot with the lock-timeout error, not a refusal.
+A wait that outlasts it, behind a `pg_dump` or a census, rolls the transaction back and tries it again after a pause, within the run's five-minute retry budget and at least `pgmigrate.LockTimeoutAttempts` times, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`, `pgmigrate.LockTimeoutRetryBudget`); a holder that outlives every attempt fails the boot with the lock-timeout error, not a refusal.
 Adding the columns is a catalog change that rewrites no row; where the same boot also widens the version column (above), once, for a table from before the timestamps, the one statement does both, and the widen rewrites the table's few hundred rows.
 Every statement the release before it sends on the table names its columns, so that release serves beside it while it rolls, and the rows it writes record no name.
 In the same transaction, before it applies anything, the runner reads every row and judges it against this build's file of the row's version (`pgmigrate.Reconcile`):
@@ -2743,26 +2743,25 @@ The pre-deploy census judges a non-transactional migration's lock holders agains
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection, holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
 The pause doubles from two seconds up to ten (`pgmigrate.LockTimeoutRetryPause`, `pgmigrate.LockTimeoutRetryPauseMax`): 2 s after the first attempt, 4 s after the second, 8 s after the third and 10 s after each one after it.
-The runner goes on until its next attempt would start more than five minutes after the first began (`pgmigrate.LockTimeoutRetryBudget`), and makes at least three attempts however long they take (`pgmigrate.LockTimeoutAttempts`).
+One migration run shares one five-minute budget from the start of its first step across every later step (`pgmigrate.Locking.ForRun`, `pgmigrate.LockTimeoutRetryBudget`): the runner goes on trying a step until its next attempt would start more than five minutes after the run began, and makes at least three attempts of each step even once the budget is spent (`pgmigrate.LockTimeoutAttempts`).
 Each attempt waits no longer than its timeout, so the migration holds up its table's reads and writes for at most one such wait at a time, and the pod, which migrates before it listens, is not Ready meanwhile, so the release before it serves every request:
 holders that follow one another back to back fail no request, and the first lull between them lets the migration in.
-Five minutes stays under the 600 s progress deadline that the deploy's Pulumi apply waits on for the Deployment's roll.
+Five minutes plus one step's fewest attempts stays under the 600 s progress deadline that the deploy's Pulumi apply waits on for the Deployment's roll.
 A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt drops and builds again; each of the drop's lock waits is bounded at the build's five minutes and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
 An attempt is several lock waits, the first lock's or the drop's and the migration's or build's, so the attempts bound no total: each timeout bounds each wait, and the budget bounds when the last attempt starts, not when it ends.
-Each timed-out attempt is logged at WARN with its number, the time elapsed since the first attempt began and the budget.
+Each timed-out attempt is logged at WARN with its number, the time elapsed since the run began and the budget.
 A migration that times out on every attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds, so it has held its table's reads and writes for no single wait longer than that.
 Each wait of a concurrent build or of its drop lasted at most five minutes, and held up no read or write.
 The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes or the runner's five seconds), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
 end the holder or let it finish and start the server again.
 That query can come back empty: a prepared transaction's locks carry no pid, so the join to `pg_stat_activity` drops them (LEGION-432).
 A migration that needs another bound sets its own `SET LOCAL lock_timeout`, which each attempt sets again after the first lock.
-On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL or index build, an anti-wraparound autovacuum) of a table the runner first-locks, a boot now waits less than before the first lock.
-Before it, each attempt's statements waited five seconds on such a holder, or the migration's own bound, so at five seconds the runner waited in the windows 0-5 s, 7-12 s and 14-19 s and outwaited a holder that ended within about 19 s.
-The first lock waits two seconds an attempt, in the windows 0-2 s, 4-6 s and 10-12 s after the first attempt starts, so a holder that ends between 12 s and 19 s now fails the boot.
-A migration's own `SET LOCAL lock_timeout` no longer lengthens its wait on these holders, because it bounds the statements after the first lock and not the first lock.
+On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another session's DDL or index build, an anti-wraparound autovacuum) of a table the runner first-locks, each attempt waits two seconds on the first lock rather than five (or the migration's own bound).
+The first lock waits two seconds an attempt, in the windows 0-2, 4-6, 10-12, 20-22, 32-34 s and so on, every 12 s until the run's retry budget is spent, so a holder that ends inside the budget is waited out.
+A migration's own `SET LOCAL lock_timeout` does not lengthen its wait on these holders, because it bounds the statements after the first lock and not the first lock.
 The secrets broker's runner applies every migration in one transaction, so it does not try again:
 rolling one attempt back would roll back the migrations before it too.
-On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
+On a holder Postgres does not cancel (above), its one attempt waits two seconds, the first lock's, where it waited five.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.
@@ -3497,7 +3496,7 @@ Its census answers `0`: a trigger runs only on later writes and rewrites no row 
 The risk `20261101182454` carries is its lock.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the 5.2 GiB table every document save writes and every search page still reads for its snippet:
 a read is not held, since `ACCESS SHARE` does not conflict with it, but every version write waits for the commit, and the migration waits for every version write already in flight.
-Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner tries one whose lock wait outlasts it again, for up to five minutes (`pgmigrate.LockTimeoutRetryBudget`) and at least `pgmigrate.LockTimeoutAttempts` times, three, pausing between attempts (two seconds, doubling up to ten) and holding nothing meanwhile.
+Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner tries one whose lock wait outlasts it again, within the run's five-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`) and at least `pgmigrate.LockTimeoutAttempts` times, three, pausing between attempts (two seconds, doubling up to ten) and holding nothing meanwhile.
 A holder that outlives every attempt fails the migration and the boot with it:
 that pod never serves, the release before it keeps serving every request, and the deployment reports the new pod crash-looping.
 A retry is safe — the failed attempt's transaction rolled back, so nothing of it is in the database and no version record was written, and the next boot applies the migration again from the same state.
@@ -3617,7 +3616,7 @@ The four item tables are small (the census of 2026-10-30 gives `comments` 110 Mi
 The migration still holds each table's lock while it waits for the next, and a live writer that writes two of these tables in the other order closes a cycle with it:
 a comment write that goes on to write `asks`, as for `0066`, or a version write, whose insert takes `document_search` through `20261101182454`'s trigger and whose task-progress update then takes `issues`.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default), as `0066` does:
-it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, for up to five minutes (`pgmigrate.LockTimeoutRetryBudget`) and at least `pgmigrate.LockTimeoutAttempts` times, three, with pauses of two seconds doubling up to ten, then at the next boot.
+it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, within the run's five-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`) and at least `pgmigrate.LockTimeoutAttempts` times, three, with pauses of two seconds doubling up to ten, then at the next boot.
 The cost is `0066`'s too: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of `asks`, `comments`, `issues`, `messages` or `document_search` that Postgres does not cancel for the runner's first lock, as for `0066`;
 the release before keeps serving, and a retry is safe because the failed attempt's transaction rolled back.
 Its census answers `0`: a trigger runs only on later writes and rewrites no row already stored.
@@ -4168,7 +4167,7 @@ The functions, which lock no table, are created first, and the triggers then tab
 the order the server's own writes take them in (an issue's write, then its document's, then `0140`'s enqueue into `embeddings`), as `20261101182522` takes its five in one order.
 The migration still holds each table's lock while it waits for the next, and a writer that takes two of these tables in another order closes a cycle with it.
 So it sets its own `lock_timeout` of 500 ms, shorter than `deadlock_timeout` (1 s by default):
-against such a writer it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, for up to five minutes (`pgmigrate.LockTimeoutRetryBudget`) and at least `pgmigrate.LockTimeoutAttempts` times, three, with pauses of two seconds doubling up to ten, then at the next boot.
+against such a writer it gives up first (`55P03`, nothing applied), the writer finishes, and the runner applies it again, within the run's five-minute retry budget (`pgmigrate.LockTimeoutRetryBudget`) and at least `pgmigrate.LockTimeoutAttempts` times, three, with pauses of two seconds doubling up to ten, then at the next boot.
 Production runs one replica under `Recreate` (`packages/envoy/infra/README.md`), so no writer of this server's own runs during the migration there;
 the rule holds where two builds serve at once, where several processes run, and against a writer outside the server.
 The cost is `20261101182522`'s: a holder that outlasts half a second on every attempt fails that boot, and so does an autovacuum of one of the seven tables that Postgres does not cancel for the runner's first lock, as for `0066`, and a retry is safe because the failed attempt's transaction rolled back.
@@ -4186,7 +4185,7 @@ it takes `SHARE UPDATE EXCLUSIVE` on `embeddings`, which no read or write of the
 On a synthetic corpus of production's size, on the builds Job `scripts/coverage-scale.sh` runs (2026-11-18), the old indexes took 7.5 to 10.6 s (unembedded) and 3.9 to 5.8 s (embedded) to build, and the new ones store more in each entry, so their builds write more;
 under `Recreate` the old pod has stopped before the boot that builds them, so that time is downtime.
 Each drop takes `ACCESS EXCLUSIVE` on `embeddings` for the instant it unlinks its index, inside the runner's transaction, and reads no row of the table, so the census admits it whatever the size of `embeddings` (`catalogOnlyDrop`).
-Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound alone, reads that hold `embeddings` through every attempt of the runner's five minutes (`pgmigrate.LockTimeoutRetryBudget`) would make the boot exit and start again.
+Each sets `lock_timeout` to `120s` for its own transaction, for `20261120222733`'s reasons: a read of `embeddings` the stopped pod left can still run when the drop asks for its lock, and under the runner's 5 s bound alone, reads that hold `embeddings` through every attempt of the run's five-minute budget (`pgmigrate.LockTimeoutRetryBudget`) would make the boot exit and start again.
 So each drop waits up to 120 s on each of `store.Migrate`'s 3 tries, and where two builds serve at once its queued lock holds off the earlier build's reads and writes of `embeddings` for as long as it waits.
 The four censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `embeddings`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot;
@@ -4759,7 +4758,7 @@ A sample of `pg_locks` (below) found a holder of `AccessShareLock` in every one 
 
 The same sample of `artifacts`, 3,000 samples from 08:22Z to 08:34Z, found no holder in 0.43% of them, the longest gap 660 ms, and the oldest holder 10.7 s old at p50, 15.0 s at p95 and 27.5 s at most.
 
-The database log (below) held 1,094 statements cancelled at their 15 s statement timeout from 07:12Z to 08:10Z, and 1,078 of them paired with their text: 569 searches, 430 backlink closures and 56 last-human reads.
+The database log (below) held 1,094 statements cancelled at their 15 s statement timeout from 07:12Z to 08:10Z, and 1,078 of them paired with their text, among them 569 searches, 430 backlink closures and 56 last-human reads.
 The list holds every relation those statements read, by how many of the 1,078 read it:
 
 - 970 to 1,000: `graph_nodes` (1,000), `artifacts` (997), `comments` (987), `messages`, `message_blocks`, `asks` and `document_blocks` (979 each);

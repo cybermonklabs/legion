@@ -328,9 +328,9 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		var pgErr *pgconn.PgError
 		return errors.As(err, &pgErr) && pgErr == pgTimeout
 	}
-	firstThree := []time.Duration{2 * time.Second, 4 * time.Second}
+	fewestPauses := []time.Duration{2 * time.Second, 4 * time.Second}
 	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 28)...)
-	for _, retry := range []struct {
+	for _, row := range []struct {
 		name  string
 		retry func(Locking, context.Context, string, func(context.Context) error) error
 		// timedOut is what every attempt fails with, and found says whether an error holds it.
@@ -352,22 +352,22 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		}{
 			{"production's budget", 0, 0, production},
 			{"a budget the fifth attempt's start reaches exactly", 24 * time.Second, 0, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}},
-			{"a budget shorter than the first pause", time.Second, 0, firstThree},
-			{"attempts that each wait a concurrent build's bound", 0, IndexBuildLockTimeout, firstThree},
+			{"a budget shorter than the first pause", time.Second, 0, fewestPauses},
+			{"attempts that each wait a concurrent build's bound", 0, IndexBuildLockTimeout, fewestPauses},
 		} {
-			t.Run(retry.name+", "+budget.name, func(t *testing.T) {
+			t.Run(row.name+", "+budget.name, func(t *testing.T) {
 				t.Parallel()
 				start := time.Unix(0, 0).UTC()
 				fake := clocktest.New(start)
 				var attempts atomic.Int32
 				done := make(chan error, 1)
 				go func() {
-					done <- retry.retry(Locking{RetryBudget: budget.budget, Clock: fake}, context.Background(), "held", func(context.Context) error {
+					done <- row.retry(Locking{RetryBudget: budget.budget, Clock: fake}, context.Background(), "held", func(context.Context) error {
 						attempts.Add(1)
 						if budget.span > 0 {
 							fake.Advance(budget.span)
 						}
-						return retry.timedOut
+						return row.timedOut
 					})
 				}()
 				// at is the fake's moment as the test has moved it, and as each attempt moves it.
@@ -391,11 +391,98 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 				if prefix := fmt.Sprintf("after %d attempts: ", want); err == nil || !strings.HasPrefix(err.Error(), prefix) {
 					t.Errorf("the retry returned %v, want an error starting %q", err, prefix)
 				}
-				if !retry.found(err) {
-					t.Errorf("the retry returned %v, in which errors.As does not find the attempts' timeout %v", err, retry.timedOut)
+				if !row.found(err) {
+					t.Errorf("the retry returned %v, in which errors.As does not find the attempts' timeout %v", err, row.timedOut)
 				}
 			})
 		}
+	}
+}
+
+// A Locking started with ForRun shares one RetryBudget across every step of one migration run
+// (RetryVersionTableLockTimeouts and each RetryLockTimeouts), from when ForRun was called on its
+// Clock. Once the first step spends the budget, the second step makes exactly LockTimeoutAttempts
+// attempts, its fewest, and gives up rather than starting a fresh budget of its own.
+func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	run := Locking{RetryBudget: 24 * time.Second, Clock: fake}.ForRun()
+	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
+	lockTimeout := &LockTimeoutError{Migration: "0002_held.up.sql", Timeout: LockTimeout, Err: pgTimeout}
+
+	// Step 1 spends the whole 24 s budget across pauses of 2 s, 4 s, 8 s and 10 s, then succeeds
+	// on its fifth attempt at 24 s.
+	step1Pauses := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
+	var step1Attempts atomic.Int32
+	step1Done := make(chan error, 1)
+	go func() {
+		step1Done <- run.RetryVersionTableLockTimeouts(context.Background(), "schema_migrations", func(context.Context) error {
+			if int(step1Attempts.Add(1)) <= len(step1Pauses) {
+				return pgTimeout
+			}
+			return nil
+		})
+	}()
+	at := start
+	for i, pause := range step1Pauses {
+		due := at.Add(pause)
+		awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
+		fake.Set(due)
+		at = due
+	}
+	if err := testwait.Receive(t, "step 1 to succeed once the holder ends", step1Done); err != nil {
+		t.Fatalf("step 1 returned %v, want nil", err)
+	}
+
+	// Step 2 runs on the same run after the budget is spent. It must make exactly
+	// LockTimeoutAttempts attempts (pauses of 2 s and 4 s) and give up, rather than getting a
+	// second 24 s budget.
+	var step2Attempts atomic.Int32
+	step2Done := make(chan error, 1)
+	go func() {
+		step2Done <- run.RetryLockTimeouts(context.Background(), "0002_held.up.sql", func(context.Context) error {
+			step2Attempts.Add(1)
+			return lockTimeout
+		})
+	}()
+	type stepOutcome struct {
+		done bool
+		err  error
+		due  time.Time
+	}
+	var step2Pauses []time.Duration
+	var step2Err error
+	for {
+		outcome := testwait.Until(t, "step 2 to arm its next pause or give up", func() (stepOutcome, bool) {
+			select {
+			case err := <-step2Done:
+				return stepOutcome{done: true, err: err}, true
+			default:
+			}
+			if armed := fake.Armed(); len(armed) > 0 {
+				return stepOutcome{due: armed[0]}, true
+			}
+			return stepOutcome{}, false
+		})
+		if outcome.done {
+			step2Err = outcome.err
+			break
+		}
+		step2Pauses = append(step2Pauses, outcome.due.Sub(at))
+		fake.Set(outcome.due)
+		at = outcome.due
+	}
+	wantPauses := []time.Duration{2 * time.Second, 4 * time.Second}
+	if got := step2Attempts.Load(); got != LockTimeoutAttempts || !slices.Equal(step2Pauses, wantPauses) {
+		t.Errorf("step 2 ran %d attempts with pauses %v, want %d (LockTimeoutAttempts) with pauses %v", got, step2Pauses, LockTimeoutAttempts, wantPauses)
+	}
+	if prefix := fmt.Sprintf("after %d attempts: ", LockTimeoutAttempts); step2Err == nil || !strings.HasPrefix(step2Err.Error(), prefix) {
+		t.Errorf("step 2 returned %v, want an error starting %q", step2Err, prefix)
+	}
+	var timedOut *LockTimeoutError
+	if !errors.As(step2Err, &timedOut) || timedOut != lockTimeout {
+		t.Errorf("step 2 returned %v, in which errors.As does not find %v", step2Err, lockTimeout)
 	}
 }
 
@@ -1491,7 +1578,7 @@ create trigger a_written_noop after insert on a_written for each statement execu
 create trigger b_held_noop after insert on b_held for each statement execute function touched_noop();`,
 			}
 			fake := clocktest.New(time.Unix(0, 0).UTC())
-			done, attemptEnded := retryExec(ctx, Locking{Clock: fake, firstLockMode: row.mode}, runner, migration)
+			done, attemptEnded := retryExec(ctx, Locking{RetryBudget: fewestAttempts, Clock: fake, firstLockMode: row.mode}, runner, migration)
 			// Advance any retry pause once its attempt has returned, so a run whose first lock times
 			// out fails quickly instead of waiting on the fake clock.
 			stopAdvancing := make(chan struct{})

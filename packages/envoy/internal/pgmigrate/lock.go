@@ -146,9 +146,10 @@ type Locking struct {
 	// IndexBuildTimeout is refused exactly as a Timeout is.
 	IndexBuildTimeout time.Duration
 	// RetryBudget is how long RetryLockTimeouts and RetryVersionTableLockTimeouts go on trying a
-	// step whose lock wait timed out, read on Clock from the start of the first attempt: zero is
+	// run's steps whose lock waits time out, read on Clock from when the run began (ForRun), or
+	// from the start of the step's first attempt where ForRun was not called: zero is
 	// LockTimeoutRetryBudget, and otherwise it is positive. A negative RetryBudget is refused, as
-	// the type's doc says. Whatever it is, the runner makes at least LockTimeoutAttempts attempts.
+	// the type's doc says. Whatever it is, each step makes at least LockTimeoutAttempts attempts.
 	RetryBudget time.Duration
 	// Clock is what the runner's timers run on, and what the budget's elapsed time is read on; nil
 	// is clock.Real().
@@ -158,6 +159,12 @@ type Locking struct {
 	// one that conflicts with a plain write, as the control of the rule that no plain write waits
 	// for the first lock (TestAUserWriteIsNeverCancelledByTheFirstLock).
 	firstLockMode string
+	// runBegan is when this Locking's migration run began on Clock (ForRun), and hasRunStart marks
+	// that ForRun set it (so a fake clock starting at time.Time{} is still distinct from unset).
+	// Without it, each RetryLockTimeouts or RetryVersionTableLockTimeouts call starts its own
+	// budget.
+	runBegan    time.Time
+	hasRunStart bool
 }
 
 // maxLockTimeout is the largest Timeout or IndexBuildTimeout a Locking takes, 2147483647 ms.
@@ -361,10 +368,10 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 // LockTimeoutAttempts is the fewest attempts RetryLockTimeouts makes of a migration whose lock
 // wait outlasts its lock_timeout before the runner gives up and fails, whatever its Locking's
 // RetryBudget: a concurrent build's wait of IndexBuildLockTimeout spends all of
-// LockTimeoutRetryBudget in one attempt, and still gets the three attempts it had before the
-// budget. LockTimeoutRetryPause is the first pause between attempts, on its Locking's Clock,
-// holding nothing: the attempt's transaction has rolled back, so the reads and writes that queued
-// behind the migration's lock request run. The pause doubles after each timed-out attempt up to
+// LockTimeoutRetryBudget in one attempt, and still gets LockTimeoutAttempts attempts.
+// LockTimeoutRetryPause is the first pause between attempts, on its Locking's Clock, holding
+// nothing: the attempt's transaction has rolled back, so the reads and writes that queued behind
+// the migration's lock request run. The pause doubles after each timed-out attempt up to
 // LockTimeoutRetryPauseMax: 2 s after the first attempt, 4 s after the second, 8 s after the third
 // and 10 s after each one after it. The cap keeps the attempts frequent: uncapped, the pauses would
 // reach 64 s and then 128 s within LockTimeoutRetryBudget, and a lull between the holders could come
@@ -382,20 +389,22 @@ const (
 )
 
 // LockTimeoutRetryBudget is how long the zero Locking's RetryLockTimeouts and
-// RetryVersionTableLockTimeouts go on trying a step whose lock wait timed out (Locking's
-// RetryBudget): the runner tries it again until its next attempt would start more than the budget
-// after the first attempt began, once it has made LockTimeoutAttempts attempts. Each attempt still
-// waits no longer than its lock_timeout, so however long the runner goes on trying, a migration
-// holds up the reads and writes queued behind its lock request for no longer than one such wait at
-// a time; and the runner applies its migrations before the server listens, so meanwhile the pod is
-// not Ready and the release before it serves every request. What the runner waits for is a lull
-// in the holders: on 2026-12-03 20261125163550_asks_node, whose statements wait 500 ms, lost each
-// of its three attempts, about 8 s in all, to reads of asks by the release before it that followed
-// one another back to back, and the boot failed; minutes of attempts outlast such a run of reads.
-// Five minutes stays under the 600 s progress deadline that the deploy's Pulumi apply waits on for
-// the Deployment's roll (Kubernetes's default progressDeadlineSeconds, which Dispatch's Deployment
-// in packages/envoy/infra/gcp/dispatch_kube.go keeps), so holders that outlive the budget fail the
-// boot, and are reported, before the apply gives up on the roll.
+// RetryVersionTableLockTimeouts go on trying the steps of one migration run whose lock waits time
+// out (Locking's RetryBudget, shared across the run through Locking.ForRun): the runner tries a
+// step again until its next attempt would start more than the budget after the run began, once that
+// step has made LockTimeoutAttempts attempts. So the longest wait for locks in a run is the budget
+// plus one step's fewest attempts. Each attempt still waits no longer than its lock_timeout, so
+// however long the runner goes on trying, a migration holds up the reads and writes queued behind
+// its lock request for no longer than one such wait at a time; and the runner applies its
+// migrations before the server listens, so meanwhile the pod is not Ready and the release before it
+// serves every request. What the runner waits for is a lull in the holders: on 2026-12-03
+// 20261125163550_asks_node, whose statements wait 500 ms, lost each of its three attempts, about
+// 8 s in all, to reads of asks by the release before it that followed one another back to back,
+// and the boot failed; minutes of attempts outlast such a run of reads. Five minutes plus one
+// step's fewest attempts stays under the 600 s progress deadline that the deploy's Pulumi apply
+// waits on for the Deployment's roll (Kubernetes's default progressDeadlineSeconds, which
+// Dispatch's Deployment in packages/envoy/infra/gcp/dispatch_kube.go keeps), so holders that
+// outlive the budget fail the boot, and are reported, before the apply gives up on the roll.
 const LockTimeoutRetryBudget = 5 * time.Minute
 
 // errNegativeRetryBudget is what RetryLockTimeouts and RetryVersionTableLockTimeouts refuse a
@@ -406,6 +415,19 @@ var errNegativeRetryBudget = errors.New("a Locking's RetryBudget is zero, for Lo
 // retryBudget is l's RetryBudget, LockTimeoutRetryBudget where it is zero.
 func (l Locking) retryBudget() time.Duration { return cmp.Or(l.RetryBudget, LockTimeoutRetryBudget) }
 
+// ForRun returns a copy of l whose RetryBudget runs from now on l's Clock across every step of one
+// migration run (RetryVersionTableLockTimeouts and each RetryLockTimeouts), rather than starting
+// afresh on each step. A runner starts its run with it before its first step and calls each step's
+// retry on the copy, so a run whose steps meet holders shares one budget across them all: once the
+// budget is spent, any later step still makes LockTimeoutAttempts attempts, so the longest wait
+// for locks in a run is the budget plus one step's fewest attempts. A Locking without ForRun
+// starts its budget on each retry call.
+func (l Locking) ForRun() Locking {
+	l.runBegan = l.clock().Now()
+	l.hasRunStart = true
+	return l
+}
+
 // RetryLockTimeouts is the zero Locking's RetryLockTimeouts, production's: it pauses on the wall
 // clock.
 func RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
@@ -414,16 +436,17 @@ func RetryLockTimeouts(ctx context.Context, migration string, attempt func(conte
 
 // RetryLockTimeouts runs attempt, which applies the migration named migration in a transaction of
 // its own, until it succeeds, fails with anything but a *LockTimeoutError, or has timed out with
-// its next attempt due more than l's RetryBudget (LockTimeoutRetryBudget in production) after the
-// first began, on l's Clock, once it has made LockTimeoutAttempts attempts. It logs each timed-out
-// attempt at WARN with its number, the time elapsed since the first attempt began, the budget and
-// its error, which names the lock, the sessions holding it and their diagnoses (LockTimeoutError),
-// and pauses on l's Clock before the next, doubling from LockTimeoutRetryPause up to
-// LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then 10 s). The last attempt's error comes back,
-// wrapped with the number of attempts, so errors.As still finds the *LockTimeoutError. A Locking
-// whose RetryBudget is negative is refused before the first attempt. A runner that applies every
-// migration in one transaction cannot use it: rolling back an attempt there would roll back the
-// earlier migrations too, and retrying inside it would hold their locks across the pause.
+// its next attempt due more than l's RetryBudget (LockTimeoutRetryBudget in production) after l's
+// run began (ForRun), or after the first attempt began where ForRun was not called, on l's Clock,
+// once it has made LockTimeoutAttempts attempts. It logs each timed-out attempt at WARN with its
+// number, the time elapsed since that start, the budget and its error, which names the lock, the
+// sessions holding it and their diagnoses (LockTimeoutError), and pauses on l's Clock before the
+// next, doubling from LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s, then
+// 10 s). The last attempt's error comes back, wrapped with the number of attempts, so errors.As
+// still finds the *LockTimeoutError. A Locking whose RetryBudget is negative is refused before the
+// first attempt. A runner that applies every migration in one transaction cannot use it: rolling
+// back an attempt there would roll back the earlier migrations too, and retrying inside it would
+// hold their locks across the pause.
 func (l Locking) RetryLockTimeouts(ctx context.Context, migration string, attempt func(context.Context) error) error {
 	return l.retryLockTimeouts(ctx, "a migration", "migration", migration, func(err error) bool {
 		var lockTimeout *LockTimeoutError
@@ -455,14 +478,15 @@ func (l Locking) RetryVersionTableLockTimeouts(ctx context.Context, table string
 
 // retryLockTimeouts is RetryLockTimeouts' loop for what, named name under the log key key, retried
 // while timedOut says its error is a lock timeout. It reads the elapsed time it holds against l's
-// retryBudget on l's Clock, the clock its pause runs on, from just before the first attempt: on the
-// wall clock the time each attempt spent counts, and on a clocktest.Fake only the test's moves
-// count, so a test moves the fake past each pause once it is armed rather than waiting it out, and
-// the attempts' own real time spends none of the budget. It gives up once it has made
-// LockTimeoutAttempts attempts and the next would start, after its pause, more than the budget
-// after the first began; a next attempt due exactly at the budget still runs. Each WARN it writes
-// names the attempt, the elapsed time, the budget, and as lock_timeout the bound the timed-out wait
-// ran under: the Timeout of the *LockTimeoutError the attempt failed with (the first lock's, l's
+// retryBudget on l's Clock, the clock its pause runs on, from when the run began (ForRun) or from
+// just before the first attempt where ForRun was not called: on the wall clock the time each
+// attempt spent counts, and on a clocktest.Fake only the test's moves count, so a test moves the
+// fake past each pause once it is armed rather than waiting it out, and the attempts' own real time
+// spends none of the budget. It gives up once it has made LockTimeoutAttempts attempts and the next
+// would start, after its pause, more than the budget after that start; a next attempt due exactly
+// at the budget still runs. Each WARN it writes names the attempt, the elapsed time, the budget,
+// and as lock_timeout the bound the timed-out wait ran under: the Timeout of the *LockTimeoutError
+// the attempt failed with (the first lock's, l's
 // IndexBuildTimeout for a non-transactional migration's build or drop, or else l's Timeout, Pin's,
 // which a migration that sets its own lock_timeout replaces for its own waits), or Pin's (l's
 // timeoutSetting) for a version table step that Postgres cancelled with a bare SQLSTATE 55P03; and,
@@ -472,7 +496,10 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 		return fmt.Errorf("%s %s: %w; its RetryBudget is %v", what, name, errNegativeRetryBudget, l.RetryBudget)
 	}
 	c, budget := l.clock(), l.retryBudget()
-	began := c.Now()
+	began := l.runBegan
+	if !l.hasRunStart {
+		began = c.Now()
+	}
 	pause := LockTimeoutRetryPause
 	for n := 1; ; n++ {
 		err := attempt(ctx)

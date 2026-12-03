@@ -884,7 +884,7 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 // such a table in an open transaction, so the alter must wait for it. A holder that stays gives
 // every attempt up after LockTimeout, and the boot fails with a lock-timeout error (SQLSTATE 55P03)
 // once the Store's retry budget has run out, here after LockTimeoutAttempts of them (the Store
-// retries under threeAttempts), rather than waiting without limit; a holder that ends after the
+// retries under fewestAttempts), rather than waiting without limit; a holder that ends after the
 // first attempt, as a pg_dump does, lets the next attempt through, and the boot goes on. The first
 // two rows are tables an earlier runner left: an integer version from before the timestamps,
 // under a set that holds one, which the alter widens and gives the columns; and a bigint version,
@@ -906,7 +906,7 @@ func TestMigratePrepareVersionTableBoundsItsAlterLock(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := openIsolatedStoreWithPool(t, poolOf(4))
-			store.locking = threeAttempts
+			store.locking = fewestAttempts
 			setup := context.Background()
 			if _, err := store.Pool.Exec(setup, "create table schema_migrations (version "+tc.versionType+" primary key, applied_at timestamptz not null default now())"); err != nil {
 				t.Fatalf("seed an earlier runner's schema_migrations: %v", err)

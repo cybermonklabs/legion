@@ -25,38 +25,39 @@ const heldAfter = 20261201131239
 // Each entry carries what put it here, measured by one or both of the two reads that
 // cmd/dispatch/README.md ("Relations read without a gap") gives to run again: a sample of pg_locks
 // (sampled), and the database log of the statements cancelled at their statement timeout
-// (logged), which puts here every table one of those statements read. graph_edges, the one view of
-// the set, is read by none of them, so it is not here. Nor are ask_followers (no holder in 56.5% of
-// samples, in runs of 6.8 s), pull_request_heads (37.0%, runs of 6.5 s), delivery_changes,
-// delivery_pull_requests and dashboard_builds (no holder in almost every sample): their reads leave
-// gaps that a migration's lock gets in through. A table comes off only in the pull request that
-// makes its reads short, with its measurement run again.
-var heldTables = pgmigrate.HeldRelations{After: heldAfter, Relations: []pgmigrate.HeldRelation{
-	{Name: "graph_nodes", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.5", "17.8", "29.8"), logged("1,000"))},
-	{Name: "artifacts", Measurement: measured(sampled("08:22Z to 08:34Z", "no holder in 0.43% of them, the longest gap 660 ms", "10.7", "15.0", "27.5"), logged("997"))},
-	{Name: "comments", Measurement: measured(logged("987"))},
-	{Name: "messages", Measurement: measured(logged("979"))},
-	{Name: "message_blocks", Measurement: measured(logged("979"))},
-	{Name: "asks", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.5", "19.2", "29.8"), logged("979"))},
-	{Name: "document_blocks", Measurement: measured(logged("979"))},
-	{Name: "issues", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.7", "23.6", "46.6"), logged("581"))},
-	{Name: "artifact_versions", Measurement: measured(logged("580"))},
-	{Name: "graph_tuples", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.6", "19.2", "29.8"), logged("570"))},
-	{Name: "document_block_texts", Measurement: measured(logged("570"))},
-	{Name: "ask_block_texts", Measurement: measured(logged("570"))},
-	{Name: "comment_block_texts", Measurement: measured(logged("570"))},
-	{Name: "projects", Measurement: measured(logged("570"))},
-	{Name: "document_search", Measurement: measured(logged("570"))},
-	{Name: "embeddings", Measurement: measured(logged("515"))},
-	{Name: "refs", Measurement: measured(logged("409"))},
-	{Name: "block_refs", Measurement: measured(logged("409"))},
-	{Name: "ask_block_refs", Measurement: measured(logged("409"))},
-	{Name: "comment_block_refs", Measurement: measured(logged("409"))},
-	{Name: "message_block_refs", Measurement: measured(logged("409"))},
-	{Name: "comment_blocks", Measurement: measured(logged("409"))},
-	{Name: "ask_blocks", Measurement: measured(logged("409"))},
-	{Name: "events", Measurement: measured(logged("59"))},
-}}
+// (logged), which puts here every table one of those statements read. That README section also
+// records why the remaining tables are left off: their reads leave gaps that a migration's lock
+// gets in through. A table comes off only in the pull request that makes its reads short, with its
+// measurement run again.
+var heldTables = pgmigrate.HeldRelations{
+	After:   heldAfter,
+	Section: `cmd/dispatch/README.md, "Relations read without a gap"`,
+	Relations: []pgmigrate.HeldRelation{
+		{Name: "graph_nodes", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.5", "17.8", "29.8"), logged("1,000"))},
+		{Name: "artifacts", Measurement: measured(sampled("08:22Z to 08:34Z", "no holder in 0.43% of them, the longest gap 660 ms", "10.7", "15.0", "27.5"), logged("997"))},
+		{Name: "comments", Measurement: measured(logged("987"))},
+		{Name: "messages", Measurement: measured(logged("979"))},
+		{Name: "message_blocks", Measurement: measured(logged("979"))},
+		{Name: "asks", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.5", "19.2", "29.8"), logged("979"))},
+		{Name: "document_blocks", Measurement: measured(logged("979"))},
+		{Name: "issues", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.7", "23.6", "46.6"), logged("581"))},
+		{Name: "artifact_versions", Measurement: measured(logged("580"))},
+		{Name: "graph_tuples", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.6", "19.2", "29.8"), logged("570"))},
+		{Name: "document_block_texts", Measurement: measured(logged("570"))},
+		{Name: "ask_block_texts", Measurement: measured(logged("570"))},
+		{Name: "comment_block_texts", Measurement: measured(logged("570"))},
+		{Name: "projects", Measurement: measured(logged("570"))},
+		{Name: "document_search", Measurement: measured(logged("570"))},
+		{Name: "embeddings", Measurement: measured(logged("515"))},
+		{Name: "refs", Measurement: measured(logged("409"))},
+		{Name: "block_refs", Measurement: measured(logged("409"))},
+		{Name: "ask_block_refs", Measurement: measured(logged("409"))},
+		{Name: "comment_block_refs", Measurement: measured(logged("409"))},
+		{Name: "message_block_refs", Measurement: measured(logged("409"))},
+		{Name: "comment_blocks", Measurement: measured(logged("409"))},
+		{Name: "ask_blocks", Measurement: measured(logged("409"))},
+		{Name: "events", Measurement: measured(logged("59"))},
+	}}
 
 // measured words the measurements of a table, each taken on 2026-12-03 while build e778a6d640
 // served two pods.
@@ -75,5 +76,5 @@ func sampled(window, free, p50, p95, most string) string {
 // logged words a measurement by the database log: how many of the statements cancelled at their
 // 15 s statement timeout from 07:12Z to 08:10Z, paired with their text, read the table.
 func logged(read string) string {
-	return fmt.Sprintf("of the 1,094 statements the database log shows cancelled at their 15 s statement timeout from 07:12Z to 08:10Z, 1,078 paired with their text (569 searches, 430 backlink closures, 56 last-human reads), %s read it", read)
+	return fmt.Sprintf("of the 1,094 statements the database log shows cancelled at their 15 s statement timeout from 07:12Z to 08:10Z, 1,078 paired with their text (among them 569 searches, 430 backlink closures and 56 last-human reads), %s read it", read)
 }

@@ -86,12 +86,12 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 }
 
 // A migration whose lock wait outlasts its lock_timeout on every attempt fails the runner after
-// pgmigrate.LockTimeoutAttempts attempts under threeAttempts, applies nothing, and its error names
+// pgmigrate.LockTimeoutAttempts attempts under fewestAttempts, applies nothing, and its error names
 // the writer it was queued behind with the writer's diagnosis. Each attempt is logged.
 func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
-	store.locking = threeAttempts
+	store.locking = fewestAttempts
 	logs := captureLogs(t)
 	_, pid := holdWrite(t, store)
 	err := store.migrate(ctx, withOwedTrigger())

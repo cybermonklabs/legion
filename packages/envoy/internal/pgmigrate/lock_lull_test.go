@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -42,8 +43,8 @@ const asksNodeFile = "../dispatch/store/migrations/20261125163550_asks_node.up.s
 // and that the attempt that applied began after the readers' last transaction ended, so the
 // readers left no lull before then.
 //
-// Control: stop the runner after LockTimeoutAttempts attempts, as it stopped before
-// LockTimeoutRetryBudget, and it gives up with a *LockTimeoutError about 8 s in, inside the
+// Control: stop the runner after LockTimeoutAttempts attempts (for example with a RetryBudget
+// shorter than the first pause), and it gives up with a *LockTimeoutError about 8 s in, inside the
 // readers' 20 s.
 //
 // Not parallel: the probe's bound is read on the wall clock, and the package's parallel tests,
@@ -67,7 +68,7 @@ func TestAMigrationAppliesInALullOfOverlappingReads(t *testing.T) {
 	if !strings.Contains(string(text), "set local lock_timeout = '500ms';") {
 		t.Fatalf("%s no longer sets its own lock_timeout of 500 ms, the wait this test bounds each read by", asksNodeFile)
 	}
-	migration := Migration{Version: 20261125163550, Name: "20261125163550_asks_node.up.sql", SQL: string(text)}
+	migration := Migration{Version: 20261125163550, Name: filepath.Base(asksNodeFile), SQL: string(text)}
 
 	ctx := testwait.Context(t)
 	url := testpg.URL(t)
@@ -204,7 +205,7 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 	case runErr != nil:
 		t.Errorf("RetryLockTimeouts gave up %s after the readers began, who read for %s, after %d attempts (errors.As finds a *LockTimeoutError: %t): %v", returned.Round(time.Millisecond), readFor, len(attempts), errors.As(runErr, &gaveUp), runErr)
 	case len(attempts) <= LockTimeoutAttempts:
-		t.Errorf("the migration applied on attempt %d, within the LockTimeoutAttempts (%d) a runner with no budget makes: the readers left a lull while they read", len(attempts), LockTimeoutAttempts)
+		t.Errorf("the migration applied on attempt %d, within the fewest attempts (LockTimeoutAttempts = %d): the readers left a lull while they read", len(attempts), LockTimeoutAttempts)
 	case attempts[last].began < lastRead:
 		t.Errorf("the attempt that applied the migration began %s after the readers began, before their last transaction ended at %s: the readers left a lull while they read", attempts[last].began.Round(time.Millisecond), lastRead.Round(time.Millisecond))
 	}

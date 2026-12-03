@@ -260,7 +260,7 @@ const versionTable = "broker_schema_migrations"
 // Deployment rolls, and its rows record no name. A lock wait that outlasts its bound rolls that
 // transaction back and tries it again after a pause on the Locking's Clock, as a migration is
 // tried (Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds the
-// table waits it out, within the Locking's RetryBudget (pgmigrate.LockTimeoutRetryBudget, five
+// table waits it out, within the run's RetryBudget (pgmigrate.LockTimeoutRetryBudget, five
 // minutes, in production), rather than fail on its first wait.
 //
 // The second creates the table with those columns where there is none, judges every row before it
@@ -289,9 +289,10 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 		return err
 	}
 	defer releaseMigrationConn(ctx, conn)
-	if err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
+	run := s.locking.ForRun()
+	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := lockAndPin(ctx, s.locking, tx); err != nil {
+			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
 			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil)
@@ -303,7 +304,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	// BeginFunc commits when the callback returns nil and rolls the whole set back when it returns
 	// an error, so a failed migration leaves none of the set applied.
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := lockAndPin(ctx, s.locking, tx); err != nil {
+		if err := lockAndPin(ctx, run, tx); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
@@ -329,7 +330,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 			if applied[migration.Version] {
 				continue
 			}
-			if err := s.locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+			if err := run.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
 			}
 			if err := pgmigrate.Record(ctx, tx, versionTable, migration); err != nil {

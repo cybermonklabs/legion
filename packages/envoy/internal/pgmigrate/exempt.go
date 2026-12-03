@@ -1219,18 +1219,18 @@ type catalogType struct {
 	typtype, relkind, elemTyptype, elemRelkind string
 }
 
-// read runs one catalog read in a savepoint of tx, the census's transaction, as lockBoundOf and
-// censusTable read, and scans its row into dest. found is false where the read finds no row, or
-// where Postgres raises an error for it: PostgreSQL 18 raises errors for some names
-// (to_regtype('int('), to_regclass('x.y.z.w')), which refuse the form the read is for, and the
-// savepoint keeps the census's transaction usable after one. Any other error is returned.
-func (c *classifier) read(tx pgx.Tx, query string, arg any, dest ...any) (found bool, err error) {
-	nested, err := tx.Begin(c.ctx)
+// savepointRead runs read in a savepoint of tx, the census's transaction, as lockBoundOf and
+// censusTable read. found is false where read returns pgx.ErrNoRows or a *pgconn.PgError:
+// PostgreSQL 18 raises errors for some names (to_regtype('int('), to_regclass('x.y.z.w')), which
+// refuse the form the read is for, and the savepoint keeps the census's transaction usable after
+// one. Any other error is returned.
+func savepointRead(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (found bool, err error) {
+	nested, err := tx.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("savepoint: %w", err)
 	}
-	err = nested.QueryRow(c.ctx, query, arg).Scan(dest...)
-	if rollback := nested.Rollback(c.ctx); err == nil {
+	err = read(nested)
+	if rollback := nested.Rollback(ctx); err == nil {
 		err = rollback
 	}
 	var pgErr *pgconn.PgError
@@ -1241,6 +1241,14 @@ func (c *classifier) read(tx pgx.Tx, query string, arg any, dest ...any) (found 
 		return false, nil
 	}
 	return false, fmt.Errorf("read the catalog: %w", err)
+}
+
+// read runs one catalog read in a savepoint of tx (savepointRead) and scans its row into dest.
+// found is false where the read finds no row or where Postgres raises an error for it.
+func (c *classifier) read(tx pgx.Tx, query string, arg any, dest ...any) (found bool, err error) {
+	return savepointRead(c.ctx, tx, func(nested pgx.Tx) error {
+		return nested.QueryRow(c.ctx, query, arg).Scan(dest...)
+	})
 }
 
 // statement is one statement of a migration: the type of its parse node, the node's fields, and

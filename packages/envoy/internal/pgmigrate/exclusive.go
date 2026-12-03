@@ -3,13 +3,12 @@ package pgmigrate
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // HeldRelations are the relations that the release a deployment replaces reads all the time, in
@@ -26,6 +25,10 @@ type HeldRelations struct {
 	// applied wherever the list matters, through which a database that is behind still catches
 	// up. 0 holds every pending migration to it.
 	After int
+	// Section names the documentation section that states the rule, the measurements of the list
+	// and how to measure a relation again, which a refusal appends in parentheses when non-empty.
+	// A list with no Section still refuses, without the reference.
+	Section string
 }
 
 // HeldRelation is one relation of HeldRelations.
@@ -36,11 +39,6 @@ type HeldRelation struct {
 	// which a refusal quotes.
 	Measurement string
 }
-
-// heldRelationsSection is where the rule, the measurements of the list and the two reads that
-// measure a relation again are written down, which a refusal names. Dispatch's store is the one
-// census that passes a list.
-const heldRelationsSection = `cmd/dispatch/README.md, "Relations read without a gap"`
 
 // lockWay is the form a refusal names in place of a statement that takes ACCESS EXCLUSIVE on a
 // held relation (heldRefusal).
@@ -177,6 +175,8 @@ type exclusiveReader struct {
 	ctx context.Context
 	// tx is the census's transaction; each catalog read runs in a savepoint of it (targets).
 	tx pgx.Tx
+	// section is HeldRelations.Section, appended to each refusal when non-empty.
+	section string
 	// created names each relation an earlier statement created, as the statement wrote it: a
 	// create table or a create table … as without if not exists, and a create view or a create
 	// materialized view without or replace.
@@ -262,7 +262,7 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 			r.created = append(r.created, view.View)
 			return nil, "", nil
 		}
-		locks, err = r.lock(view.View, false, "create or replace view", renamedView)
+		locks, err = r.lock(view.View, "create or replace view", renamedView)
 		return locks, "", err
 	case "CreateStmt":
 		return r.createTable(s.body)
@@ -332,7 +332,7 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		if !relation {
 			return nil, "", nil
 		}
-		locks, err = r.lock(move.Relation.rangeVar, false, prefix+" … set schema", otherForm)
+		locks, err = r.lock(move.Relation.rangeVar, prefix+" … set schema", otherForm)
 		return locks, "", err
 	case "CreateSchemaStmt":
 		var schema struct {
@@ -385,6 +385,35 @@ type alterTableCmd struct {
 	Def      map[string]json.RawMessage `json:"def"`
 }
 
+// constraintType is the contype of an AT_AddConstraint subcommand's Constraint node, or "" where
+// it cannot be read.
+func (cmd alterTableCmd) constraintType() string {
+	var constraint struct {
+		Type string `json:"contype"`
+	}
+	if json.Unmarshal(cmd.Def["Constraint"], &constraint) != nil {
+		return ""
+	}
+	return constraint.Type
+}
+
+// defElems is a list of DefElem option nodes in a parse tree.
+type defElems []struct {
+	DefElem struct {
+		Defname string `json:"defname"`
+	} `json:"DefElem"`
+}
+
+// has reports whether any option of d has the name name.
+func (d defElems) has(name string) bool {
+	for _, option := range d {
+		if option.DefElem.Defname == name {
+			return true
+		}
+	}
+	return false
+}
+
 // shareUpdateExclusiveOptions are the storage parameters that alter table … set (…) and reset (…)
 // change under SHARE UPDATE EXCLUSIVE: reloptions.c gives each parameter its lock, and
 // AlterTableGetRelOptionsLockLevel takes the strongest of a statement's, by the parameter's name
@@ -420,10 +449,7 @@ func (cmd alterTableCmd) lighter() bool {
 		"AT_DisableTrig", "AT_DisableTrigAll", "AT_DisableTrigUser":
 		return true
 	case "AT_AddConstraint":
-		var constraint struct {
-			Type string `json:"contype"`
-		}
-		return json.Unmarshal(cmd.Def["Constraint"], &constraint) == nil && constraint.Type == "CONSTR_FOREIGN"
+		return cmd.constraintType() == "CONSTR_FOREIGN"
 	case "AT_DetachPartition":
 		var partition struct {
 			Concurrent bool `json:"concurrent"`
@@ -431,11 +457,7 @@ func (cmd alterTableCmd) lighter() bool {
 		return json.Unmarshal(cmd.Def["PartitionCmd"], &partition) == nil && partition.Concurrent
 	case "AT_SetRelOptions", "AT_ResetRelOptions":
 		var options struct {
-			Items []struct {
-				DefElem struct {
-					Defname string `json:"defname"`
-				} `json:"DefElem"`
-			} `json:"items"`
+			Items defElems `json:"items"`
 		}
 		if json.Unmarshal(cmd.Def["List"], &options) != nil || len(options.Items) == 0 {
 			return false
@@ -517,11 +539,8 @@ func (cmd alterTableCmd) words() string {
 			return "alter column … drop default"
 		}
 	case "AT_AddConstraint":
-		var constraint struct {
-			Type string `json:"contype"`
-		}
-		if json.Unmarshal(cmd.Def["Constraint"], &constraint) == nil && constraintWords[constraint.Type] != "" {
-			return words + " … " + constraintWords[constraint.Type]
+		if kind := constraintWords[cmd.constraintType()]; kind != "" {
+			return words + " … " + kind
 		}
 	}
 	return words
@@ -551,9 +570,10 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 	addsColumns := true
 	for _, item := range alter.Cmds {
 		cmd := item.Command
-		kind := prefix + " … " + cmd.words()
+		cmdWords := cmd.words()
+		kind := prefix + " … " + cmdWords
 		if !cmd.lighter() {
-			words = append(words, cmd.words())
+			words = append(words, cmdWords)
 			addsColumns = addsColumns && cmd.Subtype == "AT_AddColumn"
 		}
 		cascade := cmd.Behavior == "DROP_CASCADE"
@@ -574,11 +594,12 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 			if partition.Concurrent {
 				kind += " concurrently"
 			}
-			how := "attached"
-			if cmd.Subtype == "AT_DetachPartition" {
-				how = "detached"
+			attach := cmd.Subtype == "AT_AttachPartition"
+			how := "detached"
+			if attach {
+				how = "attached"
 			}
-			if targets, err = r.named(partition.Name.rangeVar, how == "attached"); err != nil {
+			if targets, err = r.named(partition.Name.rangeVar, attach); err != nil {
 				return nil, "", err
 			}
 			for i := range targets {
@@ -647,7 +668,7 @@ func (r *exclusiveReader) createTable(body json.RawMessage) ([]exclusiveLock, st
 		return nil, "a create table … partition of that the census cannot read", nil
 	}
 	const kind = "create table … partition of"
-	locks, err := r.lock(parent.rangeVar, false, kind, otherForm)
+	locks, err := r.lock(parent.rangeVar, kind, otherForm)
 	if err != nil {
 		return nil, "", err
 	}
@@ -677,8 +698,8 @@ var renameWords = map[string]string{
 // renames an index under ACCESS EXCLUSIVE.
 func (r *exclusiveReader) rename(body json.RawMessage) ([]exclusiveLock, string, error) {
 	var rename struct {
-		RenameType string      `json:"renameType"`
-		Relation   relationRef `json:"relation"`
+		renameStmt
+		Relation relationRef `json:"relation"`
 	}
 	if json.Unmarshal(body, &rename) != nil {
 		return nil, "a rename that the census cannot read", nil
@@ -723,9 +744,8 @@ var dropWords = map[string]string{
 // statement creates one (onTable): the idempotent drop before a create trigger is that form.
 func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, string, error) {
 	var drop struct {
+		dropStmt
 		Objects    []json.RawMessage `json:"objects"`
-		RemoveType string            `json:"removeType"`
-		Behavior   string            `json:"behavior"`
 		MissingOK  bool              `json:"missing_ok"`
 		Concurrent bool              `json:"concurrent"`
 	}
@@ -825,7 +845,9 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 	if truncate.Behavior != "DROP_CASCADE" {
 		return locks, "", nil
 	}
-	for name, through := range reachedByForeignKeys(emptied, keys) {
+	reached := reachedByForeignKeys(emptied, keys)
+	for _, name := range slices.Sorted(maps.Keys(reached)) {
+		through := reached[name]
 		targets, err := r.targets(targetQuery, name, true)
 		if err != nil {
 			return nil, "", err
@@ -885,7 +907,7 @@ func (r *exclusiveReader) onRelation(body json.RawMessage, field, kind string) (
 	if fields[field] == nil {
 		return nil, "a " + kind + " of every relation it has run on before", nil
 	}
-	locks, err := r.lock(relation, false, kind, otherForm)
+	locks, err := r.lock(relation, kind, otherForm)
 	return locks, "", err
 }
 
@@ -895,19 +917,13 @@ func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string
 	var reindex struct {
 		Kind     string   `json:"kind"`
 		Relation rangeVar `json:"relation"`
-		Params   []struct {
-			DefElem struct {
-				Defname string `json:"defname"`
-			} `json:"DefElem"`
-		} `json:"params"`
+		Params   defElems `json:"params"`
 	}
 	if json.Unmarshal(body, &reindex) != nil {
 		return nil, "a reindex that the census cannot read", nil
 	}
-	for _, param := range reindex.Params {
-		if param.DefElem.Defname == "concurrently" {
-			return nil, "", nil
-		}
+	if reindex.Params.has("concurrently") {
+		return nil, "", nil
 	}
 	if reindex.Kind != "REINDEX_OBJECT_TABLE" && reindex.Kind != "REINDEX_OBJECT_INDEX" {
 		return nil, "a reindex of a schema, the system or a database", nil
@@ -929,12 +945,8 @@ func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string
 // an analyze, takes SHARE UPDATE EXCLUSIVE.
 func (r *exclusiveReader) vacuum(body json.RawMessage) ([]exclusiveLock, string, error) {
 	var vacuum struct {
-		Options []struct {
-			DefElem struct {
-				Defname string `json:"defname"`
-			} `json:"DefElem"`
-		} `json:"options"`
-		Rels []struct {
+		Options defElems `json:"options"`
+		Rels    []struct {
 			VacuumRelation struct {
 				Relation relationRef `json:"relation"`
 			} `json:"VacuumRelation"`
@@ -944,11 +956,7 @@ func (r *exclusiveReader) vacuum(body json.RawMessage) ([]exclusiveLock, string,
 	if json.Unmarshal(body, &vacuum) != nil {
 		return nil, "a vacuum that the census cannot read", nil
 	}
-	full := false
-	for _, option := range vacuum.Options {
-		full = full || option.DefElem.Defname == "full"
-	}
-	if !vacuum.IsVacuum || !full {
+	if !vacuum.IsVacuum || !vacuum.Options.has("full") {
 		return nil, "", nil
 	}
 	if len(vacuum.Rels) == 0 {
@@ -965,10 +973,9 @@ func (r *exclusiveReader) vacuum(body json.RawMessage) ([]exclusiveLock, string,
 	return locks, "", nil
 }
 
-// lock answers a lock of kind on the relation v names, and, where inh, on its partitions and child
-// tables.
-func (r *exclusiveReader) lock(v rangeVar, inh bool, kind string, way lockWay) ([]exclusiveLock, error) {
-	targets, err := r.named(v, inh)
+// lock answers a lock of kind on the relation v names.
+func (r *exclusiveReader) lock(v rangeVar, kind string, way lockWay) ([]exclusiveLock, error) {
+	targets, err := r.named(v, false)
 	return locksOf(targets, kind, way), err
 }
 
@@ -1026,26 +1033,11 @@ func (r *exclusiveReader) holds(query string, args ...any) (bool, error) {
 	return found && yes, err
 }
 
-// catalogRead runs read in a savepoint of the census's transaction, as the classifier reads
-// (classifier.read). An error Postgres raises for it (to_regclass of a name of four parts) reads as
-// nothing found, and the savepoint keeps the transaction usable; any other error is returned.
-func (r *exclusiveReader) catalogRead(read func(pgx.Tx) error) (found bool, err error) {
-	nested, err := r.tx.Begin(r.ctx)
-	if err != nil {
-		return false, fmt.Errorf("savepoint: %w", err)
-	}
-	err = read(nested)
-	if rollback := nested.Rollback(r.ctx); err == nil {
-		err = rollback
-	}
-	var pgErr *pgconn.PgError
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.As(err, &pgErr):
-		return false, nil
-	}
-	return false, fmt.Errorf("read the catalog: %w", err)
+// catalogRead runs read in a savepoint of the census's transaction (savepointRead). An error
+// Postgres raises for it (to_regclass of a name of four parts) reads as nothing found, and the
+// savepoint keeps the transaction usable; any other error is returned.
+func (r *exclusiveReader) catalogRead(read func(pgx.Tx) error) (bool, error) {
+	return savepointRead(r.ctx, r.tx, read)
 }
 
 // The reader's catalog reads. Each but onTableQuery answers, for each existing table, partitioned
@@ -1159,17 +1151,33 @@ func (v rangeVar) keyName() string {
 }
 
 // heldRelations reads the oid of each relation of the list that the database holds, as the
-// census's transaction resolves its name; a relation the database does not hold is left out.
+// census's transaction resolves its name; a relation the database does not hold is left out. Where
+// two entries resolve to one relation, the last entry wins.
 func heldRelations(ctx context.Context, tx pgx.Tx, relations []HeldRelation) (map[uint32]HeldRelation, error) {
-	held := map[uint32]HeldRelation{}
-	for _, relation := range relations {
-		var oid *uint32
-		if err := tx.QueryRow(ctx, "select to_regclass($1)::oid", relation.Name).Scan(&oid); err != nil {
-			return nil, fmt.Errorf("census: look for the held relation %s: %w", relation.Name, err)
-		}
-		if oid != nil {
-			held[*oid] = relation
-		}
+	if len(relations) == 0 {
+		return nil, nil
+	}
+	names := make([]string, len(relations))
+	for i, relation := range relations {
+		names[i] = relation.Name
+	}
+	rows, err := tx.Query(ctx, `
+		select c.oid, t.ord
+		from unnest($1::text[]) with ordinality as t(name, ord)
+			join pg_class c on c.oid = to_regclass(t.name)
+		order by t.ord`, names)
+	if err != nil {
+		return nil, fmt.Errorf("census: look for held relations: %w", err)
+	}
+	held := make(map[uint32]HeldRelation, len(relations))
+	var oid uint32
+	var ord int
+	_, err = pgx.ForEachRow(rows, []any{&oid, &ord}, func() error {
+		held[oid] = relations[ord-1]
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("census: look for held relations: %w", err)
 	}
 	return held, nil
 }
@@ -1217,7 +1225,7 @@ func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReadin
 			way = found.ways[0]
 		}
 		what := fmt.Sprintf("%s takes ACCESS EXCLUSIVE on %s, which the release that serves reads without a gap, so the migration cannot get that lock while that release serves", strings.Join(found.takes, " and "), found.relation)
-		entry.Refusals = append(entry.Refusals, heldRefusal(what, found.relation, wayWords(way, found.relation), found.held))
+		entry.Refusals = append(entry.Refusals, heldRefusal(what, found.relation, wayWords(way, found.relation), found.held, r.section))
 	}
 	if len(reading.unread) == 0 {
 		return nil
@@ -1232,10 +1240,10 @@ func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReadin
 			if !ok || byOID[target.oid] != nil {
 				continue
 			}
-			byOID[target.oid] = &refusal{}
+			byOID[target.oid] = &refusal{held: relation, relation: target.relation}
 			what := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, and the migration locks %s above ACCESS SHARE; the release that serves reads %s without a gap, so the migration cannot get such a lock on it while that release serves", strings.Join(reading.unread, " and "), target.relation, target.relation)
 			way := fmt.Sprintf("write the change as statements the census reads, each in a form that takes no ACCESS EXCLUSIVE on %s", target.relation)
-			entry.Refusals = append(entry.Refusals, heldRefusal(what, target.relation, way, relation))
+			entry.Refusals = append(entry.Refusals, heldRefusal(what, target.relation, way, relation, r.section))
 		}
 	}
 	return nil
@@ -1255,8 +1263,12 @@ func wayWords(way lockWay, relation string) string {
 
 // heldRefusal is a refusal of a migration that takes, or may take, ACCESS EXCLUSIVE on a held
 // relation: what it takes, the measurement that put the relation on the list, the form to write in
-// its place, and when the relation comes off the list.
-func heldRefusal(what, relation, way string, held HeldRelation) string {
-	return fmt.Sprintf("%s (%s); %s; %s comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again (%s)",
-		what, held.Measurement, way, relation, heldRelationsSection)
+// its place, and when the relation comes off the list, naming section in parentheses when set.
+func heldRefusal(what, relation, way string, held HeldRelation, section string) string {
+	refusal := fmt.Sprintf("%s (%s); %s; %s comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again",
+		what, held.Measurement, way, relation)
+	if section != "" {
+		refusal += " (" + section + ")"
+	}
+	return refusal
 }

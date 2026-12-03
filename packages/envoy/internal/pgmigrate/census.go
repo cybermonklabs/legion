@@ -110,7 +110,7 @@ type CensusOptions struct {
 	// Held are the relations that the release a deployment replaces reads without a gap, and the
 	// version up to which the list does not apply (HeldRelations): Census refuses a pending
 	// migration above that version that takes ACCESS EXCLUSIVE on one of them that the database
-	// holds (exclusiveReader). Dispatch's store passes its list; the broker's passes none.
+	// holds (exclusiveReader).
 	Held HeldRelations
 	// reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit
 	// beside; nil takes the package's reviewedTriggers. A test that reviews its own fixture's
@@ -378,16 +378,15 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// (boundedTableQuery): its primary key and the key's types, the columns foreign keys
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
-	// held are the relations of Held that the database holds, by oid, and exclusive reads from
-	// each pending migration above Held.After in turn the relations it takes ACCESS EXCLUSIVE on,
-	// remembering what each one creates for the ones after it. With no such relation it reads
-	// nothing. A migration at or below Held.After is one the caller knows to have applied wherever
-	// the list matters, so what it creates is in the catalog there.
-	held, err := heldRelations(ctx, tx, options.Held.Relations)
-	if err != nil {
-		return nil, err
-	}
-	exclusive := &exclusiveReader{ctx: ctx, tx: tx, indexes: map[string]rangeVar{}}
+	// held are the relations of Held that the database holds, by oid, resolved once when the first
+	// pending migration above Held.After comes up, and exclusive reads from each such migration in
+	// turn the relations it takes ACCESS EXCLUSIVE on, remembering what each one creates for the
+	// ones after it. With no such relation or no such migration it reads nothing. A migration at or
+	// below Held.After is one the caller knows to have applied wherever the list matters, so what
+	// it creates is in the catalog there.
+	var held map[uint32]HeldRelation
+	heldResolved := len(options.Held.Relations) == 0
+	var exclusive *exclusiveReader
 	for _, migration := range migrations {
 		if recorded[migration.Version] {
 			continue
@@ -459,13 +458,24 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
-		if len(held) > 0 && migration.Version > options.Held.After {
-			reading, err := exclusive.read(classified.statements, keys)
-			if err != nil {
-				return nil, fmt.Errorf("census: %s: read the relations it takes ACCESS EXCLUSIVE on: %w", migration.Name, err)
+		if migration.Version > options.Held.After {
+			if !heldResolved {
+				if held, err = heldRelations(ctx, tx, options.Held.Relations); err != nil {
+					return nil, err
+				}
+				heldResolved = true
+				if len(held) > 0 {
+					exclusive = &exclusiveReader{ctx: ctx, tx: tx, section: options.Held.Section, indexes: map[string]rangeVar{}}
+				}
 			}
-			if err := exclusive.refuse(&entry, reading, tables, held); err != nil {
-				return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
+			if len(held) > 0 {
+				reading, err := exclusive.read(classified.statements, keys)
+				if err != nil {
+					return nil, fmt.Errorf("census: %s: read the relations it takes ACCESS EXCLUSIVE on: %w", migration.Name, err)
+				}
+				if err := exclusive.refuse(&entry, reading, tables, held); err != nil {
+					return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
+				}
 			}
 		}
 		keys = append(keys, addedForeignKeys(text.code)...)

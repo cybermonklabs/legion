@@ -8,10 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldFixtureSQL is the database the census's held-relation tests judge their migrations against:
@@ -49,16 +50,15 @@ func heldCensus(t *testing.T, ctx context.Context, conn *pgx.Conn, held HeldRela
 // A migration that adds a column to a table on the census's list of held relations takes ACCESS
 // EXCLUSIVE on it, which it cannot get while the release that serves reads the table without a
 // gap, so the census refuses it, naming the statement's kind, the table, the measurement that put
-// the table on the list, a table of its own as the way, and the README section that says how the
-// table comes off the list. Control: the same census with no list, as the broker's census and
-// main's both take it, admits the same migration.
+// the table on the list, a table of its own as the way, and the section that says how the table
+// comes off the list. Control: the same census with no list admits the same migration.
 func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := fixtureDatabase(t, ctx, "pgmigrate_held", "held-relation tests", heldFixtureSQL)
 	const addColumn = "alter table asks add column c integer"
-
-	report := heldCensus(t, ctx, conn, HeldRelations{Relations: []HeldRelation{heldAsks}}, addColumn)
+	const section = `README.md, "Relations read without a gap"`
+	report := heldCensus(t, ctx, conn, HeldRelations{Relations: []HeldRelation{heldAsks}, Section: section}, addColumn)
 	var out strings.Builder
 	report.Write(&out)
 	t.Logf("with the list:\n%s", out.String())
@@ -70,8 +70,7 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 		"alter table … add column takes ACCESS EXCLUSIVE on asks, which the release that serves reads without a gap",
 		"(" + heldAsks.Measurement + ")",
 		"put the new column in a table of its own instead",
-		"asks comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again",
-		`(cmd/dispatch/README.md, "Relations read without a gap")`,
+		"asks comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again (" + section + ")",
 	} {
 		if !strings.Contains(refusals[0], want) {
 			t.Errorf("the refusal lacks %q:\n%s", want, refusals[0])
@@ -79,6 +78,11 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 	}
 	if !strings.Contains(out.String(), "census: REFUSED 0002_held.up.sql: alter table … add column takes ACCESS EXCLUSIVE on asks") {
 		t.Errorf("the report does not name the migration with its refusal:\n%s", out.String())
+	}
+
+	noSection := heldCensus(t, ctx, conn, HeldRelations{Relations: []HeldRelation{heldAsks}}, addColumn)
+	if len(noSection.Pending[0].Refusals) != 1 || !strings.HasSuffix(noSection.Pending[0].Refusals[0], "with the measurement run again") {
+		t.Errorf("with no section the census refuses %q, want one refusal ending without a section reference", noSection.Pending[0].Refusals)
 	}
 
 	control := heldCensus(t, ctx, conn, HeldRelations{}, addColumn)
@@ -129,7 +133,7 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		}, says: []string{"drop trigger takes ACCESS EXCLUSIVE on asks"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			report := heldCensus(t, ctx, conn, HeldRelations{Relations: list, After: row.after}, row.migrations...)
+			report := heldCensus(t, ctx, conn, HeldRelations{Relations: list, After: row.after, Section: `README.md, "Relations read without a gap"`}, row.migrations...)
 			refusals := report.Pending[len(report.Pending)-1].Refusals
 			if row.says == nil {
 				if len(refusals) > 0 {
@@ -504,22 +508,14 @@ func takenAlone(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string, r
 	}()
 	var taken []uint32
 	cancelled := false
-	deadline := time.Now().Add(time.Minute)
-	for {
+	err = testwait.Until(t, "the form to end or wait for ACCESS EXCLUSIVE", func() (error, bool) {
 		select {
 		case err := <-done:
-			var pgErr *pgconn.PgError
-			if err != nil && !(cancelled && errors.As(err, &pgErr) && pgErr.Code == queryCanceled) {
-				t.Fatalf("run the form: %v", err)
-			}
-			return heldOwners(relations, taken)
-		case <-time.After(20 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the form neither ended nor waited for ACCESS EXCLUSIVE within a minute")
+			return err, true
+		default:
 		}
 		if cancelled {
-			continue
+			return nil, false
 		}
 		var locktype, mode string
 		var relation *uint32
@@ -543,5 +539,11 @@ func takenAlone(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string, r
 		default:
 			t.Fatalf("the form waits for a %s %s lock, which the test does not expect", locktype, mode)
 		}
+		return nil, false
+	})
+	var pgErr *pgconn.PgError
+	if err != nil && !(cancelled && errors.As(err, &pgErr) && pgErr.Code == queryCanceled) {
+		t.Fatalf("run the form: %v", err)
 	}
+	return heldOwners(relations, taken)
 }

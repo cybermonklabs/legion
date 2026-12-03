@@ -274,7 +274,8 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	recorded, err := s.prepareVersionTable(ctx, migrations)
+	run := s.locking.ForRun()
+	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
@@ -286,13 +287,13 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 		// row of the table against this whole set, so this runner applies them no second time and
 		// would otherwise only recheck each one (applyMigrationOnce and
 		// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each migration it did not
-		// read as recorded still goes through applyMigration, which judges the table again under
-		// the key before it applies anything, so a version another runner recorded in between is
-		// still found there.
+		// read as recorded still goes through applyMigrationWith, which judges the table again
+		// under the key before it applies anything, so a version another runner recorded in between
+		// is still found there.
 		if recorded[migration.Version] {
 			continue
 		}
-		if err := s.applyMigration(ctx, migrations, migration); err != nil {
+		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
@@ -485,16 +486,20 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 // resolve them, and lock_timeout at LockTimeout. A lock wait that outlasts it rolls the
 // transaction back and tries it again, as a migration is tried
 // (pgmigrate.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump or a census
-// holds the table waits it out within the Store's retry budget (pgmigrate.LockTimeoutRetryBudget in
+// holds the table waits it out within the run's retry budget (pgmigrate.LockTimeoutRetryBudget in
 // production) rather than fail on its first wait.
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
+	return s.prepareVersionTableWith(ctx, s.locking, migrations)
+}
+
+func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration) (map[int]bool, error) {
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
 	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
-	err := s.locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
+	err := locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		fixes = nil
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.locking.Pin(ctx, tx); err != nil {
+			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
 			}
 			if _, err := tx.Exec(ctx, `
@@ -535,15 +540,19 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 
 // applyMigration applies one migration of migrations, the boot's whole set, trying it again while
 // its lock wait outlasts lock_timeout, holding nothing between attempts, until the next attempt
-// would start more than the Store's retry budget (pgmigrate.LockTimeoutRetryBudget in production)
-// after the first began, and at least pgmigrate.LockTimeoutAttempts times
+// would start more than the run's retry budget (pgmigrate.LockTimeoutRetryBudget in production)
+// after the run began, and at least pgmigrate.LockTimeoutAttempts times
 // (pgmigrate.RetryLockTimeouts). A concurrent build's retry
 // first drops an INVALID index of the migration's own name the previous attempt left on the
 // migration's own table, then builds the index again; each wait of the build and of that drop is
 // bounded by pgmigrate.IndexBuildLockTimeout, not pgmigrate.LockTimeout (IndexBuildLockTimeout
 // says why). A migration that times out on every attempt fails the runner and boot with it.
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return s.locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
+}
+
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, migrations, migration)
 	})
 }

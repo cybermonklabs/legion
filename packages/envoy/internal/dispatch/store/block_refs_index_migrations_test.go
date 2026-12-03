@@ -27,7 +27,7 @@ const blockRefsReaderHold = 30 * time.Second
 // The drop of block_refs_to waits out a reader of block_refs that outlasts the runner's attempts.
 // drop index takes ACCESS EXCLUSIVE on block_refs, which waits for every reader, and a read the
 // stopped pod left can still run when the boot's drop asks for that lock. The Store retries under
-// threeAttempts: pgmigrate.LockTimeout (5 s) for each of pgmigrate.LockTimeoutAttempts (3) with
+// fewestAttempts: pgmigrate.LockTimeout (5 s) for each of pgmigrate.LockTimeoutAttempts (3) with
 // doubling pauses from pgmigrate.LockTimeoutRetryPause (2 s then 4 s) between, so under the
 // runner's own bound the runner gives up after about 21 s and the boot exits; the migration's own
 // set local lock_timeout of 120 s is what lets it wait the reader out. Production's runner goes on
@@ -56,7 +56,7 @@ func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *tes
 	}
 	ctx := context.Background()
 	store := openMigratedTestStore(t, blockRefsSourceIndex)
-	store.locking = threeAttempts
+	store.locking = fewestAttempts
 	reader, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect the reader: %v", err)

@@ -18,14 +18,14 @@ import (
 // The holder must take at least ROW EXCLUSIVE: a plain SELECT's ACCESS SHARE is compatible with
 // CREATE TRIGGER's own lock (unlike the search migrations, which also ALTER TABLE ADD COLUMN and
 // so need ACCESS EXCLUSIVE, conflicting with a reader) - a no-op UPDATE matching no row still
-// takes the table-level lock its statement needs. The Store retries under threeAttempts, so the
+// takes the table-level lock its statement needs. The Store retries under fewestAttempts, so the
 // runner gives up on 0077 after about 21 s rather than production's five minutes
 // (pgmigrate.LockTimeoutRetryBudget).
 func TestEmbeddingsMigrationsLockOneTableAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, 72)
-	store.locking = threeAttempts
+	store.locking = fewestAttempts
 	holder, err := store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)
