@@ -10,13 +10,13 @@
 #
 # The tests of the production build, run with no tag and by name in envoy-go-alone, the job with a
 # Postgres beside the plain run's other rows that need one: every test of a `//go:build
-# !testhooks` file of the module, and each row of dispatch://INFRA-7385's table "The production
-# twins and their untagged rows", which runs a production path through a twin and passes only on
-# the twin's production answer. Their packages' other runs are tagged, so this step is the one run
-# of those twins. One go test runs all six packages and writes one report. The next step fails
-# unless each name reports a pass of its own, since go test passes a -run that matches nothing.
-# The pass check is a separate step because go-test-step-expansion.py reads no other command in a
-# go test step. Each test's package is its key, in the step's package order.
+# !testhooks` file of the module, and each test in PRODUCTION_TESTS below that runs a production
+# path through a `!testhooks` twin and passes only on the twin's production answer. Their packages'
+# other runs are tagged, so this step is the one run of those twins. One go test runs all six
+# packages and writes one report. The next step fails unless each name reports a pass of its own,
+# since go test passes a -run that matches nothing. The pass check is a separate step because
+# go-test-step-expansion.py reads no other command in a go test step. Each test's package is its
+# key, in the step's package order.
 PRODUCTION_TESTS = {
     "cmd/dispatch": ["TestTheProductionBuildLinksNoTestSupportPackage", "TestTheProductionBuildRefusesEachTestSetting",
                      "TestTheProductionBuildServesNoHook"],

@@ -135,9 +135,9 @@ func TestSettingValuesRefuseAVariableTheTableDoesNotList(t *testing.T) {
 	envGetter(map[string]string{"DISPATCH_NOT_A_SETTING": "x"}).get("DISPATCH_NOT_A_SETTING")
 }
 
-// baseTestSettingNames is every DISPATCH_TEST_* setting of the base, 4e9b03a4, in its table's
-// order, written out here rather than read from testSettingNames: the production build refuses
-// each (TestTheProductionBuildRefusesEachTestSetting) and dispatchd-test takes each
+// baseTestSettingNames is every DISPATCH_TEST_* setting of the base in its table's order, written
+// out here rather than read from testSettingNames: the production build refuses each
+// (TestTheProductionBuildRefusesEachTestSetting) and dispatchd-test takes each
 // (TestTheTestSettingRowsAreTheRefusedNames), so a name dropped from the list the code reads fails
 // both. The settings dispatchd-test's table holds beside the base's are laterTestSettingNames.
 var baseTestSettingNames = []string{

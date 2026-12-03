@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// baseHookRoutes is every test hook route of the base, 4e9b03a4, by method and pattern: each of
-// its 16 hooks at its /api/v1 path and at its /api/v2/_test path, as INFRA-7385's base readings
-// (hook-requests.md) sent them. dispatchd-test serves each, and the production build none.
+// baseHookRoutes is every test hook route, by method and pattern: each of the 16 hooks at its
+// /api/v1 path and at its /api/v2/_test path, which dispatchd-test serves and the production build
+// does not.
 var baseHookRoutes = []string{
 	"POST /api/v1/agents/{session_id}/stream/_test/publish",
 	"GET /api/v1/artifacts/_test/rooms",

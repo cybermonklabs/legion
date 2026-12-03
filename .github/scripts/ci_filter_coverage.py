@@ -3395,16 +3395,18 @@ def check_base_tags(data, documents: dict, problems: list[Annotation]) -> list:
     it runs, in the script's module (step_go_lines' reading, its go vet lines too); each line's
     module is the one whose go.mod holds the directory its command runs in (go_lines_by_directory,
     module_dir), so packages/envoy/infra and packages/daemon, modules of their own, are not the
-    envoy module's. A line's tags are its last -tags (line_tags); one the shell expands is refused,
-    since whether it holds the tag is unknown. Only a vet line that consumes the flags from
-    go_build_tags.py (generated_darwin_vets) passes without a literal tag. Rule 20 holds those tag
-    sets to every file go builds under some tags. A step that names an audited script of such a
-    module in a form no entry reads is refused, as
-    rule 15 refuses one. So is an entry of PRODUCTION_BUILD_STEPS that names a step no workflow
+    envoy module's. A line whose directory the shell decides (where is None) cannot be placed in a
+    module, so it is refused unless its -tags holds every base tag of BASE_TAGS. A line's tags are
+    its last -tags (line_tags); one the shell expands is refused, since whether it holds the tag is
+    unknown. Only a vet line that consumes the flags from go_build_tags.py (generated_darwin_vets)
+    passes without a literal tag. Rule 20 holds those tag sets to every file go builds under some
+    tags. A step that names an audited script of such a module in a form no entry reads is refused,
+    as rule 15 refuses one. So is an entry of PRODUCTION_BUILD_STEPS that names a step no workflow
     has, or a step that runs no such line without the tag. A refusal names the workflow file, the
-    job, the step and the first line, and says to pass the tag or list the step. Returns the
-    report lines."""
+    job, the step and the first line, and says to pass the tag or list the step. Returns the report
+    lines."""
     base_tags = data.BASE_TAGS
+    all_base_tags = frozenset(base_tags.values())
     exempt = {(job, step) for job, step in data.PRODUCTION_BUILD_STEPS}
     answered, untagged_exempt, refused = set(), set(), []
     lines = steps = 0
@@ -3432,33 +3434,49 @@ def check_base_tags(data, documents: dict, problems: list[Annotation]) -> list:
                     continue
                 pairs = (go_lines_by_directory(workdir, run) if reading is None
                          else go_lines_by_directory(reading.entry.module, reading.script))
-                ours = [(module_dir(where), line, generated) for where, line, generated in pairs if where is not None]
-                ours = [(module, line, generated) for module, line, generated in ours if module in base_tags]
-                if not ours:
+                checked = []
+                for where, line, generated in pairs:
+                    if where is None:
+                        if all_base_tags:
+                            checked.append((None, all_base_tags, line, False))
+                    else:
+                        module = module_dir(where)
+                        if module in base_tags:
+                            checked.append((module, frozenset({base_tags[module]}), line, generated))
+                if not checked:
                     continue
                 steps += 1
-                lines += len(ours)
-                missing = [(module, line, tags) for module, line, generated in ours if not generated
-                           for tags in [line_tags(line)] if tags is None or base_tags[module] not in tags]
+                lines += len(checked)
+                missing = [(module, need, line, tags) for module, need, line, generated in checked if not generated
+                           for tags in [line_tags(line)] if tags is None or not need.issubset(tags)]
                 if not missing:
                     continue
                 if key in exempt:
                     untagged_exempt.add(key)
                     continue
-                module, line, tags = missing[0]
-                tag = base_tags[module]
+                module, need, line, tags = missing[0]
                 command = line[GO_TEST_OR_VET.search(line).start():]
                 shown = command if len(command) <= 160 else command[:157] + "..."
                 said = ("its -tags the shell expands, so whether it holds the tag is unknown" if tags is None
                         else f"-tags {','.join(sorted(tags))}" if tags else "no -tags")
                 count = f"{len(missing)} go test or go vet lines" if len(missing) > 1 else "a go test or go vet line"
-                refused.append(error(path, f"{label} runs {count} of {module} without its base tag {tag}, the "
-                                           f"first with {said}: `{shown}`. Every go test, go vet and test compile "
-                                           f"of {module} passes -tags {tag}, joined with its own tag (-tags "
-                                           f"natslive,{tag}), so that it compiles what only that tag builds: pass "
-                                           f"-tags {tag} on the line, or, for a step that tests the production "
-                                           f"build with no tag, list the step in PRODUCTION_BUILD_STEPS of "
-                                           f".github/scripts/ci_job_reads.py"))
+                if module is None:
+                    joined = ",".join(sorted(need))
+                    refused.append(error(path, f"{label} runs {count} in a directory the shell decides without "
+                                               f"every module's base tag ({joined}), the first with {said}: `{shown}`. "
+                                               f"Rule 28 cannot place the line in a module, so it must carry every "
+                                               f"module's base tag: pass -tags {joined} on the line, or, for a step "
+                                               f"that tests the production build with no tag, list the step in "
+                                               f"PRODUCTION_BUILD_STEPS of .github/scripts/ci_job_reads.py"))
+                else:
+                    tag = base_tags[module]
+                    refused.append(error(path, f"{label} runs {count} of {module} without its base tag {tag}, the "
+                                               f"first with {said}: `{shown}`. Every go test, go vet and test compile "
+                                               f"of {module} passes -tags {tag}, joined with its own tag (-tags "
+                                               f"natslive,{tag}), so that it compiles what only that tag builds: pass "
+                                               f"-tags {tag} on the line, or, for a step that tests the production "
+                                               f"build with no tag, list the step in PRODUCTION_BUILD_STEPS of "
+                                               f".github/scripts/ci_job_reads.py"))
     for job, step in sorted(exempt - answered):
         refused.append(error(".github/scripts/ci_job_reads.py",
                              f"PRODUCTION_BUILD_STEPS names step \"{step}\" of job {job}, which no workflow of "

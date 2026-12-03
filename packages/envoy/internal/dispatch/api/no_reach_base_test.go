@@ -28,11 +28,11 @@ import (
 // whose shape moved. A route, a schema or a field this child added is no regression and is not
 // read.
 //
-// A fork point from before INFRA-7385 held the test hooks in its public document, each operation
-// marked x-test-hook; they now have a document of their own, which only the testhooks build
-// renders (OpenAPITestHooksDocumentPath). So each operation the fork point marked, and each schema
-// only those operations reached, is read against that document where this build has it, held to
-// everything above as a route is, and is skipped, counted in the log, where it has none: the
+// A fork point from before the testhooks tag held the test hooks in its public document, each
+// operation marked x-test-hook; they now have a document of their own, which only the testhooks
+// build renders (OpenAPITestHooksDocumentPath). So each operation the fork point marked, and each
+// schema only those operations reached, is read against that document where this build has it, held
+// to everything above as a route is, and is skipped, counted in the log, where it has none: the
 // production build serves no hook.
 //
 // It runs under the build tag `basebuild` because it reads the repository's history: a checkout

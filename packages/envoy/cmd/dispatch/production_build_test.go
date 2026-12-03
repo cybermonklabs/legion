@@ -49,11 +49,10 @@ func TestTheProductionBuildRefusesEachTestSetting(t *testing.T) {
 	}
 }
 
-// baseHookRequests is each of the base's 32 test hook requests (4e9b03a4; INFRA-7385's base
-// readings, hook-requests.md): its 16 hooks at their /api/v1 path and at their /api/v2/_test path,
-// each with the body the base was sent. {id} is a document's id, {session_id} a session's and
-// {point} a live-write pause point. The base, started with DISPATCH_TEST_HOOKS=1, answered each 200
-// or 204, as dispatchd-test does; the production build answers each 404.
+// baseHookRequests is the 32 test hook requests: each of the 16 hooks at its /api/v1 path and at
+// its /api/v2/_test path. {id} is a document's id, {session_id} a session's and {point} a
+// live-write pause point. dispatchd-test answers each 200 or 204, and the production build answers
+// each 404.
 var baseHookRequests = []struct{ method, path, body string }{
 	{http.MethodPost, "/api/v1/agents/{session_id}/stream/_test/publish", `{"v":1,"text":"w1"}`},
 	{http.MethodGet, "/api/v1/artifacts/_test/rooms", ""},
@@ -99,8 +98,9 @@ func TestTheProductionBuildServesNoHook(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	databaseURL := storetest.Open(t).Pool.Config().ConnString()
-	// startDispatchProcessWith gives every process the two horizon settings; the production build
-	// would refuse the first of them before DISPATCH_TEST_HOOKS, so neither is given here.
+	// startDispatchProcessWith gives every process the two horizon settings; Without: horizon
+	// leaves the first start with DISPATCH_TEST_HOOKS=1 as its only DISPATCH_TEST_* setting, and
+	// the second start with none.
 	horizon := []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 
 	refused := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Without: horizon})
@@ -144,8 +144,8 @@ const envoyModule = "github.com/sjawhar/envoy"
 // The production build links no test-support package: no package of this module that `go list
 // -deps` lists for ./cmd/dispatch, untagged, is docs/crafted, docs/docstest, or a package one of
 // whose path elements ends in "test" (pmdoc/pmdoctest/crafted's pmdoctest among them). The
-// sub-test is the negative control: the same check over the base's own listing (testdata,
-// 4e9b03a4), which linked docs/crafted, names it.
+// sub-tests are the negative control: the same check over a listing of a build that linked
+// docs/crafted (testdata/base-deps.txt), and rows that exercise every rule of testSupportPackages.
 func TestTheProductionBuildLinksNoTestSupportPackage(t *testing.T) {
 	t.Parallel()
 	list := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./cmd/dispatch")
@@ -171,6 +171,24 @@ func TestTheProductionBuildLinksNoTestSupportPackage(t *testing.T) {
 		want := []string{envoyModule + "/internal/dispatch/docs/crafted"}
 		if got := testSupportPackages(string(base)); !slices.Equal(got, want) {
 			t.Errorf("the check over the base's listing names %q, want %q", got, want)
+		}
+	})
+
+	t.Run("every rule of testSupportPackages", func(t *testing.T) {
+		listing := strings.Join([]string{
+			envoyModule + "/internal/dispatch/docs",
+			envoyModule + "/internal/dispatch/docs/crafted",
+			envoyModule + "/internal/dispatch/docs/docstest",
+			envoyModule + "/internal/dispatch/pmdoc/pmdoctest/crafted",
+			"example.com/other/pkgtest",
+		}, "\n") + "\n"
+		want := []string{
+			envoyModule + "/internal/dispatch/docs/crafted",
+			envoyModule + "/internal/dispatch/docs/docstest",
+			envoyModule + "/internal/dispatch/pmdoc/pmdoctest/crafted",
+		}
+		if got := testSupportPackages(listing); !slices.Equal(got, want) {
+			t.Errorf("testSupportPackages named %q, want %q", got, want)
 		}
 	})
 }

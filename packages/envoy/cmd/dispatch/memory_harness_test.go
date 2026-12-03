@@ -46,8 +46,10 @@ import (
 // The real-process harness the memory tests (memory_test.go) drive Dispatch through: a test
 // binary that runs main as a Dispatch server on the shared test database (memoryTestServeEnv), the
 // server's resident memory read from /proc, and requests over HTTP and the document websocket.
-// Both files build only under the `memory` tag, which the dispatch-memory CI job sets: their rows
-// run past go test's default deadline, so the unit run of every Go package leaves them out.
+// Both files build under `memory && testhooks`, which the dispatch-memory CI job sets: their rows
+// run past go test's default deadline, so the unit run of every Go package leaves them out. The
+// server process turns the test hooks' switches off before main runs (testHooksOff) while keeping
+// the DISPATCH_TEST_* settings taken, so each measurement reads a server with no hooks mounted.
 //
 // The tests run at the same time (t.Parallel), each on a database of its own (newMemoryHarness).
 // What a test measures is one server process's own memory - its resident peak above its own idle
@@ -149,8 +151,11 @@ type memoryServer struct {
 }
 
 func init() {
-	if os.Getenv(memoryTestServeEnv) == "1" && os.Getenv(memoryTestCollectEnv) == "1" {
-		collectOnSignal()
+	if os.Getenv(memoryTestServeEnv) == "1" {
+		testHooksOff = true
+		if os.Getenv(memoryTestCollectEnv) == "1" {
+			collectOnSignal()
+		}
 	}
 }
 

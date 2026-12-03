@@ -101,12 +101,11 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	}
 }
 
-// R2 h of INFRA-7385: the test hooks' document, which dispatchd-test renders, holds each of the
-// base's 32 hook routes (baseHookRoutes), each of its 16 hooks at its /api/v1 path and at its
-// /api/v2/_test path, named one by one, so a document that loses a hook and gains another fails
-// naming both where a count of its operations would pass. Its components.x-refusal-codes lists
-// each code only a test hook answers (apicode.HookCodes) by its /api/v2 name at its status, and
-// no other code.
+// The test hooks' document, which dispatchd-test renders, holds each of the base's 32 hook routes
+// (baseHookRoutes), each of its 16 hooks at its /api/v1 path and at its /api/v2/_test path, named
+// one by one, so a document that loses a hook and gains another fails naming both where a count of
+// its operations would pass. Its components.x-refusal-codes lists each code only a test hook
+// answers (apicode.HookCodes) by its /api/v2 name at its status, and no other code.
 func TestTheHooksDocumentHoldsEveryHook(t *testing.T) {
 	t.Parallel()
 	if len(baseHookRoutes) != 32 {

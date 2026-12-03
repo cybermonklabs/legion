@@ -11,10 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// openAPIHookRefusalLayer is what the /api/v2 document's description said of the test hooks among
-// the layers whose refusal codes no operation lists (beside the router's guards and a server built
-// with no store). The public documents hold no hook, so these words left them for the hooks' own
-// document's description (openAPIHooksInfo).
+// openAPIHookRefusalLayer is the words the hooks' document's description (openAPIHooksInfo) uses
+// for the layer whose refusal code (SLOW_WRITE_CUT_OFF) no public operation lists.
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
 // renderOpenAPIHooks renders the test hooks' own document, committed at
@@ -41,9 +39,8 @@ func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	return []OpenAPIFile{{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}}, nil
 }
 
-// openAPIHooksInfo is what the test hooks' document says of itself: its title, its version and
-// how it is made, and the words on the test hooks' codes the /api/v2 document no longer holds
-// (openAPIHookRefusalLayer).
+// openAPIHooksInfo is what the test hooks' document says of itself: its title, its version, how it
+// is made, and the layer whose refusal code no public operation lists (openAPIHookRefusalLayer).
 func openAPIHooksInfo() openapi31.Info {
 	info := openapi31.Info{Title: "Dispatch HTTP API: test hooks"}
 	info.WithVersion("test-hooks")

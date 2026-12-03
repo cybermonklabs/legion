@@ -1,7 +1,7 @@
 # The lines of github.com/sjawhar/envoy that `go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./cmd/dispatch`
-# printed from packages/envoy at the base of INFRA-7385, 4e9b03a4, untagged, in its order. The other
-# lines it printed name modules other than this one, which TestTheProductionBuildLinksNoTestSupportPackage
-# does not read.
+# printed from packages/envoy for an untagged ./cmd/dispatch that linked docs/crafted, in its order.
+# The other lines it printed name modules other than this one, which
+# TestTheProductionBuildLinksNoTestSupportPackage does not read.
 github.com/sjawhar/envoy/fileerr
 github.com/sjawhar/envoy/githubrate
 github.com/sjawhar/envoy/internal/id

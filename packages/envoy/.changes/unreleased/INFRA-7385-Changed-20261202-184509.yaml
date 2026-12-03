@@ -6,12 +6,14 @@ body: |-
   `DISPATCH_TEST_*` settings has a nonempty value, `DISPATCH_TEST_HOOKS` among them. The refusal names that setting.
   `dispatchd-test`, the same server built with `-tags testhooks`, serves every hook and takes
   every `DISPATCH_TEST_*` setting with no switch; it takes `DISPATCH_TEST_HOOKS` and ignores it.
-  The browser suite's `run-server.sh`, the end-to-end scripts, the process tests, CI and the
-  acceptance compose file, which builds the Dockerfile's new `dispatchd-test` stage, start
-  `dispatchd-test`, and the release image ships no test binary. `dispatchd-test settings` prints
-  the test settings after the table `envoy-dispatch settings` prints, and
-  `dispatchd-test openapi` writes the hooks' own OpenAPI document. Every `go test` and `go vet`
-  of the module passes `-tags testhooks`, but the untagged runs that check the production build.
+  The browser suite's `run-server.sh`, `scripts/e2e/verification-results.sh` (and
+  `scripts/e2e/dispatch-served-addresses.sh`, which builds by its tree's rule), the process tests,
+  CI and the acceptance compose file, which builds the Dockerfile's new `dispatchd-test` stage,
+  start `dispatchd-test`, and the release image ships no test binary. `dispatchd-test settings`
+  prints the test settings after the table `envoy-dispatch settings` prints, and
+  `dispatchd-test openapi` writes the hooks' own OpenAPI document. In CI, every `go test` and
+  `go vet` of the module passes `-tags testhooks`, but the untagged runs that check the production
+  build.
 time: 2026-12-02T18:45:09Z
 custom:
     Issue: INFRA-7385

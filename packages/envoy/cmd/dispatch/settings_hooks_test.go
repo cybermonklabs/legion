@@ -606,10 +606,9 @@ func nameMismatches(aName string, a []string, bName string, b []string) []string
 }
 
 // dispatchd-test serves its hooks with no setting to turn them on: started with no
-// DISPATCH_TEST_HOOKS at all, it answers the live rotate hook as the base, started
-// with DISPATCH_TEST_HOOKS=1, answered it (200: INFRA-7385's base readings, hook-requests.md), and
-// its boot log says the agent conversation relay and the queue of targeted messages are the test
-// hooks' (testHookAgentStream, testHookAgentPublisher).
+// DISPATCH_TEST_HOOKS at all, it answers the live rotate hook, and its boot log says the agent
+// conversation relay and the queue of targeted messages are the test hooks' (testHookAgentStream,
+// testHookAgentPublisher).
 func TestDispatchdTestServesItsHooksWithoutTheSetting(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

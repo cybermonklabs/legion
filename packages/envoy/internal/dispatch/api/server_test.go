@@ -525,7 +525,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
 	}
-	// The test hooks' switch, their timeout and the default recorder, where the build has them.
+	// The test hooks' switch and the default recorder, where the build has them.
 	applyTestServerHooks(&input, options)
 	deps, err := NewDeps(input)
 	if err != nil {

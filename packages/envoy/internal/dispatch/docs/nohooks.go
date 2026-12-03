@@ -13,13 +13,10 @@ import (
 // AfterSettleVersionWriteForTest).
 type settleSeams struct{}
 
-// afterLock does nothing.
 func (*settleSeams) afterLock(string) {}
 
-// beforeStart does nothing.
 func (*settleSeams) beforeStart(string) {}
 
-// afterVersionWrite does nothing and answers nil.
 func (*settleSeams) afterVersionWrite(string) error { return nil }
 
 // nameSettlement does nothing and answers nil: the production build sends no statement to name a

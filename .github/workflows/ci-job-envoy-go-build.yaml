@@ -60,13 +60,9 @@ jobs:
     # same listener build (.github/workflows/ci-caches.yaml fills it on a push to main). Without
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
-    # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22. INFRA-7385 added the
-    # production build's untagged vet, the check of dispatchd-test's OpenAPI documents and a ninth
-    # darwin tag set, and moved every darwin set onto testhooks, which the go-envoy-darwin-vet
-    # entry main filled before it does not hold: its pull request's runs took 11.5 and 13.6 min,
-    # and one reached the 15-minute bound in the darwin vet (jobs 143857860215, 143923179630 of
-    # 2026-12-02 and 2026-12-03). Half again on that 16 is 25.
+    # With the untagged vet, the check of dispatchd-test's OpenAPI document and nine darwin tag
+    # sets under testhooks, runs took 11.5 and 13.6 min, and one reached the 15-minute bound in
+    # the darwin vet; half again on 16 is 25.
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

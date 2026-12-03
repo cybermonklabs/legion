@@ -3422,6 +3422,22 @@ check "fails" "$(is "$status" 1)"
 check "says whether it holds the tag is unknown" \
   "$(contains "$out" 'image step "Build" of .github/workflows/ci.yaml runs a go test or go vet line of mod without its base tag testhooks, the first with its -tags the shell expands, so whether it holds the tag is unknown')"
 
+echo "case: a go -C line whose directory the shell decides without the base tag"
+root=$(fixture base-tag-shell-dir-untagged)
+base_module "$root"
+base_step "$root" 'go -C "$dir" test -count=1 .' .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the workflow file, the job, the step, the line and why" \
+  "$(contains "$out" '::error file=.github/workflows/ci.yaml::image step "Build" of .github/workflows/ci.yaml runs a go test or go vet line in a directory the shell decides without every module.s base tag (testhooks), the first with no -tags: `go -C "\$dir" test -count=1 .`. Rule 28 cannot place the line in a module, so it must carry every module.s base tag: pass -tags testhooks on the line')"
+
+echo "case: a go -C line whose directory the shell decides with the base tag"
+root=$(fixture base-tag-shell-dir-tagged)
+base_module "$root"
+base_step "$root" 'go -C "$dir" test -tags testhooks -count=1 .' .
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+
 echo "case: a vet over the tag sets go_build_tags.py prints"
 root=$(fixture base-tag-sets)
 base_module "$root"

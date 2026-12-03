@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The rows of INFRA-3740 (message_queue_publish_test.go) that read what Dispatch queued through
-// the test server's own recorder (AgentPublishRecorder), which only the testhooks build declares,
-// and the queued-messages hook's own row.
+// The rows of message_queue_publish_test.go that read what Dispatch queued through the test
+// server's own recorder (AgentPublishRecorder), which only the testhooks build declares, and the
+// queued-messages hook's own row.
 
 // requireCreatedMessage fails t unless response is a 201 for a created message, and answers the
 // message it holds: createIssueMessage's check, for a create run off the test goroutine.

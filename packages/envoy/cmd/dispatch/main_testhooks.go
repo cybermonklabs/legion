@@ -13,10 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
+// testHooksOff turns off the test hooks' switches in this process while keeping the
+// DISPATCH_TEST_* settings taken: the memory suite (memory_harness_test.go) sets it before main
+// runs so the measured server matches production's hook switches. dispatchd-test never sets it, so
+// every switch stays on there.
+var testHooksOff bool
+
 // testHookAgentStream is the in-process agent conversation source a test hook publishes into, for
 // dispatchd-test with no NATS: the e2e harness has no session and no bus to take frames from. The
 // production build's twin answers nil.
 func testHookAgentStream() agentstream.Source {
+	if testHooksOff {
+		return nil
+	}
 	slog.Info("dispatch: agent conversation relay served from the test hook")
 	return agentstream.NewMemory()
 }
@@ -25,6 +34,9 @@ func testHookAgentStream() agentstream.Source {
 // in, for dispatchd-test with no NATS: the e2e harness reads it through GET
 // /api/v1/messages/_test/queued. The production build's twin answers nil.
 func testHookAgentPublisher() api.AgentPublisher {
+	if testHooksOff {
+		return nil
+	}
 	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
 	return api.NewAgentPublishRecorder()
 }
@@ -61,6 +73,9 @@ func applyCoverageSettings(boot bootConfig) {
 // serves every hook, with no setting to turn them on. documentDeps calls it. The production build's
 // twin does nothing.
 func documentTestHooks(built *docs.Deps) {
+	if testHooksOff {
+		return
+	}
 	built.TestHooks = docs.TestHooks{Enabled: true}
 }
 
@@ -68,5 +83,8 @@ func documentTestHooks(built *docs.Deps) {
 // routes.AppContextOptions): dispatchd-test serves every hook, with no setting to turn them on.
 // appContextOptions calls it. The production build's twin does nothing.
 func appTestHooks(built *routes.AppContextOptions) {
+	if testHooksOff {
+		return
+	}
 	built.TestHooks = api.TestHooks{Enabled: true}
 }
