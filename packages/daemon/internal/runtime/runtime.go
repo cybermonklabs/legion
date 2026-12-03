@@ -1133,12 +1133,13 @@ const (
 
 // PodEndReading is what a runtime read about the cause of the end of the pod a process ran in:
 // that something outside the pod ended it, or that an act of the daemon's own did. A runtime that
-// read neither carries the empty value. No reading changes what an end is charged: the supervisor
-// reads none of them and relaunches and charges every end of a pod, of either reading or of none,
-// as it does any stop of a role's process.
+// read neither carries the empty value, and an end of neither reading is charged exactly as it
+// was before this reading existed.
 //
 // It is one value with three states rather than a pair of bools because an end is read in one
-// place, and each consumer of the reading chooses by this one value.
+// place, and each consumer of the reading chooses by this one value. Its members are named for
+// the reading itself and never for what the daemon does about it — a name like "uncharged" or
+// "waived" would have to be renamed the first time such an end is charged differently.
 type PodEndReading string
 
 const (
@@ -1149,9 +1150,11 @@ const (
 	// evictedOverRequest, DeathMemoryRequest, DeathDiskRequest), or the pod, not yet terminal, was
 	// deleted under a deletion timestamp that no intent of the daemon's accounts for; a pod
 	// already terminal is read from its status alone. The process did nothing the daemon can see
-	// wrong. The supervisor does not read the reading, so such an end is relaunched and charged as
-	// any other. It covers every claim the runtime observes, the project controller's included: the
-	// reading is of the cause of the end, not of the kind of pod.
+	// wrong, so the supervisor continues each role of that pod in its own session, charging
+	// neither a death nor a launch failure however often such ends come, and sends each the task it
+	// owed again (supervise's judge, endedFromOutside, displaced). It covers every claim the
+	// runtime observes, the project controller's included: the reading is of the cause of the end,
+	// not of the kind of pod.
 	PodEndNotOurs PodEndReading = "pod_end_not_ours"
 	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or an idle release's
 	// teardown, a tree's cleanup or the orphan sweep, an update round's replacement or a
@@ -1161,9 +1164,10 @@ const (
 	PodEndOurs PodEndReading = "pod_end_ours"
 )
 
-// DeathCauseKind is which cause of a death of the pod's own memory or disk use a runtime read of
-// the end of a process carries (DeathCause), each one the role's own work can cause and can stop
-// causing, so it is charged as every death is. The supervisor does not read the cause.
+// DeathCauseKind is which of the causes the daemon tells a role in plain words a runtime read of
+// the end of a process (DeathCause). Each is a death the role's own work can cause and can stop
+// causing, so the supervisor charges it and says what it was, with its numbers, in the role's next
+// task and in the notices of a claim it fails (supervise's deathCause, dispatch://INFRA-1117 R9).
 type DeathCauseKind string
 
 const (
@@ -1180,6 +1184,7 @@ const (
 	// a disk limit of its own: the pod's ephemeral-storage limit, a container's or an emptyDir's
 	// sizeLimit. DeathCause.Limit is that limit, from the kubelet's message or, where the message
 	// holds one of the kubelet's limit sentences and its limit does not parse, from the pod's spec.
+	// DeathCause.TestDatabaseCounted says whether the limit counted the pod's test database.
 	DeathDiskLimit DeathCauseKind = "disk_limit"
 	// DeathDiskRequest: the kubelet evicted the pod for node disk pressure, and its message named
 	// a container of the pod using more ephemeral storage than the container requested. What the
@@ -1192,9 +1197,10 @@ const (
 )
 
 // DeathCause is what a runtime read of the cause of a process's end where it is one of the
-// DeathCauseKind causes, with the quantities that kind names, in bytes; the zero value, Kind "",
-// is every other end. The quantities are the runtime's parse of what the cluster wrote, never its
-// text.
+// DeathCauseKind causes, with the quantities that kind names, in bytes, and for a disk limit
+// whether it counted the pod's test database; the zero value, Kind "", is every other end. The
+// quantities are the runtime's parse of what the cluster wrote, never its text, so the words the
+// daemon builds from them are the daemon's own.
 type DeathCause struct {
 	Kind DeathCauseKind
 	// Limit is the memory limit of DeathMemoryLimit and the disk limit of DeathDiskLimit.
@@ -1204,6 +1210,14 @@ type DeathCause struct {
 	// gave as its use and its request of the resource the node was short of.
 	Container    string
 	Use, Request int64
+	// TestDatabaseCounted is DeathDiskLimit's: the pod kept its own test database on a volume the
+	// kubelet's ephemeral-storage limit counts, an emptyDir. It is false for a pod whose test
+	// database is on a disk of its own (runtime.kubernetes.test_postgres_disk), which the limit
+	// does not count, and for a pod that runs none. Where it is true, the role's next task names
+	// the test database among what the limit counts (supervise's endDied). It is read from the
+	// ended pod's own spec and not from the deployment's setting, since a pod made before the
+	// setting changed keeps the volume it was made with.
+	TestDatabaseCounted bool
 }
 
 // Observation is one runtime fact about one process, with the moment it was observed and, for a
@@ -1237,17 +1251,15 @@ type Observation struct {
 	// observation, and on an end the runtime read neither way. Only the Sandbox runtime reports
 	// it, since a pod is the only thing either reading is of. The words the reading was made from
 	// and the reason the cluster gave for it, where it gave one, are in Detail and in the one line
-	// the runtime logs for the pod's end. The supervisor does not read this field: the reading
-	// reaches a role only as those words in Detail, and every end is relaunched and charged as any
-	// stop of a role's process, whatever its reading. It is a field rather than a shape of Detail
-	// for the reason Displaced is.
+	// the runtime logs for the pod's end; this field is what the supervisor decides on, a field
+	// rather than a shape of Detail for the reason Displaced is.
 	EndReading PodEndReading
 	// Cause is what the runtime read of the cause of the end, on a Gone or a NotRecordedProcess,
-	// where that end is one of the DeathCauseKind causes (DeathCause), and the zero value on every
-	// other observation. Only the Sandbox runtime reports it, and the supervisor does not read it.
-	// It is read where the end is (the container's terminated state, and the pod's end as the
-	// informer delivered it), so it is carried when the pod has left the store before the claim is
-	// checked, and it is a field rather than a shape of Detail for the reason Displaced is.
+	// where that end is one the daemon tells a role in plain words (DeathCause), and the zero
+	// value on every other observation. Only the Sandbox runtime reports it. It is read where the
+	// end is (the container's terminated state, and the pod's end as the informer delivered it),
+	// so it is carried when the pod has left the store before the claim is checked, and it is a
+	// field rather than a shape of Detail for the reason Displaced is.
 	Cause DeathCause
 	// PodEnd is the pod's own reason for the end and the kubelet's message with it, as
 	// `<reason>: <message>`, the reason alone where there is no message, and empty where the pod
