@@ -150,19 +150,18 @@ func writeFinalMetrics(logger *slog.Logger, delivery *events.LiveDelivery, regis
 	logger.Info(finalMetricsEnd, "lines", lines, "complete", complete)
 }
 
-// sendCommitStamps is the statement the process's commit stamps are sent in
-// (events.LiveDelivery.SendCommits), on the shared pool, outside any request.
+// sendCommitStamps is the closure the process's commit stamps are sent in (store.NotifyCommits),
+// which events.LiveDelivery.SendCommits runs on the shared pool, outside any request.
 func sendCommitStamps(pool *store.Pool) func(ctx context.Context, payloads []string) error {
 	return func(ctx context.Context, payloads []string) error {
-		_, err := pool.Exec(ctx, events.NotifyCommits, payloads)
-		return err
+		return store.NotifyCommits(ctx, pool, payloads)
 	}
 }
 
-// commitStampListener is the process's stamp listener: a LISTEN on events.CommitsChannel, on a
+// commitStampListener is the process's stamp listener: a LISTEN on store.CommitsChannel, on a
 // connection of its own from pool's listener connections, whose every notification delivery
 // hears (events.LiveDelivery.Heard). main runs it from its start until its final metrics lines,
 // past the shutdown's wait for the live sockets, so a frame written then still finds its stamp.
 func commitStampListener(delivery *events.LiveDelivery, pool *store.Pool) *pglisten.Listener {
-	return &pglisten.Listener{Owner: "dispatch", Dial: pool.Listener, Channels: []string{events.CommitsChannel}, OnNotify: delivery.Heard}
+	return &pglisten.Listener{Owner: "dispatch", Dial: pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: delivery.Heard}
 }

@@ -73,7 +73,7 @@ func (rig deliveryRig) sendStamps(t *testing.T, exec func(ctx context.Context, p
 }
 
 // listenStamps runs the rig's stamp listener on its own database until the test ends: a LISTEN on
-// events.CommitsChannel whose every notification the rig's delivery hears, as cmd/dispatch holds
+// store.CommitsChannel whose every notification the rig's delivery hears, as cmd/dispatch holds
 // one.
 func (rig deliveryRig) listenStamps(t *testing.T) {
 	t.Helper()
@@ -81,7 +81,7 @@ func (rig deliveryRig) listenStamps(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		(&pglisten.Listener{Owner: "dispatch", Dial: rig.database.Pool.Listener, Channels: []string{events.CommitsChannel}, OnNotify: rig.delivery.Heard}).Run(ctx)
+		(&pglisten.Listener{Owner: "dispatch", Dial: rig.database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: rig.delivery.Heard}).Run(ctx)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -346,8 +346,7 @@ func TestAnEventCommittedOnOneProcessIsTimedWhereItIsFramed(t *testing.T) {
 	t.Parallel()
 	committing := newDeliveryRig(t, testServerOptions{}, deliveryEpoch)
 	committing.sendStamps(t, func(ctx context.Context, payloads []string) error {
-		_, err := committing.database.Pool.Exec(ctx, events.NotifyCommits, payloads)
-		return err
+		return store.NotifyCommits(ctx, committing.database.Pool, payloads)
 	})
 	framing := newDeliveryRig(t, testServerOptions{store: storetest.SecondProcess(t, committing.database)}, deliveryEpoch.Add(300*time.Millisecond))
 	framing.listenStamps(t)

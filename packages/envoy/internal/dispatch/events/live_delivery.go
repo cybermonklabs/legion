@@ -18,12 +18,6 @@ import (
 // the event's publish acknowledged by Envoy's bus.
 const LiveDeliveryMetric = "envoy_dispatch_live_delivery_seconds"
 
-// CommitsChannel is the Postgres channel each Dispatch process announces the commit times of its
-// event writes on, once each write has committed (LiveDelivery.SendCommits): the notice on
-// dispatch_events (migration 0107) is sent inside its transaction, so it cannot carry the time the
-// commit returned.
-const CommitsChannel = "dispatch_event_commits"
-
 // DeliveryPath is where LiveDeliveryMetric observes a delivery.
 type DeliveryPath string
 
@@ -44,7 +38,7 @@ const (
 	// come by then is observed in the top bucket (unstampedSeconds), so a commit time that never
 	// arrives can fail the live line and never pass it.
 	StampWait = 60 * time.Second
-	// stampPayloadBytes bounds one notification on CommitsChannel, below Postgres's 8,000.
+	// stampPayloadBytes bounds one notification on store.CommitsChannel, below Postgres's 8,000.
 	stampPayloadBytes = 7000
 	// unstampedLogEvery is how often, at most, the unstamped total is logged.
 	unstampedLogEvery = time.Second
@@ -62,7 +56,7 @@ var unstampedSeconds = math.Nextafter(StampWait.Seconds(), math.Inf(1))
 
 // LiveDelivery times every live delivery this process makes, from the commit time of its event,
 // which the committing process stamps (Broker.Publish, after the commit returned) and sends to
-// every process on CommitsChannel (SendCommits), so an event committed on one process is timed on
+// every process on store.CommitsChannel (SendCommits), so an event committed on one process is timed on
 // each process that frames or publishes it, on the framing process's clock less the committing
 // process's: the pods' clocks are assumed to agree. A delivery made before its stamp arrives waits
 // for it, by event id, so a late notification changes nothing; one whose stamp has not come within
@@ -376,9 +370,9 @@ func (d *LiveDelivery) GiveUpWaiting() {
 	}
 }
 
-// Heard keeps the stamps one notification on CommitsChannel carries (encodeStamps), from any
+// Heard keeps the stamps one notification on store.CommitsChannel carries (encodeStamps), from any
 // process, this one's own included: the OnNotify of the process's stamp listener, which
-// cmd/dispatch holds on CommitsChannel from its start until its final metrics lines, past the
+// cmd/dispatch holds on store.CommitsChannel from its start until its final metrics lines, past the
 // shutdown's wait for the live sockets, so a frame written then still finds its stamp.
 func (d *LiveDelivery) Heard(_, payload string) {
 	if d == nil {
@@ -405,12 +399,8 @@ func (d *LiveDelivery) Heard(_, payload string) {
 	}
 }
 
-// NotifyCommits is the one statement SendCommits sends each batch of stamps in: one notification
-// on CommitsChannel for each of its payloads.
-const NotifyCommits = `select pg_notify('` + CommitsChannel + `', payload) from unnest($1::text[]) as payload`
-
 // SendCommits sends every stamp this process makes (Broker.Publish) to every process, its own
-// included, with exec, which runs NotifyCommits with the payloads (encodeStamps): one statement
+// included, with exec, which runs store.NotifyCommits with the payloads (encodeStamps): one statement
 // for every stamp queued since the last, so a burst of commits costs one statement, and an idle
 // process sends none. A send that fails is logged and made again a second later. Once ctx ends it
 // sends what is still queued, once, and returns.
@@ -468,7 +458,7 @@ func (d *LiveDelivery) sendQueued(ctx context.Context, exec func(ctx context.Con
 	return true
 }
 
-// encodeStamps writes stamps as CommitsChannel payloads of at most stampPayloadBytes each: groups
+// encodeStamps writes stamps as store.CommitsChannel payloads of at most stampPayloadBytes each: groups
 // `<commit time in Unix microseconds>:<id>,<id>…` joined by `;`, one commit's ids split over
 // several groups where a payload fills.
 func encodeStamps(stamps []commitStamp) []string {
