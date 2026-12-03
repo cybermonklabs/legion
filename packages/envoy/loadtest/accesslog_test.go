@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +14,12 @@ import (
 // (testdata/accesslog: production's textPayload lines, a stack step's dispatch.log lines) and
 // holds the reader to each shape a line takes: an answer, a 304, a client that left (499), a 503
 // that waited on the roster, a bearer that named a session (credential=), a search (search_key and
-// its shapes), an aborted download, a quoted caller and user agent. Lines of another message, and
-// another program's JSON, are skipped; a request line that does not read is refused by its number.
+// its shapes), an aborted download, a quoted caller and user agent; and the issue list's lines
+// (dispatch://INFRA-7548): production's of each size class, a 47-byte page and an /api/v2 list,
+// and the new shapes as Dispatch's own writer prints them, a stream's hold, fetches and first byte,
+// each cause of an early end, a client's close, query_keys and each advances_form. Lines of another
+// message, and another program's JSON, are skipped; a request line that does not read is refused
+// by its number.
 func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	fixtures, err := filepath.Glob(filepath.Join("testdata", "accesslog", "*.txt"))
 	if err != nil || len(fixtures) == 0 {
@@ -77,6 +82,54 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	}
 	if l := byShape["304"]; l.Bytes != 0 || l.ElapsedMs != 4 || l.At != time.Date(2026, 12, 3, 8, 3, 30, 516_000_000, time.UTC) {
 		t.Errorf("the 304 line read as %+v", l)
+	}
+
+	sizes := map[int64]accessLine{}
+	for _, l := range readFixture(t, "issue-list-production.txt") {
+		sizes[l.Bytes] = l
+	}
+	for _, n := range []int64{1772, 3971, 424284, 3681594, 6729489, 47} {
+		if l, ok := sizes[n]; !ok || l.Route != "/api/v1/issues" || l.Status != 200 || l.Streamed || l.FirstByte || l.Held {
+			t.Errorf("issue-list-production.txt's answer of %d bytes read as %+v", n, l)
+		}
+	}
+	if l := sizes[3681594]; l.UserAgent != "curl/8.14.1" || l.ElapsedMs != 1840 || l.DBMs != 1507 || l.RosterWaitMs != 22 || l.CallerKind != "token" {
+		t.Errorf("production's 3.7 MB listing read as %+v", l)
+	}
+	if l := sizes[3971]; !strings.HasPrefix(l.UserAgent, "Mozilla/5.0 (X11; Linux x86_64)") || l.CallerKind != "user" {
+		t.Errorf("production's web app listing, its user agent quoted, read as %+v", l)
+	}
+	if l := sizes[74697]; l.Route != "/api/v2/issues" || l.CallerKind != "broker-token" || l.ElapsedMs != 141 {
+		t.Errorf("production's /api/v2/issues line read as %+v", l)
+	}
+	shapes := readFixture(t, "issue-list-new-shapes.txt")
+	if len(shapes) != 6 {
+		t.Fatalf("issue-list-new-shapes.txt read %d lines, want 6", len(shapes))
+	}
+	if l := shapes[0]; !l.Streamed || l.StreamFetches != 3 || !l.Held || l.StreamHoldStartMs != 3 || l.StreamHoldMs != 810 ||
+		!l.FirstByte || l.FirstByteMs != 34 || l.ElapsedMs != 813 || l.QueryKeys != "project" || l.StreamEnd != "" || l.Aborted || l.UserAgent != "dispatch-cli/1.0" {
+		t.Errorf("the whole stream read as %+v", l)
+	}
+	for i, end := range []string{"database", "write", "timeout"} {
+		if l := shapes[i+1]; l.StreamEnd != end || !l.Aborted || l.Status != 200 || l.StreamFetches != 2 || l.StreamHoldMs != 808 || l.FirstByteMs != 34 {
+			t.Errorf("the stream that ended early by %s read as %+v", end, l)
+		}
+	}
+	if l := shapes[4]; l.Status != statusClientLeft || l.Aborted || l.StreamEnd != "" || !l.Streamed {
+		t.Errorf("the stream its client closed read as %+v", l)
+	}
+	if l := shapes[5]; l.Route != "/api/v2/issues" || l.QueryKeys != "ancestor,changed_after,key" || l.Streamed || l.Held || l.FirstByte {
+		t.Errorf("the /api/v2 line with query_keys read as %+v", l)
+	}
+	var forms []string
+	for _, l := range readFixture(t, "issue-list-advances-forms.txt") {
+		if l.QueryKeys != "advances" || l.UserAgent != "" {
+			t.Errorf("an advances line read as %+v", l)
+		}
+		forms = append(forms, l.AdvancesForm)
+	}
+	if want := []string{"one", "keyword", "keyword", "several"}; !slices.Equal(forms, want) {
+		t.Errorf("issue-list-advances-forms.txt read the advances forms %v, want %v", forms, want)
 	}
 
 	// Other lines of Dispatch's log, and a JSON line, are no request lines; a request line that

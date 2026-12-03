@@ -20,9 +20,10 @@ import (
 // warning's message starts with the same words.
 const accessMessage = "dispatch: request"
 
-// The read limits of c-limits (dispatch://INFRA-7293, R3): a route's p95 of elapsed_ms at most
-// 300 ms and its p99 at most 1,000 ms, at most one 5xx answer in 1,000, and a route that served
-// fewer than 95% of the requests the generator offered it was not driven at its rate.
+// The read limits of c-limits (dispatch://INFRA-7293, R3): a route's p95 of its judged time
+// (accessLine.judgedMs) at most 300 ms and its p99 at most 1,000 ms, at most one 5xx answer in
+// 1,000, and a route that served fewer than 95% of the requests the generator offered it was not
+// driven at its rate.
 const (
 	limitP95Ms        = 300
 	limitP99Ms        = 1000
@@ -44,6 +45,7 @@ type accessLine struct {
 	Path         string
 	CallerKind   string
 	Caller       string
+	UserAgent    string
 	Status       int
 	ElapsedMs    int64
 	Bytes        int64
@@ -54,11 +56,46 @@ type accessLine struct {
 	Credential   string
 	SearchKey    string
 	SearchShape  string
-	Aborted      bool
+	// QueryKeys and AdvancesForm are the issue list's fields of the line (dispatch://INFRA-7548,
+	// "The request line"): the names of the query's keys, comma-joined, and the form of an issue
+	// list's advances filter (one, keyword or several), which never names the priority.
+	QueryKeys    string
+	AdvancesForm string
+	// A streamed answer's fields (accesslog.Stream): Streamed where the line carries
+	// stream_fetches, which every streamed answer's line does; Held where it carries
+	// stream_hold_start_ms and stream_hold_ms, the hold of its pooled connection measured from the
+	// request's start; FirstByte where it carries first_byte_ms, which the stream writes only where
+	// a fetch after its first issue's write returned a row; StreamEnd the cause of an early end.
+	Streamed          bool
+	StreamFetches     int64
+	Held              bool
+	StreamHoldStartMs int64
+	StreamHoldMs      int64
+	FirstByte         bool
+	FirstByteMs       int64
+	StreamEnd         string
+	Aborted           bool
 }
 
 // routeKey is the line's route as the report keys it: its method and its route pattern.
 func (l accessLine) routeKey() string { return l.Method + " " + l.Route }
+
+// judgedMs is the time the read limits judge the line by: first_byte_ms where the line carries
+// it, a stream that wrote an issue before it read the list's last row, which R6 of
+// dispatch://INFRA-7548 judges to its first byte, and elapsed_ms, the time to the last byte, for
+// every other line, a streamed answer of one block among them.
+func (l accessLine) judgedMs() int64 {
+	if l.FirstByte {
+		return l.FirstByteMs
+	}
+	return l.ElapsedMs
+}
+
+// fault says whether the line counts as a 5xx: a status of 500 or more, or an answer that ended
+// before its last byte (aborted=true: a handler that panicked, a stream that broke off, a last
+// flush that failed), whatever status it had already sent. A client's close is a 499 and carries
+// no aborted.
+func (l accessLine) fault() bool { return l.Status >= statusFaultLowest || l.Aborted }
 
 // textFields splits one line of slog's text handler into its key=value pairs. A value is either
 // a run of characters up to the next space, or a Go-quoted string (strconv.Quote), which is how
@@ -112,8 +149,9 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 		return accessLine{}, false, nil
 	}
 	l := accessLine{Method: fields["method"], Route: fields["route"], Path: fields["path"],
-		CallerKind: fields["caller_kind"], Caller: fields["caller"], Credential: fields["credential"],
-		SearchKey: fields["search_key"], SearchShape: fields["search_shape"], Aborted: fields["aborted"] == "true"}
+		CallerKind: fields["caller_kind"], Caller: fields["caller"], UserAgent: fields["user_agent"], Credential: fields["credential"],
+		SearchKey: fields["search_key"], SearchShape: fields["search_shape"], QueryKeys: fields["query_keys"],
+		AdvancesForm: fields["advances_form"], StreamEnd: fields["stream_end"], Aborted: fields["aborted"] == "true"}
 	for _, need := range []string{"time", "method", "route", "status", "elapsed_ms"} {
 		if _, ok := fields[need]; !ok {
 			return accessLine{}, false, fmt.Errorf("a request line with no %s", need)
@@ -128,7 +166,9 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 	}
 	l.Status = status
 	for key, into := range map[string]*int64{"elapsed_ms": &l.ElapsedMs, "bytes": &l.Bytes, "db_ms": &l.DBMs,
-		"db_calls": &l.DBCalls, "db_wait_ms": &l.DBWaitMs, "roster_wait_ms": &l.RosterWaitMs} {
+		"db_calls": &l.DBCalls, "db_wait_ms": &l.DBWaitMs, "roster_wait_ms": &l.RosterWaitMs,
+		"stream_fetches": &l.StreamFetches, "stream_hold_start_ms": &l.StreamHoldStartMs,
+		"stream_hold_ms": &l.StreamHoldMs, "first_byte_ms": &l.FirstByteMs} {
 		value, ok := fields[key]
 		if !ok {
 			continue
@@ -137,6 +177,11 @@ func parseAccessLine(line string) (accessLine, bool, error) {
 			return accessLine{}, false, fmt.Errorf("a request line whose %s %q does not read", key, value)
 		}
 	}
+	_, l.Streamed = fields["stream_fetches"]
+	_, l.FirstByte = fields["first_byte_ms"]
+	_, holdStart := fields["stream_hold_start_ms"]
+	_, hold := fields["stream_hold_ms"]
+	l.Held = holdStart && hold
 	return l, true, nil
 }
 
@@ -162,7 +207,9 @@ func readAccessLog(r io.Reader, from, to time.Time) ([]accessLine, error) {
 }
 
 // routeReport is one route's row of the report: what the generator offered it (-1 when no
-// summary.json says), what Dispatch served, and its verdict when the report judges.
+// summary.json says), what Dispatch served, and its verdict when the report judges. Its
+// percentiles and Slow are of each line's judged time (accessLine.judgedMs), and Faults counts the
+// lines that are a 5xx by accessLine.fault.
 type routeReport struct {
 	Route     string   `json:"route"`
 	Offered   int      `json:"offered"`
@@ -190,14 +237,14 @@ func nearestRank(sorted []int64, q float64) int64 {
 // reportRoute is the row of route from its lines, every one of which is the route's.
 func reportRoute(route string, lines []accessLine, offered int) routeReport {
 	r := routeReport{Route: route, Offered: offered, Completed: len(lines)}
-	elapsed := make([]int64, len(lines))
+	judged := make([]int64, len(lines))
 	for i, l := range lines {
-		elapsed[i] = l.ElapsedMs
-		if l.ElapsedMs >= slowRequestMs {
+		judged[i] = l.judgedMs()
+		if judged[i] >= slowRequestMs {
 			r.Slow++
 		}
 		switch {
-		case l.Status >= statusFaultLowest:
+		case l.fault():
 			r.Faults++
 		case l.Status == statusClientLeft:
 			r.Left++
@@ -205,8 +252,8 @@ func reportRoute(route string, lines []accessLine, offered int) routeReport {
 			r.Refused++
 		}
 	}
-	slices.Sort(elapsed)
-	r.P50Ms, r.P95Ms, r.P99Ms = nearestRank(elapsed, 0.50), nearestRank(elapsed, 0.95), nearestRank(elapsed, 0.99)
+	slices.Sort(judged)
+	r.P50Ms, r.P95Ms, r.P99Ms = nearestRank(judged, 0.50), nearestRank(judged, 0.95), nearestRank(judged, 0.99)
 	return r
 }
 
@@ -370,15 +417,19 @@ func writeAccessReport(w io.Writer, rows []routeReport, judged bool) {
 }
 
 // runAccessLog is `loadgen accesslog`: the report of Dispatch's access log over a window, for
-// each route of a route mix (README.md, "The access-log report").
+// each route of a route mix (README.md, "The access-log report"), and the issue list's report for
+// a mix that names its forms or under -issue-list (issueListVerdict).
 func runAccessLog(args []string) error {
 	fs := flag.NewFlagSet("accesslog", flag.ExitOnError)
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's textPayload lines (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC 3339 (a step's meta.json window_start); default: the log's first line")
 	toFlag := fs.String("to", "", "the window's end, RFC 3339 (a step's meta.json window_end); default: the log's last line")
-	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once (default: every route of the log)")
-	summaryPath := fs.String("summary", "", "the step's summary.json, whose requests.routes counts are what the generator offered each route (default: offers not known)")
-	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms, p99 at most 1,000 ms, at most one 5xx in 1,000, and served at least 95% of what was offered) and exit 1 when one fails")
+	mixPath := fs.String("mix", "", "the route mix whose routes the report gives, each Dispatch route once (default: every route of the log); a mix that names a form of the issue list (a line with an encoding, routes-INFRA-7548.txt) gives the issue list's report")
+	summaryPath := fs.String("summary", "", "the step's summary.json, whose requests.routes.<route name>.count, every request the generator sent on a line of the mix in the window, is what that line offered its Dispatch route and, in the issue list's report, its form, its filter, the list of one priority and the size classes of its form's answers (default: offers not known)")
+	samplesPath := fs.String("samples", "", "the step's samples.json, whose in-window CPU ticks of Postgres give the issue list's report the stack's Postgres cores: their mean over the window and their highest mean over a whole minute (default: not known); the issue list's report alone reads it")
+	issueList := fs.Bool("issue-list", false, "give the issue list's report (dispatch://INFRA-7548) with no mix of its forms, as over production's log: its routes, the list of one priority by advances_form, the /api/v2 filters by query_keys, the size classes of GET /api/v1/issues and the streams")
+	expectHead := fs.Bool("expect-head", false, "judge the issue list's run as the head's: a form whose answers streamed (stream_fetches) fails on any 499, since no client of the run closes a request (default: the base's, whose 499 answers are counted and not judged)")
+	judge := fs.Bool("judge", false, "judge each route on the read limits (p95 at most 300 ms and p99 at most 1,000 ms of each line's first_byte_ms where it carries one, else its elapsed_ms; at most one 5xx in 1,000, a line with aborted=true counted a 5xx; and served at least 95% of what was offered) and exit 1 when one fails. The issue list's report judges its routes, the list of one priority and the filters so, fails a route, filter, size class or form with no line (unmeasured), and fails a run whose share of requests in a size class of GET /api/v1/issues is off production's by more than the smaller of 1 point and a fifth of production's share, of which it then reports the shares and no latency")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -408,9 +459,19 @@ func runAccessLog(args []string) error {
 		}
 		mix = &m
 	}
+	listReport := *issueList || mixNamesAForm(mix)
+	if !listReport && (*samplesPath != "" || *expectHead) {
+		return errors.New("-samples and -expect-head are read by the issue list's report alone: give -issue-list, or a -mix that names a form of the issue list")
+	}
 	var offered map[string]int
 	if *summaryPath != "" {
 		if offered, err = summaryOffered(*summaryPath); err != nil {
+			return err
+		}
+	}
+	var samples []sample
+	if *samplesPath != "" {
+		if samples, err = readSamples(*samplesPath); err != nil {
 			return err
 		}
 	}
@@ -423,6 +484,19 @@ func runAccessLog(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *logPath, err)
 	}
+	window := "the whole log"
+	if !from.IsZero() || !to.IsZero() {
+		window = fmt.Sprintf("%s to %s", *fromFlag, *toFlag)
+	}
+	if listReport {
+		rep, err := issueListReportOf(lines, mix, offered)
+		if err != nil {
+			return err
+		}
+		rep.coresFrom(samples, *samplesPath != "")
+		fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
+		return issueListVerdict(os.Stdout, &rep, *judge, *expectHead, offered != nil)
+	}
 	rows := accessReport(lines, mix, offered)
 	failed := 0
 	if *judge {
@@ -432,10 +506,6 @@ func runAccessLog(args []string) error {
 				failed++
 			}
 		}
-	}
-	window := "the whole log"
-	if !from.IsZero() || !to.IsZero() {
-		window = fmt.Sprintf("%s to %s", *fromFlag, *toFlag)
 	}
 	fmt.Printf("Dispatch's access log %s, %s: %d request lines\n\n", *logPath, window, len(lines))
 	writeAccessReport(os.Stdout, rows, *judge)

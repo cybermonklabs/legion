@@ -1,0 +1,710 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fixtureText is the request lines of testdata/accesslog/name as their text, in the file's order.
+func fixtureText(t *testing.T, name string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "accesslog", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, `msg="`+accessMessage+`"`) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// capturedFixture reads the request lines of testdata/accesslog/name, a fixture a stack run
+// captures, and skips the row while the file is not captured yet, saying which run captures it.
+func capturedFixture(t *testing.T, name, capturedBy string) []accessLine {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join("testdata", "accesslog", name)); errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("testdata/accesslog/%s is not captured yet: %s. This row runs once the file is committed.", name, capturedBy)
+	}
+	return readFixture(t, name)
+}
+
+// fieldPattern matches one key=value field of a request line, its value plain or Go-quoted, with
+// the space before it.
+func fieldPattern(key string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(key) + `=(?:"(?:[^"\\]|\\.)*"|[^ ]*)`)
+}
+
+// withFields is a captured request line with each field of set holding its value, as slog writes
+// it, a field the line lacks added at its end, and each field of drop taken out; every other field
+// keeps its text and its place.
+func withFields(line string, set map[string]string, drop ...string) string {
+	for _, key := range drop {
+		line = fieldPattern(key).ReplaceAllLiteralString(line, "")
+	}
+	for _, key := range slices.Sorted(maps.Keys(set)) {
+		field := key + "=" + set[key]
+		re := fieldPattern(key)
+		if !re.MatchString(line) {
+			line += " " + field
+			continue
+		}
+		line = re.ReplaceAllStringFunc(line, func(m string) string {
+			if strings.HasPrefix(m, " ") {
+				return " " + field
+			}
+			return field
+		})
+	}
+	return line
+}
+
+// linesOf reads the text lines as one log.
+func linesOf(t *testing.T, text ...string) []accessLine {
+	t.Helper()
+	return judgedLines(t, strings.Join(text, "\n"))
+}
+
+// issueListMix is the committed route mix of the issue list's forms.
+func issueListMix(t *testing.T) *routeMix {
+	t.Helper()
+	mix, err := loadRouteMix(issueListMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &mix
+}
+
+// formAgent is the User-Agent the load client sends a form's requests with.
+func formAgent(form string) string { return issueListUserAgent + form }
+
+// reportOf is the issue list's report of lines.
+func reportOf(t *testing.T, lines []accessLine, mix *routeMix, offered map[string]int) issueListReport {
+	t.Helper()
+	rep, err := issueListReportOf(lines, mix, offered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+// rowNamed is the row of rows named name.
+func rowNamed(t *testing.T, rows []issueListRow, name string) issueListRow {
+	t.Helper()
+	for _, r := range rows {
+		if r.Route == name {
+			return r
+		}
+	}
+	t.Fatalf("the report has no row %s", name)
+	return issueListRow{}
+}
+
+// lineTime is a request line's time as Dispatch's text handler writes it.
+func lineTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+
+// TestTheAccessLogJudgeGroupsByFormAndSizeClass holds the issue list's report to the rows it puts
+// each line in: production's lines by what they log, advances_form=one alone in the list of one
+// priority (the four forms of ?advances= the head's line names), and production's answers in their
+// size classes by bytes; and the stack's lines by the form their User-Agent names, at the base,
+// which logs no advances_form and no query_keys, and at the head alike. The rows over the lines the
+// stack runs capture are skipped while those files are not committed.
+func TestTheAccessLogJudgeGroupsByFormAndSizeClass(t *testing.T) {
+	mix := issueListMix(t)
+	t.Run("production's advances forms", func(t *testing.T) {
+		lines := readFixture(t, "issue-list-advances-forms.txt")
+		forms := map[string]int{}
+		for _, l := range lines {
+			forms[l.AdvancesForm]++
+		}
+		if !maps.Equal(forms, map[string]int{"one": 1, "keyword": 2, "several": 1}) {
+			t.Fatalf("issue-list-advances-forms.txt holds the forms %v, want one id, any, none and two ids", forms)
+		}
+		for _, m := range []*routeMix{nil, mix} {
+			rep := reportOf(t, lines, m, nil)
+			if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 1 || r.ElapsedMs.P99 != 15 {
+				t.Fatalf("the list of one priority holds %d lines (p99 %d ms), want the advances_form=one line of 15 ms alone", r.Completed, r.ElapsedMs.P99)
+			}
+			if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 4 {
+				t.Fatalf("GET /api/v1/issues holds %d lines, want all four", r.Completed)
+			}
+		}
+	})
+	t.Run("production's sizes", func(t *testing.T) {
+		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
+		// The 47-byte page and an answer of 1,772 bytes are below 2 KB.
+		if want := []int{2, 1, 1, 1, 1}; rep.Requests != 6 || !slices.Equal(rep.ClassLines, want) {
+			t.Fatalf("production's lines read %d requests in the classes %v, want 6 in %v", rep.Requests, rep.ClassLines, want)
+		}
+		for name, elapsed := range map[string]int64{"below 2 KB": 19, "2 KB to 100 KB": 450, "100 KB to 1 MB": 209, "1 MB to 5 MB": 1840, "5 MB or more": 1166} {
+			if r := rowNamed(t, rep.Classes, name); r.ElapsedMs.P50 != elapsed || r.Offered != -1 {
+				t.Errorf("the class %s read p50 %d ms offered %d, want %d ms and no offer known", name, r.ElapsedMs.P50, r.Offered, elapsed)
+			}
+		}
+		if r := rowNamed(t, rep.Routes, issueListV2Route); r.Completed != 1 || r.DBMs.P50 != 140 {
+			t.Fatalf("GET /api/v2/issues read %+v, want its one line", r)
+		}
+		// Production's build logs no advances_form, so none of its lines is in the list.
+		if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != 0 {
+			t.Fatalf("the list of one priority holds %d of production's lines, want none", r.Completed)
+		}
+	})
+	t.Run("the stack's lines by their form's agent", func(t *testing.T) {
+		production := fixtureText(t, "issue-list-production.txt")
+		curl, v2 := production[3], production[6]
+		one := fixtureText(t, "issue-list-advances-forms.txt")[0]
+		lines := linesOf(t,
+			// The base logs no advances_form: the form is its agent's, and its template's
+			// advances names one priority.
+			withFields(curl, map[string]string{"user_agent": formAgent("v1-advances")}),
+			// The head logs advances_form=one beside the same agent.
+			withFields(one, map[string]string{"user_agent": formAgent("v1-advances")}),
+			// A form of one priority among the size classes' forms.
+			withFields(curl, map[string]string{"user_agent": formAgent("v1-open-priority"), "bytes": "200000"}),
+			// A whole project's listing reads no list of one priority.
+			withFields(curl, map[string]string{"user_agent": formAgent("v1-big-project"), "bytes": "9500000"}),
+			// Each filter's form at the base, which refuses it before any read and logs no
+			// query_keys: its filter is its template's, on either /api/v2 route.
+			withFields(v2, map[string]string{"user_agent": formAgent("v2-ancestor"), "status": "400"}),
+			withFields(v2, map[string]string{"user_agent": formAgent("v2-project-keys"), "route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"}),
+			// A line of no form's agent, as the head logs it: its own query_keys.
+			withFields(v2, map[string]string{"query_keys": "changed_after,limit"}),
+		)
+		rep := reportOf(t, lines, mix, nil)
+		for name, want := range map[string]int{"v1-advances": 2, "v1-open-priority": 1, "v1-big-project": 1, "v2-ancestor": 1, "v2-project-keys": 1, "v2-keys": 0} {
+			if r := rowNamed(t, rep.Forms, name); r.Completed != want {
+				t.Errorf("the form %s holds %d lines, want %d", name, r.Completed, want)
+			}
+		}
+		for name, want := range map[string]int{issueListV1Route: 4, issueListOnePriority: 3, issueListV2Route: 2, issueListProjectRoute: 1, "ancestor=": 1, "changed_after=": 1, "key=": 1} {
+			if r := rowNamed(t, rep.Routes, name); r.Completed != want {
+				t.Errorf("the row %s holds %d lines, want %d", name, r.Completed, want)
+			}
+		}
+		if want := []int{1, 0, 1, 1, 1}; !slices.Equal(rep.ClassLines, want) {
+			t.Errorf("the stack's lines read the classes %v, want %v", rep.ClassLines, want)
+		}
+	})
+	t.Run("the base run's captured advances lines", func(t *testing.T) {
+		lines := capturedFixture(t, "issue-list-base-advances.txt",
+			"task 3's base run extracts it from its step's dispatch.log (grep -m 20 'user_agent=loadgen-issue-list/<the priority page's form> '), hosts and addresses made placeholders")
+		holdsLinesOfItsForms(t, lines, mix)
+		for _, l := range lines {
+			if l.AdvancesForm != "" || l.QueryKeys != "" {
+				t.Errorf("a base line logs advances_form %q and query_keys %q, which the base does not write", l.AdvancesForm, l.QueryKeys)
+			}
+		}
+	})
+	t.Run("the head run's captured stack lines", func(t *testing.T) {
+		lines := capturedFixture(t, "issue-list-stack.txt",
+			"task 7's head run extracts it from its step's dispatch.log (the lines with first_byte_ms, stream_end, status=499 or query_keys), hosts and addresses made placeholders")
+		holdsLinesOfItsForms(t, lines, mix)
+		for _, l := range lines {
+			if l.FirstByte && (!l.Streamed || !l.Held) {
+				t.Errorf("a head line with first_byte_ms reads no stream_fetches or no hold: %+v", l)
+			}
+		}
+	})
+}
+
+// holdsLinesOfItsForms checks that each line names a form of the mix by its agent, that the report
+// puts each in its form's row, and that the list of one priority holds exactly the lines of the
+// forms whose template names one priority.
+func holdsLinesOfItsForms(t *testing.T, lines []accessLine, mix *routeMix) {
+	t.Helper()
+	if len(lines) == 0 {
+		t.Fatal("the fixture holds no request line")
+	}
+	templates := map[string]string{}
+	for _, rt := range mix.Routes {
+		templates[rt.Caller] = rt.Template
+	}
+	perForm, onePriority := map[string]int{}, 0
+	for _, l := range lines {
+		form, ok := strings.CutPrefix(l.UserAgent, issueListUserAgent)
+		template, inMix := templates[form]
+		if !ok || !inMix {
+			t.Fatalf("a line's User-Agent %q names no form of %s", l.UserAgent, mix.Source)
+		}
+		perForm[form]++
+		if templateForm(template).onePriority {
+			onePriority++
+		}
+	}
+	rep := reportOf(t, lines, mix, nil)
+	for form, n := range perForm {
+		if r := rowNamed(t, rep.Forms, form); r.Completed != n {
+			t.Errorf("the form %s holds %d lines, want %d", form, r.Completed, n)
+		}
+	}
+	if r := rowNamed(t, rep.Routes, issueListOnePriority); r.Completed != onePriority {
+		t.Errorf("the list of one priority holds %d lines, want %d", r.Completed, onePriority)
+	}
+}
+
+// TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte holds the time each line is judged to: a
+// line that carries first_byte_ms to it, which the stream writes only where a fetch after its first
+// issue's write returned a row (B+1 rows or more), and every other line to elapsed_ms: an empty
+// result, B-1 rows, exactly B rows (whose second fetch returns none), a route_status=unknown
+// listing of several blocks of which none matches or only the last row does, and a form that does
+// not stream. The rows are the new-shapes fixture's streamed line, its fields set to each shape.
+// The route's verdict reads the judged time: a stream whose last byte took 5 s passes on its first.
+func TestTheAccessLogJudgeJudgesAStreamedFormToItsFirstByte(t *testing.T) {
+	mix := issueListMix(t)
+	streamed := withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{"user_agent": formAgent("v1-big-project")})
+	// noFirstByte is the streamed line of a stream of fetches fetches and bytes bytes that wrote no
+	// issue before it read the list's last row.
+	noFirstByte := func(fetches, bytes string, set map[string]string) string {
+		fields := map[string]string{"stream_fetches": fetches, "bytes": bytes}
+		maps.Copy(fields, set)
+		return withFields(streamed, fields, "first_byte_ms")
+	}
+	unknown := map[string]string{"query_keys": "project,route_status"}
+	cases := []struct {
+		name        string
+		line        string
+		judged      int64
+		toFirstByte int
+	}{
+		{"a line with first_byte_ms", streamed, 34, 1},
+		{"an empty result", noFirstByte("1", "3", nil), 813, 0},
+		{"B-1 rows", noFirstByte("1", "623750", nil), 813, 0},
+		{"exactly B rows, whose second fetch returns none", noFirstByte("2", "625000", nil), 813, 0},
+		{"B+1 rows", withFields(streamed, map[string]string{"stream_fetches": "2", "bytes": "626250"}), 34, 1},
+		{"route_status=unknown, several blocks of which none matches", noFirstByte("3", "3", unknown), 813, 0},
+		{"route_status=unknown, several blocks of which only the last row matches", noFirstByte("3", "1250", unknown), 813, 0},
+		{"a form that does not stream", withFields(streamed, nil, "stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms"), 813, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rep := reportOf(t, linesOf(t, c.line), mix, nil)
+			form := rowNamed(t, rep.Forms, "v1-big-project")
+			if form.P50Ms != c.judged || form.ToFirstByte != c.toFirstByte || form.Completed-form.ToFirstByte != 1-c.toFirstByte {
+				t.Fatalf("the form judged %d ms, %d to its first byte and %d to its last; want %d ms, %d to its first byte", form.P50Ms, form.ToFirstByte, form.Completed-form.ToFirstByte, c.judged, c.toFirstByte)
+			}
+			if form.ElapsedMs.P50 != 813 || form.FirstByteMs.N != c.toFirstByte {
+				t.Fatalf("the form's elapsed_ms read %+v and first_byte_ms %+v, want 813 ms beside %d first bytes", form.ElapsedMs, form.FirstByteMs, c.toFirstByte)
+			}
+			if route := rowNamed(t, rep.Routes, issueListV1Route); route.P50Ms != c.judged {
+				t.Fatalf("GET /api/v1/issues judged %d ms, want %d", route.P50Ms, c.judged)
+			}
+		})
+	}
+	t.Run("the verdict reads the judged time", func(t *testing.T) {
+		slow := map[string]string{"elapsed_ms": "5000", "stream_fetches": "16"}
+		for _, c := range []struct {
+			line string
+			fail string
+		}{
+			{withFields(streamed, slow), ""},
+			{withFields(streamed, slow, "first_byte_ms"), "p95 5000 ms is over 300 ms"},
+		} {
+			rep := reportOf(t, linesOf(t, slices.Repeat([]string{c.line}, 100)...), mix, nil)
+			rep.judgeRows(true)
+			route := rowNamed(t, rep.Routes, issueListV1Route)
+			if failures := strings.Join(route.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) {
+				t.Fatalf("100 streams of 5 s judged %q, want %q (first byte %t)", failures, c.fail, c.fail == "")
+			}
+			if route.ElapsedMs.P95 != 5000 {
+				t.Fatalf("the route's elapsed_ms p95 read %d, want 5000 beside its judged time", route.ElapsedMs.P95)
+			}
+		}
+	})
+}
+
+// TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault holds a line with aborted=true, which every
+// early end of a stream writes whatever status it had sent (stream_end of each cause, the
+// new-shapes fixture's lines), to one 5xx, so two in 1,000 fail the route and one passes; a
+// client's close to a 499 and no 5xx, which at the head fails a form whose answers streamed and at
+// the base is counted alone; and production's aborted download to a 5xx too.
+func TestTheAccessLogJudgeCountsAnAbortedStreamAsAFault(t *testing.T) {
+	shapes := fixtureText(t, "issue-list-new-shapes.txt")
+	whole, database, write, timeout, closed := shapes[0], shapes[1], shapes[2], shapes[3], shapes[4]
+	rep := reportOf(t, linesOf(t, whole, database, write, timeout, closed), nil, nil)
+	if r := rowNamed(t, rep.Routes, issueListV1Route); r.Completed != 5 || r.Faults != 3 || r.Left != 1 || r.Refused != 0 {
+		t.Fatalf("a whole stream, three early ends and a client's close read %d 5xx, %d 499 and %d 4xx of %d; want 3, 1 and 0 of 5", r.Faults, r.Left, r.Refused, r.Completed)
+	}
+	download := accessReport(readFixture(t, "production.txt"), nil, nil)
+	if i := slices.IndexFunc(download, func(r routeReport) bool {
+		return r.Route == "GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}"
+	}); i < 0 || download[i].Faults != 1 {
+		t.Fatalf("production's aborted download, a 200 with aborted=true, is no 5xx: %+v", download)
+	}
+	for _, c := range []struct {
+		aborted int
+		fail    string
+	}{{1, ""}, {2, "2 5xx in 1000 is over 1 in 1000"}} {
+		lines := append(slices.Repeat([]string{whole}, 1000-c.aborted), slices.Repeat([]string{database}, c.aborted)...)
+		rep := reportOf(t, linesOf(t, lines...), nil, nil)
+		rep.judgeRows(false)
+		route := rowNamed(t, rep.Routes, issueListV1Route)
+		if failures := strings.Join(route.Failures, "; "); failures != c.fail {
+			t.Fatalf("%d early ends in 1,000 judged %q, want %q", c.aborted, failures, c.fail)
+		}
+	}
+	mix := issueListMix(t)
+	tagged := func(line string) string {
+		return withFields(line, map[string]string{"user_agent": formAgent("v1-big-project")})
+	}
+	for _, c := range []struct {
+		head bool
+		fail string
+	}{{false, ""}, {true, "1 answers of a streamed form were 499 at the head"}} {
+		rep := reportOf(t, linesOf(t, tagged(whole), tagged(closed)), mix, nil)
+		rep.judgeRows(c.head)
+		form := rowNamed(t, rep.Forms, "v1-big-project")
+		if failures := strings.Join(form.Failures, "; "); (c.fail == "") != (failures == "") || !strings.Contains(failures, c.fail) || form.Faults != 0 {
+			t.Fatalf("a streamed form with one client's close (head %t) judged %q with %d 5xx, want %q and none", c.head, failures, form.Faults, c.fail)
+		}
+	}
+}
+
+// TestTheAccessLogJudgeFailsAnUnmeasuredForm: a log of one line for every form of the issue list's
+// mix measures every row, and one that lacks a form's lines fails that form as unmeasured, a
+// filter whose every form is gone, a size class no answer fell in and a route no line read; a
+// production log, whose build logs no query_keys, fails each filter as unmeasured, never a pass.
+func TestTheAccessLogJudgeFailsAnUnmeasuredForm(t *testing.T) {
+	mix := issueListMix(t)
+	production := fixtureText(t, "issue-list-production.txt")
+	byClass, v2 := production[:5], production[6]
+	byForm := map[string]string{}
+	var order []string
+	k := 0
+	for _, rt := range mix.Routes {
+		if rt.form == nil {
+			continue
+		}
+		line := v2
+		switch templateForm(rt.Template).route {
+		case issueListV1Route:
+			line = byClass[k%len(byClass)]
+			k++
+		case issueListProjectRoute:
+			line = withFields(v2, map[string]string{"route": "/api/v2/projects/{key}/issues", "path": "/api/v2/projects/P01/issues"})
+		}
+		byForm[rt.Caller] = withFields(line, map[string]string{"user_agent": formAgent(rt.Caller)})
+		order = append(order, rt.Caller)
+	}
+	// judgedWithout is the report, judged at the head, of every form's line but those drop names.
+	judgedWithout := func(drop func(form string, l accessLine) bool) issueListReport {
+		var kept []accessLine
+		for _, form := range order {
+			if l := linesOf(t, byForm[form])[0]; !drop(form, l) {
+				kept = append(kept, l)
+			}
+		}
+		rep := reportOf(t, kept, mix, nil)
+		rep.judgeRows(true)
+		return rep
+	}
+	unmeasuredRows := func(rep issueListReport) []string {
+		var out []string
+		for _, rows := range [][]issueListRow{rep.Routes, rep.Classes, rep.Forms} {
+			for _, r := range rows {
+				if slices.Contains(r.Failures, unmeasured) {
+					out = append(out, r.Route)
+				}
+			}
+		}
+		return out
+	}
+	if got := unmeasuredRows(judgedWithout(func(string, accessLine) bool { return false })); len(got) != 0 {
+		t.Fatalf("a log with every form's line left %v unmeasured", got)
+	}
+	for _, c := range []struct {
+		name string
+		drop func(form string, l accessLine) bool
+		want []string
+	}{
+		{"a form with no line", func(form string, _ accessLine) bool { return form == "v2-ancestor" }, []string{"v2-ancestor"}},
+		{"a filter whose every form has no line", func(form string, _ accessLine) bool { return strings.HasSuffix(form, "-ancestor") },
+			[]string{"ancestor=", "v2-ancestor", "v2-project-ancestor"}},
+		{"a size class no answer fell in", func(_ string, l accessLine) bool { return l.Bytes >= 5_000_000 }, nil},
+		{"a route no line read", func(_ string, l accessLine) bool { return l.routeKey() == issueListProjectRoute }, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rep := judgedWithout(c.drop)
+			got := unmeasuredRows(rep)
+			want := c.want
+			if want == nil {
+				// The rows the dropped lines were the only lines of: their class or route, and
+				// their forms.
+				for _, form := range order {
+					if l := linesOf(t, byForm[form])[0]; c.drop(form, l) {
+						want = append(want, form)
+					}
+				}
+				if c.name == "a size class no answer fell in" {
+					want = append(want, "5 MB or more")
+				} else {
+					want = append(want, issueListProjectRoute)
+				}
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("unmeasured %v, want %v", got, want)
+			}
+		})
+	}
+	t.Run("production's lines carry no filter", func(t *testing.T) {
+		rep := reportOf(t, readFixture(t, "issue-list-production.txt"), nil, nil)
+		rep.judgeRows(false)
+		for _, filter := range issueListFilters {
+			if r := rowNamed(t, rep.Routes, filterRow(filter)); !slices.Equal(r.Failures, []string{unmeasured}) {
+				t.Errorf("the filter %s over production's lines judged %q, want it unmeasured", filter, r.Failures)
+			}
+		}
+		if len(rep.Forms) != 0 {
+			t.Errorf("a report with no mix has form rows %v", rep.Forms)
+		}
+	})
+}
+
+// heldLine is the new-shapes fixture's streamed line for a request that started at start, took its
+// connection holdStart ms after its start and held it for hold ms, and ended its answer elapsed ms
+// after its start.
+func heldLine(t *testing.T, start time.Time, holdStart, hold, elapsed int64) string {
+	t.Helper()
+	return withFields(fixtureText(t, "issue-list-new-shapes.txt")[0], map[string]string{
+		"time":                 lineTime(start.Add(time.Duration(elapsed) * time.Millisecond)),
+		"elapsed_ms":           strconv.FormatInt(elapsed, 10),
+		"stream_hold_start_ms": strconv.FormatInt(holdStart, 10),
+		"stream_hold_ms":       strconv.FormatInt(hold, 10),
+	})
+}
+
+// TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce holds the most holds open at one time to
+// each line's own hold interval: the request's start (the line's time less elapsed_ms) plus
+// stream_hold_start_ms, for stream_hold_ms. Two holds that overlap are two; two one after the
+// other are one, though the first answer's trailer ends after the second hold begins, so the
+// lines' own spans overlap; a hold that begins as the other ends is one beside it; a line with no
+// hold holds none.
+func TestTheAccessLogJudgeCountsTheMostStreamsHeldAtOnce(t *testing.T) {
+	at := time.Date(2026, 12, 3, 14, 16, 20, 0, time.UTC)
+	ms := func(n int64) time.Time { return at.Add(time.Duration(n) * time.Millisecond) }
+	unheld := withFields(fixtureText(t, "issue-list-new-shapes.txt")[5], map[string]string{"time": lineTime(ms(150))})
+	for _, c := range []struct {
+		name    string
+		lines   []string
+		most    int
+		longest int64
+	}{
+		{"two holds that overlap", []string{heldLine(t, at, 3, 900, 1000), heldLine(t, ms(500), 3, 900, 1000)}, 2, 900},
+		{"one hold after the other, the first answer's trailer ending after the second hold begins",
+			[]string{heldLine(t, at, 3, 100, 500), heldLine(t, ms(200), 3, 120, 200)}, 1, 120},
+		{"a hold that begins as the other ends", []string{heldLine(t, at, 3, 100, 500), heldLine(t, ms(100), 3, 50, 200)}, 1, 100},
+		{"three at once beside a line that holds none",
+			[]string{heldLine(t, at, 3, 400, 450), heldLine(t, ms(100), 3, 400, 450), heldLine(t, ms(200), 3, 400, 450), unheld}, 3, 400},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rep := reportOf(t, linesOf(t, c.lines...), nil, nil)
+			held := len(c.lines)
+			if slices.Contains(c.lines, unheld) {
+				held--
+			}
+			if rep.Holds.Most != c.most || rep.Holds.LongestMs != c.longest || rep.Holds.Lines != held {
+				t.Fatalf("the holds read %+v, want the most %d, the longest %d ms over %d lines", rep.Holds, c.most, c.longest, held)
+			}
+		})
+	}
+}
+
+// postgresSamples are the in-window samples of 3 minutes every 5 s whose Postgres ticks rise at
+// cores(i) cores over the i'th interval.
+func postgresSamples(cores func(i int) float64) []sample {
+	at := time.Date(2026, 12, 3, 14, 0, 0, 0, time.UTC)
+	ticks := 0.0
+	var ss []sample
+	for i := range 37 {
+		if i > 0 {
+			ticks += cores(i-1) * 5 * clkTck
+		}
+		ss = append(ss, sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, CPUTicks: map[string]float64{postgresProcess: ticks}})
+	}
+	return ss
+}
+
+// TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds the report's lines of the
+// streams' cost: the most streams held at one time beside the shared pool's 64 connections, which
+// are the server's own (store's sharedPoolSize), and the stack's Postgres cores from a step's
+// samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike moves the
+// highest minute less than a sustained minute does, though its 5-second peak, the one summary.json
+// keeps, is far above the sustained minute's.
+func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
+	pool, err := os.ReadFile(filepath.Join("..", "internal", "dispatch", "store", "pool.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("\nconst sharedPoolSize = %d\n", dispatchSharedPool); !strings.Contains(string(pool), want) {
+		t.Fatalf("internal/dispatch/store/pool.go holds no %q: the report's budget is not the server's pool", strings.TrimSpace(want))
+	}
+	dir := t.TempDir()
+	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")
+	writeFixtureJSON(t, spikePath, postgresSamples(func(i int) float64 { return map[bool]float64{true: 8, false: 1}[i == 18] }))
+	writeFixtureJSON(t, sustainedPath, postgresSamples(func(i int) float64 { return map[bool]float64{true: 2, false: 1}[i >= 12 && i < 24] }))
+	readSamplesOf := func(path string) []sample {
+		t.Helper()
+		ss, err := readSamples(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ss
+	}
+	at := time.Date(2026, 12, 3, 14, 16, 20, 0, time.UTC)
+	lines := linesOf(t, heldLine(t, at, 3, 900, 1000), heldLine(t, at.Add(500*time.Millisecond), 3, 900, 1000))
+	// report is the report of the two holds, with the cores of the samples.json at samplesPath
+	// ("" for none given), and its text.
+	report := func(samplesPath string) (issueListReport, string) {
+		t.Helper()
+		rep := reportOf(t, lines, nil, nil)
+		var ss []sample
+		if samplesPath != "" {
+			ss = readSamplesOf(samplesPath)
+		}
+		rep.coresFrom(ss, samplesPath != "")
+		var out strings.Builder
+		if err := issueListVerdict(&out, &rep, false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		return rep, out.String()
+	}
+	spike, spikeText := report(spikePath)
+	sustained, sustainedText := report(sustainedPath)
+	for _, c := range []struct {
+		name          string
+		cores         *postgresCores
+		mean, highest float64
+	}{{"a spike", spike.Cores, 215.0 / 180, 95.0 / 60}, {"a sustained minute", sustained.Cores, 240.0 / 180, 2}} {
+		if c.cores == nil || c.cores.Samples != 37 || c.cores.Minutes != 3 ||
+			fmt.Sprintf("%.4f %.4f", c.cores.Mean, c.cores.HighestMinute) != fmt.Sprintf("%.4f %.4f", c.mean, c.highest) {
+			t.Fatalf("%s read Postgres's cores %+v, want a mean of %.4f and a highest minute of %.4f over 37 samples", c.name, c.cores, c.mean, c.highest)
+		}
+	}
+	if spike.Cores.HighestMinute >= sustained.Cores.HighestMinute {
+		t.Fatalf("a spike's highest minute %.2f is not below a sustained minute's %.2f", spike.Cores.HighestMinute, sustained.Cores.HighestMinute)
+	}
+	if p, q := summarizeResources(readSamplesOf(spikePath), 0, 180).CPUCoresPeak5s[postgresProcess], summarizeResources(readSamplesOf(sustainedPath), 0, 180).CPUCoresPeak5s[postgresProcess]; p != 8 || q != 2 {
+		t.Fatalf("the 5-second peaks read %g and %g, want 8 for the spike and 2 for the sustained minute", p, q)
+	}
+	for text, rows := range map[string][]string{
+		spikeText: {"| most streams held at one time | 2 | the shared pool's 64 connections |", "| longest `stream_hold_ms` | 900 | - |",
+			"| Postgres cores, mean over the window | 1.19 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 1.58 over 3 whole minutes | - |"},
+		sustainedText: {"| Postgres cores, mean over the window | 1.33 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 2.00 over 3 whole minutes | - |"},
+	} {
+		for _, row := range rows {
+			if !strings.Contains(text, row) {
+				t.Errorf("the report holds no row %q:\n%s", row, text)
+			}
+		}
+	}
+	if _, text := report(""); !strings.Contains(text, "| Postgres cores, mean over the window | - | - |") || !strings.Contains(text, "Postgres's cores are not known: no samples.json was given.") {
+		t.Fatalf("a report with no samples.json does not say its cores are not known:\n%s", text)
+	}
+}
+
+// shareCounts are 100,000 requests in production's shares of the size classes but n in class k,
+// the difference spread over the large classes other than k, which take up to 1,800 of it and stay
+// within a point.
+func shareCounts(k, n int) []int {
+	counts := make([]int, len(answerClasses))
+	for i, c := range answerClasses {
+		counts[i] = int(c.share) * 10
+	}
+	diff := counts[k] - n
+	counts[k] = n
+	var others []int
+	for i := range 3 {
+		if i != k {
+			others = append(others, i)
+		}
+	}
+	for j, i := range others {
+		counts[i] += diff / len(others)
+		if j == 0 {
+			counts[i] += diff % len(others)
+		}
+	}
+	return counts
+}
+
+// TestTheAccessLogJudgeFailsAMixOutsideProductionsShares holds the share bound to its edges, the
+// smaller of 1 point and a fifth of production's share: the 5 MB-and-up class (1.9%) at 1.52% and
+// at 2.28% passes and just outside each fails, as 0.1% and 0.9% do; the 1 MB-to-5 MB class (1.2%)
+// at 0.96% and 1.44% passes and just outside each fails; and a large class one point off passes
+// and just past it fails. A run outside the bound fails on its shares alone, and its report gives
+// each share beside production's and no latency; a run within them reports its latency.
+func TestTheAccessLogJudgeFailsAMixOutsideProductionsShares(t *testing.T) {
+	for _, c := range []struct {
+		class, n int
+		outside  bool
+	}{
+		{4, 1520, false}, {4, 1519, true}, {4, 2280, false}, {4, 2281, true}, {4, 100, true}, {4, 900, true},
+		{3, 960, false}, {3, 959, true}, {3, 1440, false}, {3, 1441, true},
+		{0, 28600, false}, {0, 28599, true}, {0, 30600, false}, {0, 30601, true},
+		{2, 21200, false}, {2, 21199, true},
+	} {
+		name := answerClasses[c.class].name
+		t.Run(fmt.Sprintf("%s at %.3f%%", name, float64(c.n)/1000), func(t *testing.T) {
+			counts := shareCounts(c.class, c.n)
+			rep := issueListReport{Requests: 100_000, ClassLines: counts}
+			var want []string
+			if c.outside {
+				want = []string{name}
+			}
+			if got := rep.sharesOutside(); !slices.Equal(got, want) {
+				t.Fatalf("the shares %v of 100,000 put %v outside, want %v", counts, got, want)
+			}
+		})
+	}
+	production := fixtureText(t, "issue-list-production.txt")
+	// logAt is a log of GET /api/v1/issues whose class k holds counts[k] of production's lines of
+	// that class.
+	logAt := func(counts []int) []accessLine {
+		var text []string
+		for k, n := range counts {
+			text = append(text, slices.Repeat([]string{production[k]}, n)...)
+		}
+		return linesOf(t, text...)
+	}
+	for _, c := range []struct {
+		name    string
+		counts  []int
+		outside string
+	}{
+		{"within production's shares", []int{296, 451, 222, 12, 19}, ""},
+		{"the 5 MB-and-up class at 0.9%", []int{296, 461, 222, 12, 9}, "5 MB or more"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rep := reportOf(t, logAt(c.counts), nil, nil)
+			var out strings.Builder
+			err := issueListVerdict(&out, &rep, true, true, false)
+			text := out.String()
+			if !strings.Contains(text, "| 5 MB or more | "+strconv.Itoa(c.counts[4])+" | "+fmt.Sprintf("%.2f%%", float64(c.counts[4])/10)+" | 1.9% | ±0.38 |") {
+				t.Fatalf("the report gives no share of the 5 MB-and-up class beside production's:\n%s", text)
+			}
+			latency := strings.Contains(text, "## The issue list's routes and filters")
+			if c.outside == "" {
+				if !latency || (err != nil && strings.Contains(err.Error(), "shares")) {
+					t.Fatalf("a run within production's shares judged %v with latency %t:\n%s", err, latency, text)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.outside) || latency || strings.Contains(text, "p95") {
+				t.Fatalf("a run outside production's shares judged %v and reported latency %t:\n%s", err, latency, text)
+			}
+		})
+	}
+}
