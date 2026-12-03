@@ -153,14 +153,12 @@ dispatch-browser job. A build left in one caller would hand the others' runs not
 shard and alone jobs would fail downloading an artifact their run never held. The artifact is
 `<job>-binaries`, named for the caller, so callers that share a run each download their own.
 
-Why those two jobs do not build the binaries themselves: they run in a container, and
-.github/scripts/ci_filter_coverage.py's shell_reason counts a `container:` as something that
-can move what a go command compiles, so a go command there would fall out of
-check-ci-filters.sh's reduction and be counted as reading every Go file of the repository,
-which is the opposite of what the `dispatch_browser` filter is for. So the builds live in
-this job, which takes no container, and the suite's own scripts execute what it built
-instead of building it (packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN,
-run-signin-issuer.sh's DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
+Why those two jobs do not build the binaries themselves: they run inside the browser container
+image, which carries Playwright and its browsers rather than Go, and building five commands once
+here keeps six shard legs and four alone legs from repeating the same Go build. The suite's own
+scripts execute what this job built instead of building it
+(packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
+DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
 
 It carries no `if:` of its own, as no job of a reusable workflow needs one: the caller has
 already decided the call. ci.yaml's three callers hold the `dispatch_browser`,
@@ -354,28 +352,20 @@ container a pid 1 that reaps the browsers' orphans, which four stacks of them ma
 ## The shard job's shell rule, its measured steps and its budget
 
 
-This job runs no `go` command, directly or through a script: the binaries job builds
-every binary the suite's scripts would have built and hands them over in one artifact. It
-has to be that way round, and that job's own header says why:
-ci_filter_coverage.py's shell_reason counts a `container:` as something that can move what
-a go command compiles, so a go command here would fall out of check-ci-filters.sh's
-reduction and be counted as reading every Go file of the repository. For the same reason
-this job pins no `defaults.run.shell` and no step-level `shell:`. So every `run:` of this
-job is executed by `sh -e {0}`, not bash - measured in job 128496236572, whose every step
-logs that shell - and each one must stay POSIX. A script a step calls runs in the shell its
-own first line names, out of reach of that `-e`: the suite's, PostgreSQL's and the record's
-scripts carry `#!/usr/bin/env bash`. The file store's wait script and the one-collection.sh
-it runs carry `#!/bin/sh` and begin with `set -eu`, and packages/envoy's
-TestTheStoreStepsRunTheRuleWholeUnderTheirBounds refuses any other first line or first
-statement for them, and any later `set`.
+This job runs no `go` command, directly or through a script: the binaries job builds every binary
+the suite's scripts would have built and hands them over in one artifact. This job pins no
+`defaults.run.shell` and no step-level `shell:`. So every `run:` of this job is executed by
+`sh -e {0}`, not bash - measured in job 128496236572, whose every step logs that shell - and each
+one must stay POSIX. A script a step calls runs in the shell its own first line names, out of reach
+of that `-e`: the suite's, PostgreSQL's and the record's scripts carry `#!/usr/bin/env bash`. The
+file store's wait script and the one-collection.sh it runs carry `#!/bin/sh` and begin with
+`set -eu`, and packages/envoy's TestTheStoreStepsRunTheRuleWholeUnderTheirBounds refuses any other
+first line or first statement for them, and any later `set`.
 
-The stacks' PostgreSQL binaries and this run's worker count are set on the browser step's
-own command line, where they have always been, rather than in an `env:`.
-That command line is in .github/scripts/dispatch-browser-shard-suite.sh, which the browser step runs.
-DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET are in
-ci_filter_coverage.py's ENV_ALLOWED and stay in the browser step's `env:`; the
-multiprocess job's pinned build step, "Build the Dispatch server", is read under dispatch-browser.yaml's own `env:` and
-defaults, so neither may grow a name outside that set.
+The stacks' PostgreSQL binaries, this run's worker count, and the browser-suite script inputs are
+passed as arguments or set inside `.github/scripts/dispatch-browser-shard-suite.sh` rather than in
+a workflow-level `env:`. DISPATCH_E2E_FILE_STORE_ENDPOINT and DISPATCH_E2E_FILE_STORE_BUCKET stay
+in the browser step's own `env:` so no unrelated step inherits them.
 
 The census the job's budget is read from, and the browser step's was: main's own full-lane runs, read from the
 jobs API on 2026-11-21 near 16:15Z at main 75bd096e02. It takes every run of ci.yaml with
@@ -873,9 +863,8 @@ would end near 1,120 s.
 
 ## Why the file store's address is set on the step and not in the environment
 
-The file store the "Start an S3-compatible server for uploaded files" step started. Set here, not written to $GITHUB_ENV, which
-every later step would inherit, and which check-ci-filters.sh treats as reaching a
-job's go commands unseen.
+The file store the "Start an S3-compatible server for uploaded files" step started. Set on the
+browser step alone rather than written to `$GITHUB_ENV`, so no later step inherits it.
 
 ## Why the file store is checked again after the browser step
 
@@ -1084,7 +1073,7 @@ server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames`
 frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
 `GET /__fixture/bus-frames`; a listener started with no bus answers that read 409, and a row
 fails on it. The binary is the one the binaries job builds beside the server
-(`.github/scripts/ci_job_reads.py#BUS_PKGS` in `.github/scripts/ci_job_reads.py#BROWSER_BINARIES_SCRIPT`),
+(`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS`),
 from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
 the same text, natsd included: this job runs no Go, for the container reason the binaries job's
 head gives, and no second build of nats-server is made. It lands in the directory the leg's
@@ -1431,9 +1420,8 @@ runs, makes both (packages/dispatch/package.json).
 ## Why the embedder job's server build carries the lane in its name
 
 run-server.sh builds it too, inside the harness's boot wait; built here, the server
-finds it current and starts in seconds. The name carries the lane because
-.github/scripts/check-ci-filters.sh names a step of this workflow by its own name, and
-the multiprocess job has a step that builds the same binary.
+finds it current and starts in seconds. The name carries the lane to distinguish it from the
+multiprocess job's step that builds the same binary.
 
 ## The visual review, its docker run and its budgets
 
@@ -1448,19 +1436,13 @@ nightly tells nobody but the default branch's last committer (that workflow's ow
 so). The cost is that a flaky comparison would hold the queue too, which is why the tolerance
 is measured from zero rather than defaulted (packages/dispatch/e2e/visual.e2e.ts).
 
-Why a `docker run` inside a step and not a job-level `container:`. A `container:` on any job
-of this file drops every `go build` the suite starts out of check-ci-filters.sh's reduction
-(`.github/scripts/ci_filter_coverage.py#shell_reason`, "the job runs in a container:"), which then counts
-each as reading every Go file of the repository. The shard and alone jobs do take one,
-since the browsers they run are in it, and the `dispatch_browser` gate answers for them by
-listing no script Run at all and pinning the binaries job's build whole instead
-(.github/scripts/ci_job_reads.py's gate says why). This job needs no container of its own:
-the seed its run starts has to stay on the host, where `psql` is, and a page in a
-bridge-networked container would reach the harness's 127.0.0.1 listeners over another
-address and so be no secure context, so only the Playwright command goes into the image
-(packages/dispatch/e2e/visual-run.sh's head says both). Every variable this job's run needs
-is exported on the command line rather than set in an `env:`, which keeps it to the same
-shape as the shard job's browser step.
+Why a `docker run` inside a step and not a job-level `container:`. This job needs no container of
+its own: the seed its run starts has to stay on the host, where `psql` is, and a page in a
+bridge-networked container would reach the harness's 127.0.0.1 listeners over another address and
+so be no secure context, so only the Playwright command goes into the image
+(packages/dispatch/e2e/visual-run.sh's head says both). Every variable this job's run needs is
+exported inside `.github/scripts/dispatch-browser-visual-suite.sh` rather than set in an `env:`,
+keeping the same shape as the shard job's browser step.
 The browser step's body, those exports included, is .github/scripts/dispatch-browser-visual-suite.sh.
 
 It writes no blob report. The merge job's row accounting reads legs out of the job names with
@@ -1858,7 +1840,7 @@ it posts nothing, the verdict being `.github/workflows/ci.yaml#ci-ok` job's own 
 (.github/actions/ci-ok-report says how). It reports under the caller's id, the workflow's `job`
 input, so dispatch-browser and dispatch-browser-pr each report for themselves. This is the job
 that posts for that call: it needs every other job of this workflow, and the step is its last,
-which is the shape .github/scripts/ci_filter_coverage.py's check_ci_ok holds a called workflow
-to. The nightly workflow passes no `ci-ok-changes`, and the step skips; nor does ci.yaml's
-dispatch-references job, which is outside ci-ok on purpose (CI_OK_EXEMPT), and which
-check_ci_ok refuses to let report.
+which is the shape `.github/scripts/ci_workflow_rules.py#check_ci_ok` (rule 16 of
+check-workflow-files.sh) holds a called workflow to. The nightly workflow passes no
+`ci-ok-changes`, and the step skips; nor does ci.yaml's dispatch-references job, which is outside
+ci-ok on purpose (CI_OK_EXEMPT), and which check_ci_ok refuses to let report.

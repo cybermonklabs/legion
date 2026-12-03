@@ -6,8 +6,8 @@ name: CI job envoy-go-race
 # this file carries run the forced-order steps in the last leg alone (`matrix.leg == 6`), and let
 # the job envoy-go-race report a failed leg (`!cancelled()`).
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # The race unit runs in legs, all at the same time: envoy-go-race-legs runs once per leg, each
 # over its share of the unit's reached targets, which the first job splits across the legs in

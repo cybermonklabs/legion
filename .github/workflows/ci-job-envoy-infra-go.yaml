@@ -8,8 +8,8 @@ name: CI job envoy-infra-go
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs these two jobs alone while a change to ci.yaml runs every job whole.
 #
 # The two are the halves of what was one job, and each runs every one of its steps wherever it
 # runs. envoy-infra-build checks the module's format, vets it as linux and as darwin compile it

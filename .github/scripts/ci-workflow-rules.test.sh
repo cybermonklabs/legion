@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for rules 12 to 19 of `check-workflow-files.sh`, the rules of `ci_workflow_rules.py` that
-# hold ci.yaml's router and the workflows beside it: no push condition in an `if:` of ci.yaml or a
-# file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache key and path
+# hold ci.yaml's router and the workflows beside it: no push condition in a job or step condition of
+# ci.yaml or a file only ci.yaml calls (12), the re-run term in every job's `if:` (13), the cache
+# key and path
 # pairs between the fill workflows and every restore (14), no merge-group workflow but ci.yaml
 # (15), the job shapes ci-ok's accounting reads (16), the browser-binaries fill's texts (17), the
 # go test lines of a job that runs the results action (18) and the results workflows (19).

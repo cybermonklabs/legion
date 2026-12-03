@@ -5,8 +5,23 @@ Read it before you run a build or tests in your pod, reach for a tool the image 
 ## What runs in your pod, and what runs on the pull request
 
 - The issue's roles share one pod memory limit. In a gVisor pod, where the deployment runs the launcher's memory guard (it is on by default), the guard SIGKILLs near that limit the largest process that is not Legion's or an agent's, usually your command, and tells your role why; a faster fill ends every role's turn. In a microVM pod the pod's own kernel stops such a command instead (an agent too, where the pod requests less than its limit), and your role is told the same way.
-- In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and `go vet -tags e2e ./...`. For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
-- A whole module's test run (`go test ./...`), a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request. Every other heavy run goes where your deployment's instructions say.
+
+- In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and `go vet -tags e2e ./...`.
+  For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
+
+- Bazel in the pod: run one small target at a time with bounded resources, and shut the server down when you finish so its memory is freed:
+
+  ```sh
+  bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target
+  bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m run //:gazelle
+  bazel --output_user_root="$TMPDIR/bazel" shutdown
+  ```
+
+  Run `bazel run //:gazelle` after adding, removing, or changing Go files or imports, and `bazel/affected.sh <base> <head>` (which runs bazel-diff over both commits and stores nothing between runs) when you need the targets a diff reaches.
+  Never run `bazel test //...`, a whole-module Go compile through Bazel, or a second Bazel output root in the pod: keep `--output_user_root` under `$TMPDIR` and never under `/tmp` or `$HOME`.
+
+- A whole module's test run (`go test ./...`), `bazel test //...`, a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
+  Every other heavy run goes where your deployment's instructions say.
 
 ## The disk your pod works on
 

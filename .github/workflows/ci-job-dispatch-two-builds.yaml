@@ -4,16 +4,15 @@ name: CI job dispatch-two-builds
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # The Go step runs behind an input of its own, which ci.yaml's calling job fills from the
-# `changes` output of the same name (dispatch_two_builds_go), whose filter is that step's reads.
-# The step runs only the tests the twobuild tag adds, since envoy-go runs ./cmd/dispatch's
-# untagged ones, and its gate of its own holds envoy-go's filter to what this step reads rather
-# than to what the browser half reads. A step of a called workflow cannot read
-# `needs.changes.outputs.<name>`, so it is an input here. The job runs only when `changes`
-# succeeded, so the step needs no `changes-result` term.
+# `changes` output of the same name (dispatch_two_builds_go), selected by Bazel from that unit's
+# targets. The step runs only the tests the twobuild tag adds, since envoy-go runs ./cmd/dispatch's
+# untagged ones. A step of a called workflow cannot read `needs.changes.outputs.<name>`, so it is
+# an input here. The job runs only when `changes` succeeded, so the step needs no `changes-result`
+# term.
 #
 # `previous` is ci.yaml's workflow_dispatch input two-builds-previous, empty on every other run:
 # a commit or tag the dispatch names as the previous build, which the job then builds and runs
@@ -37,7 +36,7 @@ on:
       dispatch_two_builds_go:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.dispatch_two_builds_go`: the Go step below runs when
-          that filter matched.
+          Bazel reached its targets.
         type: string
         required: true
       previous:
@@ -319,7 +318,7 @@ jobs:
       # gives: Playwright's
       # Node runner reads `@legion/contracts` out of a build this checkout has to make before the
       # config loads, and the entries Dispatch imports are all it needs. `build:dispatch` bundles
-      # those and so compiles no module outside the set this job's filter lists. It is the
+      # those and so compiles no module outside what the browser suite needs. It is the
       # job's one contracts build: the browser steps below run `e2e:multiprocess:run`, not
       # `e2e:multiprocess`, whose build:contracts would make it again
       # (packages/dispatch/package.json).

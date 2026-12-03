@@ -4,8 +4,8 @@ name: CI job dispatch-ui
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # The file holds two jobs, and both run under ci.yaml's dispatch-ui at once, each on a runner of
 # its own: dispatch-ui runs the proof editor's checks, the dashboard's web lane, its build and its

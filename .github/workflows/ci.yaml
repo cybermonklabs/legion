@@ -186,7 +186,7 @@ jobs:
           [ -z "$t" ] || echo "two-builds-previous names $TWO_BUILDS_PREVIOUS, so this run selects the two-build job alone"
       # Main's objects, one commit deep, as a push to main left them: the checkout then fetches only
       # what this run's commit adds to them.
-      # why: .github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores
+      # why: .github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
         with:

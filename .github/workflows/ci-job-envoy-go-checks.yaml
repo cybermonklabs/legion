@@ -4,8 +4,8 @@ name: CI job envoy-go-checks
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # envoy's script tests, each a bash harness over fakes. The job runs in the merge queue only:
 # ci.yaml's envoy_go_checks output carries the event term
@@ -13,12 +13,9 @@ name: CI job envoy-go-checks
 # build, vet, format, generated-code and migration checks are envoy-go-build's, which a pull
 # request runs.
 #
-# The harnesses run through .github/scripts/harness-pool.sh: each harness step queues its harness
-# and returns, the harnesses run beside each other, and the step "Wait for the script harnesses
-# and judge them" before the record upload and the ci-ok report is their verdict, with each
-# harness's log, exit status and wall and CPU seconds in its log and the job summary, and the
-# time of each of its lines in the artifact the upload keeps
-# (.github/ci-notes/ci.md#the-harness-pool).
+# Each script harness is a Bazel target in this job's `envoy-go-checks/envoy-go-checks` unit
+# (`.github/actions/bazel-test`), so Bazel runs only the reached targets in parallel and uploads
+# each target's test log and XML in `bazel-bep-envoy-go-checks-envoy-go-checks-1`.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

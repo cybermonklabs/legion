@@ -543,8 +543,8 @@ Go version (restore-keys). It saves only on a miss of the exact key in a push, s
 workflow_dispatch run: a run of any other event (pull_request, pull_request_target, merge_group,
 issue_comment, workflow_run and the rest) may hold another person's code, so it restores the entry
 and never saves it. The workflow's push to main is where the entry lands in the scope every later
-run reads. check-ci-filters.sh's cache-family rule reads the workflow's own actions/cache steps and
-not a composite action's, so it holds nothing of these two families; the "Caches" paragraph of
+run reads. Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
+reads composite-action restores too, and the "Caches" paragraph of
 .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs is the record
 of their restores and saves.
 
@@ -567,9 +567,9 @@ refused spec tree on main cannot stop the note check.
 Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
+the script that builds it, which the dispatch-builds job fills. The changes job's entry is
 ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with the
+(.github/ci-notes/ci-caches.md#the-entry-the-changes-job-restores). Two more went with the
 jobs that read them.
 
 ## The two entries that went with the jobs that read them
@@ -578,8 +578,8 @@ Two entries that were no Go family went with the jobs that read them - the Playw
 the .deb files of the apt list the browser suite installed - because dispatch-browser.yaml's shard
 and alone jobs run in the image this repository builds, which carries the browsers and their host
 packages, so neither entry has a restore left to serve (dispatch://INFRA-1443). A save whose
-restore is gone is what check-ci-filters.sh refuses, so the two jobs that wrote them are gone with
-them.
+restore is gone is what check-workflow-files.sh rule 14 refuses, so the two jobs that wrote them
+are gone with them.
 
 ## The go-browser-binaries family
 
@@ -590,14 +590,14 @@ job runs for every caller of that file - ci.yaml's dispatch-browser,
 dispatch-browser-pr and dispatch-references jobs and dispatch-browser-nightly.yaml - and on
 every lane. Each of the fill's two steps runs the text of the job's step whose name it starts
 with, in its directory, so the entry holds each object under the key that job asks for:
-ci_job_reads.py's BINARIES_FILLS gives the two texts, the binaries job's own Exact entries pin
-them, and rule 25 of check-ci-filters.sh fails the check when a step of either side runs another
-text, in another directory or under an env or an earlier step that can move what go compiles,
-when the two jobs set Go up from another go-version-file, go-version, go-download-base-url or
-architecture, which the readers' restore-keys do not carry (they carry `runner.arch`, not the
-architecture of the Go setup-go installs, whose default GOARCH changes the key of every object),
-and when the job runs a go command in a step no pair names. So a change to the job's step changes
-the table and the fill with it.
+`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS` gives the two texts, and rule 17 of
+check-workflow-files.sh fails the check when a step of either side runs another text, in another
+directory or under an env or an earlier step that can move what go compiles, when the two jobs set
+Go up from another go-version-file, go-version, go-download-base-url or architecture, which the
+readers' restore-keys do not carry (they carry `runner.arch`, not the architecture of the Go
+setup-go installs, whose default GOARCH changes the key of every object), and when the job runs a go
+command in a step no pair names. So a change to the job's step changes the table and the fill with
+it.
 
 The job restored go-envoy-test before, whose objects are compiled with cgo on. With
 `CGO_ENABLED=0`, net and os/user build other files, so every package above them has other cache
@@ -748,26 +748,21 @@ model moves to another Lean and at no other time. install-elan puts elan under $
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
 The elan job runs on ubuntu-24.04-arm, the runner airlock-lean runs on.
 
-## The two entries the changes job restores
+## The entry the changes job restores
 
 .github/workflows/ci-caches-changes.yaml fills, on every push to main and on ubuntu-24.04-arm, the
-runner of ci.yaml's changes job, the two entries that job restores. Rule 11 of check-ci-filters.sh
-reads its saves as it reads ci-caches.yaml's (CACHE_WORKFLOWS in ci_filter_coverage.py), and holds
-each save's key and path to ci.yaml's restore.
+runner of ci.yaml's changes job, the `changes-git` entry that job restores. Rule 14 of
+check-workflow-files.sh reads its save as it reads ci-caches.yaml's
+(`.github/scripts/ci_workflow_rules.py#CACHE_WORKFLOWS`), and holds each save's key and path to
+ci.yaml's restore. The second entry this workflow used to save, `ci-filters-<os>-<arch>-<commit>`,
+went with the path-filter generator: `bazel/affected.sh` runs bazel-diff over the base and head in
+the first job and stores no result between runs.
 
 It is a workflow of its own, one run per commit in a concurrency group of its own, because
 ci-caches.yaml runs one at a time and a newer push replaces its waiting run. There an entry keyed
 on one commit would land only after the whole run of the push before it, a median of 7.4 min (p90
 13.9) over main's 100 runs from 2026-11-25 12:00 UTC, and never for a replaced run, 12 of the 71
-push runs of that window. Replayed over the 147 pull-request changes jobs of 2026-11-26 03:31-05:30
-UTC, with an entry landing a fixed time after its commit's push, the job's base commit had its
-entry when the job started in 135 of 147 runs, and in 79 of the 85 that generate a base tree, at 43
-s, and in 133 and 78 at 97 s. Those are the two fills of demo run 45781883565: attempt 1 (job
-139779073246) saved the entry 42.6 s after its run was created, its runner picked up in 4 s; attempt
-2 (job 139786420141) saved it 39 s after its runner started, which it waited 58 s for. The replay
-takes the delay from the push as a whole and models no pickup apart from it. 12 of the misses are
-bases no push to main made, such as a stacked branch's. With the fill queued behind
-ci-caches.yaml's runs instead, the same replay gives 131 and 78 at 43 s, and 130 and 77 at 97 s.
+push runs of that window.
 
 changes-git-<os>-<arch>-<commit> is the `.git` of a one-commit checkout of the pushed commit. The
 changes job restores it before its checkout, by the key without the commit, which GitHub matches
@@ -783,21 +778,6 @@ attempt), and one with a ref of that name in 0.3 s (its second attempt, job 1397
 changes-git is saved under the key form of the refilled families, the readers' key and the commit,
 though its fill restores nothing to build on. A restore that misses, or an entry the checkout
 cannot use, leaves the checkout to fetch everything, as it did before.
-
-ci-filters-<os>-<arch>-<commit> is the filters the pushed commit's own `check-ci-filters.sh
-generate` writes, with a file naming the commit. When a change touches a file the filters are
-computed with, .github/scripts/ci-filters-generate.sh generates the base tree's filters with the
-base tree's own engine, about 18 s on the runner, and a pull request measured against main runs
-that in more than half of its runs (85 of 149 between 03:31 and 05:30 UTC on 2026-11-26). The
-changes job restores the entry of its base commit, and the generation reads it in place of
-generating the base tree, but only when its commit file names that base: the same command over
-the same tree on the same runner, run with the base's own Go and Bun, so the file is the one the
-generation would write. A base no push to main left, such as a merge group's base that is the group
-ahead of it, has no entry and is generated as before. The fill looks the exact key up first and
-computes nothing when the entry is there, as the lookups of ci-caches.yaml do. The lookup's key is
-the changes job's restore key word for word, its `steps.base.outputs.sha` this commit, which the
-fill's step of that id names, so rule 11 holds the two to one text. An entry is about 20 KB, and
-GitHub drops each after seven days unread, so they are not deleted.
 
 ## Which changes-git entry stays
 

@@ -4,8 +4,8 @@ name: CI job text-checks
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # What runs here is the tests whose subject is text: a guide's wording against the code it
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch

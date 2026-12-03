@@ -5,8 +5,8 @@ name: CI job lint
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
@@ -29,7 +29,7 @@ on:
       go_notices:
         description: >-
           `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps and
-          the release-path check below run when that filter matched.
+          the release-path check below run when Bazel reached their targets.
         type: string
         required: true
 
@@ -278,9 +278,8 @@ jobs:
         run: .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
 
       # The test checks every tracked tar call against tar-options.sh's cases and checks the
-      # worker image's tar sources under packages/daemon/docker/tar, which the test job's filter
-      # does not select. It runs here, on every change, and only here: the test job's bun test of
-      # scripts/e2e/lib leaves this file out.
+      # worker image's tar sources under packages/daemon/docker/tar. It runs here, on every
+      # change, and only here: the test job's bun test of scripts/e2e/lib leaves this file out.
       - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
         run: .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
 
@@ -301,15 +300,12 @@ jobs:
       # over each module file it had downloaded (Go makes them read-only), so the restore failed.
       # Here, in a job that holds no credential, never in the release workflow.
       #
-      # It runs when the go_notices filter matches, as the restore does, and whenever `changes` did
-      # not succeed. That filter names every Go and module file and the binary's package
-      # directories, and release.yaml, the check and the two scripts it runs too, so a change to
-      # any of them runs it. With no `if:` it ran on every change, and on one that changes no Go file
-      # the restore is skipped, so its go list fetched 156 modules (1.2 GB unpacked) from the
-      # proxy. Restoring the cache for it whatever the filter said would cost every run 82 s (the
-      # restore, step 26 of job 138280389296), where the fetch took 7 s in the build cluster. The
-      # cost of the shared filter: a change to release.yaml or one of the scripts alone also runs
-      # the notices step.
+      # It runs when `go_notices` is true (Bazel reached its targets), as the restore does, and
+      # whenever `changes` did not succeed. With no `if:` it ran on every change, and on one that
+      # changes no Go file the restore is skipped, so its go list fetched 156 modules (1.2 GB
+      # unpacked) from the proxy. Restoring the cache for it unconditionally would cost every run
+      # 82 s (the restore, step 26 of job 138280389296), where the fetch took 7 s in the build
+      # cluster.
       - name: Check the legion release's version paths cover every package the binary links
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/check-legion-release-paths.sh
@@ -326,8 +322,9 @@ jobs:
       # each of its release targets, is built and linked as the release does, its -X list included,
       # through .github/scripts/release-build-legion.sh's link mode: a compile error on one
       # platform, or an -X the linker refuses, fails the pull request rather than the release after
-      # the merge. It runs when the go_notices filter matches (a Go package it loads, a module file,
-      # a target list or the notices script changed), and whenever `changes` did not succeed.
+      # the merge. It runs when `go_notices` is true (Bazel reached its targets: a Go package it
+      # loads, a module file, a target list or the notices script changed), and whenever `changes`
+      # did not succeed.
       #
       # The loops are in .github/scripts/go-release-notices.sh, which
       # .github/workflows/ci-caches.yaml's notices job runs too, to fill the go-notices entry this

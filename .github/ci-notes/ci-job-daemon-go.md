@@ -39,8 +39,12 @@ import-path order, so one long package that came late set the step's time. In me
 - The jobs after them were lint at 331 s and pi-legion at 279 s, so the daemon's two jobs set the
   group's time.
 
-So each step runs in legs: one job per leg, all at the same time, each over the packages
-`.github/go-legs.yaml` lists for it, longest first. The first split ran the plain step in two legs:
+So each step runs in legs: one runner per leg, all at the same time. Before Bazel, go-legs.yaml
+listed the packages of each leg longest first; now `.github/workflows/ci-job-daemon-go.yaml`
+declares each runner shape as a Bazel unit (`BAZEL_UNIT` and `BAZEL_TARGETS`), and
+`bazel/bazel-select.sh` splits each unit's reached test targets across its legs in contiguous runs
+of equal count. The history of how the leg counts were measured: the first split ran the plain step
+in two legs:
 leg 1 was internal/store, whose 542 s set its time, beside the next three, each on a core of its
 own; leg 2 was the other 87 packages, about 880 s of package time over four cores, and ran alone
 the steps no leg splits: the race-impossible tests, the forced-order tests and Stage 1, 57 s in
@@ -74,33 +78,17 @@ tests and Stage 1; leg 3 is internal/workspace, internal/runtime/sandbox, intern
 internal/admit, internal/api and the rest, about 874 s of package time over four cores, and the
 stamped shape gate, which reuses the test build of internal/api that leg 3's plain step compiled.
 
-The rules the legs keep:
+The rules the legs keep under Bazel:
 
-- **Each package runs once, in one place.** A place is one leg, or, for a package split by test
-  name as internal/daemon is in three race legs, one group of its tests in each of several legs
-  of one job ([below](#why-internaldaemons-tests-run-in-three-legs)), every test in one group.
-  `.github/scripts/go_legs.py`, which each leg's go test step runs for its packages, compares the
-  file with `go list ./...` first and fails the step, naming each, when a package is in two
-  places, or when a place names no package. It also takes how many legs the job's matrix runs
-  (`strategy.job-total`) and fails when the file's legs are not exactly those, since a leg the
-  file has and the matrix does not launch runs in no job, and when a leg lists no package, since
-  xargs would then run go test on the module's root. A package the file names in no place runs in
-  the last leg of the job the module's `unlisted` names (daemon-go), and every leg warns, naming
-  it: daemon-go runs in the merge queue and not on a pull request without its label, so a pull
-  request that added a package and no line would otherwise pass its own run and fail every leg of
-  the group, and the queue would rebuild every group behind it. An entry without `unlisted`, or
-  one naming no job whose last leg runs whole packages, fails every leg. The gate's Run for the
-  plain legs names the module's packages as `go list ./...` prints them, not as the file lists them
-  (`.github/scripts/ci_job_reads.py#leg_run_packages`), so a change to only an unlisted package's
-  test files starts daemon-go too.
-  `.github/scripts/go-legs.test.sh`, in the test job, holds those readings, and one case adds a
-  package and finds it in exactly one leg. A leg sees only its own job's legs, so a package filed
-  under a job key no matrix job runs would pass every leg and run in none:
-  `.github/scripts/ci_job_reads.py#hold_daemon_legs`, which the changes and ci-filters jobs import,
-  refuses any key but daemon-go, daemon-go-race, `elsewhere` and `unlisted`, and an `unlisted` that
-  is not daemon-go, and check-ci-filters.test.sh holds that.
-- **Each leg runs in its step's mode.** A kind's legs are one matrix job with one step text, so
-  -race, -skip and -timeout are the step's and no leg's own.
+- **Each target runs once, in one unit.** A package added under `packages/daemon` lands in
+  `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
+  edit, and `bazel/test-inventory.sh` with `.github/scripts/ci-bazel-jobs.test.sh` hold every test
+  target to a unit. `bazel/bazel-select.sh` splits a unit's reached targets across its legs in
+  contiguous runs of equal count with no target dropped, and starts only the legs that received
+  targets.
+- **Each leg runs in its unit's mode.** A unit's legs are one matrix job running
+  `.github/actions/bazel-test` with the same `flags` (`--config=race`, timeouts, `--test_env`), so
+  the flags are the unit's and no leg's own.
 - **The old check-run names stay.** The jobs daemon-go and daemon-go-race wait for their kind's
   legs and pass only when every leg passed, so `daemon-go / daemon-go` and
   `daemon-go / daemon-go-race` mean what they meant to a person and to anything outside this run
@@ -113,9 +101,6 @@ The rules the legs keep:
   a check run carrying them: otherwise their own `exit code 1` would read every leg's runner
   shutdown as a failure of the change, and post an early failing ci-ok for it. ci-ok.test.sh holds
   both the reading and the two steps' words.
-- **Rebalance from the legs' own times.** Each leg's log prints `ok <package> <seconds>s`. When
-  a package's time moves, move packages between legs so no leg is longer than it has to be, and
-  keep each leg's longest first.
 
 What it costs:
 
@@ -165,45 +150,19 @@ names rather than a balance. Two legs would leave internal/daemon setting the jo
 balanced, model 278 s each at the crash-safety-on times they were measured with, and took
 293.3, 259.6 and 218.3 s in run 45678673783, where the whole package had taken 641 s in one leg.
 
-The groups are `.github/go-legs/packages/daemon/internal/daemon.yaml`, each group number to the
-tests its leg runs, and the rules they keep are the legs' rules above, with two more:
+The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group a `go_test_part`
+target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the package's own
+`daemon_test` skips the earlier groups so it runs the last group and any test added later without
+a hand edit:
 
-- **Each test runs once, in one group, and a stale list does not stop a leg.** Before a leg runs,
-  `.github/scripts/go_legs.py` lists the package's tests as that leg builds them
-  (`go test -list .` under the step's own build flags, `-race` here, which decide which tests
-  exist at all). It is an **error**, and the leg prints nothing, when a test is in two groups,
-  when a group would run no test (the file gives it none, or every name it gives has gone from
-  the package), when a group's pattern is over `PATTERN_LIMIT`, 100,000 bytes (Linux takes
-  131,072 bytes in one argument, and the step's own words need room under it), when the groups
-  the job's legs run and the groups the file has are not the same set, and when one leg runs a
-  group beside another package, whose tests the group's `-run` would choose too: each of those
-  would run a test twice, or run nothing. It is a
-  **warning** when the list has merely gone stale against the source: a test no group names runs
-  in `sorted(groups)[zlib.crc32(name) % len(groups)]`, the same group in every leg, and a group
-  name the listing does not print matches nothing. That is deliberate. Over the seven days to
-  2026-11-25, 61 of the 115 commits to main that touched `packages/daemon/internal/daemon/`
-  changed its set of top-level tests — about nine pull requests a day — and a hand-edited list
-  would have stopped each of them in three legs, after their setup, compile and listing, for
-  nothing the exactly-once rule needs. `.github/scripts/go-legs.test.sh` holds each error, each
-  warning and the placement, and holds the anchoring below by running the real `go test` the leg
-  prints.
-- **A group's `-run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with another's
-  runs in its own leg only, and each test's subtests run with it. A leg that runs a group runs
-  that package alone: a `-run` reaches every package of its `go test`, so a group beside another
-  package would choose that package's tests too, and go_legs.py refuses it.
+- **Each test runs once, in one group, and a new test lands in the last group.** Every
+  `test_groups.bzl` name is held to a real test of the package by
+  `.github/scripts/go_name_lists.py` (rule 1, run in `.github/scripts/ci-bazel-jobs.test.sh`), and
+  rule 4 holds every `-test.skip` name to another target's `-test.run` in the same package. Each
+  group's regex stays below Linux's 131,072-byte argument cap.
+- **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
+  another's runs in its own target only, and each test's subtests run with it.
 
-Rebalance with `.github/scripts/go_legs_groups.py <module> <package> <groups> <parallel> <list>
-<source> <run>...`: it weighs each test by its measured time, or its time over the package's own
-`-parallel` where it runs beside others, and deals the tests longest first into the groups. It
-reads a `go test -json` stream, or the verbose lines of one where a wrapper printed them. A test's
-measured time is its own `Elapsed`, or its longest subtest's where that is longer: Go stops a
-test's clock when its function returns, before the parallel subtests it started run, so a test
-whose work is in parallel subtests reads close to 0 s by its own clock while it holds its leg for
-as long as they take.
-
-No leg's own run can feed it: this step runs `go test` without `-json`, and prints a package's
-one `ok` line, not each test's time. A rebalance therefore needs a run made for it — a throwaway
-`workflow_dispatch` of the lane's command with `-json`, or a build-cluster Job — on the runner
-the legs run on, and the run it came from goes in the file's header, as the current one names
-scratch run 45609991742. Rebalance when a leg's log shows the groups have drifted apart, and when
-the warnings above name tests the placement rule put somewhere arbitrary.
+To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
+based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
+`test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).

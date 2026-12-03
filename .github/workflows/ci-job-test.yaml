@@ -8,8 +8,8 @@ name: CI job test
 # .github/scripts/check-workflow-files.sh allows it
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs these two jobs alone while a change to ci.yaml runs every job whole.
 #
 # The two are the halves of what was one job, and no step of either reads the event or a label:
 # each step runs wherever its job runs.
@@ -26,8 +26,8 @@ name: CI job test
 # .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
 # that needed a database, is .github/workflows/ci-job-sessions-script.yaml's, and no step of
 # either job needs one now; and check-private-names-port.test.sh, the one harness here that built
-# a binary of this head - so the only one whose reads were a whole Go closure on the test filter -
-# is .github/workflows/ci-job-private-names-port.yaml's.
+# a binary of this head (so it needs Go and the daemon's Go closure), is
+# .github/workflows/ci-job-private-names-port.yaml's.
 #
 # Each job runs the targets of its one unit (BAZEL_UNIT and BAZEL_TARGETS in its env:) that
 # ci.yaml's first job reached, with bazel test: a change to one script runs the harness targets

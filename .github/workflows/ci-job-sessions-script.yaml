@@ -4,8 +4,8 @@ name: CI job sessions-script
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # What runs here is scripts/sessions' own suite, which measures message-wait.ts over a session
 # store of its own: it creates a database on the server LEGION_TEST_PG_DSN names, writes the
@@ -20,8 +20,8 @@ name: CI job sessions-script
 # the lint and the typecheck of scripts/sessions, which need no database and share its Bun.
 #
 # No install: the suite and the script it spawns import node: builtins and bun alone, so the Bun
-# the setup action installs is the whole of what they need and this job's filter names no
-# lockfile.
+# the setup action installs is the whole of what they need and this job's Bazel target declares
+# `install = False` (no dependency on bun.lock).
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

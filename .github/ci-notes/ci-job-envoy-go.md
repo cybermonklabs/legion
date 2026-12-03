@@ -8,33 +8,32 @@ rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 
 ## What the unit step counts and skips
 
-Each leg's packages run in one `go test -json` through `database-skips.sh --count-table`, which
-also answers c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and
-that none skips: `go test` reports a skip as a pass, so the script counts the skips of the broker's
-packages among the leg's, `./internal/cipher/...`, its command, `./cmd/cipherd/`, and the writer
-hold's client, `./internal/holdrecord/`, and fails on any there but the airlock's model
-comparisons, which the script's `EXPECTED_SKIPS` names (each needs a built Lean model of the
-airlock, and the airlock-lean job runs them). The auth service's natscallout runs in a leg here
-too, beside its race run in envoy-go-race, since its hold rows open the broker's Postgres and skip
-without it: this run counts their skips (`.github/go-legs.yaml#twice`). A report that shows no run
-of one of those packages prints `database_skips=UNKNOWN` and fails too, a leg that holds none of
-them prints `database_skips=NONE`, and a failed test of any package of the leg fails it. The skips
-of the rest of the module are not counted; `hold_envoy_legs` holds every package of the broker's
-table to a leg here, so each is counted in one.
+Each leg runs its reached targets of the `envoy-go/legs` unit through `.github/actions/bazel-test`
+(which sets `-test.v=test2json` under `--config=ci` and uploads each target's `test.log` in
+`bazel-bep-envoy-go-legs-*`). Once the legs finish, the summary job `envoy-go` downloads their
+`test.log` files, converts each reached table package's log with `go tool test2json`, and feeds the
+combined events to `packages/envoy/scripts/database-skips.sh --count-table --report`: this answers
+c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and that none
+skips (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`), failing on any
+skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built
+Lean model of the airlock, and the airlock-lean job runs them). The auth service's `natscallout`
+is included in `envoy-go/legs` as well as in `envoy-go-race`, since its hold rows open the
+broker's Postgres and skip without it: this step counts their skips. A report that shows no run of
+a reached table package prints `database_skips=UNKNOWN` and fails too, a run that reached none of
+them prints `database_skips=NONE`, and a failed test of any package fails its leg.
 
-The step's `-skip` takes out the tests other steps run, each list in
-`.github/scripts/ci_job_reads.py`, which the step's text and those steps' texts are both built
-from:
+Each package's `go_test` target skips the tests that another unit runs as a `go_test_part` target,
+and `.github/scripts/go_name_lists.py` (rules 1 and 4) holds every `-test.run` and `-test.skip`
+pair in step:
 
 - the two tests of the web app's display-tree fixture: without `--check`
   `TestWebDisplayFixture` writes the committed fixture rather than checking it, so a run here would
-  ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file,
-  which would make it a read of this job; envoy-go-build runs both, the first with the check;
+  ask nothing of it, and `TestTheWebFixtureFindsItsFilesFromAnyDirectory` stats that same file;
+  envoy-go-build runs both as a `go_test_part`, the first with `--check`;
 - the backend count's tests of `cmd/cipher` and `internal/cipher/api`, which envoy-go-skips' count
-  step runs in the same build and environment (`BACKEND_COUNT_TESTS`, and
-  [What the backend count counts](#what-the-backend-count-counts));
-- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
-  (`UNIT_ALONE_TESTS`).
+  step runs in the same build and environment
+  ([What the backend count counts](#what-the-backend-count-counts));
+- the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads.
 
 ## What the backend count counts
 

@@ -18,8 +18,8 @@ own. The notes on that job,
 .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
 say what the proof is and why it is permanent.
 
-The split is for the filters. The tool_fallback filter names this file beside ci.yaml, so a
-change to these steps selects this job alone, where a change to ci.yaml selects every job.
+The split keeps this job's steps out of ci.yaml, so a change to this file runs this job alone on a
+pull request while a change to ci.yaml runs every job whole.
 
 The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun

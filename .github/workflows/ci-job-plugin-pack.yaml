@@ -10,8 +10,8 @@ name: CI job plugin-pack
 # the nearest pair: both run named tests of packages/daemon's internal/daemon on the real Oh My
 # Pi, off the same go-daemon cache family.
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml. So a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs these two jobs alone while a change to ci.yaml runs every job whole.
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
 # packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
@@ -25,10 +25,8 @@ name: CI job plugin-pack
 # partition of skills/ staged with scripts/pi-plugin-prepack.sh itself.
 # TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName probes a plugin it writes
 # itself. They were tests of .github/workflows/ci-job-daemon-go.yaml's race step, which skips them
-# by name now: their reads are the whole reason that job's filter named the lockfile and skills/,
-# and a change to either then ran the daemon's entire Go suite, 1,083 s of tests that could not
-# see it (dispatch://INFRA-1413). With the tests here, a change to bun.lock or to one skill runs
-# them and no other daemon Go test.
+# by name now: their Bazel target declares bun.lock and skills/, so a change to either runs the
+# plugin-pack tests and no other daemon Go test (dispatch://INFRA-1413).
 #
 # The tests' names are written once, in packages/daemon/internal/daemon/test_groups.bzl
 # (PLUGIN_PACK): the plugin-pack part runs them by its -test.run and the package's other targets

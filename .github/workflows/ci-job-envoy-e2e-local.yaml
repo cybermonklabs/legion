@@ -10,8 +10,8 @@ name: CI job envoy-e2e-local
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file), and both build the same listener and
 # natsd from the go-envoy cache.
 #
-# The split is for the filters. Each job's filter names this file beside ci.yaml, so a change to
-# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs these two jobs alone while a change to ci.yaml runs every job whole.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

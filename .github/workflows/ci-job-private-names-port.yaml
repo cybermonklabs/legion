@@ -4,8 +4,8 @@ name: CI job private-names-port
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # What runs here is one harness, .github/scripts/check-private-names-port.test.sh: the port of
 # this repository's four private-name rules, proved by comparison rather than by assertion. Every
@@ -13,15 +13,10 @@ name: CI job private-names-port
 # the rule file .github/private-names.toml as the `legion` binary of this head runs it, named to
 # it in LEGION_PRIVATE_NAME_RULES_FILE, and the two are held to one verdict and one class.
 #
-# It is a job because of what that comparison costs the filters: the harness builds ./cmd/legion
-# out of packages/daemon (`.github/scripts/check-private-names-port.test.sh#go build -o "$engine" ./cmd/legion`), so
-# the filter that selects it has to name the whole closure of that build - `go list -deps
-# ./cmd/legion`. While the step
-# was the test job's, that closure sat on the `test` filter, and a change to any package of the
-# daemon or to the envoy packages it imports ran thirty-odd shell harnesses, the Claude Code
-# plugin build and the Bun suites of scripts/ beside this one, none of which could see it
-# (dispatch://INFRA-1413). A gate on the step inside that job could not cure it: the job's own
-# filter takes every step gate's reads, so that closure would select the `test` job all the same.
+# It is a job of its own because the harness builds ./cmd/legion out of packages/daemon
+# (`.github/scripts/check-private-names-port.test.sh#go build -o "$engine" ./cmd/legion`), so its
+# Bazel target depends on that Go binary closure and runs with Go installed without starting the
+# test job's other harnesses (dispatch://INFRA-1413).
 #
 # Everything the harness needs, and nothing else:
 #   * the checkout, which is the whole of its corpus: the harness, the frozen script it compares

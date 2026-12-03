@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Legion plugin's worker skills now document Bazel commands and pod resource bounds
+  (`tools.md`), and note that cybermonklabs/legion's merge queue selects held-back suites through
+  Bazel (`ci-checks.md`) rather than generated path filters.
+time: 2026-12-03T12:00:00Z
+custom:
+  Issue: pr6877

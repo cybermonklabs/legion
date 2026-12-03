@@ -5,8 +5,8 @@ name: CI job envoy-go
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the one
 # this file carries lets the job envoy-go report a failed leg (`!cancelled()`).
 #
-# The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
-# these steps selects this job alone, where a change to ci.yaml selects every job.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
+# request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
 # Five unit legs and four other jobs run beside one another. The envoy-go job waits for all of
 # them and keeps the check-run name `envoy-go / envoy-go`.
