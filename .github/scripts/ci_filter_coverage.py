@@ -2092,6 +2092,11 @@ ENV_ALLOWED = frozenset({
     # directory. Each is read at run time by the test that writes it. So go compiles the same
     # files and runs the same tests with it set as without.
     "LEGION_E2E_DAEMON_LOG", "LEGION_E2E_STEP_MODELS_EVIDENCE",
+    # packages/envoy-client/test/envoy-stack.ts and packages/pi-envoy/scripts/smoke-role-takeover.sh
+    # read it at run time. When it is set, each starts natsd and the listener from that directory
+    # instead of building the same packages the pinned build step builds. go reads it nowhere,
+    # and that step uses it only to name its output directory.
+    "LEGION_ENVOY_STACK_BIN",
     "LEGION_KEPT_PROPERTY_RUNS",
     "LEGION_RUN_FUZZ_ITERS", "LEGION_TEST_NATS_URL", "LEGION_TEST_PG_DSN",
     # The commit envoy-go-build's edited-migrations step compares a bypass run's tree with:
