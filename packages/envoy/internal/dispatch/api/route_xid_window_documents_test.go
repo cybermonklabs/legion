@@ -55,8 +55,8 @@ var documentRouteXidWindows = []routeXidWindowCase{
 	},
 	{
 		name: "the document removal route", route: "DELETE /api/v1/artifacts/{id} (removeArtifact)",
-		ready: readyArtifactRemoval, window: storetest.XidWindowOf(16,
-			"the eleven deletes of the document's rows in other tables - its versions, updates, snapshots, "+
+		ready: readyArtifactRemoval, window: storetest.XidWindowOf(17,
+			"the twelve deletes of the document's rows in other tables - its versions, its retirement, updates, snapshots, "+
 				"checkpoints, search row, compaction debt, search-term queue, threads, "+
 				"references, grammar debt and excerpt backoff - the node write stating the document's node gone, "+
 				"the delete of its own row, the dispatch_doc_removed notify, the batch appending artifact.removed "+

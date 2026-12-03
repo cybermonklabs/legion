@@ -1297,10 +1297,12 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // readRelations are the tables each of the two reads touches, which is its plan as this test
 // holds it: a read that gained a join, lost an index or started reading the store would name a
 // different set. They are pinned rather than derived, because a derivation from the same
-// statement would move with it.
+// statement would move with it. One table is not the fork point's: artifact_retirements, which the
+// block read's read of its document (docs.ArtifactColumns) probes by its primary key, the
+// retirement read of this child (migration 20261117002045_artifact_retirements).
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifacts", "asks", "comments", "doc_updates", "embeddings"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

@@ -933,7 +933,10 @@ func DecisionsDocumentOf(issue string) string {
 // answers in the document's place: the document plays no part in
 // its issue any more, and a citation of it stays valid and reaches what took its place, the issue
 // and its reads. The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable.
+// and its own edges stay readable. Whether a document is retired is read through a lateral join
+// that its limit keeps the planner from flattening, so that each document probes
+// artifact_retirements by its primary key, where an exists in the select list, like a flattened
+// join, is hashed over the whole table once the planner expects enough documents.
 func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	predicate := `a.id::text = any($1)`
 	if byRefKey {
@@ -941,12 +944,15 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		       a.created_by, a.created_at, latest.authors, latest.created_at, retirement.retired is not null
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1
 		) latest on true
+		left join lateral (
+			select true as retired from artifact_retirements r where r.artifact_id = a.id limit 1
+		) retirement on true
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)
