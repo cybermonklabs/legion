@@ -116,11 +116,24 @@ type Token struct {
 	// CredentialExpiresAt is when that credential lapses (oauthwire.ExtraCredentialExpiresAt),
 	// zero where the answer carries none.
 	CredentialExpiresAt time.Time
+	// Scope is the space-separated OAuth scope the broker granted, empty if it granted none.
+	Scope string
+	// ApproveRequest is the box sign-in's approve request, nil if the answer carries none.
+	ApproveRequest *ApproveRequest
 	// renewsAt is when the client trades again for this token: renewalAt as of the moment it
 	// landed, set by read from the same now as Expiry. Token answers the token until then, Run
 	// sleeps until then, and RenewalAt answers it. It is the client's own reckoning, no member of
 	// the broker's answer, so testdata/wire.json names it nowhere.
 	renewsAt time.Time
+}
+
+// ApproveRequest is a box sign-in's request for approve. Code, ExpiresAt and VerificationURI
+// are set only on the trade that opens the request. Later trades carry State alone.
+type ApproveRequest struct {
+	State           string
+	Code            string
+	ExpiresAt       time.Time
+	VerificationURI string
 }
 
 // RefusedError is a trade the broker refused: a plain error naming what it said. Almost every
@@ -253,12 +266,12 @@ func (e *RefusedError) PodSessionUnregistered() bool {
 	return e.Code == "invalid_grant" && strings.HasPrefix(e.Description, oauthwire.PodSessionNotRegistered+":")
 }
 
-// finalRefusal reports whether err ends the identity a client trades, which no retry cures: the
+// IsFinalRefusal reports whether err ends the identity a client trades, which no retry cures: the
 // broker refusing it for good (RefusedError.Permanent), or the issuer refusing to renew the
 // person's sign-in the client trades (ErrSignInEnded, from DeviceFlow.Refresh through
 // PersonIdentity). Token drops the token in hand on one, though it is still live, and Run stops on
 // one, as the TypeScript client's isFinalRefusal decides for both.
-func finalRefusal(err error) bool {
+func IsFinalRefusal(err error) bool {
 	var refused *RefusedError
 	return (errors.As(err, &refused) && refused.Permanent()) || errors.Is(err, ErrSignInEnded)
 }
@@ -309,6 +322,9 @@ type Config struct {
 	// written. Empty sends no parameter. The broker refuses a cut beside any scope but
 	// oauthwire.ScopeRead.
 	AsOf string
+	// ApproveRequest sends approve=true to ask for approve on a new box sign-in. Leave it
+	// unset on the client that polls for the decision.
+	ApproveRequest bool
 	// HTTP is the client every call goes through; nil is http.DefaultClient. The DPoP proof is
 	// signed by a transport this client wraps around it, so a caller passing its own client
 	// keeps its timeout and its dialler.
@@ -335,13 +351,14 @@ type Client struct {
 	// noLauncherCredential is Config.NoLauncherCredential: this trade declines the credential.
 	noLauncherCredential bool
 	// scope and asOf are Config.Scope and Config.AsOf, each sent only when set.
-	scope       string
-	asOf        string
-	http        *http.Client
-	log         *slog.Logger
-	renewBefore time.Duration
-	now         func() time.Time
-	after       func(time.Duration) <-chan time.Time
+	scope          string
+	asOf           string
+	approveRequest bool
+	http           *http.Client
+	log            *slog.Logger
+	renewBefore    time.Duration
+	now            func() time.Time
+	after          func(time.Duration) <-chan time.Time
 	// wake carries a Wake to the renewal loop's sleep, one slot deep: the instruction is "trade
 	// now", which two of are one.
 	wake chan struct{}
@@ -391,6 +408,7 @@ func New(cfg Config) (*Client, error) {
 		noLauncherCredential: cfg.NoLauncherCredential,
 		scope:                cfg.Scope,
 		asOf:                 cfg.AsOf,
+		approveRequest:       cfg.ApproveRequest,
 		http:                 cfg.HTTP,
 		log:                  cfg.Log,
 		renewBefore:          cfg.RenewBefore,
@@ -422,7 +440,7 @@ func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 // not answer, or answered with a refusal a later trade may cure (an outage, a 408 or a 429; a DPoP
 // refusal; a pod session it holds no registration for yet; a person Dispatch holds), while the
 // held token is still live answers that token, since a client that already holds an identity need
-// not stop for a broker that is merely down or busy; a refusal no retry can cure (finalRefusal: the
+// not stop for a broker that is merely down or busy; a refusal no retry can cure (IsFinalRefusal: the
 // broker's RefusedError.Permanent, or a sign-in the issuer has ended, ErrSignInEnded), and a
 // failure with nothing live left, answer the error and drop the token in hand, so no caller writes
 // with no identity. Token trades once; a caller that waits for a registration to land runs Run,
@@ -480,7 +498,7 @@ func (c *Client) Drop(token *Token) {
 // (Token.renewsAt). It is the shape a caller with something to keep fresh takes — a credential to
 // install, a token file to rewrite — and nothing of that caller restarts across a renewal.
 //
-// It stops with a plain error on a refusal no retry can cure (finalRefusal) — the broker refusing
+// It stops with a plain error on a refusal no retry can cure (IsFinalRefusal) — the broker refusing
 // the identity for good (RefusedError.Permanent), or the issuer ending the person's sign-in it
 // trades (ErrSignInEnded) — dropping the token in hand as Token does, so a Token on this client
 // after Run returns asks again rather than answering it; and it stops when onToken fails. A
@@ -530,7 +548,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		var refused *RefusedError
 		isRefusal := errors.As(err, &refused)
 		switch {
-		case finalRefusal(err):
+		case IsFinalRefusal(err):
 			return err
 		case isRefusal && refused.PodSessionUnregistered():
 			now := c.now()
@@ -690,7 +708,7 @@ func (c *Client) logAt(ctx context.Context, level slog.Level, message string, ar
 }
 
 // tradeHeld is trade, leaving in c.held what the trade leaves in hand: the new token when one
-// lands, and nothing on a refusal no retry can cure (finalRefusal), since the token in hand is
+// lands, and nothing on a refusal no retry can cure (IsFinalRefusal), since the token in hand is
 // then the ended identity's; every other failure leaves the token in hand as it was. Token and
 // Run both trade through it, so the two keep one rule. The caller holds c.mu.
 func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
@@ -698,7 +716,7 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 	switch {
 	case err == nil:
 		c.held.Store(token)
-	case finalRefusal(err):
+	case IsFinalRefusal(err):
 		c.held.Store(nil)
 	}
 	return token, err
@@ -734,6 +752,9 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.asOf != "" {
 		form.Set(oauthwire.FormAsOf, c.asOf)
+	}
+	if c.approveRequest {
+		form.Set(oauthwire.FormApprove, "true")
 	}
 	if c.noLauncherCredential {
 		// Sent only to decline: an absent parameter asks, so a broker that has never heard of
@@ -772,8 +793,15 @@ type tokenAnswer struct {
 	RefreshToken        string      `json:"refresh_token"`
 	CredentialID        string      `json:"credential_id"`
 	CredentialExpiresAt string      `json:"credential_expires_at"`
-	Error               string      `json:"error"`
-	ErrorDescription    string      `json:"error_description"`
+	Scope               string      `json:"scope"`
+	ApproveRequest      *struct {
+		State           string          `json:"state"`
+		Code            string          `json:"code"`
+		ExpiresAt       json.RawMessage `json:"expires_at"`
+		VerificationURI string          `json:"verification_uri"`
+	} `json:"approve_request"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
 }
 
 // post sends one trade and reads the answer. A refusal the broker answered with an OAuth error
@@ -942,6 +970,7 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 		TokenType:    answer.TokenType,
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
+		Scope:        answer.Scope,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
@@ -949,6 +978,28 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt))
 		}
 		token.CredentialExpiresAt = expires.UTC()
+	}
+	if request := answer.ApproveRequest; request != nil {
+		switch request.State {
+		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
+			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
+		default:
+			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+		}
+		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
+		if request.ExpiresAt != nil {
+			var value string
+			var expires time.Time
+			err := json.Unmarshal(request.ExpiresAt, &value)
+			if err == nil {
+				expires, err = time.Parse(time.RFC3339, value)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+			}
+			parsed.ExpiresAt = expires.UTC()
+		}
+		token.ApproveRequest = parsed
 	}
 	// Worked out once the credential's expiry is read, which it reads too (renewalAt).
 	token.renewsAt = c.renewalAt(token, now)
