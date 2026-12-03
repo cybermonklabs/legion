@@ -225,12 +225,15 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
 
+	// The outbox kinds write no kind list of the old kind; their table holds the last list.
+	// Migrations above migrations.OutboxKinds (such as 20261203040055_tree_run) are skipped below
+	// without a line of their own.
+	migrations.OutboxKinds: true,
+
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
 	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
 	branchRefusalsVersion: true,
-	// The tree run (20261203040055) writes no kind list either; the upgrade applies it last.
-	treeRunVersion:        true,
 	20261201022639:        true,
 	20261201022640:        true,
 	doneByChecksVersion:   true,
@@ -270,7 +273,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for _, migration := range all {
-		if thisBranchsMigrationsMainLacks[migration.Version] {
+		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds {
 			continue
 		}
 		if _, err := store.apply(ctx, migration); err != nil {

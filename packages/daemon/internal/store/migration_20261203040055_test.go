@@ -85,14 +85,16 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
 // pod rows the tree generation the release before reads, the root's generation 4, keeps the notice
 // and every issue as it was, tree_generation included, and leaves the store exactly the store the
-// release before migrated, every embedded migration but this one. The header says each statement
-// runs again with no error, so the block runs a second time and must leave the store as the first
-// run left it. The roll forward then applies the migration again: the schema is the one this
-// release migrated, and each row's tree_generation is set again from its generation.
+// release before migrated, every migration below this one. The store is migrated through
+// 20261203040055 and no migration above it, whose own way back would run before this one. The
+// header says each statement runs again with no error, so the block runs a second time and must
+// leave the store as the first run left it. The roll forward then applies this migration again, and
+// no migration above it: the schema is the one this release migrated, and each row's
+// tree_generation is set again from its generation.
 func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, treeRunVersion)
 	row := func(kind, issue, payload string) string {
 		return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('%s', '%s', '%s', 0, now(), '')`, kind, issue, payload)
@@ -109,7 +111,7 @@ func TestTheWayBackOfTheTreeRun(t *testing.T) {
 	issuesBefore := rowsAsText(t, store, issues)
 	migrated := schemaShape(t, store)
 	released := emptyStore(t)
-	migrateAllBut(t, released, treeRunVersion)
+	migrateThrough(t, released, treeRunVersion-1)
 	releasedShape := schemaShape(t, released)
 
 	block := wayBackOf(t, treeRunVersion, treeRunRelease)
@@ -140,9 +142,7 @@ func TestTheWayBackOfTheTreeRun(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migrateThrough(t, store, treeRunVersion)
 	if got := schemaShape(t, store); !reflect.DeepEqual(got, migrated) {
 		extra, missing := shapeDiff(got, migrated)
 		t.Fatalf("the store after the roll forward is not the store this release migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
