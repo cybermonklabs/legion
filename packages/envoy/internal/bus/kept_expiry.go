@@ -52,11 +52,11 @@ const (
 	// walk sends the copy's dead letter.
 	KeptCopySession KeptCopyKind = iota
 	// KeptCopyUnanswered is a copy the listener kept whose publish named no source session: no
-	// one hears of its end, and the walk's line for that end is an ERROR. The publish route keeps no
-	// such send for a role with no live holder (cmd/listener, roleSend.keepTellsNobody), nor does
-	// the send route for a send Dispatch marked with its role (handOffOrKeepRoleSend); a message
-	// published straight onto the role's subject, and a marked send kept for a session that holds
-	// the role live, can still leave one.
+	// one hears of its end, and the walk's line for that end is an ERROR. The publish route
+	// refuses this copy for a role with no live holder by default (cmd/listener, roleSend.noHolder).
+	// Old-daemon compatibility mode can keep it. The send route still refuses it for a send
+	// Dispatch marked with its role (handOffOrKeepRoleSend). A message published straight onto
+	// the role's subject, or a marked send kept for a session that holds the role live, can leave one.
 	KeptCopyUnanswered
 	// KeptCopyOutbox is a copy Dispatch's outbox kept for a role-routed event, under a key of its
 	// own and the event's decimal id as its source event id. The walk ends it with an expiry
