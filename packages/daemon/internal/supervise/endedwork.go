@@ -584,19 +584,19 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 }
 
 // recordGoneEnd is recordEnd for the decisions that find the claim's process already gone and
-// record its end before they take its task back (died, recordDisplaced). Each takes a confirmed
-// task back whatever the claim's state — died and endedFromOutside at once, displaced first thing
-// in its replacement (replaceProcess, replaceNow) — so the task is marked here as taken by this
-// decision (Machine.cutTurnOf), under the id it still holds, and the record says its turn was cut
-// off as the record of a let-go that follows its take-back says it. The take-back then moves the
-// mark to the id it gives the task (interrupted), and letGo clears it with the process. A
+// record its end before they take its task back (died, recordDisplaced). They take a confirmed
+// push task back whatever the claim's state, and a taken task is cut when a turn runs or its
+// own turn ran, unless its report already decided the finish (interruptedTake). Mark the row
+// under the id it still holds so the end records the cut before the take-back. The mark follows
+// the task's id on take-back (interrupted), and letGo clears it with the process. A
 // take-back the store refuses leaves the mark on the task it left confirmed, which no later
 // let-go of this process reads while the record of this launch stands (EndedWork.Generation);
 // a verdict that finds the process running, after which a later end records afresh
 // (EndedWork.Outlived), clears the mark with the judgement it ends (reportedProcess).
 // death, fromOutside, displaced and died are recordEnd's.
 func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
-	if p := m.claim.Pending; p != nil && p.Number == 0 && !p.ConfirmedAt.IsZero() {
+	if p := m.claim.Pending; p != nil && (p.Number == 0 && !p.ConfirmedAt.IsZero() ||
+		p.taken() && !m.finishOwed && (m.inTurn() || m.takesTurnRan())) {
 		m.cutTurnOf = p.ID
 	}
 	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)

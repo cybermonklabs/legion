@@ -109,6 +109,31 @@ func TestANumberGivenBeforeRegistrationBecomesAPushRowForAnOldPlugin(t *testing.
 	h.wantPrompts(0)
 }
 
+func TestAPluginRegisteredWithoutAContractGetsAPushRow(t *testing.T) {
+	const id, text = "new-task", "the task queued after registration"
+	h := newTakeHarnessOf(t, queuedClaim(), func(d *Deps) {
+		d.NoPluginInstall = func(Claim) bool { return true }
+	})
+	h.reach(StateShimConnected)
+	h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile})
+	h.ready()
+	h.wantState(StateReady)
+	if got := h.claim().PluginContract; got != 0 {
+		t.Fatalf("registered plugin contract = %d; want zero", got)
+	}
+
+	h.must(RequestDeliver{Claim: h.token, ID: id, Task: text})
+
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if p := c.Pending; p == nil || p.ID != id || p.Number != 0 || c.TaskWritten != 0 {
+			t.Fatalf("pending = %+v, task written = %d; want unnumbered row %q and no task written", p, c.TaskWritten, id)
+		}
+	}
+	if got := h.harness.wantPrompts(1)[0]; got.DeliveryID != id || !strings.HasSuffix(got.Message, text) {
+		t.Fatalf("prompt = %+v; want task %q sent under %q", got, text, id)
+	}
+}
+
 // takeBeforePushRegistration represents a new launch about to register with
 // an older plugin, while it still holds the preceding launch's taken row.
 func takeBeforePushRegistration(t *testing.T) *takeHarness {

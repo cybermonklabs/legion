@@ -186,6 +186,33 @@ func TestAFalseDeathOfATakeRestoresTheEarlierEndAndTaskMarks(t *testing.T) {
 	}
 }
 
+func TestAFalseDeathOfAnIdleTakeClearsTheInterruptionWhenItsReportIsOwed(t *testing.T) {
+	h, number := overATakesEndedTurn(t, queuedClaim())
+	h.wantState(StateIdle)
+	h.wantReportOwed(true, "before the death,")
+	id := h.pending().ID
+	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+
+	gone := RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}
+	if err := h.handle(gone); err == nil {
+		t.Fatal("want the lifecycle check to refuse the relaunch")
+	}
+	if p := h.pending(); p.Number != number || p.taken() || !p.Interrupted {
+		t.Fatalf("pending after the death = %+v; want task %d taken back and interrupted", p, number)
+	}
+
+	readRunning(t, h.harness)
+
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if p := c.Pending; p == nil || p.ID != id || p.Number != number || p.Interrupted || c.EndedWork.SentAgain != id {
+			t.Errorf("pending after a running read = %+v, sent again = %q; want task %d no longer interrupted and marked sent again under %q",
+				p, c.EndedWork.SentAgain, number, id)
+		}
+	}
+}
+
 func TestFinishingATakeClearsTheSentAgainMark(t *testing.T) {
 	h := newBareTakeHarness(t)
 	h.manualTakes()

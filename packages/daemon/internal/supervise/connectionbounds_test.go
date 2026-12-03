@@ -447,12 +447,10 @@ func TestTakeOfTheNextTaskInheritsNoMarkOfAnEndNeverSeenBegun(t *testing.T) {
 // The mark of a turn that may have run unseen says nothing once the take's own turn has started
 // (turnMayHaveRunUnseen), and the record of a let-go clears it then (recordEnd). A take marked by
 // an end never seen begun runs its own turn, its start and end frames seen, and the process dies
-// before that turn's report comes. No turn was running, and the turn of the take ran on a
-// connection that showed every frame of it, so the let-go's record says no turn of the task was
-// cut off (EndedWork.TaskTurn).
-// The negative control is recordEnd with no clear of the mark (setTurnUnseen): the mark of the end
-// never seen begun stands, and the record says the task's turn was cut off.
-func TestTakeWhoseOwnTurnRanAfterAnEndNeverSeenBegunIsInNoTurnCutOffAtADeath(t *testing.T) {
+// before that turn's report comes. The death records the task's take-back, not an unseen turn.
+// Refusing the relaunch keeps the process in place, so a launch cannot clear the unseen mark
+// before the test reads it.
+func TestDeathClearsTheUnseenMarkOfATakeWhoseTurnRan(t *testing.T) {
 	h := boundsHarness(t)
 	h.takeRunsItsOwnTurn("the first task", 1, false)
 	number := h.takeOf("implement the plan")
@@ -467,15 +465,23 @@ func TestTakeWhoseOwnTurnRanAfterAnEndNeverSeenBegunIsInNoTurnCutOffAtADeath(t *
 		t.Fatalf("the take's own turn left %+v, want task %d's turn run, its report still to come", p, number)
 	}
 
-	h.observe(runtime.Gone)
-
-	h.wantState(StateLaunching)
-	ended := h.claim().EndedWork
-	if ended.Cause == "" {
-		t.Fatalf("the let-go recorded %+v, want a record of the process's end", ended)
+	if !h.m.turnUnseen {
+		t.Fatal("want the blind end's unseen mark to stand before the death")
 	}
-	if ended.TaskTurn {
-		t.Fatalf("the let-go recorded %+v, want no turn of the task recorded as cut off", ended)
+	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	gone := RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}
+	if err := h.handle(gone); err == nil {
+		t.Fatal("want the lifecycle check to refuse the relaunch")
+	}
+
+	if h.m.turnUnseen {
+		t.Error("the death kept the blind end's unseen mark after the take's own turn ran")
+	}
+	if ended := h.claim().EndedWork; !ended.Died || ended.Turn || !ended.TaskTurn {
+		t.Errorf("the death recorded %+v, want only the idle task's take-back marked as cut off", ended)
+	}
+	if p := h.pending(); p.Number != number || p.taken() || !p.Interrupted {
+		t.Errorf("the death left %+v, want task %d taken back and interrupted", p, number)
 	}
 }
 

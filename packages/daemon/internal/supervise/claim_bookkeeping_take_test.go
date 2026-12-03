@@ -168,3 +168,48 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 		h.wantUnarmed("while the view is closed", TimerTurnStart, TimerReport)
 	})
 }
+
+func takeClaimHoldingPushRow(t *testing.T) *takeHarness {
+	t.Helper()
+	h := newBareTakeHarness(t)
+	h.restore(fixture(StateQueued))
+	h.reach(StateReady)
+	c := h.claim()
+	if c.PluginContract != testTakeContract || c.TaskWritten != 0 || c.Pending == nil || c.Pending.Number != 0 {
+		t.Fatalf("plugin contract = %d, task written = %d, pending = %+v; want a take claim holding a push row and no numbered task written",
+			c.PluginContract, c.TaskWritten, c.Pending)
+	}
+	if !h.m.counted().known {
+		t.Fatal("the new process should start with a known turn count")
+	}
+	return h
+}
+
+func TestACutBacklogLosesTheTakeTurnCountOverAPushRow(t *testing.T) {
+	h := takeClaimHoldingPushRow(t)
+	h.reconnectLater()
+	if !h.m.turns.known {
+		t.Fatal("the close alone lost the turn count")
+	}
+
+	h.helloOf(false, false)
+
+	if count := h.m.turns; count.known || !count.cut {
+		t.Fatalf("turn count after the cut hello = %+v; want an unknown count and a cut backlog", count)
+	}
+}
+
+func TestAStartOverAnOpenTurnLosesTheTakeTurnCountOverAPushRow(t *testing.T) {
+	h := takeClaimHoldingPushRow(t)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	if _, open := h.claim().OpenTurn(); !open || !h.m.turns.known {
+		t.Fatal("the first start should leave an open turn and a known turn count")
+	}
+
+	h.must(StreamTurnStart{Claim: h.token})
+
+	if h.m.turns.known {
+		t.Fatal("the second start left the turn count known")
+	}
+}

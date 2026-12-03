@@ -2720,7 +2720,8 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // this daemon's own compaction the turn is recorded on the compaction too: its end would otherwise
 // reach an idle claim, where it means nothing, and the compaction's end would send the owed task
 // into a running agent (compactEnded). A restored claim whose times show a turn open is in the
-// turn an earlier daemon saw start, and a start read again changes nothing.
+// turn an earlier daemon saw start. A start read again changes only the take turn count, since
+// it may follow an end this daemon missed.
 //
 // A turn recorded from the agent's word and a compaction never meet: a compaction is taken only
 // from a ready or idle claim (compactStart), and recordAgentTurn records only a ready or idle one.
@@ -2745,6 +2746,9 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
 	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
+		if m.keepsTakeBookkeeping() {
+			m.counted().lose()
+		}
 		return nil
 	}
 	if m.compacting != nil {

@@ -335,16 +335,14 @@ func (m *Machine) helloView() (served bool) {
 }
 
 // A hello of a take claim without a numbered row ends the restore deadline and leaves the next
-// task with a connected view. The push handlers still own their asks.
+// task with a connected view. A cut backlog still loses the turn count. The push handlers own
+// their asks.
 func (m *Machine) helloWithoutTask(hello StreamHello) {
 	if pendingNumber(m.claim.Pending) != 0 || !m.keepsTakeBookkeeping() {
 		return
 	}
-	readBacklog := m.reconnectEligible() || m.claim.TaskWritten != 0
 	m.helloView()
-	if readBacklog {
-		m.readBacklog(hello)
-	}
+	m.readBacklog(hello)
 }
 
 // askView makes the ask of a reconnect hello over a pending task (reconnected,
