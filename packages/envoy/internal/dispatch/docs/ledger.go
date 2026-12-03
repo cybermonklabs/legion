@@ -567,16 +567,26 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are
-// exact: head is the version the history stands at; recovered, the ceiling of an interrupted prune
-// whose recovery the transaction queued, above which the table's rows are deleted first; rebuilt
-// says a queued rebuild deleted every row the table holds; appended counts the rows queued since,
-// appends and a rebuild's seed, and changed says one of them changed the document's content.
+// exact: head is the version the history stands at; generation, the history generation its room
+// state row holds, which only a rebuild this transaction queued raises (RebuildTx); recovered,
+// the ceiling of an interrupted prune whose recovery the transaction queued, above which the
+// table's rows are deleted first; rebuilt says a queued rebuild deleted every row the table
+// holds; appended counts the rows queued since, appends and a rebuild's seed, and changed says
+// one of them changed the document's content.
 type pendingRoom struct {
-	head      int64
-	recovered *int64
-	rebuilt   bool
-	appended  int64
-	changed   bool
+	head       int64
+	generation int64
+	recovered  *int64
+	rebuilt    bool
+	appended   int64
+	changed    bool
+}
+
+// historyHead is the stored history the transaction's reads stand on: the head its queued writes
+// leave and the generation they leave it at (historyHeadUnderDocumentLock,
+// transactionHistoryHead).
+func (pending *pendingRoom) historyHead() historyHead {
+	return historyHead{head: pending.head, generation: pending.generation}
 }
 
 // pendingRoomOf is room's pendingRoom in the ledger ctx queues tx's writes on, nil when there is

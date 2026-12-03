@@ -92,12 +92,22 @@ type failRoomDuringLoadStore struct {
 	loading, hold chan struct{}
 }
 
-func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the load a room makes (servicePersistenceAdapter.LoadDoc); Load, ygo's own, runs
+// through it, so a cold write's read arms the same failure.
+func (s *failRoomDuringLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil {
 		s.failDuringLoad(room)
 	}
 	return result, err
+}
+
+func (s *failRoomDuringLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {

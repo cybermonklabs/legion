@@ -132,12 +132,23 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
+// LoadRoom is the room's own load and the cold read behind a socket's admission, which is where
+// the window this store holds opens; Load, ygo's, runs through it so a cold write's read lands in
+// the same window.
+func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
 	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
 		s.during()
 	}
 	return result, err
+}
+
+func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 // A browser that opens a document and edits it while a cold write is in flight keeps its edit, and

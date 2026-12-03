@@ -51,7 +51,8 @@ func TestAppendGateReadAfterAQueuedRebuildHoldsNothingOfTheRoom(t *testing.T) {
 				t.Errorf("a room holding every version through %d reads the history as intact=%t, want %t",
 					row.through, intact, row.intact)
 			}
-			if replaced := historyReplaced(row.through, row.read.latest, row.read.historyIntact(row.through)); replaced != row.replaced {
+			stand := roomStand{through: row.through, generation: row.read.generation}
+			if replaced := historyReplaced(stand, row.read.latest, row.read.generation, row.read.historyIntact(row.through)); replaced != row.replaced {
 				t.Errorf("a room holding every version through %d reads the history as replaced=%t, want %t",
 					row.through, replaced, row.replaced)
 			}

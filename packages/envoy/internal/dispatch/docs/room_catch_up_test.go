@@ -158,11 +158,11 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 		t.Fatalf("lock the document: %v", err)
 	}
 	persist := NewPgVersioned(database)
-	head, err := persist.head(ctx, tx, artifactID)
+	stored, err := readHeadState(ctx, tx, artifactID)
 	if err != nil {
-		t.Fatalf("read the head the rebuild replaces: %v", err)
+		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, head, seed); err != nil {
+	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
 		t.Fatalf("rebuild the stored history: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

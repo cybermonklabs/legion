@@ -289,16 +289,25 @@ type rebuildCaptureStore struct {
 	rebuilds int
 }
 
-func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.invalid {
-		s.invalid = false
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route loads through it, with the stored
+// history's own head and generation, so the rebuild that follows judges the history that stands.
+func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	invalid := s.invalid
+	s.invalid = false
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *rebuildCaptureStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -311,9 +320,9 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error) {
+func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error) {
 	s.rebuilds++
-	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
+	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed)
 }
 
 func TestRebuildDocumentWritesThroughItsInjectedPersistence(t *testing.T) {

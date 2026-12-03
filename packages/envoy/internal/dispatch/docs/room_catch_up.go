@@ -57,17 +57,18 @@ const (
 )
 
 // catchUpStatement reads, in one statement and so one snapshot, the bounds of room $1's stored
-// history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
-// headVersion has it) - and every row past $2, the version the room's instance holds every update
-// through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2.
+// history - its lowest version, its head (a prune's checkpoint ceiling while one stands, as
+// headVersion has it) and its history generation (historyGenerationSQL) - and every row past $2,
+// the version the room's instance holds every update through, up to that head. The bounds come
+// back on every row, and on a row of their own with no version when there is nothing past $2.
 const catchUpStatement = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
+		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high,
+		       ` + historyGenerationSQL + ` as generation
 		from doc_updates where artifact_id = $1
 	)
-	select bounds.low, bounds.high, stored.version, stored.update
+	select bounds.low, bounds.high, bounds.generation, stored.version, stored.update
 	from bounds
 	left join doc_updates stored
 		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
@@ -79,28 +80,38 @@ type storedRow struct {
 	update  []byte
 }
 
-// readCatchUp is catchUpStatement through q: the lowest stored version and the head (0 for none),
+// storedBounds is what one read of a document's stored history says about it beside its rows: the
+// lowest stored version and the head (0 for none), and the history generation its room state row
+// holds (0 where no row stands). A room's instance is judged against all three
+// (storedHistoryReplaced).
+type storedBounds struct {
+	low        int64
+	high       int64
+	generation int64
+}
+
+// readCatchUp is catchUpStatement through q: the bounds of the stored history with its generation,
 // and the rows past through in version order.
-func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
+func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (bounds storedBounds, rows []storedRow, err error) {
 	result, err := q.Query(ctx, catchUpStatement, room, through)
 	if err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
 	defer result.Close()
 	for result.Next() {
 		var version *int64
 		var update []byte
-		if err := result.Scan(&low, &high, &version, &update); err != nil {
-			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		if err := result.Scan(&bounds.low, &bounds.high, &bounds.generation, &version, &update); err != nil {
+			return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
 		if version != nil {
 			rows = append(rows, storedRow{version: *version, update: update})
 		}
 	}
 	if err := result.Err(); err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
-	return low, high, rows, nil
+	return bounds, rows, nil
 }
 
 // catchUpRoom brings live, room's resident instance, up to the stored head: it reads the stored
@@ -121,10 +132,16 @@ func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (lo
 // alone (catchUpGone), and the room that replaces it loads at the head. One catch-up of an
 // instance runs at a time (roomInstance.catchUp); the caller holds the document's advisory lock
 // only when it already did (a settlement, reading through its own transaction), and the follower
-// (roomCatchUps) never takes it while it holds that mutex. A history that is no longer the one the
-// instance holds a prefix of is reported, not applied (catchUpReplaced): the caller closes the
-// room. A batch that cannot be merged, applied or broadcast fails the room, which reloads from
-// the store, and is returned as the error.
+// (roomCatchUps) never takes it while it holds that mutex. A history that is no longer the one
+// the instance holds a prefix of - a higher generation than the one it loaded, or bounds it
+// cannot take in - is reported, not applied (catchUpReplaced), and this closes nothing itself. A
+// caller that gets catchUpReplaced answers it one of three ways: it closes the room (the
+// follower's catchUpFor, through closeReplaced), it reloads it (a settlement's readLocked), or,
+// where it holds the document's advisory lock or only reads the store, it asks the follower for a
+// catch-up and leaves the room standing (roomCatchUps.request, as lostAtStoredHead does), since a
+// close flushes the room's persistence, whose appends take that lock. A batch that cannot be
+// merged, applied or broadcast fails the room, which reloads from the store, and is returned as
+// the error.
 //
 // After a batch the document must have nothing pending: every row past the cursor was applied,
 // and each depends only on rows before it, so an item left waiting for a missing dependency is a
@@ -141,14 +158,14 @@ func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live 
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
-	low, high, rows, err := readCatchUp(ctx, q, room, through)
+	bounds, rows, err := readCatchUp(ctx, q, room, through)
 	if s.catchUps.afterRead != nil {
 		s.catchUps.afterRead(room)
 	}
 	if err != nil {
 		return 0, err
 	}
-	if storedHistoryReplaced(through, low, high) {
+	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
 	versions := make([]int64, 0, len(rows))
@@ -229,12 +246,15 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte) (a
 
 // historyReplacedUnderLock reads, under the document's advisory lock, whether room's stored history
 // is replaced under live's cursor (historyReplaced), for the follower to confirm a verdict before
-// it closes the room. Read without the lock the verdict can be this process's own write between
-// its record of its versions and its commit - a live write records them in flight on the cursor
-// before it commits (Ledger.takeRoomCursors), and so does settlement's own repair - which reads
-// as a head below the cursor; under the lock, and once those versions have landed or been
-// dropped (roomCursor.resolved), no such write is in flight. The follower calls it holding no
-// catch-up mutex, so the lock order (advisory lock, then that mutex) holds.
+// it closes the room. It reads the bounds and the history generation in one statement, as the
+// catch-up it confirms reads them, so its confirmation is made on the same facts and cannot
+// overturn a verdict the generation alone decided. Read without the lock the verdict can be this
+// process's own write between its record of its versions and its commit - a live write records
+// them in flight on the cursor before it commits (Ledger.takeRoomCursors), and so does
+// settlement's own repair - which reads as a head below the cursor; under the lock, and once
+// those versions have landed or been dropped (roomCursor.resolved), no such write is in flight.
+// The follower calls it holding no catch-up mutex, so the lock order (advisory lock, then that
+// mutex) holds.
 func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, live *crdt.Doc) (bool, error) {
 	cursor := s.cursorOf(live)
 	if cursor == nil {
@@ -251,18 +271,21 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if err := cursor.resolved(ctx); err != nil {
 		return false, err
 	}
-	through := cursor.heldThrough()
-	var low, high int64
+	var bounds storedBounds
 	if err := tx.QueryRow(ctx, `
-		select coalesce(min(version), 0), coalesce(max(version), 0) from doc_updates where artifact_id = $1
-	`, room).Scan(&low, &high); err != nil {
+		select coalesce(min(version), 0), coalesce(max(version), 0), `+historyGenerationSQL+`
+		from doc_updates where artifact_id = $1
+	`, room).Scan(&bounds.low, &bounds.high, &bounds.generation); err != nil {
 		return false, fmt.Errorf("read the document's stored bounds: %w", err)
 	}
-	return storedHistoryReplaced(through, low, high), nil
+	return storedHistoryReplaced(cursor.stand(), bounds), nil
 }
 
-func storedHistoryReplaced(through, low, high int64) bool {
-	return historyReplaced(through, high, low != 0 && low <= through)
+// storedHistoryReplaced is historyReplaced over the bounds and the generation one read of the
+// stored history saw (storedBounds): a room whose instance stands at stand holds a history the
+// store no longer has.
+func storedHistoryReplaced(stand roomStand, bounds storedBounds) bool {
+	return historyReplaced(stand, bounds.high, bounds.generation, bounds.low != 0 && bounds.low <= stand.through)
 }
 
 // catchUpRetryInterval is the first wait before a room whose catch-up reached no verdict - a read
@@ -404,7 +427,12 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	})
 }
 
-// headNotified is documentHeadChannel's handler.
+// headNotified is documentHeadChannel's handler. A payload carrying a generation above the one
+// the room loaded asks for a catch-up whatever its head: a prune, a rebuild or a delete replaced
+// the history, and its head can stand at or below the room's cursor. One at the room's
+// generation, or one from the build before this one, which sends no generation, is judged by its
+// head alone, as it was before this build: at or below the cursor, the room holds it and nothing
+// is asked for.
 func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 	var head documentHead
 	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
@@ -419,7 +447,8 @@ func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 	}
 	c.ownHead = ""
 	if live := c.service.srv.GetDoc(head.R); live != nil {
-		if cursor := c.service.cursorOf(live); cursor != nil && head.V <= cursor.heldThrough() {
+		if cursor := c.service.cursorOf(live); cursor != nil && head.V <= cursor.heldThrough() &&
+			(head.G == nil || *head.G <= cursor.historyGeneration()) {
 			return
 		}
 	}

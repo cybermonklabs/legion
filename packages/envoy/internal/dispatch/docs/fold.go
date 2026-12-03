@@ -197,12 +197,23 @@ func (p *PgVersioned) foldBuffer() int64 {
 	return foldBufferBytes
 }
 
+// storedLog is what one read of a room's stored history saw: the stamp of the state at its head,
+// the document's history generation beside it, and the count and bytes of the rows at or below
+// that head.
 type storedLog struct {
-	stamp DocumentStamp
-	rows  int
-	bytes int64
+	stamp      DocumentStamp
+	generation int64
+	rows       int
+	bytes      int64
 }
 
+// readStoredLog reads the log of room through tx, the load's repeatable-read transaction: the
+// stamp with the row counts in one statement, then the document's history generation in a
+// statement of its own. Two statements of one snapshot, which repeatable read gives them: the
+// generation is the one the history the stamp names was written at, and the pair is what the room
+// this load leaves behind records (roomLoad.read). It is its own statement rather than a column of
+// the first because the stamp's select list is shared with the reads that want no generation
+// (documentStampSQL, storedVersionSQL).
 func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, error) {
 	var stored storedLog
 	if err := tx.QueryRow(ctx, `
@@ -215,6 +226,9 @@ func readStoredLog(ctx context.Context, tx pgx.Tx, room string) (storedLog, erro
 		) r
 	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `select `+historyGenerationSQL, room).Scan(&stored.generation); err != nil {
+		return storedLog{}, fmt.Errorf("read the document's history generation: %w", err)
 	}
 	return stored, nil
 }
@@ -376,15 +390,16 @@ type LoadedDocument struct {
 }
 
 // LoadDocument is the room's document at its head, decoded once, and the stamp of the state it was
-// decoded from, read as Load reads (loadStored): in one repeatable-read transaction on the rooms
-// pool, folded once that transaction has ended when the rows at or below the head total at most
-// foldBufferBytes and while it streams them inside it otherwise (foldRead), and noted once it has
-// read more than one row. Its document is the one Load's state decodes into (documentThrough), so
-// a read of it shows what a room load would. A history that does not decode is
+// decoded from, read as LoadRoom reads (loadStored): in one repeatable-read transaction on the
+// rooms pool, folded once that transaction has ended when the rows at or below the head total at
+// most foldBufferBytes and while it streams them inside it otherwise (foldRead), and noted once it
+// has read more than one row. Its document is the one LoadRoom's state decodes into
+// (documentThrough), so a read of it shows what a room load would. It builds no room and compares
+// no generation, so it drops the one the load read. A history that does not decode is
 // ErrDocumentUnloadable.
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stamp, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
+	stamp, _, err := p.loadStored(ctx, room, func(head persistence.Version, updates updateSource) (err error) {
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
 		return err
 	})

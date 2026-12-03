@@ -91,15 +91,25 @@ func (s *invalidLoadOnceStore) takeInvalid(room string) bool {
 	return invalid
 }
 
-func (s *invalidLoadOnceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	if s.takeInvalid(room) {
-		head, err := s.VersionedStore.Head(ctx, room)
-		if err != nil {
-			return persistence.LoadResult{}, err
-		}
-		return persistence.LoadResult{Update: []byte{0xff}, Version: head}, nil
+// LoadRoom is where the injection sits: the rebuild route and every reader that builds a room
+// loads through it (docs.StoredLoad), and the stored history's own head and generation come back
+// with the undecodable bytes, so the rebuild that follows judges the history that stands.
+func (s *invalidLoadOnceStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
+	invalid := s.takeInvalid(room)
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if err != nil || !invalid {
+		return loaded, err
 	}
-	return s.VersionedStore.Load(ctx, room)
+	loaded.Update = []byte{0xff}
+	return loaded, nil
+}
+
+func (s *invalidLoadOnceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 func (s *invalidLoadOnceStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {

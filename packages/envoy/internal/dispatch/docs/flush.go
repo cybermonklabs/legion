@@ -253,6 +253,12 @@ func (f *RoomFlush) heldThrough() int64 {
 	return foldAppended(f.cursor.heldThrough(), f.appended(nil))
 }
 
+// historyGeneration is the history generation the instance this flush stores of loaded: a flush
+// appends versions, never a generation, so it is the instance's own (roomCursor).
+func (f *RoomFlush) historyGeneration() int64 {
+	return f.cursor.historyGeneration()
+}
+
 // resolved waits for the in-flight versions of the instance this flush stores of: the versions
 // the flush has appended itself are the caller's own transaction's, which no commit has answered
 // for either, and the gate counts them through heldThrough rather than waiting for them.
@@ -317,7 +323,7 @@ func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush,
 	}
 	first, stored, err := s.persistence.AppendRoomUpdatesTx(ctx, tx, flush.room, flush, updates)
 	if err != nil {
-		return err
+		return s.askCatchUpOnBehind(flush.room, err)
 	}
 	if stored < len(updates) {
 		return fmt.Errorf("%w: room %s's document belongs to a closed issue, which refused %d of the %d updates this transaction flushed",
@@ -476,11 +482,47 @@ func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor
 	}
 	version, err := l.service.persistence.AppendUpdateTx(ctx, tx, room, update, changed)
 	if err != nil {
+		if errors.Is(err, ErrRoomBehindHead) {
+			// The repair is in the room already (applySuppressed) and will never be stored, so
+			// the room has to reload from the store, which failing it does: its browsers
+			// reconnect to a room loaded at the stored head. The settlement answers the same way
+			// once this returns, for the slots it holds (settlement.abandon), and this is the
+			// answer for a caller that reaches no settlement. A catch-up asked of the follower
+			// instead would wait inside its lane for the suppression slot this repair still
+			// holds, since only a failed room's persistence skips that slot
+			// (StoreUpdateContext).
+			l.service.failRoom(room, err)
+		}
 		return err
 	}
 	flush := l.flushFor(room)
 	flush.repairs = append(flush.repairs, version)
 	return nil
+}
+
+// askCatchUpOnBehind asks the follower for one catch-up of room where err refuses a write because
+// the room does not stand on the stored history (ErrRoomBehindHead), and answers err as it was.
+// The caller holds the document's advisory lock, so it cannot close the room itself: a close
+// flushes the room's persistence, whose appends take that lock. The catch-up runs on room sync's
+// lane once the caller's transaction has ended, and reads the bounds and the history generation
+// itself: it applies what the room lacks, or, for a history replaced under the room, closes and
+// reloads it (catchUpFor, closeReplaced). Requests coalesce per room, so a burst of refusals
+// costs one catch-up.
+func (s *Service) askCatchUpOnBehind(room string, err error) error {
+	if errors.Is(err, ErrRoomBehindHead) {
+		s.catchUps.request(room, catchUpAsked)
+	}
+	return err
+}
+
+// askCatchUpOnReplaced is askCatchUpOnBehind for a rebuild's refusal (ErrDocumentLive): the
+// history it judged is not the one stored, so this process's room of the document, where it holds
+// one, can stand on a history that was replaced under it. The refusal is answered as it was.
+func (s *Service) askCatchUpOnReplaced(room string, err error) error {
+	if errors.Is(err, ErrDocumentLive) {
+		s.catchUps.request(room, catchUpAsked)
+	}
+	return err
 }
 
 // repairClass is the commit position the room's update observer recorded for update, a repair

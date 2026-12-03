@@ -258,9 +258,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			return 0, err
 		}
 	}
-	// The cursor is read once the opening pipeline holds the document's lock (appendingThrough),
-	// which waits there for the versions another writer's commit left in flight.
-	heldThrough, gated, err := appendingThrough(ctx, room, flush)
+	// The cursor is read once the opening pipeline holds the document's lock (appendingStand),
+	// which waits there for the versions another writer's commit left in flight, and answers the
+	// generation the room loaded beside the run it holds.
+	stand, gated, err := appendingStand(ctx, room, flush)
 	if err != nil {
 		return 0, err
 	}
@@ -277,7 +278,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, heldThrough, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, conn, room, stand, appendBrowser, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, err
 		}

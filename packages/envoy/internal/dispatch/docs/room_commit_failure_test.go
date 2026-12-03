@@ -256,6 +256,21 @@ func holdFailedEviction(t *testing.T, service *Service, room string) (evicting <
 	return entered, release
 }
 
+// watchRoomFailed reports, each time it is called, whether service failed its room of room: the
+// room still reads failed, or its failed room's eviction has begun, which clears the failure the
+// room reads. A check made after the writer that failed the room answers can find the eviction
+// already done, so it reads both, and holds nothing.
+func watchRoomFailed(t *testing.T, service *Service, room string) func() bool {
+	t.Helper()
+	var evicted atomic.Bool
+	service.beforeFailedEviction = func(name string) {
+		if name == room {
+			evicted.Store(true)
+		}
+	}
+	return func() bool { return service.roomFailure(room) != nil || evicted.Load() }
+}
+
 // A room's batch whose commit fails fails its room, and the versions that commit had in flight
 // are dropped rather than held. Postgres ends the failed transaction, and the document's lock
 // with it, before the client reads the error, so the writer queued on that lock takes it while
@@ -302,6 +317,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 	t.Run("a joined write queued behind the batch", func(t *testing.T) {
 		service, artifactID, failure, window, failed, releaseFailure := newFailingBatchRoom(t)
 		releaseFailure()
+		roomFailed := watchRoomFailed(t, service, artifactID)
 		cursor := residentCursor(t, service, artifactID)
 		head := storedHead(t, service.store, artifactID)
 
@@ -325,7 +341,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		failure.disarm(t)
 
 		err := testwait.Receive(t, "the joined write queued behind the batch to answer", written)
-		if service.roomFailure(artifactID) == nil {
+		if !roomFailed() {
 			t.Error("the room whose batch's commit failed is not failed")
 		}
 		requireNoFailedVersionHeld(t, cursor, head+1)
@@ -338,6 +354,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 	t.Run("a settlement queued behind the batch", func(t *testing.T) {
 		service, artifactID, failure, window, failed, releaseFailure := newFailingBatchRoom(t)
 		releaseFailure()
+		roomFailed := watchRoomFailed(t, service, artifactID)
 		cursor := residentCursor(t, service, artifactID)
 		head := storedHead(t, service.store, artifactID)
 
@@ -358,7 +375,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		failure.disarm(t)
 
 		testwait.Receive(t, "the settlement queued behind the batch to answer", settled)
-		if service.roomFailure(artifactID) == nil {
+		if !roomFailed() {
 			t.Error("the room whose batch's commit failed is not failed")
 		}
 		requireNoFailedVersionHeld(t, cursor, head+1)
@@ -404,6 +421,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 		failure := armCommitFailure(t, service.store, artifactID)
 		failed, releaseFailure := watchFailedCommits(t, service, artifactID)
 		releaseFailure()
+		roomFailed := watchRoomFailed(t, service, artifactID)
 		live := service.srv.GetDoc(artifactID)
 		instance := service.instanceOf(live)
 		cursor := residentCursor(t, service, artifactID)
@@ -427,7 +445,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			t.Fatal("the parked append whose commit failed answered no error")
 		}
 		requireNoFailedVersionHeld(t, cursor, head+1)
-		if service.roomFailure(artifactID) == nil {
+		if !roomFailed() {
 			t.Error("the room whose parked append failed is not failed by its caller")
 		}
 	})

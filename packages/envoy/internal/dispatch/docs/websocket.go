@@ -227,17 +227,17 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 		}
 	}()
 	if loaded, rendered, ok := a.service.takePreload(room); ok {
-		load.read(loaded.Version, loaded.Update, rendered)
+		load.read(loaded.Version, loaded.Generation, loaded.Update, rendered)
 		return nil, nil
 	}
-	result, err := a.store.Load(context.Background(), room)
+	result, err := a.store.LoadRoom(context.Background(), room)
 	if err == nil {
 		err = loadableHistory(result.Update)
 	}
 	if err != nil {
 		return nil, err
 	}
-	load.read(result.Version, result.Update, admissionRendering{})
+	load.read(result.Version, result.Generation, result.Update, admissionRendering{})
 	return nil, nil
 }
 
@@ -892,6 +892,13 @@ func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 // is closed, whenever the room took them (observedBeforeClose). On that refusal (ErrIssueClosed)
 // storeParked calls refuseClosedIssueAppend for the instance that parked them, as
 // StoreUpdateContext does for a refused browser update; any other failed append fails the room.
+//
+// An append the gate admitted on a stored history replaced under the room (storedHistoryHolds,
+// markReplaced) leaves that room on a history it can never catch up to, so once the append is
+// stored this closes and reloads it at the head, as StoreUpdateContext does for a browser's run
+// admitted the same way (roomCursor.takeReplaced, closeRoomOnReplacedHistory). Parked bytes can
+// be the only append a room makes - nothing else of that update is stored - so without this the
+// room would stand on the replaced history until some later classified flush met the gate.
 func (s *Service) storeParked(room string) {
 	for {
 		state := s.lockExistingState(room)
@@ -910,6 +917,8 @@ func (s *Service) storeParked(room string) {
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		if _, err := s.persistence.AppendParkedUpdate(ctx, room, next.update); err != nil {
 			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
+		} else if next.instance.cursor.takeReplaced() {
+			s.closeRoomOnReplacedHistory(room, next.instance)
 		}
 	}
 }

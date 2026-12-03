@@ -216,10 +216,17 @@ type VersionedStore interface {
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
-	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
+	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
+	// LoadRoom is the load of every reader that builds a room from what it loads: the state, its
+	// head and the history generation of that one read (StoredLoad). Load, ygo's own, is the same
+	// read without the generation.
+	LoadRoom(ctx context.Context, room string) (StoredLoad, error)
+	// headState is the head and the history generation in one read of the pool that owns loads,
+	// which a socket's admission makes before its preload is taken (takePreload).
+	headState(ctx context.Context, room string) (historyHead, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
 }
@@ -2525,10 +2532,11 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 }
 
 // currentUpdateCursor is the version q sees the document's stored history standing at: the head
-// a settlement, a version capture and a live write's fork compare a room's cursor against, and the
-// head an append no room's cursor gates goes after (appendUpdateTxClass). Each reads it inside its
-// own transaction, under the document's advisory lock, so no append can land between it and what
-// they write.
+// an append no room's cursor gates goes after (appendUpdateTxClass), and the head a read without
+// the document's lock compares a room against (readStoredHead). Each reads it inside its own
+// transaction, under the document's advisory lock, so no append can land between it and what
+// they write. A decision that compares a room's cursor with the head reads the history
+// generation beside it, in the same statement (currentHistoryHead).
 func currentUpdateCursor(ctx context.Context, q Queryer, artifactID string) (int64, error) {
 	var cursor int64
 	if err := q.QueryRow(ctx, `
@@ -2539,6 +2547,32 @@ func currentUpdateCursor(ctx context.Context, q Queryer, artifactID string) (int
 	return cursor, nil
 }
 
+// historyHead is a document's stored history as one read of it saw it: head, the version it
+// stands at, and generation, the history generation its room state row holds (0 where no row
+// stands). Every decision taken under the document's advisory lock that compares a room's cursor
+// with the head compares the room's generation with this one beside it, both of that one read
+// (historyReplaced): the bounds tell a room behind an intact history from one whose history was
+// replaced at a lower head, and the generation tells it from one replaced at a head it reuses,
+// which no bound can.
+type historyHead struct {
+	head       int64
+	generation int64
+}
+
+// currentHistoryHead is the head currentUpdateCursor reads and the document's history generation,
+// read through q in one statement, so the pair is of one snapshot: the read every decision taken
+// under the document's advisory lock makes of the stored history (readFork, readLocked,
+// captureLiveTextAndAuthors, historyReplacedUnderLock).
+func currentHistoryHead(ctx context.Context, q Queryer, artifactID string) (historyHead, error) {
+	var stored historyHead
+	if err := q.QueryRow(ctx, `
+		select coalesce(max(version), 0), `+historyGenerationSQL+` from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&stored.head, &stored.generation); err != nil {
+		return historyHead{}, fmt.Errorf("read document update cursor and history generation: %w", err)
+	}
+	return stored, nil
+}
+
 // transactionHead is the version artifactID's stored history stands at for tx (currentUpdateCursor),
 // counting the writes tx's ledger has queued to it and not yet run: a transaction that queued one
 // holds the document's lock and knows the head they leave (pendingRoom), and reads nothing.
@@ -2547,6 +2581,17 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 		return pending.head, nil
 	}
 	return currentUpdateCursor(ctx, tx, artifactID)
+}
+
+// transactionHistoryHead is transactionHead with the history generation beside it
+// (currentHistoryHead): the pair a transaction that holds the document's lock hands a rebuild of
+// the history it read (rebuildUpload), counting the writes its ledger has queued, whose generation
+// a queued rebuild carries (pendingRoom).
+func transactionHistoryHead(ctx context.Context, tx pgx.Tx, artifactID string) (historyHead, error) {
+	if pending := pendingRoomOf(ctx, tx, artifactID); pending != nil {
+		return pending.historyHead(), nil
+	}
+	return currentHistoryHead(ctx, tx, artifactID)
 }
 
 // lockSettlementCursor takes the document's advisory lock in a settlement's transaction, which

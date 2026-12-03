@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -76,12 +77,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if cause != "" {
 		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
 	}
-	// The head of the history the refusal below judges. RebuildTx replaces that history only
-	// while the head is still this one, and Load answers no head when it fails, which is the
-	// case this route exists for, so it is read here instead - as Load reads it, and before the
-	// load, so an append that lands between the two leaves the head behind the history judged
-	// and the rebuild refused rather than let through over a history nothing judged.
-	loadedHead, err := s.persistence.Head(ctx, artifactID)
+	// The head and the history generation of the history the refusal below judges, read in one
+	// statement so they name one history. RebuildTx replaces that history only while both are
+	// still these, and LoadRoom answers no head when it fails, which is the case this route
+	// exists for, so they are read here instead - as LoadRoom reads them, and before the load, so
+	// an append, a prune or a rebuild that lands between the two leaves the pair behind the
+	// history judged and the rebuild refused rather than let through over a history nothing
+	// judged.
+	judged, err := s.persistence.headState(ctx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: read the document's head before rebuild: %v", ErrServiceUnavailable, err)
 	}
@@ -90,12 +93,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	// the stored updates. So a load that fails because the history does not load is that same
 	// answer, and the rebuild goes on, as it does for a history that loads into nothing a reader
 	// can use. That is every ErrDocumentUnloadable: a state that does not decode, and one ygo
-	// refuses from its clocks, which will not even merge, so Load itself fails rather than
+	// refuses from its clocks, which will not even merge, so LoadRoom itself fails rather than
 	// returning an update validateUpdate can refuse (mergedThrough). The load error is then what
 	// the report names as the history's fault. Any other load failure is the store's, not the
 	// document's, and the caller may retry past it.
 	var validationErr error
-	loaded, err := s.persistence.Load(ctx, artifactID)
+	loaded, err := s.persistence.LoadRoom(ctx, artifactID)
 	switch {
 	case errors.Is(err, ErrDocumentUnloadable):
 		validationErr = err
@@ -103,7 +106,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: load document before rebuild: %v", ErrServiceUnavailable, err)
 	default:
 		validationErr = validateUpdate(loaded.Update, s.maxPendingItems)
-		loadedHead = loaded.Version
+		// The load read a head and a generation of its own snapshot: where it succeeded, that
+		// pair is the one the rebuild judges, so the two never come from different reads.
+		judged = historyHead{head: int64(loaded.Version), generation: loaded.Generation}
 	}
 	if validationErr == nil {
 		latest, err := savedVersionNumber(ctx, tx, artifactID)
@@ -232,13 +237,16 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("seed rebuilt document tree: %w", err)
 	}
 
-	// RebuildTx replaces the history only if its head is still the one loaded above, which is the
-	// history validated as one that cannot load: a second rebuild of the document on another
-	// process that loaded the same history waits on the owner lock above until this one commits,
-	// then finds the head moved and is refused.
-	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, loadedHead, seed)
+	// RebuildTx replaces the history only if its head and its generation are still the pair read
+	// above, which names the history validated as one that cannot load: a second rebuild of the
+	// document on another process that loaded the same history waits on the owner lock above
+	// until this one commits, then finds the head moved and is refused, and a prune or a delete
+	// that replaced the history at a head this one reuses is caught by the generation.
+	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, seed)
 	if err != nil {
-		return RebuildReport{}, VersionResult{}, err
+		// A refusal leaves this process's room, if it holds one, standing on whatever history is
+		// stored now; the follower reads it once this transaction has ended (askCatchUpOnReplaced).
+		return RebuildReport{}, VersionResult{}, s.askCatchUpOnReplaced(artifactID, err)
 	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()

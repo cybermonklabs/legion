@@ -17,7 +17,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
-	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -526,9 +525,9 @@ type panickingRoomLoadStore struct {
 	cancel func()
 }
 
-func (s *panickingRoomLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *panickingRoomLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if room != s.room || s.loads.Add(1) > 1 {
-		return s.VersionedStore.Load(ctx, room)
+		return s.VersionedStore.LoadRoom(ctx, room)
 	}
 	if s.cancel != nil {
 		s.cancel()

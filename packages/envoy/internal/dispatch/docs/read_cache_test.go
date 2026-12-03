@@ -794,7 +794,8 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 }
 
 // historyDecodeCountingStore counts each read of a document's whole stored history a read of it
-// can make: a cold read's fold (LoadDocument), and a room's or a socket admission's load (Load).
+// can make: a cold read's fold (LoadDocument), and a room's or a socket admission's load
+// (LoadRoom, which ygo's Load runs through).
 type historyDecodeCountingStore struct {
 	VersionedStore
 	folds, loads atomic.Int64
@@ -805,9 +806,17 @@ func (s *historyDecodeCountingStore) LoadDocument(ctx context.Context, room stri
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *historyDecodeCountingStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	s.loads.Add(1)
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 // The text an agent reads takes the server-owned attributes off each ask block, and reads each

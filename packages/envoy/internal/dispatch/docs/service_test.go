@@ -5878,17 +5878,25 @@ func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
 }
 
 // failingOnceVersionedStore fails the first load of the stored document, of either kind: a room's
-// (Load) or a cold read's (LoadDocument).
+// (LoadRoom, which ygo's Load runs through) or a cold read's (LoadDocument).
 type failingOnceVersionedStore struct {
 	VersionedStore
 	loads atomic.Int32
 }
 
-func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *failingOnceVersionedStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if s.loads.Add(1) == 1 {
-		return persistence.LoadResult{}, errors.New("transient load failure")
+		return StoredLoad{}, errors.New("transient load failure")
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *failingOnceVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 func (s *failingOnceVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -5908,17 +5916,27 @@ type failingVersionedStore struct {
 	respectContext bool
 }
 
-func (s failingVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+// LoadRoom is where the injection sits: a room's load reads through it (LoadDoc, loadTree), and
+// so does Load, which the reads that build no room make.
+func (s failingVersionedStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if s.respectContext && ctx.Err() != nil {
-		return persistence.LoadResult{}, ctx.Err()
+		return StoredLoad{}, ctx.Err()
 	}
 	if s.loadErr != nil {
-		return persistence.LoadResult{}, s.loadErr
+		return StoredLoad{}, s.loadErr
 	}
 	if s.loadUpdate != nil {
-		return persistence.LoadResult{Update: s.loadUpdate, Version: 1}, nil
+		return StoredLoad{Update: s.loadUpdate, Version: 1}, nil
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s failingVersionedStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {

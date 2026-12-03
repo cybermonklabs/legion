@@ -90,6 +90,10 @@ type roomInstance struct {
 type roomLoad struct {
 	mu   sync.Mutex
 	head int64
+	// generation is the history generation the load's read saw beside that head (StoredLoad),
+	// which the instance this load leaves behind records on its cursor and every decision taken
+	// under the document's advisory lock compares with the stored row's (roomCursor).
+	generation int64
 	// state is the durable state the load read (read), until the room's load hook takes it
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
@@ -126,13 +130,15 @@ func (s *Service) beginRoomLoad(room string) *roomLoad {
 }
 
 // read records what the load's read of the store saw: the head, the version the room it loads
-// holds every update through, the state through that head, which the room's load applies next
-// (takeState), and rendered, what a document socket's admission read and rendered of that state,
-// when the load took that socket's preload, zero when the load read the store itself (takeLoaded).
-func (load *roomLoad) read(head persistence.Version, state []byte, rendered admissionRendering) {
+// holds every update through, the generation that read saw beside it (StoredLoad), the state
+// through that head, which the room's load applies next (takeState), and rendered, what a
+// document socket's admission read and rendered of that state, when the load took that socket's
+// preload, zero when the load read the store itself (takeLoaded). The head and the generation are
+// of one read, so the room this load leaves behind stands on one history.
+func (load *roomLoad) read(head persistence.Version, generation int64, state []byte, rendered admissionRendering) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.head = int64(head)
+	load.head, load.generation = int64(head), generation
 	load.state, load.size, load.rendered = state, len(state), rendered
 }
 
@@ -225,15 +231,21 @@ func (load *roomLoad) dropReservedLocked(version int64) bool {
 	return true
 }
 
-// start is the instance this load leaves behind: it stands at the head the load read, with every
-// version took recorded and a commit landed since folded in, in order and only where each follows
-// the one before, as every advance of a cursor is (advanceRoomCursor), and with the reservations
-// no commit has answered for yet in flight on its cursor. The load holds it from here, so a
-// version appended before ygo publishes the loaded room still reaches it.
+// start is the instance this load leaves behind: it stands at the head the load read, at the
+// history generation that read saw, with every version took recorded and a commit landed since
+// folded in, in order and only where each follows the one before, as every advance of a cursor is
+// (advanceRoomCursor), and with the reservations no commit has answered for yet in flight on its
+// cursor. The generation is set here and never moves: an instance stands on the history it
+// loaded, and a stored history at a higher generation is one it can only be closed and loaded
+// again for (historyReplaced). The load holds the instance from here, so a version appended
+// before ygo publishes the loaded room still reaches it.
 func (load *roomLoad) start() *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
-	load.instance = &roomInstance{hold: roomHold{loaded: load.head}, cursor: roomCursor{through: load.head}}
+	load.instance = &roomInstance{
+		hold:   roomHold{loaded: load.head},
+		cursor: roomCursor{through: load.head, generation: load.generation},
+	}
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
 	}
@@ -363,6 +375,16 @@ func (s *Service) residentCursorResolved(ctx context.Context, room string) error
 // a rebuild - is refused while through is not the durable head (the gate's appendDerived), because
 // what it would write is rendered from a document missing that update.
 type roomCursor struct {
+	// generation is the history generation the instance's load read beside its head (StoredLoad,
+	// roomLoad.start), 0 for a document with no room state row. It is set where the cursor is
+	// made and never written again, so every reader reads it without the mutex: an instance
+	// stands on the history it loaded, and a prune, a rebuild or a history delete raises the row's
+	// generation past it. A decision taken under the document's advisory lock compares it with
+	// the generation the stored history holds now, beside the bounds (historyReplaced): the
+	// bounds cannot tell a history replaced at a head the room's own cursor reuses, and the
+	// generation can.
+	generation int64
+
 	mu      sync.Mutex
 	through int64
 	above   []int64
@@ -625,6 +647,20 @@ func (cursor *roomCursor) held() (through int64, above []int64) {
 	return cursor.through, slices.Clone(cursor.above)
 }
 
+// historyGeneration is the history generation cursor's instance loaded. It takes no mutex: the
+// generation is set where the cursor is made and never written again (roomCursor).
+func (cursor *roomCursor) historyGeneration() int64 {
+	return cursor.generation
+}
+
+// stand is where cursor's instance stands against its document's stored history: the committed
+// run it holds every update through and the generation it loaded, the pair every decision taken
+// under the document's advisory lock compares with one read of that history (historyReplaced).
+// The caller has waited for the in-flight versions first (resolved).
+func (cursor *roomCursor) stand() roomStand {
+	return roomStand{through: cursor.heldThrough(), generation: cursor.historyGeneration()}
+}
+
 func (cursor *roomCursor) markReplaced() {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
@@ -696,21 +732,31 @@ func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documen
 	return nil
 }
 
-// appendingThrough is the version appendingCursor holds every update through, read now, and
-// whether any cursor gates the append at all: the through an append made under ctx hands its gate
-// (gateAppend). Its caller reads it once it holds the document's advisory lock, so a peer of the
-// same room whose append committed under that lock has already landed its versions on the cursor.
+// roomStand is where a room instance stands against its document's stored history: through, the
+// version it holds every update through, and generation, the history generation its load read.
+// Every decision taken under the document's advisory lock compares the pair with one read of the
+// stored history - the bounds and the row's generation - rather than the head alone
+// (historyReplaced, appendGateRead).
+type roomStand struct {
+	through    int64
+	generation int64
+}
+
+// appendingStand is where appendingCursor stands, read now, and whether any cursor gates the
+// append at all: what an append made under ctx hands its gate (gateAppend). Its caller reads it
+// once it holds the document's advisory lock, so a peer of the same room whose append committed
+// under that lock has already landed its versions on the cursor.
 //
 // It waits first until that cursor holds no in-flight version (roomCursor.resolved): the lock
 // passes on at a writer's commit, so the run that writer is storing can still be unresolved when
 // this append takes the lock, and the gate reads the committed run alone.
-func appendingThrough(ctx context.Context, room string, flush *RoomFlush) (through int64, gated bool, err error) {
+func appendingStand(ctx context.Context, room string, flush *RoomFlush) (stand roomStand, gated bool, err error) {
 	cursor := appendingCursor(ctx, room, flush)
 	if cursor == nil {
-		return 0, false, nil
+		return roomStand{}, false, nil
 	}
 	if err := cursor.resolved(ctx); err != nil {
-		return 0, false, err
+		return roomStand{}, false, err
 	}
-	return cursor.heldThrough(), true, nil
+	return roomStand{through: cursor.heldThrough(), generation: cursor.historyGeneration()}, true, nil
 }

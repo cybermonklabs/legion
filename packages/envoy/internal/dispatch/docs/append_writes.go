@@ -97,17 +97,17 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 				return 0, 0, err
 			}
 		}
-		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
+		pending = recordPendingRoom(ctx, tx, room, read.historyHead(), recovered)
 	}
 	read = read.after(pending)
-	through, gated, err := appendingThrough(ctx, room, flush)
+	stand, gated, err := appendingStand(ctx, room, flush)
 	if err != nil {
 		return 0, 0, err
 	}
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool
-		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, through, kind, updates, read, p.maxPendingItems, p.closeMargin)
+		head, admitted, replaced, err = gateAppend(ctx, p.logger, tx, room, stand, kind, updates, read, p.maxPendingItems, p.closeMargin)
 		if err != nil {
 			return 0, 0, err
 		}

@@ -129,12 +129,20 @@ type rebuildRaceStore struct {
 	between func()
 }
 
-func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+func (s *rebuildRaceStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	if room == s.room {
 		s.once.Do(s.between)
-		return persistence.LoadResult{}, fmt.Errorf("%w: injected unloadable history for rebuild race test", ErrDocumentUnloadable)
+		return StoredLoad{}, fmt.Errorf("%w: injected unloadable history for rebuild race test", ErrDocumentUnloadable)
 	}
-	return s.VersionedStore.Load(ctx, room)
+	return s.VersionedStore.LoadRoom(ctx, room)
+}
+
+func (s *rebuildRaceStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, nil
 }
 
 // TestEveryLockedDecisionReadsTheRoomsGeneration is TD8 (dispatch://INFRA-7423, D8):
@@ -375,11 +383,11 @@ func TestEveryLockedDecisionReadsTheRoomsGeneration(t *testing.T) {
 			t.Fatalf("begin RebuildTx tx: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		// At the base commit RebuildTx takes only (loaded persistence.Version); step 6 adds the
-		// loaded generation so RebuildTx checks both head and generation against doc_room_state.
-		// Calling it with loaded=V when doc_room_state moved from genOld to genNew fails at the
-		// base commit because RebuildTx succeeds instead of returning ErrDocumentLive.
-		_, rebuildErr := versioned.RebuildTx(ctx, tx, pair.artifactID, persistence.Version(V), seed)
+		// RebuildTx takes the head and the generation its caller read of the history it judged
+		// (step 6). The caller here read (V, genOld), and doc_room_state now stands at genNew at
+		// that same head, so the rebuild must refuse: the history it would replace is not the one
+		// it judged.
+		_, rebuildErr := versioned.RebuildTx(ctx, tx, pair.artifactID, persistence.Version(V), genOld, seed)
 		if !errors.Is(rebuildErr, ErrDocumentLive) {
 			t.Fatalf("RebuildTx at reused head %d after generation moved %d -> %d returned %v, want ErrDocumentLive",
 				V, genOld, genNew, rebuildErr)

@@ -60,10 +60,11 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
 	}
-	head, err := currentUpdateCursor(ctx, tx, room)
+	stored, err := currentHistoryHead(ctx, tx, room)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
+	head := stored.head
 	st.readHead = head
 	// The gate, before this settlement reads the document or writes anything. The room it holds
 	// must stand at that head: with two envoy-dispatch processes on one Postgres, an update the
@@ -95,7 +96,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if err := st.cursor.resolved(ctx); err != nil {
 		return settleDone, st.stoppedShort(err)
 	}
-	if st.cursor != nil && st.cursor.heldThrough() != head {
+	if st.cursor != nil && roomOffHistory(st.cursor.stand(), stored) {
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {
 		case err != nil:
@@ -111,17 +112,17 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 			// The rollback releases the document's advisory lock, which the room's close needs: a
 			// close flushes the room's persistence, whose appends take that lock.
 			_ = tx.Rollback(ctx)
-			refusal := fmt.Errorf("%w: room %s holds the document through update %d, and the stored history was replaced under it (head %d)",
-				ErrRoomBehindHead, room, st.cursor.heldThrough(), head)
+			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
+				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, stored.generation)
 			if parent.Err() != nil {
 				return settleDone, st.stoppedShort(refusal)
 			}
 			s.reloadReplacedRoom(parent, room, state, st.generation, st.doc, refusal)
 			return settleDone, settleOutcome{next: settleReloaded}
 		}
-		if through := st.cursor.heldThrough(); through != head {
-			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d after its catch-up, the stored document stands at %d",
-				ErrRoomBehindHead, room, through, head))
+		if stand := st.cursor.stand(); roomOffHistory(stand, stored) {
+			return settleDone, st.stoppedShort(fmt.Errorf("%w: room %s holds the document through update %d of history generation %d after its catch-up, the stored document stands at %d, generation %d",
+				ErrRoomBehindHead, room, stand.through, stand.generation, head, stored.generation))
 		}
 	}
 	// The settlement reads the document three times, and each read has its own name: read is this
