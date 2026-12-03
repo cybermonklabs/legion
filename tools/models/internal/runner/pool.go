@@ -100,7 +100,7 @@ func runCheckPoolFrom[T any](ctx context.Context, jobs, workers, tasks int, queu
 		pool.Go(func() {
 			for i := range queue {
 				if interruptErr(ctx) != nil {
-					continue // Start nothing after an interrupt; drain the queue.
+					continue
 				}
 				value, used := measure(ctx, func(ctx context.Context) T { return run(ctx, i) })
 				results <- result{i, value, used}
