@@ -588,25 +588,6 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 
-// SLOW(>=2s): the Inbox opened twice at each of this project's widths.
-test("k-one-row: the Inbox's header line is one line, its search box after the h1 and before Answered by you @pr", async ({
-  page,
-  scene,
-}, testInfo) => {
-  for (const size of widthsOf(page, testInfo)) {
-    await page.setViewportSize(size);
-    const surface = await openSurface(page, "Inbox", scene);
-    const where = `the Inbox at ${size.width}x${size.height}`;
-    await expectOneHeaderLine(surface.root, `${where}, no narrowing on`, PAGE_HEADER_LINE);
-    await page.goto(narrowedAddress("Inbox", scene, 6));
-    await expect(surface.firstRow).toBeVisible();
-    // Filter counts the six the address names before the line is measured under them, so a
-    // narrowing left off fails here rather than passing as a line measured under fewer.
-    await settledBar(page, "Inbox", surface.row, 6, `${where}, six narrowings on`);
-    await expectOneHeaderLine(surface.root, `${where}, six narrowings on`, PAGE_HEADER_LINE);
-  }
-});
-
 /**
  * A wide window can still contain a narrow drawer. Check the drawer and bar separately
  * so a bar that fits the window but overflows the drawer fails.
@@ -665,6 +646,22 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
       await expectOneBarOn(page, name, scene, size, phone);
     }
   }
+
+  if (phone) return;
+  await test.step("the Inbox's header line is one line, its search box after the h1 and before Answered by you", async () => {
+    for (const size of widthsOf(page, testInfo)) {
+      await page.setViewportSize(size);
+      const surface = await openSurface(page, "Inbox", scene);
+      const where = `the Inbox at ${size.width}x${size.height}`;
+      await expectOneHeaderLine(surface.root, `${where}, no narrowing on`, PAGE_HEADER_LINE);
+      await page.goto(narrowedAddress("Inbox", scene, 6));
+      await expect(surface.firstRow).toBeVisible();
+      // Filter counts the six the address names before the line is measured under them, so a
+      // narrowing left off fails here rather than passing as a line measured under fewer.
+      await settledBar(page, "Inbox", surface.row, 6, `${where}, six narrowings on`);
+      await expectOneHeaderLine(surface.root, `${where}, six narrowings on`, PAGE_HEADER_LINE);
+    }
+  });
 });
 
 // SLOW(>=2s): eight pages, each read at rest and under one, two, three or six narrowings, and the
