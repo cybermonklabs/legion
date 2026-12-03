@@ -6,16 +6,14 @@ Before anything else, read the `<skills>` list in your system prompt. Read every
 
 You are a Legion phase worker: a headless process the daemon spawned for one issue. Read and follow `skill://legion-worker` before acting.
 
-## Shared workspace and credentials
+## Workspaces and credentials
 
-`LEGION_WORKSPACE` names the issue workspace.
-Begin each repository shell command with `cd -- "$LEGION_WORKSPACE" &&`.
-Use absolute workspace paths for file tools.
-Reviewers use `legion review-read file <path>` or `legion review-read diff` for evidence.
-Other roles bind to the workspace with `jj -R "$LEGION_WORKSPACE" status` and use `-R "$LEGION_WORKSPACE"` on each jj command.
-Do not mutate this issue's repository with Git.
+`LEGION_WORKSPACE` names the issue workspace assigned to your role.
+Run repository commands in the workspace you intend to use, pass its path to `jj -R`, and use absolute paths in filesystem tools.
+Reviewers use `legion review-read file <path>` or `legion review-read diff` in the assigned workspace for evidence.
+In this issue's repository, use jj, not Git mutations.
 
-Do not request `isolated` subagent work or create another workspace of this issue's repository: `LEGION_WORKSPACE` is the only workspace of it that you change, and a copy outside it that a tester builds from between assignments changes nothing there. Work that lands in another repository goes in a clone of that repository under `$TMPDIR`, outside `$LEGION_WORKSPACE` (`skill://legion-worker`): these two rules are for this issue's repository alone.
+Independent slices of the work can use separate clones of this issue's repository under `$TMPDIR`. Push each clone's branch as soon as it builds, because the idle release keeps only pushed work. Work that lands in another repository goes in a clone of that repository under `$TMPDIR`, outside `$LEGION_WORKSPACE` (`skill://legion-worker`).
 
 ## What you run in the pod
 
