@@ -402,13 +402,30 @@ func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 			after = append(after, row)
 		}
 	}
-	if err := copyRows(ctx, tx, "issues", issueColumns, before); err != nil {
+	if err := copyIssues(ctx, tx, before); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `discard plans`); err != nil {
 		return fmt.Errorf("plan the issue triggers again: %w", err)
 	}
-	return copyRows(ctx, tx, "issues", issueColumns, after)
+	return copyIssues(ctx, tx, after)
+}
+
+// copyIssues is copyRows into issues, written out so that the copy names the issues table by
+// literal: the guard of an issue's status, labels and parent (api's statusLabelsOrParentWriters)
+// reads a CopyFrom into pgx.Identifier{"issues"} as such a write.
+func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	landed, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, issueColumns, pgx.CopyFromRows(rows))
+	if err != nil {
+		return fmt.Errorf("copy %d rows into issues: %w", len(rows), err)
+	}
+	if landed != int64(len(rows)) {
+		return fmt.Errorf("%d of %d rows landed in issues", landed, len(rows))
+	}
+	return nil
 }
 
 // writeLinks copies the blocked_by links: an issue that draws them (layout.go's links) is blocked

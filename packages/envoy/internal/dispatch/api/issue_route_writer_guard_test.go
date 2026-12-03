@@ -271,6 +271,8 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"internal/dispatch/mergewindow/mergewindowtest/harness.go", "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 	{"internal/dispatch/store/storetest/listseed/listseed.go", "the lists' corpus fixture (dispatch://INFRA-7293): it seeds synthetic issues, with their statuses, into the database of a list-page test or of the load stack's seed (loadgen seed-lists), before the reads they measure, " +
 		serverImportsNone},
+	{"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go", "the issue list's corpus fixture (dispatch://INFRA-7548): it seeds synthetic issues, with their statuses, labels and parents, into the database of an issue-list test or of the load stack's seed (loadgen seed-issue-lists), before the reads they measure, " +
+		serverImportsNone},
 }
 
 // serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request
@@ -307,8 +309,9 @@ func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
 }
 
 // serverImportsNoneWriters is how many writers of statusLabelsOrParentWriters end their reason with
-// serverImportsNone: the delivery history fixture and the lists' corpus fixture.
-const serverImportsNoneWriters = 2
+// serverImportsNone: the delivery history fixture, the lists' corpus fixture and the issue list's
+// corpus fixture.
+const serverImportsNoneWriters = 3
 
 // statusLabelsOrParentWriter answers the index in statusLabelsOrParentWriters of the writer that
 // path, a path from the module's root, belongs to, and false for a path of no such writer.

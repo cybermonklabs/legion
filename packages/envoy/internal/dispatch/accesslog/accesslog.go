@@ -119,8 +119,9 @@ const (
 // The forms of an issue list's advances filter that its line names as advances_form
 // (NoteAdvancesForm).
 const (
-	// advancesFormOne is one priority id alone: the list of one priority.
-	advancesFormOne = "one"
+	// AdvancesFormOne is one priority id alone: the list of one priority, which the load harness's
+	// report reads a row of its own for.
+	AdvancesFormOne = "one"
 	// advancesFormKeyword is none, any, or both, and no id.
 	advancesFormKeyword = "keyword"
 	// advancesFormSeveral is any other set: two ids or more, or an id beside a keyword.
@@ -403,19 +404,19 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	completed := false
 	defer func() { rec.write(route, r, address(r), clk.Now(), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
-	if !rec.hijacked && (rec.flushed || rec.written > bufferBeforeChunkingSize) {
-		if err := http.NewResponseController(rec.ResponseWriter).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			if rec.closedByClient || MarkClosedByClient(rec) {
-				completed = true
-				return
-			}
-			if rec.stream.streamed {
-				rec.stream.end = StreamEndWrite
-			}
-			panic(http.ErrAbortHandler)
-		}
+	if rec.hijacked || (!rec.flushed && rec.written <= bufferBeforeChunkingSize) {
+		completed = true
+		return
 	}
-	completed = true
+	err := http.NewResponseController(rec.ResponseWriter).Flush()
+	if err == nil || errors.Is(err, http.ErrNotSupported) || rec.closedByClient || MarkClosedByClient(rec) {
+		completed = true
+		return
+	}
+	if rec.stream.streamed {
+		rec.stream.end = StreamEndWrite
+	}
+	panic(http.ErrAbortHandler)
 }
 
 // Note records who the server took this request's sender for. The authentication layer calls it
@@ -566,7 +567,7 @@ func NoteAdvancesForm(ctx context.Context, priorities int, keyword bool) {
 	form := ""
 	switch {
 	case priorities == 1 && !keyword:
-		form = advancesFormOne
+		form = AdvancesFormOne
 	case priorities == 0 && keyword:
 		form = advancesFormKeyword
 	case priorities > 0:

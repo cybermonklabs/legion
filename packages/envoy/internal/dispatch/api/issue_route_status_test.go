@@ -260,8 +260,8 @@ func TestRouteStatusIsUnknownWithoutAConfiguredListener(t *testing.T) {
 // no route cost no listener call: the detail and the page of a listing (readIssueListing reads the
 // roster only for a routed row). The unpaged listings (`?project=TEST`, the pinned list) stream,
 // and a stream resolves the roster once before it holds its connection, whether or not a row is
-// routed (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing", round 5 of
-// its review, dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970): each of those
+// routed (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing",
+// dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970): each of those
 // two reads makes one listener call, where the TTLs of this server are zero, and shows the issue
 // with a null route_status as before.
 func TestUnroutedIssueHasNoRouteStatusAndCostsNoListenerCall(t *testing.T) {

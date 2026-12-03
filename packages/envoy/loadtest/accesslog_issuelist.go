@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // The issue list's report (dispatch://INFRA-7548, c-limits), which loadgen accesslog gives for a
@@ -50,12 +52,10 @@ func filterRow(filter string) string { return filter + "=" }
 // so a template that holds it carries the key filter.
 var queryHoleKeys = map[string]string{"{il_keys_100}": "key"}
 
-// The advances values that name no priority (api's parseAdvancesFilter), and the advances_form of
-// a line whose filter names one priority id alone (accesslog.NoteAdvancesForm).
+// The advances values that name no priority (api's parseAdvancesFilter).
 const (
 	advancesNoneValue = "none"
 	advancesAnyValue  = "any"
-	advancesFormOne   = "one"
 )
 
 // dispatchSharedPool is how many connections Dispatch's shared pool holds, the pool every request
@@ -183,7 +183,7 @@ func lineForm(l accessLine) listForm {
 	for _, key := range strings.Split(l.QueryKeys, ",") {
 		f.addFilter(key)
 	}
-	f.onePriority = f.route == issueListV1Route && l.AdvancesForm == advancesFormOne
+	f.onePriority = f.route == issueListV1Route && l.AdvancesForm == accesslog.AdvancesFormOne
 	return f
 }
 

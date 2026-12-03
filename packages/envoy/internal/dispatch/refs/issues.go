@@ -359,6 +359,15 @@ var issueRepoAnswer = `repo as (
 // every walk of the chain, so it terminates even if a raced reparent ever commits a cycle. A row
 // carries its depth, so no two rows of one chain are equal and the walk is a `union all`.
 func IssueChainTerm(chain, from string) string {
+	return IssueChainTermOver(chain, from, "issues")
+}
+
+// IssueChainTermOver is IssueChainTerm whose walk reads each parent from source, a table or a term
+// the statement defines before it with at least the columns of issues the walk reads (key,
+// parent_key, project_key, priority and repo), in place of the issues table: api's filtered
+// listings under ancestor= climb over the rows their subtree's walk already read (ancestor_nodes),
+// so their chains read no row of issues.
+func IssueChainTermOver(chain, from, source string) string {
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
 		       true as in_project, true as repo_open, true as priority_open, 0 as depth
@@ -369,7 +378,7 @@ func IssueChainTerm(chain, from string) string {
 		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
 		       c.priority_open and ` + issueRowNoPriority + `,
 		       c.depth + 1
-		from ` + chain + ` c join issues p on p.key = c.parent_key
+		from ` + chain + ` c join ` + source + ` p on p.key = c.parent_key
 		where c.depth < ` + issueDepthCapSQL + `
 	)`
 }

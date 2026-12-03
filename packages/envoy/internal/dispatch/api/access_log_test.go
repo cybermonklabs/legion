@@ -211,8 +211,8 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 // that. The reads that read no roster carry 0 there: a page of a list with no routed issue
 // (readIssueListing reads the roster only for a routed row). The unpaged list streams, and a stream
 // resolves the roster before it holds its connection whether or not a row is routed
-// (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing", round 5 of its
-// review, dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970), so the unpaged list
+// (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing",
+// dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970), so the unpaged list
 // of a project with no routed issue waits on the listener too: its roster_wait_ms is at least the
 // same 40 ms. All the lines count the statements their reads ran.
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {

@@ -5,7 +5,20 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
+
+// IssueNewestEventID is the id of the newest event of the issue whose key the SQL expression key
+// names, as a scalar subquery: null for an issue with no event, since the subquery then answers no
+// row. It is grouped by issue_key, which turns off the planner's min/max rewrite (order by id desc
+// limit 1), whose backward scan of the primary key would pass every newer event of other issues.
+// The broker's append (events.Broker) and the boot fill (FillIssueLastEventIDs) read it;
+// migration 20261203094525's triggers write the same read in their own SQL.
+func IssueNewestEventID(key string) string {
+	return `(select max(e.id) from events e where e.issue_key = ` + key + ` group by e.issue_key)`
+}
 
 // IssueLastEventIDFillBatch is the number of unfilled issues each committed batch locks and
 // updates when filling issues.last_event_id at boot.
@@ -19,7 +32,8 @@ const (
 
 // issueLastEventIDFill holds the batch size, backoff waits, wait bound and optional test hooks
 // for filling issues.last_event_id. Production boots use FillIssueLastEventIDs with the defaults
-// above; tests construct a value with shorter waits and bound directly.
+// above; tests construct a value with shorter waits and bound directly. Every caller sets the
+// first four fields.
 type issueLastEventIDFill struct {
 	batch       int
 	initialWait time.Duration
@@ -51,29 +65,12 @@ func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
 }
 
 func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) {
-	batch := f.batch
-	if batch <= 0 {
-		batch = IssueLastEventIDFillBatch
-	}
-	initialWait := f.initialWait
-	if initialWait <= 0 {
-		initialWait = issueLastEventIDFillInitialWait
-	}
-	maxWait := f.maxWait
-	if maxWait <= 0 {
-		maxWait = issueLastEventIDFillMaxWait
-	}
-	waitBound := f.waitBound
-	if waitBound <= 0 {
-		waitBound = issueLastEventIDFillWaitBound
-	}
-
 	var written, batches int64
 	var waitingSince time.Time
-	wait := initialWait
+	backoff := duty.Backoff{First: f.initialWait, Max: f.maxWait}
 
 	for {
-		rows, err := fillIssueLastEventIDsBatch(ctx, s, batch)
+		rows, err := fillIssueLastEventIDsBatch(ctx, s, f.batch)
 		if err != nil {
 			return written, err
 		}
@@ -81,7 +78,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 			written += rows
 			batches++
 			waitingSince = time.Time{}
-			wait = initialWait
+			backoff.Reset()
 			slog.Info("dispatch: issues.last_event_id fill committed a batch", "rows", rows, "written", written, "batches", batches)
 			if f.afterBatch != nil {
 				f.afterBatch(rows)
@@ -109,25 +106,17 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 
 		if waitingSince.IsZero() {
 			waitingSince = time.Now()
-			wait = initialWait
 		}
 		elapsed := time.Since(waitingSince)
-		if elapsed >= waitBound {
-			return written, fmt.Errorf("fill issues.last_event_id: %d issue(s) with events still have a null last_event_id after waiting %s", remaining, waitBound)
+		if elapsed >= f.waitBound {
+			return written, fmt.Errorf("fill issues.last_event_id: %d issue(s) with events still have a null last_event_id after waiting %s", remaining, f.waitBound)
 		}
 		if f.afterEmpty != nil {
 			f.afterEmpty(remaining)
 		}
-
-		sleepFor := min(wait, waitBound-elapsed)
-		timer := time.NewTimer(sleepFor)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return written, ctx.Err()
-		case <-timer.C:
+		if err := clock.Real().Sleep(ctx, min(backoff.Next(), f.waitBound-elapsed)); err != nil {
+			return written, err
 		}
-		wait = min(wait*2, maxWait)
 	}
 }
 
@@ -140,9 +129,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 		return 0, fmt.Errorf("begin an issues.last_event_id fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	// Each issue's max(events.id) is grouped by issue_key, which turns off the planner's min/max
-	// rewrite (order by id desc limit 1), whose backward scan of the primary key would pass every
-	// newer event of other issues.
+	// Each issue's newest event id is IssueNewestEventID's grouped read.
 	tag, err := tx.Exec(ctx, `
 		with batch as materialized (
 			select i.key
@@ -153,7 +140,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 			for no key update skip locked
 		), computed as (
 			select b.key,
-			  (select max(e.id) from events e where e.issue_key = b.key group by e.issue_key) as max_id
+			  `+IssueNewestEventID("b.key")+` as max_id
 			from batch b
 		)
 		update issues i

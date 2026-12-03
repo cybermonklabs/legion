@@ -2551,7 +2551,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 		arguments := []any{
 			[]string{"P02"}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{1}, false,
 			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
-			(*time.Time)(nil), []string(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}), 50, 0,
+			(*time.Time)(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}), 50, 0,
 		}
 		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: listIssuesV2PageQuery, arguments: arguments}}, false)
 		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) || len(control.unclassified()) == 0 {

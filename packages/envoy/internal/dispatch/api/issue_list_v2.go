@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -164,34 +163,32 @@ func (k v2IssueListTextKey) name() string {
 	return name
 }
 
-// Plain /api/v2 filter clauses: identical to the pre-access /api/v2 filters ($1..$19) plus $20
-// bound to access.VisibilityArgument(viewer) for access.ProjectClause.
+// issueListAccessFilterV2 is the reader's access over the issue aliased `i` in every /api/v2
+// listing text: access.ProjectClause over $19, which binds access.VisibilityArgument(viewer), the
+// parameter after issueListFiltersV2's.
+var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
+
+// issueListFiltersV2WithAccess and issuePriorityFilterTermsV2WithAccess are the plain /api/v2
+// texts' filters and priority terms: issueListFiltersV2 ($1..$18) and the priority terms over its
+// project arm, each with the reader's access (issueListAccessFilterV2, $19).
 var (
 	issueListFiltersV2WithAccess = issueListFiltersV2 + `
-		  and ` + access.ProjectClause("i.project_key", "$20")
+		  and ` + issueListAccessFilterV2
 	issuePriorityFilterTermsV2WithAccess = issuePriorityFilterTermsOver(
-		issueListProjectFilterV2 + ` and ` + access.ProjectClause("i.project_key", "$20"),
+		issueListProjectFilterV2 + ` and ` + issueListAccessFilterV2,
 	)
 )
 
+// issueListFiltersV2WithAccessParameters is the last parameter every /api/v2 listing text binds
+// before its own: the viewer's ($19).
 const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1
 
-// v2IssueListTextsBundle holds every /api/v2 issue-list statement text built at package init,
-// indexed both by structured key (for handler dispatch) and by name (for the access inventory).
-type v2IssueListTextsBundle struct {
-	byKey  map[v2IssueListTextKey]string
-	byName map[string]string
-}
-
-func buildV2IssueListTexts() v2IssueListTextsBundle {
-	bundle := v2IssueListTextsBundle{
-		byKey:  map[v2IssueListTextKey]string{},
-		byName: map[string]string{},
-	}
-	add := func(key v2IssueListTextKey, sqlText string) {
-		bundle.byKey[key] = sqlText
-		bundle.byName[key.name()] = sqlText
-	}
+// buildV2IssueListTexts writes every /api/v2 issue-list statement text, keyed by what the handler
+// reads it by. A set with none of the list's own filters is a plain text, issueListingQuery over
+// the /api/v2 filters with the reader's access, answering each issue's last_event_id after its
+// summary.
+func buildV2IssueListTexts() map[v2IssueListTextKey]string {
+	texts := map[v2IssueListTextKey]string{}
 	var sets []v2IssueFilterSet
 	for _, changedAfter := range []bool{false, true} {
 		for _, ancestor := range []bool{false, true} {
@@ -203,31 +200,31 @@ func buildV2IssueListTexts() v2IssueListTextsBundle {
 	sets = append(sets, v2IssueFilterSet{ChangedAfter: true, ProjectScan: true})
 	for _, set := range sets {
 		if set.ChangedAfter {
-			add(v2IssueListTextKey{filters: set, examined: true}, issueChangedAfterExaminedV2Query(set))
+			texts[v2IssueListTextKey{filters: set, examined: true}] = issueChangedAfterExaminedV2Query(set)
 		}
 		for _, pinned := range []bool{false, true} {
 			for _, routes := range []bool{false, true} {
 				key := v2IssueListTextKey{filters: set, pinned: pinned, routes: routes}
 				switch {
 				case !set.hasFilter():
-					add(key, issuePlainListingV2Query(pinned, !routes))
+					texts[key] = issueListingQuery(issueListFiltersV2WithAccess, issuePriorityFilterTermsV2WithAccess,
+						issueListFiltersV2WithAccessParameters, pinned, !routes, true, false, "i.last_event_id")
 				case set.ChangedAfter:
-					add(key, issueChangedAfterListingV2Query(set, pinned, routes))
+					texts[key] = issueChangedAfterListingV2Query(set, pinned, routes)
 				default:
-					add(key, issueFilteredListingV2Query(set, pinned, routes))
+					texts[key] = issueFilteredListingV2Query(set, pinned, routes)
 				}
 			}
 		}
 	}
-	return bundle
+	return texts
 }
 
-// v2IssueListBuilt and the four plain /api/v2 statement variables are initialized as package vars
-// (before any init or test var such as priority_list_harness_test.go's listingStatements reads them).
+// v2IssueListBuiltByKey and the four plain /api/v2 statement variables are initialized as package
+// vars (before any init or test var such as priority_list_harness_test.go's listingStatements
+// reads them).
 var (
-	v2IssueListBuilt       = buildV2IssueListTexts()
-	v2IssueListBuiltByKey  = v2IssueListBuilt.byKey
-	v2IssueListBuiltByName = v2IssueListBuilt.byName
+	v2IssueListBuiltByKey = buildV2IssueListTexts()
 
 	listIssuesV2Query           = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: false, routes: true}]
 	listPinnedIssuesV2Query     = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: true, routes: true}]
@@ -235,73 +232,15 @@ var (
 	listPinnedIssuesV2PageQuery = v2IssueListBuiltByKey[v2IssueListTextKey{pinned: true, routes: false}]
 )
 
-// V2IssueListTexts returns a copy of every statement text the /api/v2 issue-list builder wrote,
-// keyed by its inventory name, so tests can hold every generated text to the access rule.
+// V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its
+// inventory name (v2IssueListTextKey.name), so tests can hold every generated text to the access
+// rule.
 func (s *server) V2IssueListTexts() map[string]string {
-	return maps.Clone(v2IssueListBuiltByName)
-}
-
-// issuePlainListingV2Query builds one plain /api/v2 listing statement (no ancestor= or key=):
-// the same shape as issueListingQuery, carrying access.ProjectClause in matched ($20) and reading
-// i.last_event_id as its final column.
-func issuePlainListingV2Query(pinned, paged bool) string {
-	parameter := issueListFiltersV2WithAccessParameters + 1
-	pinnedJoin := ""
-	if pinned {
-		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", parameter)
-		parameter++
+	texts := make(map[string]string, len(v2IssueListBuiltByKey))
+	for key, text := range v2IssueListBuiltByKey {
+		texts[key.name()] = text
 	}
-	const chain = "subjects_chain"
-	rowColumns, rows, from, seed := issueListRowColumns+", i.last_event_id", "filtered", "filtered i", "filtered i"
-	pageTerms, columns := "", issueSummaryColumns(issueAdvancesColumns)+",\n\t       i.last_event_id"
-	if paged {
-		rowColumns, rows = `i.key, i.status, i.rank, i.created_at`, "listed"
-		from, seed = "listed join issues i on i.key = listed.key", "subjects s join issues i on i.key = s.key"
-		pageTerms = fmt.Sprintf(`, page as (
-		select i.key from filtered i
-		order by %s
-		limit $%d offset $%d
-	), listed as (
-		select p.key, true as in_page from page p
-		union all
-		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, parameter, parameter+1)
-		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
-	}
-	terms := issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin) + `, ` +
-		issueComponentsTermsOn(chain) + `, ` +
-		refs.IssueRepoTermsOn(chain) + `, ` +
-		refs.IssuePriorityTermsOn(chain)
-	return `with recursive ` + issueAdvancesFilterTerms + `, ` + issuePriorityFilterTermsV2WithAccess + `, ` +
-		issueListFiltered(issueListFiltersV2WithAccess, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
-		select key from ` + rows + `
-	), ` + refs.IssueChainTerm(chain, seed) + `, ` + terms + `
-	select ` + columns + `
-	from ` + from + `
-	` + issueSummaryJoins(true) + `
-	order by ` + issueListOrder + `
-`
-}
-
-// issueFilteredChainTerm writes a parent-chain climb named chain starting from `from` (which names
-// each subject as `i`) and climbing parent rows from `sourceTable` (either `ancestor_nodes` for
-// `ancestor=` texts, reading zero extra rows from `issues`, or `issues` for `key=`-only texts).
-// It mirrors refs.IssueChainTerm's columns and stop flags verbatim so refs.IssueRepoTermsOn,
-// refs.IssuePriorityTermsOn, issueComponentsTermsOn and issueAdvancesTermsOn work over it.
-func issueFilteredChainTerm(chain, from, sourceTable string) string {
-	return chain + ` as (
-		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
-		       true as in_project, true as repo_open, true as priority_open, 0 as depth
-		from ` + from + `
-		union all
-		select c.start, p.key, p.parent_key, c.project_key, p.priority, p.repo,
-		       c.in_project and ` + refs.IssueParentInProject + `,
-		       c.repo_open and c.repo is null and ` + refs.IssueParentInProject + `,
-		       c.priority_open and c.priority is null,
-		       c.depth + 1
-		from ` + chain + ` c join ` + sourceTable + ` p on p.key = c.parent_key
-		where c.depth < ` + parentDepthCapSQL + `
-	)`
+	return texts
 }
 
 // issueFilteredCandidateColumns are the columns of an issue a filtered /api/v2 text carries from
@@ -406,7 +345,7 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 	)`
 
 	filterChainSeed := `base_matched i where (` + issueFilterChainGate + `)`
-	filterChainTerms := issueFilteredChainTerm("filter_chain", filterChainSeed, chainSource) + `, filter_priority_chain as (
+	filterChainTerms := refs.IssueChainTermOver("filter_chain", filterChainSeed, chainSource) + `, filter_priority_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from filter_chain c
 		where c.priority_open and (cardinality($7::smallint[]) > 0 or $8::boolean)
@@ -460,25 +399,25 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 
 // issueFilteredRowFilter is the filters of a filtered /api/v2 text that one issue row (aliased i)
 // decides alone: the project, the reader's access ($19), the statuses, the parent, the windows, the
-// labels and open. base_matched holds its rows to it, and a changed_after page's walk counts the
-// examined issues that pass it (issueChangedCandidatesTerm), so the two never disagree. A routes text
-// leaves out the move read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the
-// parameter types ($1..$19) of the paged and the routes texts the same.
+// labels and open, each the arm the plain texts read (issueListStatusFilter and those beside it).
+// base_matched holds its rows to it, and a changed_after page's walk counts the examined issues
+// that pass it (issueChangedCandidatesTerm), so the two never disagree. A routes text leaves out
+// the move read (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter
+// types ($1..$19) of the paged and the routes texts the same.
 func issueFilteredRowFilter(routes bool) string {
 	movedTypeGuard := ""
 	if routes {
 		movedTypeGuard = "\n\t\t  and ($14::boolean or true)"
 	}
 	return issueListProjectFilterV2 + `
-		  and ` + access.ProjectClause("i.project_key", "$19") + `
-		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
-		  and ($3 = '' or i.parent_key = $3)
-		  and ($4::timestamptz is null or i.updated_at >= $4)
-		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
+		  and ` + issueListAccessFilterV2 + `
+		  and ` + issueListStatusFilter + `
+		  and ` + issueListParentFilter + `
+		  and ` + issueListUpdatedFromFilter + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListLabelFilter + `
 		  and ` + issueListOpenFilter + `
-		  and ($9::timestamptz is null or i.closed_at >= $9)
-		  and ($10::timestamptz is null or i.closed_at < $10)` + movedTypeGuard
+		  and ` + issueListClosedFilter + movedTypeGuard
 }
 
 // issueFilteredSummaryTerms are the terms that resolve each page item's inherited values (its
@@ -531,21 +470,17 @@ func issueFilteredSubjectsSeed(f v2IssueFilterSet) string {
 //	then in order: anchor text (if f.Ancestor), keys text[] (if f.Key),
 //	login text (if pinned), limit int and offset int (if !routes).
 func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string {
-	nextParam := issueListFiltersV2Parameters + 1
-	anchorParam := ""
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
+	anchorParam, keyParam := "", ""
 	if f.Ancestor {
-		anchorParam = fmt.Sprintf("$%d", nextParam)
-		nextParam++
+		anchorParam = param()
 	}
-	keyParam := ""
 	if f.Key {
-		keyParam = fmt.Sprintf("$%d", nextParam)
-		nextParam++
+		keyParam = param()
 	}
 	pinnedJoin := ""
 	if pinned {
-		pinnedJoin = fmt.Sprintf("\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = $%d and s.pinned", nextParam)
-		nextParam++
+		pinnedJoin = issuePinnedJoin(param())
 	}
 	startTerms, chainSource := issueFilteredStartTerms(f, anchorParam, keyParam)
 	terms := startTerms + `, ` +
@@ -560,24 +495,25 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool) string
 	}
 
 	const chain = "subjects_chain"
+	limit, offset := param(), param()
 	pageTerms := fmt.Sprintf(`page as (
 		select i.key from filtered i
 		order by %s
-		limit $%d offset $%d
+		limit %s offset %s
 	), listed as (
 		select p.key, true as in_page from page p
 		union all
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
-	)`, issueListOrder, nextParam, nextParam+1)
+	)`, issueListOrder, limit, offset)
 	columns := "(select count(*) from filtered) as total, listed.in_page,\n\t       " +
 		issueSummaryColumns(issueAdvancesColumns) + ",\n\t       i.last_event_id"
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from listed
-	), ` + issueFilteredChainTerm(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + refs.IssueChainTermOver(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
 	select ` + columns + `
 	from listed join issues i on i.key = listed.key
-	` + issueFilteredSummaryJoins() + `
+	` + issueSummaryJoins(issueProgressLateral, true) + `
 	order by ` + issueListOrder + `
 `
 }
@@ -662,12 +598,7 @@ func issueChangedCandidatesTerm(f v2IssueFilterSet, projectsParam, cursorParam, 
 // f.Ancestor), keys text[] (if f.Key), the cursor bigint, the horizon bigint, login text (if
 // pinned) and limit int (if !routes). A changed_after read takes no offset.
 func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) string {
-	nextParam := issueListFiltersV2Parameters + 1
-	param := func() string {
-		named := fmt.Sprintf("$%d", nextParam)
-		nextParam++
-		return named
-	}
+	param := nextParameters(issueListFiltersV2WithAccessParameters)
 	anchorParam, keyParam := "", ""
 	if f.Ancestor {
 		anchorParam = param()
@@ -679,7 +610,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	pinnedJoin, pinnedPasses := "", ""
 	if pinned {
 		login := param()
-		pinnedJoin = "\n\t\tjoin user_issue_state s on s.issue_key = i.key and s.login = " + login + " and s.pinned"
+		pinnedJoin = issuePinnedJoin(login)
 		pinnedPasses = "\n\t\t  and exists (select 1 from user_issue_state s where s.issue_key = i.key and s.login = " + login + " and s.pinned)"
 	}
 	limitParam, passes, goOn := "", "", ""
@@ -710,11 +641,11 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 		limit ` + limitParam + `
 	), subjects as (
 		select key from page
-	), ` + issueFilteredChainTerm(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
+	), ` + refs.IssueChainTermOver(chain, issueFilteredSubjectsSeed(f), chainSource) + `, ` + issueFilteredSummaryTerms(chain) + `
 	select ` + issueSummaryColumns(issueAdvancesColumns) + `,
 	       i.last_event_id
 	from page join issues i on i.key = page.key
-	` + issueFilteredSummaryJoins() + `
+	` + issueSummaryJoins(issueProgressLateral, true) + `
 	order by ` + changedAfterOrder + `
 `
 }
@@ -728,12 +659,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 // Parameters, in order: anchor text (if f.Ancestor), keys text[] (if f.Key), projects text[] (if
 // f.ProjectScan, whose first is the project), the cursor bigint and the horizon bigint.
 func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
-	nextParam := 1
-	param := func() string {
-		named := fmt.Sprintf("$%d", nextParam)
-		nextParam++
-		return named
-	}
+	param := nextParameters(0)
 	anchorParam, keyParam, projectsParam := "", "", ""
 	if f.Ancestor {
 		anchorParam = param()
@@ -754,36 +680,6 @@ func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 	select count(*), coalesce(max(i.last_event_id), 0)
 	from changed_candidates i
 `
-}
-
-// issueFilteredSummaryJoins is issueSummaryJoins(true) with issueProgressLateral in place of the
-// grouped `where c.parent_key in (select key from subjects)` subquery: a filtered /api/v2 page has
-// at most 250 items, and the correlated lateral always probes issues_parent_key per page item
-// rather than risking a hash semi-join sequential scan of issues on smaller corpora.
-func issueFilteredSummaryJoins() string {
-	return `left join (
-		select l.issue_key, array_agg(l.target_key order by l.target_key) as keys
-		from issue_links l
-		where l.kind = 'blocked_by' and l.issue_key in (select key from subjects)
-		group by l.issue_key
-	) blockers on blockers.issue_key = i.key
-	left join (
-		select a.issue_key, a.id::text as id
-		from artifacts a
-		where a.is_primary and a.issue_key in (select key from subjects)
-	) spec on spec.issue_key = i.key
-	left join (
-		select a.issue_key, count(*) as total
-		from asks a
-		where a.state = 'open' and a.issue_key in (select key from subjects)
-		group by a.issue_key
-	) open_asks on open_asks.issue_key = i.key` +
-		issueProgressLateral + `
-	` + issueListAdvancesJoin + `
-	` + issueComponentsJoin + `
-	` + refs.IssueRepoJoin + `
-	` + refs.IssuePriorityJoin + `
-	` + issueMovedJoin
 }
 
 // v2IssueRouteCandidate is one candidate row read by the first step of a `route_status` listing
@@ -903,13 +799,16 @@ func scanIssueRouteCandidatesV2(ctx context.Context, q queryer, listQuery string
 	return candidates, rows.Err()
 }
 
-// resolveRosterForListing loads the Envoy route roster for a listing that holds at least one
-// routed issue, refusing 503 when a judged route_status filter cannot be evaluated.
+// resolveRosterForListing loads the Envoy route roster for a listing of either version that holds
+// at least one routed issue, refusing 503 when a judged route_status filter cannot be evaluated.
 func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request, routeStatus string) (routeRoster, bool) {
 	judged := routeStatus != "" && routeStatus != model.RouteUnknown
 	var roster routeRoster
 	var err error
 	if judged {
+		// A filter for a judged state cannot be cut from an answer it could not read: a failed
+		// read of the stored answer is the database's failure and is answered as one, and only
+		// a listener that did not answer is the listener's.
 		if roster, err = s.readRouteRoster(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return routeRoster{}, false
@@ -918,6 +817,8 @@ func (s *server) resolveRosterForListing(w http.ResponseWriter, r *http.Request,
 		roster = s.routeRosterOrUnknown(r.Context())
 	}
 	if judged && !roster.answered {
+		// No route can be judged, so a filter for a judged state refuses rather than answer
+		// a list that would read as "every route reaches someone" (or "nobody's does").
 		if roster.reason == model.RouteReasonRefilling {
 			writeEnvoyRefilling(w, r, roster.retryAfter)
 			return routeRoster{}, false
@@ -1089,10 +990,9 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 	kept := keptRouteCandidates(candidates, roster, read.routeStatus, 0)
 	total := len(kept)
-	start := min(read.page.Offset, total)
-	end := start + min(read.page.Limit, total-start)
-	pageKeys := make([]string, 0, end-start)
-	for _, candidate := range kept[start:end] {
+	listed := pageOf(kept, read.page).Items
+	pageKeys := make([]string, 0, len(listed))
+	for _, candidate := range listed {
 		pageKeys = append(pageKeys, candidate.key)
 	}
 	if len(pageKeys) == 0 {

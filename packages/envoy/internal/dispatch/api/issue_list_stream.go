@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An unpaged GET /api/v1/issues listing of the present streams its body: it answers the same
@@ -104,9 +105,13 @@ type issueStream struct {
 	routeStatus string
 	roster      routeRoster
 	blockSize   int
+	// issues holds one fetch's issues, which fetch resets and refills: each block is written
+	// before the next fetch reads its rows.
+	issues []model.IssueSummary
 	// block holds one fetch's bytes: the stream builds each block of the body in it, then
-	// writes it with one Write.
-	block bytes.Buffer
+	// writes it with one Write. encoder writes each issue into block.
+	block   bytes.Buffer
+	encoder *json.Encoder
 	// began is whether the status and the headers are written, and so whether the answer can still
 	// be another. opened is whether the body's `[` is in a block, and written how many body
 	// bytes have been written to the response writer. flushed is whether the stream has flushed
@@ -136,6 +141,8 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 		roster:    s.routeRosterOrUnknown(r.Context()),
 		blockSize: cmp.Or(s.issueStreamBlockSize, defaultIssueStreamBlockSize),
 	}
+	stream.issues = make([]model.IssueSummary, 0, stream.blockSize)
+	stream.encoder = json.NewEncoder(&stream.block)
 	if cause, err := stream.run(ctx, bound); err != nil {
 		stream.fail(ctx, cause, err)
 	}
@@ -166,14 +173,19 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		release()
 	}()
 
+	// The transaction's limits and the cursor's declaration go in one round trip, run in order: a
+	// limit the database refuses ends the batch before the cursor is declared. The three limits
+	// are one statement (set_config with is_local true is SET LOCAL), so the line's db_calls counts
+	// the round trip as two statements, the limits and the cursor.
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
-	if _, err := tx.Exec(ctx, fmt.Sprintf(
-		"set local cursor_tuple_fraction = 1; set local statement_timeout = '%dms'; set local idle_in_transaction_session_timeout = '%dms'",
-		wholeMilliseconds(statementBound), wholeMilliseconds(bound))); err != nil {
-		return accesslog.StreamEndDatabase, fmt.Errorf("set the limits of a streamed issue listing's transaction: %w", err)
-	}
-	if _, err := tx.Exec(ctx, "declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...); err != nil {
-		return accesslog.StreamEndDatabase, fmt.Errorf("declare the cursor of a streamed issue listing: %w", err)
+	batch := &pgx.Batch{}
+	store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
+		"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)",
+		fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
+	store.QueueExec(batch, "declare the cursor of a streamed issue listing",
+		"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return accesslog.StreamEndDatabase, err
 	}
 
 	fetch := fmt.Sprintf("fetch forward %d from %s", stream.blockSize, issueStreamCursor)
@@ -222,7 +234,7 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 		return nil, 0, err
 	}
 	defer rows.Close()
-	issues := make([]model.IssueSummary, 0, stream.blockSize)
+	stream.issues = stream.issues[:0]
 	fetched := 0
 	for rows.Next() {
 		var row issueSummaryRow
@@ -240,35 +252,35 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 		if stream.routeStatus != "" && (issue.RouteStatus == nil || *issue.RouteStatus != stream.routeStatus) {
 			continue
 		}
-		issues = append(issues, issue)
+		stream.issues = append(stream.issues, issue)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	return issues, fetched, nil
+	return stream.issues, fetched, nil
 }
 
 // write builds the bytes that WriteJSON writes for this block's issues and writes them with one
 // Write: `[` before the stream's first issue, a comma before each other, each issue as
-// json.Marshal writes it, and, for the last block, `]` and a newline, or `[]` and a newline for a
-// list of no issue. Nothing is written, the status and `[` included, before the first issue. A
-// block that the fetch filled is flushed once the first flush would carry compressibleMinimum
-// bytes, so the client reads it while the stream reads the next; the last block is not, since
-// the answer ends with it, and a list that one block holds is one write.
+// json.Marshal writes it (stream.encoder, whose Encode writes those bytes and a newline, which
+// write drops), and, for the last block, `]` and a newline, or `[]` and a newline for a list of
+// no issue. Nothing is written, the status and `[` included, before the first issue. A block that
+// the fetch filled is flushed once the first flush would carry compressibleMinimum bytes, so the
+// client reads it while the stream reads the next; the last block is not, since the answer ends
+// with it, and a list that one block holds is one write.
 func (stream *issueStream) write(issues []model.IssueSummary, last bool) error {
 	stream.block.Reset()
 	for index := range issues {
-		encoded, err := json.Marshal(issues[index])
-		if err != nil {
-			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, err)
-		}
 		if stream.opened {
 			stream.block.WriteByte(',')
 		} else {
 			stream.block.WriteByte('[')
 			stream.opened = true
 		}
-		stream.block.Write(encoded)
+		if err := stream.encoder.Encode(issues[index]); err != nil {
+			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, err)
+		}
+		stream.block.Truncate(stream.block.Len() - 1)
 	}
 	switch {
 	case !last:

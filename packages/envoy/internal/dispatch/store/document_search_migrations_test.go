@@ -31,11 +31,11 @@ const issuesLastEventIDTrigger = 20261203094525
 // 20261101182454, 20261117100015 and 20261203094525 are each functions and triggers and nothing
 // else, which is what lets them ship: the pre-deploy census refuses any migration that locks a
 // table above its size limit, and each trigger's table is among the largest a deployment holds
-// (artifact_versions is 5.2 GiB in production; events is larger). Neither statement reads a row,
-// so the time the migration holds its lock does not grow with the table and the limit does not
-// apply to it (pgmigrate tableSizeExemption), a constraint trigger included. The limit is injected
-// at one byte so the test needs no gigabyte, over a database at the migration before each, where
-// its table is already above that.
+// (artifact_versions is 5.2 GiB in production; events is larger). No statement of the three
+// migrations reads a row, so the time each holds its lock does not grow with its table and the
+// limit does not apply to it (pgmigrate tableSizeExemption), a constraint trigger included. The
+// limit is injected at one byte so the test needs no gigabyte, over a database at the migration
+// before each, where its table is already above that.
 func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {

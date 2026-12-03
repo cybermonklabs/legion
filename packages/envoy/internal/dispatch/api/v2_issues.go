@@ -741,19 +741,21 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
 		return
 	}
+	// Every text of the list binds these first ($1 to $19): issueListFiltersV2's parameters, then
+	// the reader's visibility (issueListAccessFilterV2).
+	common := []any{
+		projects, statuses, parent,
+		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+		priorities, unsetPriority,
+		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+		advances, noAdvances, anyAdvances,
+		filters.Moved, filters.Own, labelsFrom, labelsTo,
+		store.MicrosecondCeiling(filters.UpdatedTo),
+		viewerArg,
+	}
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{
-			filters: filterSet,
-			common: []any{
-				projects, statuses, parent,
-				store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
-				priorities, unsetPriority,
-				store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-				advances, noAdvances, anyAdvances,
-				filters.Moved, filters.Own, labelsFrom, labelsTo,
-				store.MicrosecondCeiling(filters.UpdatedTo),
-				viewerArg,
-			},
+			filters: filterSet, common: common,
 			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.pageQuery,
@@ -766,10 +768,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 
-	arguments := []any{projects, statuses, parent,
-		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
-		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo, store.MicrosecondCeiling(filters.UpdatedTo), []string(nil), viewerArg}
+	arguments := common
 	if filters.Pinned {
 		arguments = append(arguments, login)
 	}

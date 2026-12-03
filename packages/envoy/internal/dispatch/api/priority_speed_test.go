@@ -801,8 +801,8 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 // access.VisibilityArgument, which an /api/v2 listing binds and casts to jsonb) are every value
 // the arguments of the reads counted here hold, and any other stops the test rather than be
 // written wrong. Each is written as pgx sends it: a nil list of strings and a nil time as null, as
-// GET /api/v2/issues sends the keys of no ref= (issueListFiltersV2's $19) and a window it was given
-// no bound of, an empty list as '{}', and the JSON as its text.
+// GET /api/v2/issues sends a window it was given no bound of, an empty list as '{}', and the JSON
+// as its text.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
