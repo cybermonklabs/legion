@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch` refuses a call that gives stdin to two flags when a flag names stdin as `/dev/stdin`,
+  `/dev/fd/0` or `/proc/self/fd/0`, as it already refused two flags given `-`. Before, on a pipe,
+  the second flag read nothing and the call sent an empty value, such as an empty `--observed`
+  reading of `dispatch result`.
+time: 2026-12-03T18:18:42Z
+custom:
+    Issue: INFRA-7612

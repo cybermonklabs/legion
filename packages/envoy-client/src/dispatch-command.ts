@@ -20,9 +20,9 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
  *
  * A field's kind decides its flags:
- * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-` reads stdin, and one
- *   flag of a call may read it); `--<field> -` is refused, except `dispatch artifact --path`,
- *   whose value names a local file;
+ * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
+ *   `/dev/fd/0` and `/proc/self/fd/0` each read stdin, and one flag of a call may read it);
+ *   `--<field> -` is refused, except `dispatch artifact --path`, whose value names a local file;
  * - integer or number: `--<field> <n>`;
  * - boolean: `--<field>` (true) and `--no-<field>` (false);
  * - nullable: `--clear-<field>` sends null;
@@ -167,6 +167,15 @@ export interface CommandFlagRow {
 }
 
 const STDIN = "-";
+/** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
+ *  reads it: `-`, which `readFileText` reads from file descriptor 0, and `/dev/stdin`,
+ *  `/dev/fd/0` and `/proc/self/fd/0`, which it opens as files. */
+const STDIN_PATHS: ReadonlySet<string> = new Set([
+  STDIN,
+  "/dev/stdin",
+  "/dev/fd/0",
+  "/proc/self/fd/0",
+]);
 /** What every `--<field>-file` and `--<field>-json-file` flag's help says of its bytes
  *  (`readFileText`, `parseCommand`'s `unstorable` parse). */
 const FILE_BYTES_RULE =
@@ -493,17 +502,22 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
-  let stdinFlag: string | undefined;
+  // The first flag that read stdin, and the path it named stdin by.
+  let stdinReader: { readonly flag: string; readonly path: string } | undefined;
   // The field and the bytes of the first file or stdin a flag read whose bytes are not UTF-8.
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
 
   const read = (flag: string, field: string, path: string): string | undefined => {
-    if (path === STDIN) {
-      if (stdinFlag !== undefined) {
-        problems.push(`${stdinFlag} and ${flag} both read stdin (-); only one flag can`);
+    // A second read of stdin from a pipe gets nothing, since the first took all of it, so the
+    // second flag is refused and not read.
+    if (STDIN_PATHS.has(path)) {
+      if (stdinReader !== undefined) {
+        problems.push(
+          `${stdinReader.flag} ${stdinReader.path} and ${flag} ${path} both read stdin; only one flag can`
+        );
         return undefined;
       }
-      stdinFlag = flag;
+      stdinReader = { flag, path };
     }
     try {
       return io.readText(path);

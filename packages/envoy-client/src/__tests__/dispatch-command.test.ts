@@ -745,33 +745,34 @@ describe("the dispatch command surface", () => {
   });
 });
 
+const commit = "1111111111111111111111111111111111111111";
+/** A result call with every required field, then `rest`. */
+const result = (...rest: string[]): string[] => [
+  "result",
+  "--issue",
+  "DSP-1",
+  "--check",
+  "k1",
+  "--role",
+  "implementer",
+  "--verdict",
+  "pass",
+  "--commit",
+  commit,
+  ...rest,
+];
+const resultArgs = {
+  issue: "DSP-1",
+  check: "k1",
+  role: "implementer",
+  verdict: "pass",
+  commit,
+};
+
 // `--run -` would send the one character "-" to a caller who meant stdin, which only `--run-file -`
 // reads. So every text flag refuses a bare `-`, but `dispatch artifact --path`, whose value names
 // a local file. Every other value passes as given.
 describe("a bare - given to a text flag", () => {
-  const commit = "1111111111111111111111111111111111111111";
-  /** A result call with every required field, then `rest`. */
-  const result = (...rest: string[]): string[] => [
-    "result",
-    "--issue",
-    "DSP-1",
-    "--check",
-    "k1",
-    "--role",
-    "implementer",
-    "--verdict",
-    "pass",
-    "--commit",
-    commit,
-    ...rest,
-  ];
-  const resultArgs = {
-    issue: "DSP-1",
-    check: "k1",
-    role: "implementer",
-    verdict: "pass",
-    commit,
-  };
   /** The problem a bare `-` given to `flag` is refused with. */
   const bareDash = (flag: string): string =>
     `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
@@ -928,6 +929,66 @@ describe("a bare - given to a text flag", () => {
       tool: "dispatch_result",
       problems: [bareDash("--run"), "unknown flag --runn"],
     });
+  });
+});
+
+// A second read of stdin from a pipe gets nothing, since the first read took all of it, so a
+// result whose `--observed-file /dev/stdin` came after `--run-file -` would store an empty
+// reading. Every path that names stdin counts, so the second such flag is refused and never read.
+describe("stdin read by two flags", () => {
+  const stdinPaths = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
+  /** An io that records every path it is asked to read: stdin holds "x", and the file `f` holds
+   *  "file text". */
+  const recordingReads = (): { readonly reads: string[]; readonly io: typeof noFiles } => {
+    const reads: string[] = [];
+    const io = {
+      readText: (path: string): string => {
+        reads.push(path);
+        if (stdinPaths.includes(path)) return "x";
+        if (path === "f") return "file text";
+        throw new Error(`unexpected read ${path}`);
+      },
+    };
+    return { reads, io };
+  };
+
+  test("are refused, naming both flags and paths in command-line order, and the second is not read", () => {
+    for (const path of stdinPaths) {
+      const after = recordingReads();
+      expect(
+        parseCommand(result("--run-file", "-", "--observed-file", path), after.io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_result",
+        problems: [`--run-file - and --observed-file ${path} both read stdin; only one flag can`],
+      });
+      expect(after.reads, path).toEqual(["-"]);
+
+      const before = recordingReads();
+      expect(
+        parseCommand(result("--observed-file", path, "--run-file", "-"), before.io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_result",
+        problems: [`--observed-file ${path} and --run-file - both read stdin; only one flag can`],
+      });
+      expect(before.reads, path).toEqual([path]);
+    }
+  });
+
+  test("one flag reads stdin by any path that names it, as before", () => {
+    for (const path of stdinPaths) {
+      const { reads, io } = recordingReads();
+      expect(parseCommand(result("--run-file", path, "--observed-file", "f"), io), path).toEqual({
+        kind: "call",
+        tool: "dispatch_result",
+        args: { ...resultArgs, run: "x", observed: "file text" },
+        dryRun: false,
+      });
+      expect(reads, path).toEqual([path, "f"]);
+    }
   });
 });
 
