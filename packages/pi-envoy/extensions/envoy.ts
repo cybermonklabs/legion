@@ -1880,12 +1880,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   // A session switch can return the frame after the shell exits but before Dispatch confirms the
   // reply. Keep the answer in flight by session and attempt so the returned frame can wait for it.
-  const answeringCommands = new Map<string, Promise<void>>();
+  const answeringCommands = new Map<string, Promise<true>>();
   const commandAnswerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
-  const answerCommand = (address: CommandAddress, post: () => Promise<void>): Promise<void> => {
+  const answerCommand = (address: CommandAddress, post: () => Promise<void>): Promise<true> => {
     const key = commandAnswerKey(address);
-    const answer = underWay(address.session_id, async () => {
+    const answer = underWay<true>(address.session_id, async () => {
       // Without a follow-up, Dispatch returns the stored first reply if it already has one.
       await post();
       try {
@@ -1897,6 +1897,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           messageID: address.message_id,
         });
       }
+      return true;
     }).finally(() => answeringCommands.delete(key));
     answeringCommands.set(key, answer);
     return answer;
@@ -1918,18 +1919,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const expired = pendingShellExpired(receipt);
     while (relayOpen(owner)) {
       const answering = answeringCommands.get(scoped);
-      if (answering !== undefined) {
-        await answering;
-        return true;
-      }
+      if (answering !== undefined) return answering;
       const current = dispatchCommands.get(key);
       if (current?.state === "answered") return true;
       if (current?.state !== "pending") return false;
-      const running = runningShellCommands.get(owner.sessionID);
-      if (running === undefined || expired) {
-        await runShellCommandTurn(delivery, owner, current, command, expired);
-        return true;
+      if (expired) {
+        typedPictures.withdraw(current.message_id);
+        return answerCommand(current, async () => {
+          markCommand(current, "shell-too-late");
+          await postTypedInputReply(delivery, owner.sessionID, SHELL_COMMAND_LATE_REPLY);
+        });
       }
+      const running = runningShellCommands.get(owner.sessionID);
+      if (running === undefined) return runShellCommandTurn(delivery, owner, current, command);
       await running.finished;
     }
     return false;
@@ -1949,9 +1951,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     delivery: DispatchDelivery,
     owner: Relay,
     receipt: Extract<CommandReceipt, { state: "pending" }>,
-    command: string,
-    expired: boolean
-  ): Promise<void> => {
+    command: string
+  ): Promise<true> => {
     // The host is handed nothing, so this message's pictures are released, as every other
     // non-submitted typed input releases them.
     const messageId = receipt.message_id;
@@ -1966,14 +1967,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let refusal: string | undefined;
       if (shuttingDown) refusal = shellCommandShutdownReport(line);
       else if (!relayOpen(owner)) refusal = shellCommandMovedReport(line);
-      else if (expired) refusal = SHELL_COMMAND_LATE_REPLY;
       else if (running !== undefined) refusal = shellCommandBusyReport(line, running.command);
       if (refusal !== undefined) {
-        markCommand(
-          receipt,
-          "shell-refused",
-          refusal === SHELL_COMMAND_LATE_REPLY ? "too-late" : undefined
-        );
+        markCommand(receipt, "shell-refused");
         await postTypedInputReply(delivery, session, refusal);
         return;
       }
@@ -2155,6 +2151,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return actor?.kind === "user" && actor.act === undefined;
   };
 
+  const commandKind = (body: string): "shell" | "slash" | undefined => {
+    if (pi.sendUserInput !== undefined && shellCommandFrom(body) !== undefined) return "shell";
+    if (slashCommandFrom(body) !== undefined) return "slash";
+    return undefined;
+  };
+
   // Ask Dispatch whether a direct Send or Aside is a user turn. The shared accept step
   // records the attempt before the POST. Without a confirmed answer, the frame stays a
   // card unless the recipient check recorded a command refusal.
@@ -2180,13 +2182,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       checkRecipient: () => {
         if (relayOpen(owner)) return;
         // The frame can only choose a refusal. Only Dispatch can authorize a command.
-        const body = rendered.delivery.body;
-        if (
-          slashCommandFrom(body) !== undefined ||
-          (pi.sendUserInput !== undefined && shellCommandFrom(body) !== undefined)
-        ) {
-          markCommand(address, "refuse");
-        }
+        if (commandKind(rendered.delivery.body) !== undefined) markCommand(address, "refuse");
         throw new Error("the accepting session's relay is closed");
       },
       // Asked as the session the accept names as its actor, never as the session open here: the
@@ -2241,6 +2237,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
 
   const rememberCommand = (key: string, mark: CommandReceipt): void => {
+    // A relay can close before the host changes transcripts. Store a refusal by recipient
+    // so that it does not depend on which transcript the host can still write.
     if (mark.state !== "refuse" && transcriptSessionID() === mark.session_id) {
       // A failed pending write must not expose the command as a card on retry. Once Dispatch
       // confirms an answer, an unsuccessful transcript write cannot undo it.
@@ -2257,15 +2255,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const markCommand = (
     { session_id, message_id, attempt }: CommandAddress,
-    state: Exclude<CommandReceipt["state"], "pending">,
-    reason?: "too-late"
+    state: Exclude<CommandReceipt["state"], "pending">
   ): void => {
     rememberCommand(handledAttemptKey(message_id, attempt), {
       session_id,
       message_id,
       attempt,
       state,
-      ...(reason !== undefined && { reason }),
     });
   };
 
@@ -2300,9 +2296,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       return undefined;
     }
-    const shell = pi.sendUserInput !== undefined && shellCommandFrom(turn.body) !== undefined;
-    if (!shell && slashCommandFrom(turn.body) === undefined) {
-      if (relayOpen(owner)) owner.pendingSends.set(held, delivery);
+    const kind = commandKind(turn.body);
+    if (kind === undefined) {
+      if (relayOpen(owner)) owner.waitingHandoffs.set(held, delivery);
       else replyToMovedSend(owner, delivery);
       return accepted;
     }
@@ -2322,7 +2318,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } else {
       // The accept was still out when this relay closed. That command cannot run on return.
       markCommand(address, "refuse");
-      if (shell) {
+      if (kind === "shell") {
         // Keep the shell's explicit refusal, even when the host has already left. If this
         // reply fails, the returned frame can retry the refusal, never the command.
         try {
@@ -2356,7 +2352,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // An in-memory claim cannot see a frame written before this process restored the transcript.
     const repeat =
       held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
-    if (held !== undefined) owner.waitingHandoffs.add(held);
+    if (held !== undefined) owner.waitingHandoffs.set(held, undefined);
     try {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let resumedCommand: CommandReceipt | undefined;
@@ -2436,7 +2432,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       if (held !== undefined) {
         owner.waitingHandoffs.delete(held);
-        owner.pendingSends.delete(held);
         held.release();
       }
       logger.warn(`envoy: failed to deliver envelope ${rendered.envelope?.event_id ?? "unknown"}`, {
@@ -2570,11 +2565,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
     // Keep the frame's claim open until Dispatch confirms the answer. A failed post uses the
     // listener's redelivery delay, not the consumer's give-up path for failed cards.
-    const finishCommand = (answer: Promise<void> | Promise<boolean>): void => {
+    const finishCommand = (answer: Promise<boolean>): void => {
       void answer
         .then(async (answered) => {
-          if (answered === false) claim.release();
-          else await taken();
+          if (answered) await taken();
+          else claim.release();
         })
         .catch((error: unknown) => {
           logger.warn("envoy: a command from Dispatch could not be settled", {
@@ -2619,11 +2614,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         } else if (command.state === "shell-launching") {
           reply =
             "Pi could not confirm whether the shell command started. The result is unknown. Pi did not run the command again.";
+        } else if (command.state === "shell-too-late") {
+          reply = SHELL_COMMAND_LATE_REPLY;
         } else if (command.state === "shell-refused") {
-          reply =
-            command.reason === "too-late"
-              ? SHELL_COMMAND_LATE_REPLY
-              : "The shell command was not run.";
+          reply = "The shell command was not run.";
         } else if (
           command.state === "refuse" ||
           (resumedCommand !== undefined && (shell === undefined || pi.sendUserInput === undefined))
@@ -2638,7 +2632,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (command.state === "pending" && shell !== undefined) {
           if (envelope !== undefined) noteInbox(envelope);
           if (resumedCommand === undefined) {
-            finishCommand(runShellCommandTurn(direct, owner, command, shell, false));
+            finishCommand(runShellCommandTurn(direct, owner, command, shell));
           } else {
             // Copies on this relay share the age check and the wait for a free shell slot.
             let answer = owner.waitingShells.get(commandKey);
@@ -2807,13 +2801,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 shownPictures(session)
               )
             : undefined;
+          const pendingSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
-          const pendingSend = owner.pendingSends.delete(held);
           const open = relayOpen(owner);
           if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
           if (delivery === undefined || !open) {
-            if (pendingSend) replyToMovedSend(owner, accepted.delivery);
+            if (pendingSend !== undefined) replyToMovedSend(owner, pendingSend);
             goBack();
             return;
           }
@@ -3177,12 +3171,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     readonly delivery: ConsumerDelivery;
     // Ordered calls into the host, independent of the consumer's serial accept stage.
     handoff: Promise<void>;
-    // Claims awaiting handoff or a command reply. Closing the relay releases them so the
-    // next relay can take the frame instead of dropping it as a duplicate.
-    readonly waitingHandoffs: Set<DeliveryClaim>;
-    // Confirmed plain turns not yet handed to the host. Closure answers them without waiting
-    // for the ordered handoff.
-    readonly pendingSends: Map<DeliveryClaim, DispatchDelivery>;
+    // Claims awaiting handoff or a command reply. Only a confirmed plain turn has a delivery
+    // to answer when the relay closes. Closure releases every claim so the next relay can take it.
+    readonly waitingHandoffs: Map<DeliveryClaim, DispatchDelivery | undefined>;
     readonly waitingShells: Map<string, Promise<boolean>>;
     subscription: InboundSubscription | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
@@ -3272,8 +3263,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       sessionID: id,
       delivery,
       handoff: Promise.resolve(),
-      waitingHandoffs: new Set(),
-      pendingSends: new Map(),
+      waitingHandoffs: new Map(),
       waitingShells: new Map(),
       subscription: undefined,
       missing: undefined,
@@ -3347,9 +3337,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (owner === undefined) return;
     relay = undefined;
     if (shuttingDown) stoppedRelay = owner;
-    for (const delivery of owner.pendingSends.values()) replyToMovedSend(owner, delivery);
-    owner.pendingSends.clear();
-    for (const claim of owner.waitingHandoffs) claim.release();
+    for (const [claim, delivery] of owner.waitingHandoffs) {
+      if (delivery !== undefined) replyToMovedSend(owner, delivery);
+      claim.release();
+    }
     owner.waitingHandoffs.clear();
     owner.delivery.close();
     const subscription = owner.subscription;
@@ -5797,14 +5788,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       // An accept still in flight can discover another accepted message to answer. Give the
       // replies the same deadline as deregistration without waiting for any host handoff.
-      if (acceptingDispatchAttempts.size === 0 && movedSendReplies.size === 0) {
-        await deregistered;
-      } else {
-        const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
-          Promise.allSettled(movedSendReplies)
-        );
-        await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
-      }
+      const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
+        Promise.allSettled(movedSendReplies)
+      );
+      await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
     } finally {
       clearTimeout(timer);
       connection = undefined;

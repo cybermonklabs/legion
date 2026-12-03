@@ -3,6 +3,7 @@ import { SHELL_COMMAND_REPORT_SEPARATOR } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
+import { MOVED_SESSION_REASON } from "@legion/pi-shared/dispatch-user-turn";
 import { procmgr } from "@oh-my-pi/pi-utils";
 
 /**
@@ -418,8 +419,6 @@ export function shellCommandReport(line: string, result: ShellCommandResult): st
   if (result.status !== undefined) parts.push(result.status);
   return parts.join(SHELL_COMMAND_REPORT_SEPARATOR);
 }
-
-const MOVED_SESSION_REASON = "this session is no longer the one open here.";
 
 /** The report with one sentence more, for a command whose session is not the one open here by
  *  the time it ends: the agent of that session was handed no copy (the `sessionOpen` guard in

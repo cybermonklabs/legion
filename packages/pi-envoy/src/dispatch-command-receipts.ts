@@ -21,8 +21,8 @@ const markedReceipt = address.extend({
     "shell-launching",
     "shell-started",
     "shell-refused",
+    "shell-too-late",
   ]),
-  reason: z.literal("too-late").optional(),
 });
 const receipt = z.union([
   address.extend({
@@ -55,9 +55,9 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
 
 const lateReceipt = markedReceipt.extend({ state: z.enum(["refuse", "spent", "answered"]) });
 
-// A refusal or an answer can reach Dispatch after Pi leaves its session. Keep the marker in
-// that recipient's private state directory if its transcript is closed. The marker cannot
-// authorize execution and never holds command text.
+// Refusals go to the addressed session's private state even if its transcript is still open.
+// Pi also writes spent and answered markers here if their transcript is closed. These markers
+// cannot authorize execution and never hold command text.
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");

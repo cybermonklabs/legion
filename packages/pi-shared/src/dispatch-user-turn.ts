@@ -29,9 +29,11 @@ export interface AcceptedUserTurn {
 export const MOVED_ACCEPTED_SEND_REPLY =
   "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
 
+/** Reason when a command, its output, or a BTW cannot reach the addressed session. */
+export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
+
 /** Refusal for a queued BTW that cannot start in the original session. */
-export const MOVED_BTW_REFUSAL =
-  "The message was not sent: this session is no longer the one open here.";
+export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as

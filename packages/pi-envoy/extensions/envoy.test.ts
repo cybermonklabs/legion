@@ -17093,12 +17093,8 @@ console.log(JSON.stringify(args));
         ).toEqual([]);
       });
 
-      // Dispatch accepted a person's `!` command, and the host left the session before it ran.
-      // The person must not be told that the command was not run while the frame goes back and
-      // the session, once it is open again, shows the same line to the agent as the person's
-      // message: the agent can act on a line the person was told did nothing, and the person can
-      // send it again.
-      test("does not both report a moved command as not run and show its line to the agent on the return", async () => {
+      // The original session must settle the returned command without showing or running it.
+      test("settles a returned moved shell command after one not-run reply without showing it", async () => {
         const other = mkdtempSync(join(tmpdir(), "envoy-shell-other-"));
         workDirectories.push(other);
         const line = "!touch ran";
@@ -17139,34 +17135,25 @@ console.log(JSON.stringify(args));
         const answered = await until("the closed relay to answer the frame", () =>
           answers(inbox).find((answer) => answer === "nak" || answer === "done")
         );
+        expect(answered).toBe("nak");
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.(
           { reason: "resume" },
           { ...context, cwd: work }
         );
-        // The listener sends a returned frame again to the session it names.
-        if (answered === "nak") {
-          const resumed = natsState.controls.get("notifications.agent.ses_delivery");
-          if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
-          resumed.push(envelope, `${inbox}.again`);
-          // A card's frame is answered once the host writes it, which this fixture never does.
-          await until(
-            "the returned frame to be shown or answered",
-            () =>
-              shownLine().length > 0 ||
-              answers(`${inbox}.again`).some((answer) => answer !== "received")
-          );
-        }
+        const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+        if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
+        resumed.push(envelope, `${inbox}.again`);
+        const returned = await until("the resumed session to answer the returned command", () =>
+          answers(`${inbox}.again`).find((answer) => answer === "nak" || answer === "done")
+        );
+        expect(returned).toBe("done");
         await settled("the original session's not-run reply", replied(1));
 
         expect(existsSync(join(work, "ran"))).toBe(false);
         const reportedNotRun = replies.some(({ body }) =>
           JSON.stringify(body).includes("The command was not run")
         );
-        expect({ reportedNotRun, shownToAgent: shownLine().length > 0 }).not.toEqual({
-          reportedNotRun: true,
-          shownToAgent: true,
-        });
         expect(replies).toHaveLength(1);
         expect(reportedNotRun).toBe(true);
         expect(existsSync(join(other, "ran"))).toBe(false);

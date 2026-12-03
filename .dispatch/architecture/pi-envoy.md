@@ -29,8 +29,10 @@ Only the addressed session restores the receipt, even if a fork copied its histo
 If the recipient check stops the first accept POST, Pi records only a refusal for a command candidate and replies on redelivery.
 Pi compares the receipt's confirmation time with the host clock when the pending `!` returns.
 An older pending `!` gets one reply that says it did not run because the session resumed too late.
+Pi records the refusal before sending the reply so it can send the same reply on redelivery.
 A `!` that returns within 60 seconds waits for any earlier shell without blocking handoff.
-Pi checks the relay, shell slot and original directory again before launch.
+Before launch, Pi checks that the relay still belongs to the open recipient and that its shell slot is free.
+Pi reads the working directory only after the relay check.
 A pending `/` gets one reply that says it did not run.
 Pi writes a receipt before launching the shell so that a stop at launch cannot cause a repeat.
 A second receipt records when the shell process starts.
@@ -41,7 +43,9 @@ Pi settles the shell frame or returned slash refusal only after Dispatch confirm
 If a reply fails, Pi returns the frame to the listener so it can try again.
 A shell accept that answers after the host leaves gets a “not run” reply.
 Confirmed commands and commands refused by the recipient check do not return as raw lines. A host without typed input treats `!` as ordinary text.
-If the addressed transcript is closed, Pi records late refusals and answers in the recipient's private state directory without command text.
+Pi stores a refusal without a pending command receipt in the recipient's private state directory, without command text.
+A relay can close before the host changes transcripts, so this write does not depend on which transcript is open.
+Pi also records spent and answered markers there if the recipient's transcript is closed.
 
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.
 
