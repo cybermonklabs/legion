@@ -250,7 +250,7 @@ const ompVersionMark = "omp-version="
 const OmpVersionUnread = "unread"
 
 // sessionIDFlagMark carries, on the OK line, whether the image's Oh My Pi takes --session-id
-// (capabilities.ReadSessionIDFlag): SessionIDFlagTaken, SessionIDFlagAbsent, or
+// (capabilities.ReadOmpSessionFlags): SessionIDFlagTaken, SessionIDFlagAbsent, or
 // SessionIDFlagUnread.
 const sessionIDFlagMark = "omp-session-id="
 
@@ -267,28 +267,45 @@ const (
 	SessionIDFlagUnread = "unread"
 )
 
+// resumeInCWDFlagMark carries, on the OK line, whether the image's Oh My Pi takes
+// --resume-in-cwd (capabilities.ReadOmpSessionFlags): ResumeInCWDFlagTaken,
+// ResumeInCWDFlagAbsent, or ResumeInCWDFlagUnread.
+const resumeInCWDFlagMark = "omp-resume-in-cwd="
+
+// The omp-resume-in-cwd mark's states: Oh My Pi's `--help` lists --resume-in-cwd as a flag; its
+// help was read and lists no such flag; or the probe could not read its help. A reviewer resumes
+// only with this flag so it remains in its isolated launch directory rather than falling back to
+// the saved session directory. A CLI that predates the check prints no mark.
+const (
+	ResumeInCWDFlagTaken  = "taken"
+	ResumeInCWDFlagAbsent = "absent"
+	ResumeInCWDFlagUnread = "unread"
+)
+
 // OKLine is the line OKPrefix begins: the OMP invocation probed, the session-storage mark
 // (SessionStorageProbed once the session-storage probe passed, or SessionStorageSkipped in the
 // daemon's boot run, which does not make it), the extensions mark, the agent-models mark
 // (AgentModelsResolved or AgentModelsSkipped), the capabilities mark (CapabilitiesAll or
 // CapabilitiesBrowserSkipped), the model-fallback mark (ModelFallbackOn, ModelFallbackOff, or
 // ModelFallbackUnread), the omp-version mark (Oh My Pi's own version, or OmpVersionUnread), the
-// omp-session-id mark (SessionIDFlagTaken, SessionIDFlagAbsent, or SessionIDFlagUnread), and the
-// daemon API contract the image's plugin declared, last. The version is Oh My Pi's own words, so
-// each whitespace run in it is written as one underscore and the mark stays one token; an empty
-// one is written OmpVersionUnread. The daemon's probe Sandbox passes the image only on a line that
-// confirms the daemon's own contract (ConfirmedContract) with the extensions mark
-// (ExtensionsDiscovered), the agents' models resolved (AgentModels), the whole capability list
-// checked (Capabilities: CapabilitiesAll) and, under an exchange audience, --session-id taken
-// (SessionIDFlag: SessionIDFlagTaken), whichever state its session-storage mark carries. It keeps
-// the model-fallback mark (ModelFallback) in its ImageReport, and logs the omp-version and
-// omp-session-id marks (OmpVersion, SessionIDFlag) with the pass.
-func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag string) string {
+// omp-session-id mark (SessionIDFlagTaken, SessionIDFlagAbsent, or SessionIDFlagUnread), the
+// omp-resume-in-cwd mark (ResumeInCWDFlagTaken, ResumeInCWDFlagAbsent, or
+// ResumeInCWDFlagUnread), and the daemon API contract the image's plugin declared, last. The
+// version is Oh My Pi's own words, so each whitespace run in it is written as one underscore and
+// the mark stays one token; an empty one is written OmpVersionUnread. The daemon's probe Sandbox
+// passes the image only on a line that confirms the daemon's own contract (ConfirmedContract) with
+// the extensions mark (ExtensionsDiscovered), the agents' models resolved (AgentModels), the whole
+// capability list checked (Capabilities: CapabilitiesAll) and, under an exchange audience,
+// --session-id taken (SessionIDFlag: SessionIDFlagTaken), whichever state its session-storage mark
+// carries. A deployment whose reviewer runs on OMP also requires --resume-in-cwd taken
+// (ResumeInCWDFlag). It keeps the model-fallback mark (ModelFallback) in its ImageReport, and logs
+// the omp-version, omp-session-id, and omp-resume-in-cwd marks with the pass.
+func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities, modelFallback, ompVersion, sessionIDFlag, resumeInCWDFlag string) string {
 	if ompVersion = strings.Join(strings.Fields(ompVersion), "_"); ompVersion == "" {
 		ompVersion = OmpVersionUnread
 	}
-	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
-		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, contract)
+	return fmt.Sprintf("%s (%s) %s%s %s %s%s %s%s %s%s %s%s %s%s %s%s daemon-api-version=%d", OKPrefix, omp, sessionStorageMark, sessionStorage, extensionsMark, agentModelsMark, agentModels,
+		capabilitiesMark, capabilities, modelFallbackMark, modelFallback, ompVersionMark, ompVersion, sessionIDFlagMark, sessionIDFlag, resumeInCWDFlagMark, resumeInCWDFlag, contract)
 }
 
 // ImageReport is what the daemon keeps of a passed probe: its OK line's model-fallback mark, and
@@ -377,6 +394,13 @@ var sessionIDFlagState = markPattern(sessionIDFlagMark)
 // SessionIDFlag is the omp-session-id mark an OK line in output carries, and "" when the line
 // carries none: no OK line, or one from a CLI that predates the mark.
 func SessionIDFlag(output string) string { return markValue(sessionIDFlagState, output) }
+
+// resumeInCWDFlagState is the omp-resume-in-cwd mark on an OK line.
+var resumeInCWDFlagState = markPattern(resumeInCWDFlagMark)
+
+// ResumeInCWDFlag is the omp-resume-in-cwd mark an OK line in output carries, and "" when the
+// line carries none: no OK line, or one from a CLI that predates the mark.
+func ResumeInCWDFlag(output string) string { return markValue(resumeInCWDFlagState, output) }
 
 // confirmation is an OK line ending with the contract token.
 var confirmation = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(OKPrefix) + ` .* daemon-api-version=([0-9]+)$`)

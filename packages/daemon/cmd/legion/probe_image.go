@@ -74,12 +74,11 @@ var digits = regexp.MustCompile(`^[0-9]+$`)
 // failure to read it is not a refusal — the probe writes the failure to stderr and carries on
 // with the mark bootprobe.ModelFallbackUnread, so the deployment's capability report shows that
 // row open rather than the probe's own line going missing. It then reads the image's Oh My Pi's
-// version and whether its help lists --session-id (capabilities.ReadOmpVersion and
-// ReadSessionIDFlag) onto the OK line's omp-version and omp-session-id marks, each `unread` with
-// the failure on stderr when its read fails before the deadline, since only a daemon that sets an
-// exchange audience needs the flag and refuses the image without it; a read the deadline cut has
-// no verdict, like every other check. When every check passes, it prints bootprobe.OKLine with
-// the session-storage, capabilities, model-fallback, omp-version and omp-session-id marks; a
+// version and whether its help lists --session-id and --resume-in-cwd (capabilities.ReadOmpVersion
+// and ReadOmpSessionFlags). A read that fails before the deadline leaves an unread mark and a
+// diagnostic on stderr. The daemon decides which flags its deployment requires. A read the
+// deadline cut has no verdict. When every check passes, it prints bootprobe.OKLine with the
+// session storage, capabilities, model fallback, Oh My Pi version and session flag marks. A
 // failed capability is the probe's message, exit 1, so a broken image never publishes. Each check
 // is judged as it returns, by the deadline --probe-budget sets: what it saw fail before the
 // deadline is exit 1, while a check the deadline cut, a capability row among them
@@ -330,13 +329,14 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: model-fallback not read; the deployment's capability report shows the row open: %v\n", err)
 		modelFallback = bootprobe.ModelFallbackUnread
 	}
-	// Which Oh My Pi the image carries, and whether it takes the --session-id a daemon under an
-	// exchange audience starts each new role with. A read that fails before the deadline refuses
-	// nothing: its mark says unread, with the failure on stderr, and the daemon that reads the
-	// marks decides. A read that failed once ctx ended has no verdict, as checkRoleOverlays judges
-	// a role's read: the deadline stops the read's process group, so the failure may be its own
-	// doing, and an omp-session-id=unread it would leave is a mark a daemon under an exchange
-	// audience refuses for good. A read that answered keeps its answer, whenever it returned.
+	// Which Oh My Pi the image carries, whether it takes the --session-id a daemon under an
+	// exchange audience starts each new role with, and whether a reviewer can resume in its
+	// isolated launch directory. A read that fails before the deadline refuses nothing: its mark
+	// says unread, with the failure on stderr, and the daemon that reads the marks decides. A read
+	// that failed once ctx ended has no verdict, as checkRoleOverlays judges a role's read: the
+	// deadline stops the read's process group, so the failure may be its own doing, and an unread
+	// mark it would leave is one the daemon may refuse for good. A read that answered keeps its
+	// answer, whenever it returned.
 	ompVersion, err := capabilities.ReadOmpVersion(ctx, img)
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -345,14 +345,17 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: Oh My Pi's version not read; the OK line says omp-version=%s: %v\n", bootprobe.OmpVersionUnread, err)
 		ompVersion = bootprobe.OmpVersionUnread
 	}
-	sessionIDFlag, err := capabilities.ReadSessionIDFlag(ctx, img)
+	sessionFlags, err := capabilities.ReadOmpSessionFlags(ctx, img)
 	switch {
 	case err != nil && ctx.Err() != nil:
-		noVerdict = append(noVerdict, "omp-session-id: "+err.Error())
+		noVerdict = append(noVerdict, "omp-session-id: "+err.Error(), "omp-resume-in-cwd: "+err.Error())
 	case err != nil:
+		sessionFlags.SessionID = bootprobe.SessionIDFlagUnread
+		sessionFlags.ResumeInCWD = bootprobe.ResumeInCWDFlagUnread
 		fmt.Fprintf(stderr, "legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=%s, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: %v\n",
-			bootprobe.SessionIDFlagUnread, err)
-		sessionIDFlag = bootprobe.SessionIDFlagUnread
+			sessionFlags.SessionID, err)
+		fmt.Fprintf(stderr, "legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=%s, which a daemon whose worker_backends.reviewer is omp refuses: %v\n",
+			sessionFlags.ResumeInCWD, err)
 	}
 	// Each role's own overlays, read as that role's Oh My Pi will start on them, after the table so
 	// the log still reads as the declared list first.
@@ -384,7 +387,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	if natsUser != "" {
 		fmt.Fprintln(stdout, bootprobe.NATSUserLine(natsUser))
 	}
-	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionIDFlag))
+	fmt.Fprintln(stdout, bootprobe.OKLine(omp, expected, sessionStorage, agentModels, checked, modelFallback, ompVersion, sessionFlags.SessionID, sessionFlags.ResumeInCWD))
 	return 0
 }
 

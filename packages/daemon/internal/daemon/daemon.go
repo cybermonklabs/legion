@@ -1842,6 +1842,13 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	return p, nil
 }
 
+// requiresResumeInCWD is whether this deployment's reviewer runs on Oh My Pi and therefore must
+// resume in its isolated launch directory. A Claude Code reviewer has no such OMP flag, so its
+// worker image and a live older pod remain valid for the other roles they serve.
+func requiresResumeInCWD(cfg config.Config) bool {
+	return cfg.BackendFor(claim.RoleReviewer) == runtime.BackendOmp
+}
+
 // prepareTmux is what panes on this host need beyond readBoot's: the plugin gate on the OMP
 // invocation readBoot resolved, the Dispatch bearer written where every pane reads it, and the
 // provider keys resolved from secretsd into the files every pane's shim reads. The worker stream is

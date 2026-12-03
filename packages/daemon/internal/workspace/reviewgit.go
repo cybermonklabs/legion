@@ -52,27 +52,19 @@ import (
 // (reviewerGitRules).
 var reviewDiffCommands = []string{"diff", "log", "show", "format-patch", "whatchanged", "blame", "annotate"}
 
-// reviewGitGlobalOptions are the lines of the reviewer's git's scan for its subcommand that read
-// git's own global options: those whose value is the next word (value=1), and the words that end
-// git's options before any subcommand (break). The image's git wrapper holds them word for word.
+// reviewGitGlobalOptions identifies global options that consume the next word or end option parsing.
 const reviewGitGlobalOptions = `      -C | -c | --git-dir | --work-tree | --namespace | --config-env | --attr-source | --shallow-file) value=1 ;;
       --help | -h | --version | -v | --html-path | --man-path | --info-path) break ;;
       --exec-path=*) ;;
       --exec-path*) break ;;
 `
 
-// reviewerGitRules is the reviewer's git's rule once its scan found the subcommand, sub, and the
-// ahead words in front of it, with each line after indent: only those words are rebuilt, each
-// quoted for the eval at the end, which hands the rest of the list on as it came, so its cost does
-// not grow with the square of the argument count; a command of reviewDiffCommands runs with
-// --no-ext-diff and --no-textconv after its subcommand, and a reflog's show after its word show, a
-// bare reflog after reflog and its list, exists, expire and delete with neither; a command of any
-// subcommand that names --ext-diff or --textconv before a `--` is refused, and so are a range-diff
-// and a format-patch that names --range-diff; and the command runs with `-c core.fsmonitor=false
-// -c core.hooksPath=/dev/null` before its subcommand. The tmux shim runs it at the top level
-// (reviewGitScript). The image's Git wrapper applies the settings inside its reviewer branch.
-func reviewerGitRules(indent string) string {
-	rules := `front=
+// reviewerGitRules applies the reviewer's Git policy after the wrapper finds the subcommand.
+// It quotes only the words before the subcommand and passes later words unchanged. Diff reads
+// disable external diff and text conversion, and requests for them or for range-diff are refused.
+// The tmux shim runs these rules at the top level. The image wrapper applies them to reviewer commands.
+func reviewerGitRules() string {
+	return `front=
 while [ "$ahead" -gt 0 ]; do
   word=$1
   shift
@@ -130,14 +122,6 @@ done
 eval "set -- $front"' -c core.fsmonitor=false -c core.hooksPath=/dev/null "$sub" '"$verb $flags"' "$@"'
 exec "$real" "$@"
 `
-	var indented strings.Builder
-	for _, line := range strings.SplitAfter(rules, "\n") {
-		if line != "" && line != "\n" {
-			indented.WriteString(indent)
-		}
-		indented.WriteString(line)
-	}
-	return indented.String()
 }
 
 // ReviewGitConfig is the configuration a reviewer's git reads after every file: the fsmonitor
@@ -255,5 +239,5 @@ if [ -z "$sub" ]; then
   exec "$real" "$@"
 fi
 
-` + reviewerGitRules("")
+` + reviewerGitRules()
 }

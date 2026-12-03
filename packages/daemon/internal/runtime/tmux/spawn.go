@@ -669,6 +669,18 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		// and no id.
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
+
+	// Only a reviewer resuming through OMP needs --resume-in-cwd. Probe the exact invocation now,
+	// after the session lookup and before any launch files are written, so an older host OMP
+	// refuses this resume without interrupting an already-live non-reviewer pane.
+	if checker, ok := launcher.(reviewerResumeChecker); ok {
+		env := maps.Clone(r.paneEnv)
+		maps.Copy(env, r.operatorEnv)
+		maps.Copy(env, spec.Env)
+		if err := checker.checkReviewerResume(ctx, spec, env, startDir); err != nil {
+			return runtime.Locator{}, fmt.Errorf("resume %s: %w", spec.Claim, err)
+		}
+	}
 	if err := makePaneHome(r.stateDir); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}

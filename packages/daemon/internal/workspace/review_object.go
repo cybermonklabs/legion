@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -245,11 +246,11 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 	}
 	for start := 0; start < len(oids); {
 		end, bytes := start, int64(0)
-		for end < len(oids) && end-start < reviewChunkObjects && (end == start || bytes+sizes[end] <= reviewLimits.objectBytes) {
+		for end < len(oids) && end-start < reviewChunkObjects && (end == start || sizes[end] <= reviewLimits.objectBytes-bytes) {
 			bytes += sizes[end]
 			end++
 		}
-		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end])
+		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end], bytes)
 		if err != nil {
 			return err
 		}
@@ -301,13 +302,16 @@ func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []s
 		if size > reviewLimits.objectBytes {
 			return nil, &reviewObjectError{kind, oid, reviewTooLarge(fmt.Sprintf("its %d bytes", size), reviewLimits.objectBytes, "bytes")}
 		}
+		if size > reviewLimits.readBytes-total {
+			return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
+		}
 		sizes[i] = size
 		total += size
 	}
 	if store.readObjects+len(oids) > reviewLimits.readObjects {
 		return nil, reviewTooLarge("the objects this read verifies", int64(reviewLimits.readObjects), "objects")
 	}
-	if store.readBytes+total > reviewLimits.readBytes {
+	if total > reviewLimits.readBytes-store.readBytes {
 		return nil, reviewTooLarge("the object bytes this read verifies", reviewLimits.readBytes, "bytes")
 	}
 	store.readObjects += len(oids)
@@ -315,24 +319,48 @@ func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []s
 	return sizes, nil
 }
 
+// catFileBatchOutputLimit counts the validated object bytes and Git's response framing.
+func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyBytes int64) int64 {
+	var number [20]byte
+	for i, oid := range oids {
+		digits := len(strconv.AppendInt(number[:0], sizes[i], 10))
+		bodyBytes += int64(len(oid) + len(kind) + digits + 4) // two spaces and two newlines
+	}
+	return bodyBytes
+}
+
 // readChunk reads the objects oids, whose sizes Git reported, through one cat-file command.
-func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64) ([][]byte, error) {
-	result, err := store.gitOK(ctx, store.objects, strings.Join(oids, "\n")+"\n", "cat-file", "--batch")
+func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
+	stdoutLimit := catFileBatchOutputLimit(kind, oids, sizes, bodyBytes)
+	result, err := store.gitOKBounded(ctx, store.objects, strings.Join(oids, "\n")+"\n", stdoutLimit, "cat-file", "--batch")
+	if errors.Is(err, errCommandStdoutTooLarge) {
+		return nil, fmt.Errorf("read review %s objects: %w", kind, reviewTooLarge("the object batch output", stdoutLimit, "bytes"))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
 	}
-	out := result.Stdout
+	out := result.stdout
 	bodies := make([][]byte, len(oids))
+	var frame [80]byte
 	for i, oid := range oids {
-		header, rest, _ := strings.Cut(out, "\n")
-		size := sizes[i]
-		if header != fmt.Sprintf("%s %s %d", oid, kind, size) || int64(len(rest)) <= size || rest[size] != '\n' {
-			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read (%q): %s", header, strings.TrimSpace(result.Stderr))}
+		headerEnd := bytes.IndexByte(out, '\n')
+		header := append(frame[:0], oid...)
+		header = append(header, ' ')
+		header = append(header, kind...)
+		header = strconv.AppendInt(append(header, ' '), sizes[i], 10)
+		if headerEnd < 0 || !bytes.Equal(out[:headerEnd], header) {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read: %s", strings.TrimSpace(result.Stderr))}
 		}
-		bodies[i] = []byte(rest[:size])
-		out = rest[size+1:]
+		bodyStart := headerEnd + 1
+		size := sizes[i]
+		if int64(len(out)-bodyStart) <= size || out[bodyStart+int(size)] != '\n' {
+			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read: %s", strings.TrimSpace(result.Stderr))}
+		}
+		bodyEnd := bodyStart + int(size)
+		bodies[i] = out[bodyStart:bodyEnd]
+		out = out[bodyEnd+1:]
 	}
-	if out != "" {
+	if len(out) != 0 {
 		return nil, fmt.Errorf("read review %s objects: Git answered more than was asked", kind)
 	}
 	return bodies, nil

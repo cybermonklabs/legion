@@ -94,6 +94,32 @@ func setReviewLimits(t *testing.T, change func(*reviewBounds)) {
 	t.Cleanup(func() { reviewLimits = previous })
 }
 
+func TestReviewObjectReadAllowsCatFileResponseAtItsObjectBound(t *testing.T) {
+	// Not parallel: sets the package's object limit.
+	f := newReviewFixture(t)
+	const body = "read\n"
+	head := f.commit("head", map[string]string{"notes.txt": body})
+	f.checkout(head)
+	oid := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":notes.txt")
+	setReviewLimits(t, func(limits *reviewBounds) { limits.objectBytes = int64(len(body)) })
+	run, err := reviewReaderRunner(f.git)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	got, err := store.read(t.Context(), oid, "blob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != body {
+		t.Fatal("object read did not return the verified body")
+	}
+}
+
 func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 	t.Parallel()
 	run, err := reviewReaderRunner(fixturegit.CompiledGit(t))
@@ -321,42 +347,51 @@ func TestReviewDiffWalksARepeatedTreeOnce(t *testing.T) {
 func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
 	// Not parallel: the cases lower the package's review limits.
 	f := newReviewFixture(t)
+	const fileBody = "one\ntwo three four\n"
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
-	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo three four\n"})
+	head := f.commit("head", map[string]string{"notes.txt": fileBody})
 	f.checkout(head)
 	// Control: the reads pass under the shipped bounds.
 	if _, err := ReadReviewFile(t.Context(), f.git, f.ws.Dir, head, "notes.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, ""); err != nil {
+	control, err := ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("a patch at its bound", func(t *testing.T) {
+		setReviewLimits(t, func(limits *reviewBounds) { limits.patchBytes = int64(len(control.Patch)) })
+		got, err := ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got.Patch, control.Patch) {
+			t.Fatal("patch at its bound changed")
+		}
+	})
 	for _, tc := range []struct {
-		name       string
-		change     func(*reviewBounds)
-		read       func() (ReviewDiff, error)
-		emptyPatch bool
+		name   string
+		change func(*reviewBounds)
+		read   func() error
+		want   string
 	}{
-		{"an object larger than its bound", func(l *reviewBounds) { l.objectBytes = 8 }, func() (ReviewDiff, error) {
+		{"an object larger than its bound", func(l *reviewBounds) { l.objectBytes = 8 }, func() error {
 			_, err := ReadReviewFile(t.Context(), f.git, f.ws.Dir, head, "notes.txt")
-			return ReviewDiff{}, err
-		}, false},
-		{"more objects than the read may verify", func(l *reviewBounds) { l.readObjects = 2 }, func() (ReviewDiff, error) {
+			return err
+		}, "the review reader's bound of 8 bytes"},
+		{"more objects than the read may verify", func(l *reviewBounds) { l.readObjects = 2 }, func() error {
 			_, err := ReadReviewFile(t.Context(), f.git, f.ws.Dir, head, "notes.txt")
-			return ReviewDiff{}, err
-		}, false},
-		{"a patch larger than its bound", func(l *reviewBounds) { l.patchBytes = 16 }, func() (ReviewDiff, error) {
-			return ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, "")
-		}, true},
+			return err
+		}, "the objects this read verifies"},
+		{"a patch larger than its bound", func(l *reviewBounds) { l.patchBytes = int64(len(control.Patch) - 1) }, func() error {
+			_, err := ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, "")
+			return err
+		}, "the rendered diff's bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setReviewLimits(t, tc.change)
-			diff, err := tc.read()
-			if !errors.Is(err, errReviewTooLarge) {
-				t.Fatalf("read = %v, want the bound's refusal", err)
-			}
-			if tc.emptyPatch && len(diff.Patch) != 0 {
-				t.Fatalf("patch past its bound = %q, want no bytes", diff.Patch)
+			if err := tc.read(); !errors.Is(err, errReviewTooLarge) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("read = %v, want the bound's refusal containing %q", err, tc.want)
 			}
 		})
 	}

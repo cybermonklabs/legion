@@ -616,15 +616,22 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 
 // LastIdleDecline reads the existing decision to keep a pod without opening an idle release.
 func (s *Store) LastIdleDecline(ctx context.Context, project, issue string) (pods.IdleDecline, error) {
-	return readIdleDecline(ctx, s.pool, project, issue)
+	var decline pods.IdleDecline
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		decline, err = readIdleDecline(ctx, tx, project, issue)
+		return err
+	})
+	if err != nil {
+		return pods.IdleDecline{}, fmt.Errorf("read the last workspace check for %s: %w", issue, err)
+	}
+	return decline, nil
 }
 
 // readIdleDecline reads the last decline for the issue, or zero when none stands.
-func readIdleDecline(ctx context.Context, db interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}, project, issue string) (pods.IdleDecline, error) {
+func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleDecline, error) {
 	var declined pods.IdleDecline
-	err := db.QueryRow(ctx, `select declined_at, checked_at, reason, started_row, pod_uid, commits > 0 or changed
+	err := tx.QueryRow(ctx, `select declined_at, checked_at, reason, started_row, pod_uid, commits > 0 or changed
 		from idle_release_declines where project = $1 and issue = $2`, project, issue).Scan(&declined.At,
 		&declined.CheckedAt, &declined.Reason, &declined.StartedRow, &declined.PodUID, &declined.Work)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

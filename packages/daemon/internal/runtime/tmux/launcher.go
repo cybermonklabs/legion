@@ -1,10 +1,17 @@
 package tmux
 
 import (
+	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -27,6 +34,13 @@ type Launcher interface {
 	// that was carried onto this host from elsewhere (sessionFileOf), and for the file of a
 	// session the claim recorded by its id alone (sessionFileByID).
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
+}
+
+// reviewerResumeChecker is the optional launch-time check a harness runs before a reviewer
+// resumes. It is deliberately not a Launcher method: a backend that has no OMP resume flag has no
+// check, and a non-reviewer launch must not pay for or be refused by it.
+type reviewerResumeChecker interface {
+	checkReviewerResume(context.Context, runtime.SpawnSpec, map[string]string, string) error
 }
 
 // Host is what a launch's command names of the daemon's host: its state directory and the `legion`
@@ -61,6 +75,37 @@ func (l ompLauncher) Launch(spec runtime.SpawnSpec, _ Host, promptFile string) (
 
 // Marker is "omp", which the invocation in an Oh My Pi pane's command line names.
 func (ompLauncher) Marker() string { return "omp" }
+
+// checkReviewerResume probes the configured invocation only for an OMP reviewer that resumes a
+// recorded session. It runs where the pane will run, under its inherited environment, so an older
+// host OMP blocks this reviewer before a pane opens while other live roles remain usable.
+func (l ompLauncher) checkReviewerResume(ctx context.Context, spec runtime.SpawnSpec, env map[string]string, workDir string) error {
+	if spec.Role != claim.RoleReviewer || spec.ResumeSessionFile == "" {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(env))
+	environ := make([]string, 0, len(names))
+	for _, name := range names {
+		environ = append(environ, name+"="+env[name])
+	}
+	image := capabilities.Image{
+		Launch:  omplaunch.WithPrefix(l.prefix, l.invocation),
+		Shown:   omplaunch.WithPrefixShown(l.prefix, l.invocation),
+		Prefix:  l.prefix,
+		Env:     environ,
+		WorkDir: workDir,
+	}
+	flags, err := capabilities.ReadOmpSessionFlags(ctx, image)
+	if err != nil {
+		return fmt.Errorf("the configured Oh My Pi invocation %s could not be checked for --resume-in-cwd: %w", image.Shown, err)
+	}
+	if flags.ResumeInCWD != bootprobe.ResumeInCWDFlagTaken {
+		return fmt.Errorf("the configured Oh My Pi invocation %s does not advertise --resume-in-cwd; this reviewer resume must keep its launch directory rather than fall back to the saved session directory: "+
+			"install an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609)",
+			image.Shown)
+	}
+	return nil
+}
 
 // SessionsDir is where Oh My Pi, started under env in workDir, keeps its sessions
 // (ompdirs.SessionsDir). A pane's environment never holds PI_CODING_AGENT_DIR, which would move the

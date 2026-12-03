@@ -112,13 +112,6 @@ type Result struct {
 	stdout []byte
 }
 
-func (r Result) outputBytes() []byte {
-	if r.stdout != nil {
-		return r.stdout
-	}
-	return []byte(r.Stdout)
-}
-
 var errCommandStdoutTooLarge = errors.New("workspace command stdout limit exceeded")
 
 // boundedStdout stops the command when accepting a write would pass limit. It retains no bytes
@@ -312,9 +305,6 @@ func (r execRunner) Timeout() time.Duration {
 func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
-	}
-	if command.stdoutLimit < 0 {
-		return Result{}, fmt.Errorf("workspace command has a negative stdout limit: %s", strings.Join(command.Argv, " "))
 	}
 	// A child with an empty Dir inherits the working directory of the process that starts it, and
 	// a relative Dir resolves against that same directory: either way exec would chdir somewhere

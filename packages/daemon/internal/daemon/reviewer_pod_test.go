@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -42,6 +43,24 @@ func beforeReviewerClone(t *testing.T) sandbox.PodContract {
 	}
 	t.Fatal("this build holds no contract entry reviewer-own-clone")
 	return sandbox.PodContract{}
+}
+
+// setPodUpdatePhase changes the real workflow record the rig's phase predicate reads.
+func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
+	t.Helper()
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := rig.records.Issue(ctx, tx, podUpdateIssue)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("read the issue %s: no record", podUpdateIssue)
+		}
+		issue.Phase = at
+		return rig.records.PutIssue(ctx, tx, *issue)
+	}); err != nil {
+		t.Fatalf("set %s to %s: %v", podUpdateIssue, at, err)
+	}
 }
 
 // A reviewer starts only in an issue pod at or above the contract floor this release ships, which
@@ -222,6 +241,67 @@ func TestAReviewerOnAnOldImageWaitsForAPacedRoundBeforeItsTaskAndMessage(t *test
 	checkReviewWaitsForReplacement(t, contracts, pod, reason, false)
 }
 
+// An image-only replacement is ordinary paced maintenance. It starts only for reviewer work the
+// workflow still records, rather than a delivery the reviewer pod blocked before that work left.
+func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
+	t.Parallel()
+	reviewer := claim.RoleReviewer
+	reason := runtime.DriftReason{Kind: runtime.DriftReviewerImage, Text: "reviewer needs the configured test image"}
+	imageRig := func(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
+		t.Helper()
+		contracts := sandboxContracts()
+		oldPod := sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(contracts.Floor), Present: true, ReviewImage: reason}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{reviewerPods: func(*fake.Runtime) func(string) (sandbox.PodContract, bool) {
+			return scriptedPodContracts(oldPod, true)
+		}}, roles...)
+		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
+		rig.driftsBy(reason)
+		return rig
+	}
+	startReview := func(t *testing.T, rig *podUpdateRig) {
+		t.Helper()
+		setPodUpdatePhase(t, rig, phase.Reviewing)
+		rig.handle(reviewer, supervise.RequestDeliver{
+			Claim: rig.tokens[reviewer], Task: "Review the pull request at its head.", Phase: phase.Reviewing, Generation: 1,
+		})
+		rig.settle(reviewer)
+	}
+
+	t.Run("a current review", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		startReview(t, rig)
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
+			t.Fatalf("the current reviewer's old-image pod is in round %q, want %s", c.UpdateRound, podUpdateRound)
+		}
+	})
+	t.Run("a review phase the issue left", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		startReview(t, rig)
+		setPodUpdatePhase(t, rig, phase.Implementing)
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("the reviewer's pending task left in implementing opened image-only round %q", c.UpdateRound)
+		}
+	})
+	t.Run("a retired reviewer", func(t *testing.T) {
+		implementer := claim.RoleImplementer
+		rig := imageRig(t, readyWorker(reviewer), readyWorker(implementer))
+		startReview(t, rig)
+		rig.handle(reviewer, supervise.RequestStop{Claim: rig.tokens[reviewer], By: supervise.SuspendedByOperator})
+		if c := rig.claimOf(reviewer); c.State != supervise.StateRetired {
+			t.Fatalf("the reviewer after its stop is %s, want retired", c.State)
+		}
+		rig.tick()
+		rig.awaitPosted(implementer)
+		if c := rig.claimOf(implementer); c.UpdateRound != "" {
+			t.Fatalf("the retained image wait of the retired reviewer opened round %q for the implementer", c.UpdateRound)
+		}
+	})
+}
+
 func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, oldPod sandbox.PodContract, reason runtime.DriftReason, unpaced bool) {
 	t.Helper()
 	reviewer := claim.RoleReviewer
@@ -234,6 +314,7 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 		}
 	}}, readyWorker(reviewer))
 	token := rig.tokens[reviewer]
+	setPodUpdatePhase(t, rig, phase.Reviewing)
 	rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
 	rig.driftsBy(reason)
 	old := rig.workers[reviewer]
@@ -251,7 +332,7 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 	}
 
 	const task = "Review the pull request at its head."
-	rig.handle(reviewer, supervise.RequestDeliver{Claim: token, Task: task})
+	rig.handle(reviewer, supervise.RequestDeliver{Claim: token, Task: task, Phase: phase.Reviewing, Generation: 1})
 	rig.settle(reviewer)
 	hold := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardHold, Head: "c0de", Base: "main", Phase: phase.Reviewing,
 		PullRequest: 42, Why: record.ConflictCheckNotGreen}
@@ -278,9 +359,11 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 		if got := rig.rt.CallsOf("ReplacePod"); len(got) != 0 {
 			t.Fatalf("the old-image pod was replaced before the normal round: %+v", got)
 		}
+		// The workspace check could not name its pod. It still keeps this pod until the runtime
+		// proves it moved, or a later start or live turn invalidates the check.
 		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
 		rig.declines(store.IdleReleaseDecline{
-			At: rig.clock.Now(), PodUID: podUpdatePod, Role: reviewer,
+			At: rig.clock.Now(), Role: reviewer,
 			Reason: pods.DeclineUnpushedWork, Changed: true, Kept: true,
 		})
 		rig.tick()

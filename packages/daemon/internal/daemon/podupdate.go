@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -806,30 +807,88 @@ func reviewerImageAloneOpensRound(reasons runtime.DriftReasons) bool {
 	return found
 }
 
+// reviewerImageWaitHolds keeps ordinary image maintenance behind a reviewer that still needs the
+// old pod. A remembered delivery wait only identifies the pod: the group decides whether that
+// reviewer still has current work, or whether its real launch waits for this round.
 func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, group []supervise.Claim, pod, round string, now time.Time) bool {
-	waiting := s.reviewerPods != nil && s.reviewerPods.waitsFor(issue, pod)
-	if !waiting && !slices.ContainsFunc(group, func(c supervise.Claim) bool {
-		return c.Role == claim.RoleReviewer && awaitsRoundPod(c, round)
-	}) {
+	if !s.reviewerImageWaits(ctx, issue, group, pod, round) {
 		return true
 	}
-	// A changed image does not invalidate a workspace check. A newer start or a live role's
-	// later turn can change the workspace, just as for an idle release.
 	decline, err := s.supervisor.store.LastIdleDecline(ctx, s.plan.project, issue)
 	if err != nil {
 		s.log.Warn("supervise: cannot read the decision to keep the old reviewer pod; no review round opens", "issue", issue, "pod", pod, "error", err)
 		return true
 	}
-	if decline.PodUID != pod || decline.RetryDue(now) {
-		return false
-	}
-	for i := range group {
-		c := &group[i]
-		if decline.StartedSince(c.LastStartRow) || (pods.IdleClaim{State: c.State}).Live() && decline.TurnedSince(c.LastTurnStart) {
-			return false
+	return decline.Stands(reviewerImageIdleView(group, pod), now)
+}
+
+// reviewerImageWaits is whether the image round has a live reviewer to serve. A delivery wait
+// remains recorded until another delivery touches the reviewer, so it cannot itself prove that the
+// review still stands. The current task or pending message is checked through the same phase
+// predicate that drops phase work before delivery. A launch already refused for this pod is current
+// until its start says otherwise.
+func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, group []supervise.Claim, pod, round string) bool {
+	for _, c := range group {
+		if c.Role == claim.RoleReviewer && awaitsRoundPod(c, round) && s.reviewerImageStartHolds(ctx, c) {
+			return true
 		}
 	}
-	return true
+	if s.reviewerPods == nil || !s.reviewerPods.waitsFor(issue, pod) {
+		return false
+	}
+	for _, c := range group {
+		if c.Role != claim.RoleReviewer {
+			continue
+		}
+		task := supervise.Delivery{Phase: phase.Reviewing, Generation: c.Generation}
+		switch {
+		case c.Pending != nil && c.Pending.StillWorked(c.Generation, phase.Reviewing, c.State):
+			task = *c.Pending
+		case !c.MessageMarked():
+			continue
+		}
+		if s.reviewerImageTaskHolds(ctx, c, task) {
+			return true
+		}
+	}
+	return false
+}
+
+// reviewerImageStartHolds is whether a reviewer launch refused for the pod still belongs to work
+// its issue has not left. An operator start has no phase and remains a real pending launch.
+func (s *supervision) reviewerImageStartHolds(ctx context.Context, c supervise.Claim) bool {
+	if c.Start.Phase == "" || s.plan.phaseHolds == nil {
+		return true
+	}
+	return s.reviewerImageTaskHolds(ctx, c, supervise.Delivery{Phase: c.Start.Phase, Generation: c.Start.Generation})
+}
+
+// reviewerImageTaskHolds asks the workflow whether its recorded task is still live. A failed read
+// keeps the pod: an image replacement must not take a reviewer from work whose record was unread.
+func (s *supervision) reviewerImageTaskHolds(ctx context.Context, c supervise.Claim, task supervise.Delivery) bool {
+	if s.plan.phaseHolds == nil {
+		return true
+	}
+	holds, err := s.plan.phaseHolds(ctx, c, task)
+	if err != nil {
+		s.log.Warn("supervise: cannot read whether the reviewer's task still holds; no review round opens", "issue", c.Issue, "claim", c.Token, "error", err)
+		return false
+	}
+	return holds
+}
+
+// reviewerImageIdleView is the part of the idle view an image-only round needs to decide whether
+// its last workspace check stands. The pod and every current claim are read from this sweep, so
+// IdleDecline.Stands keeps an unknown pod identity until a different pod is known, and applies its
+// own start and live-turn rules without a second copy here.
+func reviewerImageIdleView(group []supervise.Claim, pod string) pods.IdleView {
+	view := pods.IdleView{PodUID: pod, Claims: make([]pods.IdleClaim, 0, len(group))}
+	for _, c := range group {
+		view.Claims = append(view.Claims, pods.IdleClaim{
+			State: c.State, LastStartRow: c.LastStartRow, LastTurnStart: c.LastTurnStart,
+		})
+	}
+	return view
 }
 
 // roundOpensLine is the line the sweep writes where it opens a round, naming each of the round's

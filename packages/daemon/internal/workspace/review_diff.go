@@ -228,10 +228,10 @@ func (store *reviewObjectStore) render(ctx context.Context, before, after string
 	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
 		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", before, after, "--")
 	if errors.Is(err, errCommandStdoutTooLarge) {
-		return nil, fmt.Errorf("the rendered diff's output exceeds %w of %d bytes", errReviewTooLarge, reviewLimits.patchBytes)
+		return nil, reviewTooLarge("the rendered diff's bytes", reviewLimits.patchBytes, "bytes")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("render the verified diff: %w", err)
 	}
-	return result.outputBytes(), nil
+	return result.stdout, nil
 }

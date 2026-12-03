@@ -151,10 +151,8 @@ if [ "$push" -eq 0 ] && { [ -z "$sub" ] || [ "${LEGION_ROLE:-}" != reviewer ]; }
   exec "$real" "$@"
 fi
 
-# A reviewer's command: reviewerGitRules of packages/daemon/internal/workspace/reviewgit.go, two
-# spaces in. Only the ahead words in front of the subcommand are rebuilt, each quoted for the eval
-# at its end, which then hands the rest of the list on as it came ("$@"), so the cost does not grow
-# with the square of the argument count either.
+# Apply the reviewer's Git settings and diff rules. Quote only the global options before the
+# subcommand, then pass the remaining arguments unchanged.
 if [ "$push" -eq 0 ]; then
   front=
   while [ "$ahead" -gt 0 ]; do

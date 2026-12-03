@@ -850,7 +850,7 @@ FLAGS
 Plugin Options:
   --plugin-dir <path>        Load plugin from directory (repeatable)`
 
-// ReadSessionIDFlag is taken when a line of Oh My Pi's help names --session-id in its flag column
+// SessionID is taken when a line of Oh My Pi's help names --session-id in its flag column
 // — with its value, after a short flag, or alone at the line's end — and absent when the help
 // lists no such flag, though a description mentions the words or a longer flag begins with them.
 func TestReadSessionIDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
@@ -868,9 +868,34 @@ func TestReadSessionIDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
-			got, err := ReadSessionIDFlag(context.Background(), img)
-			if err != nil || got != testCase.want {
-				t.Errorf("ReadSessionIDFlag = %q, %v, want %q", got, err, testCase.want)
+			got, err := ReadOmpSessionFlags(context.Background(), img)
+			if err != nil || got.SessionID != testCase.want {
+				t.Errorf("session-id capability = %q, %v, want %q", got.SessionID, err, testCase.want)
+			}
+		})
+	}
+}
+
+// A reviewer resume must keep its launch directory rather than trusting the session's saved
+// directory. The configured invocation's help is the only reliable capability source: both
+// supported and unsupported fork revisions print the same version.
+func TestReadResumeInCWDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
+	s := newStubs(t)
+	for name, testCase := range map[string]struct {
+		help, want string
+	}{
+		"the first release with the flag": {withoutSessionID + "\n      --resume-in-cwd  Resume in the current working directory", bootprobe.ResumeInCWDFlagTaken},
+		"after a short flag":              {withoutSessionID + "\n  -C, --resume-in-cwd  Resume in the current working directory", bootprobe.ResumeInCWDFlagTaken},
+		"an older release":                {withoutSessionID, bootprobe.ResumeInCWDFlagAbsent},
+		"the words in a description":      {withoutSessionID + "\n      --fork=<value>  Resume in the current working directory", bootprobe.ResumeInCWDFlagAbsent},
+		"a longer flag":                   {withoutSessionID + "\n      --resume-in-cwd-file=<value>  Read the launch directory", bootprobe.ResumeInCWDFlagAbsent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			img := s.image()
+			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
+			got, err := ReadOmpSessionFlags(context.Background(), img)
+			if err != nil || got.ResumeInCWD != testCase.want {
+				t.Errorf("resume-in-cwd capability = %q, %v, want %q", got.ResumeInCWD, err, testCase.want)
 			}
 		})
 	}
@@ -878,7 +903,7 @@ func TestReadSessionIDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
 
 // A help Oh My Pi did not give — a run that fails, prints nothing, or cannot start — is an error
 // naming the command and what it printed, never a state: the probe writes it as unread.
-func TestReadSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
+func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
 		launch func(t *testing.T) string
@@ -900,9 +925,9 @@ func TestReadSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = testCase.launch(t)
-			got, err := ReadSessionIDFlag(context.Background(), img)
-			if want := testCase.want(img.Launch); err == nil || got != "" || !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("ReadSessionIDFlag = %q, %v, want no state and an error beginning %q", got, err, want)
+			got, err := ReadOmpSessionFlags(context.Background(), img)
+			if want := testCase.want(img.Launch); err == nil || got != (OmpSessionFlags{}) || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("ReadOmpSessionFlags = %+v, %v, want no state and an error beginning %q", got, err, want)
 			}
 		})
 	}
@@ -988,7 +1013,7 @@ func TestACheckQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
 	}
 }
 
-// ReadModelFallback's, ReadOmpVersion's, ReadSessionIDFlag's and CheckOverlays' refusals, which
+// ReadModelFallback's, ReadOmpVersion's, ReadOmpSessionFlags' and CheckOverlays' refusals, which
 // run the daemon's own launch under tmux, name it as Image.Shown and quote a failing launch
 // prefix's output without its words: a wrapper handed a made-up token as `--token=<token>` that
 // echoes its argument and exits 3, as a refusing proxy would, and one that echoes it and exits 0
@@ -1010,9 +1035,9 @@ func TestTheLaunchChecksQuoteNoWordOfTheLaunchPrefix(t *testing.T) {
 			Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
 		_, fallbackErr := ReadModelFallback(context.Background(), img)
 		_, versionErr := ReadOmpVersion(context.Background(), img)
-		_, flagErr := ReadSessionIDFlag(context.Background(), img)
+		_, flagErr := ReadOmpSessionFlags(context.Background(), img)
 		printed := map[string]string{"ReadModelFallback": fmt.Sprint(fallbackErr), "ReadOmpVersion": fmt.Sprint(versionErr),
-			"ReadSessionIDFlag": fmt.Sprint(flagErr)}
+			"ReadOmpSessionFlags": fmt.Sprint(flagErr)}
 		if exit != 0 {
 			refused, overlaysErr := CheckOverlays(context.Background(), img, []string{overlay}, []string{overlay})
 			printed["CheckOverlays"] = refused + fmt.Sprint(overlaysErr)

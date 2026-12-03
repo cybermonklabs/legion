@@ -156,8 +156,6 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 		return errors.New("review requires a compiled Git executable")
 	}
 	run := workspace.NewRunnerEntering(workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
-	// The role's private /tmp is mounted already. The shim has not
-	// created the shared scratch directory named by TMPDIR yet.
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, os.Getenv(workspace.ReviewBaseEnv), head); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}

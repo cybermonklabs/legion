@@ -194,6 +194,11 @@ type ImageProbe struct {
 	// refuse (the zero Names, a kind left nil, a name no prompt can write): a probe pod handed one
 	// would fail, and the failure would be blamed on the image.
 	RoleReferences promptrefs.Names
+	// RequireResumeInCWD says the deployment's reviewer runs on Oh My Pi. Its selected image must
+	// advertise --resume-in-cwd before this probe accepts it; a reviewer resume uses that flag to
+	// keep its isolated launch directory. False leaves older images valid for deployments whose
+	// reviewer uses another backend.
+	RequireResumeInCWD bool
 	// Resources are the probe container's requirements, as the daemon hands them: the probe's own
 	// fixed reservation (internal/daemon/kubernetes.go, probeReservation), its cpu and memory the
 	// request and the limit alike, so the probe pod is Guaranteed whatever the roles request. The
@@ -482,7 +487,7 @@ func (r *Runtime) probeAttempt(ctx context.Context, p ImageProbe, name, digest s
 		}
 	}
 	logTail, logErr := r.probeLog(ctx, name)
-	return r.judge(name, digest, finished, logTail, logErr, p.Contract)
+	return r.judge(name, digest, finished, logTail, logErr, p.Contract, p.RequireResumeInCWD)
 }
 
 // kubeletFailure is why the kubelet failed pod for reasons of its own, or "" when the pod is the
@@ -1251,10 +1256,13 @@ var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not de
 // takes --session-id (bootprobe.SessionIDFlag: bootprobe.SessionIDFlagTaken), which every new Oh
 // My Pi role of such a deployment starts with: a help that lists no such flag, a help the probe
 // could not read, and a line from a CLI of this contract that predates the mark are each refused
-// (sessionIDRefusal); with none, the mark is never judged. The passing outcome's Report carries the
-// line's model-fallback mark, which the daemon keeps; the pass's log line carries that mark and the
-// omp-version and omp-session-id marks.
-func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, contract int) bootprobe.Outcome {
+// (sessionIDRefusal); with none, the mark is never judged. When the deployment's reviewer runs on
+// Oh My Pi, the line must also say the image takes --resume-in-cwd
+// (bootprobe.ResumeInCWDFlag: bootprobe.ResumeInCWDFlagTaken), which prevents a reviewer resume
+// from falling back to the saved session directory. The passing outcome's Report carries the line's
+// model-fallback mark, which the daemon keeps; the pass's log line carries that mark and the
+// omp-version, omp-session-id, and omp-resume-in-cwd marks.
+func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, contract int, requireResumeInCWD bool) bootprobe.Outcome {
 	if why := kubeletFailure(pod); why != "" {
 		// Whatever the container wrote before the kubelet ended it is quoted when it could be read.
 		return bootprobe.Outcome{Detail: fmt.Sprintf("pod %s Failed: %s; the kubelet ended it, not the image — log tail: %s", name, why, logTail)}
@@ -1327,13 +1335,16 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 				name, got, ProvidersSecretName(r.project), r.natsUser, logTail)}
 		}
 	}
-	version, flag := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail)
-	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && flag != bootprobe.SessionIDFlagTaken {
-		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, flag), logTail)
+	version, sessionID, resumeInCWD := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail), bootprobe.ResumeInCWDFlag(logTail)
+	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.SessionIDFlagTaken {
+		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, sessionID), logTail)
+	}
+	if requireResumeInCWD && resumeInCWD != bootprobe.ResumeInCWDFlagTaken {
+		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", r.image, "sandbox", name, "model-fallback", report.ModelFallback,
-		"omp-version", version, "omp-session-id", flag, "log", logTail)
+		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
 }
 
@@ -1367,6 +1378,33 @@ func sessionIDRefusal(name, version, flag string) string {
 		"and resumes one by its recorded file with --resume <id>, and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no role would start: "+
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
 		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, what)
+}
+
+// resumeInCWDRefusal is why judge refuses, for a deployment whose reviewer uses OMP, a selected
+// image whose OK line does not say its Oh My Pi takes --resume-in-cwd. The reviewer must use that
+// flag on every resume to stay in its isolated launch directory; omitting it would instead let OMP
+// use the recorded session's directory, so this refusal does not permit a fallback. As with
+// --session-id, Oh My Pi's version cannot distinguish the fork revisions, so the probe reads its
+// help.
+func resumeInCWDRefusal(name, version, flag string) string {
+	omp := "its Oh My Pi, " + version + ","
+	if version == "" || version == bootprobe.OmpVersionUnread {
+		omp = "its Oh My Pi, whose version the probe could not read,"
+	}
+	var what string
+	switch flag {
+	case bootprobe.ResumeInCWDFlagAbsent:
+		what = omp + " does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"
+	case bootprobe.ResumeInCWDFlagUnread:
+		what = "the probe could not read whether " + omp + " takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"
+	case "":
+		what = "its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"
+	default:
+		what = fmt.Sprintf("its OK line for %s says omp-resume-in-cwd=%s, where the daemon's probe requires %s", omp, flag, bootprobe.ResumeInCWDFlagTaken)
+	}
+	return fmt.Sprintf("pod %s Succeeded, but %s; worker_backends.reviewer is omp, so a reviewer resume needs --resume-in-cwd to keep its launch directory rather than falling back to the saved session directory: "+
+		"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it, "+
+		"or put worker_backends.reviewer on claude", name, what)
 }
 
 // unreadableMounts is gVisor's wording when the container's mounts cannot be handed to the

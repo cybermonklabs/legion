@@ -6104,7 +6104,8 @@ The controller's pod is outside the floor: no round covers it, and its next laun
 
 The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
 The reviewer's agent starts outside the issue workspace.
-Oh My Pi keeps that launch directory when it resumes a review session.
+The worker's Oh My Pi must support `--resume-in-cwd` to resume a reviewer.
+That flag first appears in `v18.18.6-sami.20261203-024609`.
 `LEGION_WORKSPACE` names that workspace, and reads leave its checkout unchanged.
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 `legion review-read file` and `legion review-read diff` verify the objects they read without loading the workspace's Git configuration.
@@ -6124,8 +6125,9 @@ A reviewer that already runs in such a pod receives neither a new task nor a hel
 A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
 A changed worker image alone does not open a round until a review waits for it.
 That wait uses the ordinary opening limits.
-A pod kept for unpushed work does not get another round for the same image mismatch while that workspace check stands.
-A later role start or a live role's later turn lets the daemon check the workspace again.
+A workspace check can keep the pod because it has unpushed work or because the check could not read the disk.
+The daemon opens no further image-only round while that decision stands, even if it has no recorded pod UID.
+A later role start, a live role's later turn or a due retry after an unread workspace lets the daemon check the workspace again.
 The stale-plugin lane does not restart the reviewer in either pod.
 Other roles can continue in the old pod until replacement.
 After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
@@ -8955,7 +8957,8 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-The reviewer starts outside this workspace. The other issue roles start in it.
+The reviewer starts outside this workspace.
+The other issue roles start in it.
 A reviewer uses the verified reader for evidence, not a command that loads the workspace's configuration.
 This maintenance shell is outside the role namespaces.
 Do not run programs here that load configuration from the workspace.

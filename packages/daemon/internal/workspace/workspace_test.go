@@ -60,6 +60,45 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	testparallel.Require(t, ".")
 }
 
+func TestRunnerBoundsPrivateStdout(t *testing.T) {
+	t.Parallel()
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := NewRunnerIn([]string{"LC_ALL=C"}, CommandTimeout, map[string]string{"sh": shell})
+	command := func(script string, limit int64) (Result, error) {
+		return run.Run(t.Context(), Command{
+			Argv:        []string{"sh", "-c", script},
+			Dir:         t.TempDir(),
+			Timeout:     10 * time.Second,
+			stdoutLimit: limit,
+		})
+	}
+	t.Run("at its limit", func(t *testing.T) {
+		result, err := command("printf read", int64(len("read")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(result.stdout); got != "read" {
+			t.Fatalf("bounded stdout = %q, want the command's output", got)
+		}
+	})
+	t.Run("past its limit", func(t *testing.T) {
+		started := time.Now()
+		result, err := command("printf read; sleep 4", int64(len("read")-1))
+		if !errors.Is(err, errCommandStdoutTooLarge) {
+			t.Fatalf("overflow = %v, want the stdout limit refusal", err)
+		}
+		if result.Stdout != "" || result.stdout != nil {
+			t.Fatal("overflow retained partial stdout")
+		}
+		if time.Since(started) >= 2*time.Second {
+			t.Fatal("stdout limit did not cancel the command")
+		}
+	})
+}
+
 func TestReviewerGitKeepsItsSettingsAcrossRuntimes(t *testing.T) {
 	t.Parallel()
 	git, err := exec.LookPath("git")
