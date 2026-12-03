@@ -244,7 +244,7 @@ export function ApprovalRequestReview({
     },
   });
   const refusal =
-    approve.isError && !isSpecFormRefusal(approve.error)
+    approve.error !== null && !isSpecFormRefusal(approve.error)
       ? approve.error
       : chipShowsFormRefusal
         ? undefined

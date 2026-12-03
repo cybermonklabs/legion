@@ -327,7 +327,9 @@ function PhoneSlots({
     };
   }, [mark, menu]);
   return (
-    <ReadingViewSlotsContext.Provider value={{ closeMenu: () => {}, mark, menu }}>
+    <ReadingViewSlotsContext.Provider
+      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
+    >
       {children}
     </ReadingViewSlotsContext.Provider>
   );
