@@ -1107,7 +1107,10 @@ test("an approval of two documents answers the ask at the revision shown", async
       selected: ["Approve"],
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
-    // The refresh's reads land before the stubs go, so none reaches the network.
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
@@ -1172,7 +1175,10 @@ test("an Inbox approval refreshes the project document list and reference card",
   try {
     await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
     await waitFor(() => expect(answered).toEqual([ask.id]));
-    // The refresh's reads land before the stubs go, so none reaches the network.
+    // The approval's refresh reads the open document's version again some time after the answer
+    // lands; the row waits for that read and for every read to settle before the stubs go, so
+    // none reaches the network.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect({
       projectList: client.getQueryState(projectList)?.isInvalidated,
