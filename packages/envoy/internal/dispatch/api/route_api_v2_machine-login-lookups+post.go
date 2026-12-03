@@ -17,9 +17,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"approve scopes; a credential scoped to one project is refused. " + brokerRelayText + ".",
 		Handler:  s.lookupMachineLoginV2,
 		Resource: "machine-login-lookups", Kind: kindComputation,
-		Body:     requestBody{Kind: bodyJSON, Type: wire.MachineLookupRequest{}},
-		Shape:    routeShape{Status: http.StatusOK, Response: wire.RecordResponse{}, Refusals: brokerRefusalAnswers(brokerLookupCall)},
-		Scope:    scopeDeployment,
-		Refusals: brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerLookupCall),
+		Body:              requestBody{Kind: bodyJSON, Type: wire.MachineLookupRequest{}},
+		Shape:             routeShape{Status: http.StatusOK, Response: wire.RecordResponse{}, Refusals: brokerRefusalAnswers(brokerLookupCall)},
+		CreatesCredential: true,
+		Scope:             scopeDeployment,
+		Refusals:          brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerLookupCall),
 	}
 })

@@ -31,11 +31,11 @@ var (
 	seesPublic = model.Viewer{Person: "carol@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
 )
 
-// deploymentWideCoverageTables are main's search coverage tables (20261124011834): deployment-wide
-// counts of every project, which only the release before this one reads and writes while both
-// builds run (plan departure 16), so the role migration revokes every privilege dispatch_app takes
-// on them, and on the delta table's identity sequence (deploymentWideCoverageSequence).
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled"}
+// deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
+// the role migration revokes from dispatch_app: main's three search coverage tables
+// (20261124011834, plan departure 16) and search_items (20261201082431, written only on the system
+// pool and read by nothing in this release).
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items"}
 
 // deploymentWideCoverageSequence is the identity sequence of search_coverage_deltas.
 const deploymentWideCoverageSequence = "search_coverage_deltas_id_seq"

@@ -112,15 +112,16 @@ func (w *sendsWorld) commentListed(t *testing.T, login, project, id string) []mo
 	return nil
 }
 
-// messageTo is login's message on project's issue to session in btw, once its send has settled,
-// and its id.
-func (w *sendsWorld) messageTo(t *testing.T, login, project, session string) string {
+// messageTo is login's message on project's issue to route (session:<id> or role:<name>) in btw,
+// once its send has settled, and its id.
+func (w *sendsWorld) messageTo(t *testing.T, login, project, route string) string {
 	t.Helper()
+	_, name, _ := strings.Cut(route, ":")
 	posted := w.as(t, login, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/messages", map[string]any{
-		"body": "A note for " + session + ".", "target": "session:" + session, "delivery": "btw",
+		"body": "A note for " + name + ".", "target": route, "delivery": "btw",
 	})
 	if posted.Code != http.StatusCreated {
-		t.Fatalf("a message on %s to %s: %d %s, want 201", w.issue[project], session, posted.Code, cutBody(posted.Body.String()))
+		t.Fatalf("a message on %s to %s: %d %s, want 201", w.issue[project], route, posted.Code, cutBody(posted.Body.String()))
 	}
 	w.awaitWork(t)
 	return decodeBody[model.Message](t, posted).ID
@@ -231,6 +232,12 @@ func sameReads[T any](t *testing.T, what, hiddenName, missingName string, hidden
 	}
 }
 
+// keyOrder is the shape sameReads compares raw payloads by: the order each lists its keys in, at
+// every depth (keyordertest.Of), whatever name the read is about.
+func keyOrder(t *testing.T) func(json.RawMessage, string) string {
+	return func(raw json.RawMessage, _ string) string { return keyordertest.Of(t, raw) }
+}
+
 // noHiddenTitle fails t if body, a read of rlsOwner's, names sendsHidden's title or what it takes.
 func noHiddenTitle(t *testing.T, what, body string) {
 	t.Helper()
@@ -274,10 +281,9 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		// The feed's raw bodies list each payload's keys, at every depth, as the same payload about
 		// sendsUnknown does, so the order of its keys tells no more than its values do.
 		events := w.eventsRead(t, rlsOwner, rlsOpen)
-		order := func(raw json.RawMessage, _ string) string { return keyordertest.Of(t, raw) }
 		for _, kind := range []string{"comment.created", "comment.delivery"} {
 			sameReads(t, "the key order of the "+kind+" payload", sendsHidden, sendsUnknown,
-				payloadsOf(t, events, kind, hidden), payloadsOf(t, events, kind, missing), order)
+				payloadsOf(t, events, kind, hidden), payloadsOf(t, events, kind, missing), keyOrder(t))
 		}
 	})
 	t.Run("M2_an_unadvertised_mode_names_no_title", func(t *testing.T) {
@@ -299,8 +305,8 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		t.Parallel()
 		w := newHiddenReadsWorld(t)
 		open := w.issue[rlsOpen]
-		hidden := w.messageTo(t, rlsOwner, rlsOpen, sendsHidden)
-		missing := w.messageTo(t, rlsOwner, rlsOpen, sendsUnknown)
+		hidden := w.messageTo(t, rlsOwner, rlsOpen, "session:"+sendsHidden)
+		missing := w.messageTo(t, rlsOwner, rlsOpen, "session:"+sendsUnknown)
 		if state, _ := w.lastAttempt(t, "message_deliveries", "message_id", hidden); state != "sent" {
 			t.Fatalf("the message to %s is stored %s, want sent: the row proves nothing", sendsHidden, state)
 		}
@@ -377,7 +383,7 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 				sendsHidden, rlsHush, w.agentsListed(t, rlsMember, sendsHidden), w.agentsListed(t, rlsOwner, sendsHidden))
 		}
 		comment := w.mention(t, rlsMember, rlsOpen, "session:"+sendsHidden, "btw")
-		message := w.messageTo(t, rlsMember, rlsOpen, sendsHidden)
+		message := w.messageTo(t, rlsMember, rlsOpen, "session:"+sendsHidden)
 		if sent := w.listener.sentTo(sendsHidden); sent != 2 {
 			t.Errorf("the listener was asked for %d sends to %s, want the mention's and the message's", sent, sendsHidden)
 		}
@@ -413,7 +419,7 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		}
 		comment := w.mention(t, rlsOwner, rlsOpen, "session:"+sendsHidden, "btw")
 		steer := w.mention(t, rlsOwner, rlsOpen, "session:"+sendsHidden, "steer")
-		message := w.messageTo(t, rlsOwner, rlsOpen, sendsHidden)
+		message := w.messageTo(t, rlsOwner, rlsOpen, "session:"+sendsHidden)
 		if read := w.commentDeliveriesRead(t, rlsOwner, comment); len(read) != 1 || read[0].State != "sent" || deref(read[0].SessionID) != sendsHidden {
 			t.Errorf("with no private project rlsOwner reads the mention's attempts %+v, want it sent to %s", read, sendsHidden)
 		}
@@ -536,10 +542,9 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		requireMarker(t, "mo's feed after the live mentions", live)
 		sameReads(t, "the comment.delivery receipt relayed live", sendsHidden, sendsUnknown,
 			socketReceipts(t, live, liveHidden), socketReceipts(t, live, liveMissing), shape)
-		order := func(raw json.RawMessage, _ string) string { return keyordertest.Of(t, raw) }
 		for _, kind := range []string{"comment.created", "comment.delivery"} {
 			sameReads(t, "the key order of the "+kind+" payload relayed live", sendsHidden, sendsUnknown,
-				payloadsOf(t, live.events, kind, liveHidden), payloadsOf(t, live.events, kind, liveMissing), order)
+				payloadsOf(t, live.events, kind, liveHidden), payloadsOf(t, live.events, kind, liveMissing), keyOrder(t))
 		}
 	})
 	t.Run("M9_a_kept_list_answer_is_kept_per_viewer", func(t *testing.T) {
@@ -605,17 +610,8 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 			t.Errorf("the mention of role:reviewer fails %q for rlsOwner, want %q", failure, "no holder for role reviewer")
 		}
 		// A message to each role reads the same way on the message and in its receipt.
-		message := func(role string) string {
-			posted := w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[rlsOpen]+"/messages", map[string]any{
-				"body": "A note for whoever takes the role.", "target": "role:" + role, "delivery": "btw",
-			})
-			if posted.Code != http.StatusCreated {
-				t.Fatalf("a message on %s to role:%s: %d %s, want 201", w.issue[rlsOpen], role, posted.Code, cutBody(posted.Body.String()))
-			}
-			w.awaitWork(t)
-			return decodeBody[model.Message](t, posted).ID
-		}
-		heldMessage, unheldMessage := message("reviewer"), message("tester")
+		heldMessage := w.messageTo(t, rlsOwner, rlsOpen, "role:reviewer")
+		unheldMessage := w.messageTo(t, rlsOwner, rlsOpen, "role:tester")
 		if state, _ := w.lastAttempt(t, "message_deliveries", "message_id", heldMessage); state != "sent" {
 			t.Fatalf("the message to role:reviewer, which %s holds, is stored %s, want sent: the row proves nothing", sendsHidden, state)
 		}
@@ -626,11 +622,11 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 	})
 	t.Run("M11_an_edited_post_keeps_the_missing_ones_key_order", func(t *testing.T) {
 		t.Parallel()
-		// A read encodes each event of an edited or a deleted post again (attachPostMarks), and
-		// the mask answers it in jsonb's key order whether or not it names a session. Each kind of
-		// post is written about sendsHidden and about sendsUnknown, and about role:reviewer, which
-		// sendsHidden holds, and role:tester, which nobody holds, and of each its author edits one
-		// and deletes another.
+		// A read encodes again each event of an edited or a deleted post whose kind carries the
+		// post's body (attachPostMarks, postBodyEventKinds), and the mask answers it in jsonb's key
+		// order whether or not it names a session. Each kind of post is written about sendsHidden
+		// and about sendsUnknown, and about role:reviewer, which sendsHidden holds, and
+		// role:tester, which nobody holds, and of each its author edits one and deletes another.
 		w := newHiddenReadsWorld(t)
 		w.listener.hold("reviewer", sendsHidden)
 		// post is rlsOwner's post of kind on rlsOpen's issue about route, once its sends have
@@ -638,28 +634,18 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		// suggestion that she rejects (suggestion.rejected, which the API allows without an anchor
 		// and before an edit or a delete), or a message whose target is route.
 		post := func(kind, route string) string {
-			_, name, _ := strings.Cut(route, ":")
-			if kind == "comment" {
+			switch kind {
+			case "comment":
 				return w.mention(t, rlsOwner, rlsOpen, route, "btw")
+			case "message":
+				return w.messageTo(t, rlsOwner, rlsOpen, route)
 			}
-			path, body := "/comments", map[string]any{
+			_, name, _ := strings.Cut(route, ":")
+			id := w.commentWith(t, rlsOwner, rlsOpen, map[string]any{
 				"body": "Over to " + name + ".", "mentions": []map[string]string{{"target": route}}, "delivery": "btw",
 				"suggestion": map[string]string{"replace_with": "A sentence " + name + " would write."},
-			}
-			if kind == "message" {
-				path, body = "/messages", map[string]any{"body": "A note for " + name + ".", "target": route, "delivery": "btw"}
-			}
-			posted := w.as(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+w.issue[rlsOpen]+path, body)
-			if posted.Code != http.StatusCreated {
-				t.Fatalf("a %s on %s about %s: %d %s, want 201", kind, w.issue[rlsOpen], route, posted.Code, cutBody(posted.Body.String()))
-			}
-			w.awaitWork(t)
-			id := decodeBody[struct {
-				ID string `json:"id"`
-			}](t, posted).ID
-			if kind == "suggestion" {
-				w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/comments/"+id+"/reject", nil, http.StatusOK)
-			}
+			})
+			w.asOK(t, rlsOwner, http.MethodPost, "/api/v1/comments/"+id+"/reject", nil, http.StatusOK)
 			return id
 		}
 		// corrected is the post its author edits and the post she deletes.
@@ -715,7 +701,6 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 				}
 			}
 		}
-		order := func(raw json.RawMessage, _ string) string { return keyordertest.Of(t, raw) }
 		for _, group := range posts {
 			kind := kinds[group.kind]
 			for _, correction := range []struct {
@@ -730,7 +715,7 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 				requireMarked(t, created, correction.missing, correction.mark)
 				for _, event := range append([]string{created, kind.family + "." + correction.event, kind.family + ".delivery"}, kind.also...) {
 					sameReads(t, "the key order of the "+event+" payload of a "+kind.name+" read with its "+correction.mark, group.hiddenName, group.missingName,
-						payloadsOf(t, events, event, correction.hidden), payloadsOf(t, events, event, correction.missing), order)
+						payloadsOf(t, events, event, correction.hidden), payloadsOf(t, events, event, correction.missing), keyOrder(t))
 				}
 			}
 		}

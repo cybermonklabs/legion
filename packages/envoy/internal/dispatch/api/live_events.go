@@ -45,8 +45,10 @@ import (
 // (model.Viewer.SeesEveryProject) is sent the relay's frames as they come, reading nothing more, as
 // every subscriber was before a project could be private; any other is sent those of each batch
 // that row security passes for the viewer its socket holds, in one read of the request store per
-// batch (sendReadable). A replay reads the log under that viewer too. The reads of the log's
-// shape - its newest id, the row at the relay's cursor, and the ids unbroken from 1 - are the
+// batch (sendReadable), and each comment, suggestion and message event among them is encoded
+// again as that viewer reads it, with the reads that mask makes (maskRelayedEvents). A replay reads
+// the log under that viewer too. The reads of the log's shape - its newest id, the row at the
+// relay's cursor, and the ids unbroken from 1 - are the
 // server's own, on the system store: they are positions in the whole log, and an event the caller
 // may not read, read under its viewer, would read as a reset of the log (events.EventLogWasReset)
 // and stall the feed. An event that can move what a caller sees (movesSight) makes the socket
@@ -612,9 +614,15 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 }
 
 // liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for byte,
-// which is what a page reads every event as. The relay encodes each live event once for every
-// subscriber and a replay encodes each missed event once, so a frame sent live and the same frame
-// replayed carry the same bytes.
+// which is what a page reads every event as. The relay encodes a live event once, and each
+// subscriber who sees every project is sent that encoding; for each other subscriber,
+// maskRelayedEvents encodes every comment, suggestion and message event again, as that
+// subscriber's viewer reads it (maskDeliveryEvents). A replay encodes each missed event once, read
+// under the subscriber's viewer and masked by the same function (readEventRows). So a frame sent
+// live and the same frame replayed carry the same bytes where both reads find the event the same.
+// Each read takes a post's marks and an ask's fields as they stand at that moment
+// (attachPostMarks, attachAskEventFields), so a replay made after either changed carries them as
+// they are then.
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
@@ -630,8 +638,13 @@ func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 // watching now, with no request behind it to take a connection from, and the text it carries was
 // written a moment ago, so the table is the slower of the two ways to the same bytes. The build
 // leaves them in this process's cache for the reads that follow. It runs here, where the event is
-// encoded, rather than in the frame: the relay encodes a live event once for every subscriber, so
-// the trees of one event are built once however many sockets are watching.
+// encoded, rather than in the frame, which is made once for each subscriber (liveEventFrame). The
+// relay encodes a live event once (eventStreamRelay.read), and each subscriber who sees every
+// project is sent that encoding. For each other subscriber maskDeliveryEvents answers every
+// comment, suggestion and message event changed, and maskRelayedEvents encodes it again. So the
+// trees of such an event are built once by the relay, for the viewers who see every project, and
+// once more for each other subscriber, and each build takes from this process's cache every tree
+// the cache still holds.
 func encodeLiveEvent(event model.Event) ([]byte, error) {
 	event.Trees = eventDisplayTrees(event)
 	return json.Marshal(event)

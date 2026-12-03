@@ -216,11 +216,18 @@ func (w *sendsWorld) lastAttempt(t *testing.T, table, column, id string) (state,
 func (w *sendsWorld) mention(t *testing.T, login, project, route, delivery string) string {
 	t.Helper()
 	_, name, _ := strings.Cut(route, ":")
-	posted := w.as(t, login, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/comments", map[string]any{
+	return w.commentWith(t, login, project, map[string]any{
 		"body": "Over to " + name + ".", "mentions": []map[string]string{{"target": route}}, "delivery": delivery,
 	})
+}
+
+// commentWith is login's comment on project's issue written with body, the object POST
+// /api/v1/issues/{key}/comments takes, once the sends it queued have settled, and its id.
+func (w *sendsWorld) commentWith(t *testing.T, login, project string, body map[string]any) string {
+	t.Helper()
+	posted := w.as(t, login, http.MethodPost, "/api/v1/issues/"+w.issue[project]+"/comments", body)
 	if posted.Code != http.StatusCreated {
-		t.Fatalf("a comment on %s mentioning %s: %d %s, want 201", w.issue[project], route, posted.Code, cutBody(posted.Body.String()))
+		t.Fatalf("a comment on %s with %v: %d %s, want 201", w.issue[project], body, posted.Code, cutBody(posted.Body.String()))
 	}
 	w.awaitWork(t)
 	return decodeBody[model.Comment](t, posted).ID
