@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -391,50 +393,206 @@ func (w *sweepWorld) readDigest(t *testing.T, what, statement string, args ...an
 		t.Fatalf("read the digest of %s: %v", what, err)
 	}
 	defer rows.Close()
-	digest := sweepDigest{tables: map[string]string{}}
+	tables := map[string]string{}
 	for rows.Next() {
 		var table, rowsDigest string
 		if err := rows.Scan(&table, &rowsDigest); err != nil {
 			t.Fatalf("read the digest of %s: %v", what, err)
 		}
-		digest.tables[table] = rowsDigest
+		tables[table] = rowsDigest
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the digest of %s: %v", what, err)
 	}
-	var all strings.Builder
-	for _, table := range slices.Sorted(maps.Keys(digest.tables)) {
-		all.WriteString(table + "=" + digest.tables[table] + ";")
-	}
-	digest.whole = fmt.Sprintf("%x", md5Sum(all.String()))
-	return digest
+	return sweepDigestOf(tables)
 }
 
-// sweepJudge is what one world of one reader judges each mount with.
+// sweepDigestOf is the digest of each table's digest of tables, and of all of them.
+func sweepDigestOf(tables map[string]string) sweepDigest {
+	var all strings.Builder
+	for _, table := range slices.Sorted(maps.Keys(tables)) {
+		all.WriteString(table + "=" + tables[table] + ";")
+	}
+	return sweepDigest{whole: fmt.Sprintf("%x", md5Sum(all.String())), tables: tables}
+}
+
+// sweepWritesSchema is the schema of the record of writes of a world of the mount rows
+// (recordSweepWrites).
+const sweepWritesSchema = "sweep_writes"
+
+// sweepRecordedTables is every table either digest of a judge reads: sweepContentTables' and
+// sweepEffectTables', in order.
+func sweepRecordedTables() []string {
+	return slices.Compact(slices.Sorted(slices.Values(append(sweepContentTables(), sweepEffectTables()...))))
+}
+
+// recordSweepWrites makes database, a clone no server runs on yet, record the name of each table
+// of sweepRecordedTables for every insert, update, delete and truncate statement any role runs on
+// it, the statements its triggers and its cascades run among them, into sweep_writes.statements, by
+// a statement trigger on each that runs as the owner; and fails t unless each such table has that
+// trigger and none is a partition or inherits, so no write reaches a row of one but by a statement
+// on the table itself. A row changes only by such a statement, so a table the record holds no new
+// statement on since a digest read it holds the rows that digest read (sweepKeptDigest).
+func recordSweepWrites(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	tables := sweepRecordedTables()
+	statements := []string{
+		`create schema ` + sweepWritesSchema,
+		`grant usage on schema ` + sweepWritesSchema + ` to public`,
+		`create table ` + sweepWritesSchema + `.statements (relation text not null)`,
+		`create function ` + sweepWritesSchema + `.record() returns trigger language plpgsql security definer
+		 set search_path = pg_catalog, pg_temp as $$
+		 begin
+			insert into ` + sweepWritesSchema + `.statements (relation) values (tg_table_name);
+			return null;
+		 end
+		 $$`,
+	}
+	for _, table := range tables {
+		statements = append(statements, `create trigger sweep_record_writes after insert or update or delete or truncate on `+
+			pgx.Identifier{"public", table}.Sanitize()+` for each statement execute function `+sweepWritesSchema+`.record()`)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the record of writes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the record of writes: %s: %v", statement, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the record of writes: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select wanted from unnest($1::text[]) as wanted
+		where not exists (
+		          select 1 from pg_trigger g join pg_class c on c.oid = g.tgrelid join pg_namespace n on n.oid = c.relnamespace
+		          where n.nspname = 'public' and c.relname = wanted and c.relkind = 'r' and not c.relispartition
+		            and g.tgname = 'sweep_record_writes' and g.tgenabled = 'O')
+		   or exists (
+		          select 1 from pg_inherits i join pg_class c on c.oid in (i.inhrelid, i.inhparent) join pg_namespace n on n.oid = c.relnamespace
+		          where n.nspname = 'public' and c.relname = wanted)
+	`, tables)
+	if err != nil {
+		t.Fatalf("read the tables the record of writes misses: %v", err)
+	}
+	missed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the tables the record of writes misses: %v", err)
+	}
+	if len(missed) > 0 {
+		t.Fatalf("the record of writes misses a statement on %v: no plain table of its own with the trigger, so a digest kept from it proves nothing", missed)
+	}
+}
+
+// sweepKeptDigest is one digest a judge keeps from its world's record of writes
+// (recordSweepWrites): a table is read again once the record holds a statement on it that the
+// judge had not read when it last read the table (stale), and every other table holds the rows
+// that last read found. The judge shows it equal to the digest read whole after its known change
+// and once its mounts are done (sweepJudge.requireWhole).
+type sweepKeptDigest struct {
+	what     string
+	tables   []string
+	filtered bool
+	now      sweepDigest
+	stale    map[string]bool
+}
+
+// newSweepKeptDigest is the kept digest of tables, each row of them whose text matches
+// sweepTargetRows where filtered is set; its first read reads every table.
+func newSweepKeptDigest(what string, tables []string, filtered bool) *sweepKeptDigest {
+	stale := map[string]bool{}
+	for _, table := range tables {
+		stale[table] = true
+	}
+	return &sweepKeptDigest{what: what, tables: tables, filtered: filtered, stale: stale}
+}
+
+// readOf reads the digest of tables as the owner.
+func (k *sweepKeptDigest) readOf(t *testing.T, w *sweepWorld, tables []string) sweepDigest {
+	t.Helper()
+	if k.filtered {
+		return w.readDigest(t, k.what, sweepDigestStatement(tables, true), sweepTargetRows)
+	}
+	return w.readDigest(t, k.what, sweepDigestStatement(tables, false))
+}
+
+// read is the digest once each stale table is read again.
+func (k *sweepKeptDigest) read(t *testing.T, w *sweepWorld) sweepDigest {
+	t.Helper()
+	var stale []string
+	for _, table := range k.tables {
+		if k.stale[table] {
+			stale = append(stale, table)
+		}
+	}
+	clear(k.stale)
+	if len(stale) == 0 {
+		return k.now
+	}
+	tables := maps.Clone(k.now.tables)
+	if tables == nil {
+		tables = map[string]string{}
+	}
+	maps.Copy(tables, k.readOf(t, w, stale).tables)
+	k.now = sweepDigestOf(tables)
+	return k.now
+}
+
+// sweepJudge is what one world judges each mount with, for each of the five readers.
 type sweepJudge struct {
-	world  *sweepWorld
-	role   string
-	reader sweepCredential
+	world *sweepWorld
 	// routes is each row of the world's own table, bound to its server, by its mount.
 	routes map[string]apiRoute
 	// markers matches a marker of a hidden item: TGT's key as a word, sweepWord, and each id of a
 	// hidden item that holds neither.
-	markers *regexp.Regexp
-	// target and effect are the statements of the two digests: TGT's rows and each LIST item a rule
-	// of its own hides, and every row but sweepEffectMachinery's.
-	target, effect string
+	markers *sweepMarkerSet
+	// target and effect are the two digests, kept from the world's record of writes: TGT's rows
+	// and each LIST item a rule of its own hides, and every row but sweepEffectMachinery's.
+	target, effect *sweepKeptDigest
+	// recorded is, for each table, how many statements on it the record of writes held when the
+	// judge last read it.
+	recorded map[string]int
+	// spent is the time the world's subtest spent in each part of its work (sweepSpent).
+	spent sweepSpent
 }
 
-// newSweepJudge is the judge of role's mounts on world, once it has shown the digest of TGT's rows
-// changes on a known change: a control write as rlsOwner.
-func newSweepJudge(t *testing.T, world *sweepWorld, role string) *sweepJudge {
+// sweepSpent is the time one world's subtest spent in each part of its work, which it logs as it
+// ends, so a run's report names where the sweep's time goes: the builds of the requests, the calls,
+// the masks and the marker searches, the settles, the digests and the waits for a quiet database.
+// One goroutine adds to it: the world's subtest.
+type sweepSpent map[string]time.Duration
+
+// since adds the time from began to now to what.
+func (s sweepSpent) since(what string, began time.Time) { s[what] += time.Since(began) }
+
+// String is each part, longest first, with its time.
+func (s sweepSpent) String() string {
+	parts := slices.SortedFunc(maps.Keys(s), func(a, b string) int { return cmp.Compare(s[b], s[a]) })
+	for at, part := range parts {
+		parts[at] = part + " " + s[part].Round(time.Millisecond).String()
+	}
+	return strings.Join(parts, ", ")
+}
+
+// newSweepJudge is the judge of the mounts of world, a world that records its writes
+// (recordSweepWrites), once it has shown the digest of TGT's rows changes on a known change, a
+// control write as rlsOwner, and the digests it keeps from the record equal the digests read whole
+// after it. The world's subtest logs, as it ends, where its time went.
+func newSweepJudge(t *testing.T, world *sweepWorld) *sweepJudge {
 	t.Helper()
 	judge := &sweepJudge{
-		world: world, role: role, reader: world.readers[role], routes: map[string]apiRoute{},
-		markers: world.sweepMarkers(),
-		target:  sweepDigestStatement(sweepContentTables(), true),
-		effect:  sweepDigestStatement(sweepEffectTables(), false),
+		world: world, routes: map[string]apiRoute{},
+		markers:  world.sweepMarkers(),
+		target:   newSweepKeptDigest("TGT's rows", sweepContentTables(), true),
+		effect:   newSweepKeptDigest("every row", sweepEffectTables(), false),
+		recorded: map[string]int{},
+		spent:    sweepSpent{},
 	}
+	t.Cleanup(func() { t.Logf("the world's time went to %s", judge.spent) })
 	for _, route := range world.served.routes() {
 		judge.routes[route.Method+" "+route.Pattern] = route
 	}
@@ -448,23 +606,65 @@ func newSweepJudge(t *testing.T, world *sweepWorld, role string) *sweepJudge {
 		t.Fatalf("the digest of TGT's rows is %s before and after rlsOwner retitled %s: it does not see a change of TGT's rows, so its equality proves nothing",
 			before.short(), world.hidden.issues[0])
 	}
-	t.Logf("the digest of TGT's rows moved from %s to %s on rlsOwner's retitle of %s (tables %v)",
+	judge.requireWhole(t)
+	t.Logf("the digest of TGT's rows moved from %s to %s on rlsOwner's retitle of %s (tables %v), as the digest read whole does",
 		before.short(), after.short(), world.hidden.issues[0], before.changed(after))
 	return judge
 }
 
-// sweepMarkers is the pattern of every marker of a hidden item: TGT's key as a word (each key of
-// its issues holds it), sweepWord, and each id of a hidden item, TGT's and each LIST item's a rule
-// of its own hides.
-func (w *sweepWorld) sweepMarkers() *regexp.Regexp {
-	alternatives := []string{`\bTGT\b`, `(?i:` + sweepWord + `)`}
+// readRecord marks stale, in both digests the judge keeps, each table the record of writes holds a
+// statement on that the judge had not read.
+func (j *sweepJudge) readRecord(t *testing.T) {
+	t.Helper()
+	rows, err := j.world.database.Pool.Query(context.Background(),
+		`select relation, count(*) from `+sweepWritesSchema+`.statements group by relation`)
+	if err != nil {
+		t.Fatalf("read the record of writes: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var table string
+		var statements int
+		if err := rows.Scan(&table, &statements); err != nil {
+			t.Fatalf("read the record of writes: %v", err)
+		}
+		if statements > j.recorded[table] {
+			j.recorded[table] = statements
+			j.target.stale[table], j.effect.stale[table] = true, true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the record of writes: %v", err)
+	}
+}
+
+// requireWhole fails t unless each digest the judge keeps from the record of writes equals the
+// digest read whole, every table read again: the record missed no write.
+func (j *sweepJudge) requireWhole(t *testing.T) {
+	t.Helper()
+	j.settle(t)
+	j.readRecord(t)
+	for _, kept := range []*sweepKeptDigest{j.target, j.effect} {
+		now, whole := kept.read(t, j.world), kept.readOf(t, j.world, kept.tables)
+		if now.whole != whole.whole {
+			t.Fatalf("the digest of %s kept from the record of writes is %s and the one read whole %s (tables %v): the record missed a write, so a digest kept from it proves nothing",
+				kept.what, now.short(), whole.short(), now.changed(whole))
+		}
+	}
+}
+
+// sweepMarkers is the set of every marker of a hidden item: TGT's key as a word (each key of its
+// issues holds it), sweepWord, and each id of a hidden item, TGT's and each LIST item's a rule of
+// its own hides.
+func (w *sweepWorld) sweepMarkers() *sweepMarkerSet {
+	markers := &sweepMarkerSet{}
 	seen := map[string]bool{}
 	add := func(marker string) {
 		if marker == "" || seen[marker] || strings.HasPrefix(marker, sweepTarget+"-") || strings.Contains(strings.ToLower(marker), sweepWord) {
 			return
 		}
 		seen[marker] = true
-		alternatives = append(alternatives, regexp.QuoteMeta(marker))
+		markers.ids = append(markers.ids, marker)
 	}
 	for _, item := range w.targetItems() {
 		add(item.marker)
@@ -477,24 +677,127 @@ func (w *sweepWorld) sweepMarkers() *regexp.Regexp {
 		rows.image, rows.file, rows.direct, rows.conversationFile, rows.broadcast, rows.going, rows.search, rows.spec, rows.handoff, rows.nearCopy} {
 		add(id)
 	}
-	return regexp.MustCompile(strings.Join(alternatives, "|"))
+	return markers
+}
+
+// sweepMarkerSet finds a marker of a hidden item in a text: sweepTarget as a word (no ASCII letter,
+// digit or '_' beside it), sweepWord in any case, and each of ids as it is written. It finds what
+// the expression `\bTGT\b|(?i:wombat)|<id>|...` finds, the leftmost marker and, of two that begin
+// at one place, the one named first, from a literal search for each, which reads an answer of
+// hundreds of kilobytes (the route index) at the speed of memory where the expression's engine
+// read it a byte at a time for each of its branches.
+type sweepMarkerSet struct{ ids []string }
+
+// FindStringIndex is where the first marker in text begins and ends, nil for none.
+func (m *sweepMarkerSet) FindStringIndex(text string) []int {
+	at, size := sweepWordIndex(text, sweepTarget, 0), len(sweepTarget)
+	nearer := func(found, length int) {
+		if found >= 0 && (at < 0 || found < at) {
+			at, size = found, length
+		}
+	}
+	nearer(sweepFoldIndex(text, sweepWord), len(sweepWord))
+	for _, id := range m.ids {
+		nearer(strings.Index(text, id), len(id))
+	}
+	if at < 0 {
+		return nil
+	}
+	return []int{at, at + size}
+}
+
+// FindString is the first marker in text, "" for none.
+func (m *sweepMarkerSet) FindString(text string) string {
+	if at := m.FindStringIndex(text); at != nil {
+		return text[at[0]:at[1]]
+	}
+	return ""
+}
+
+// sweepWordByte reports whether b is an ASCII letter, digit or '_': a byte of a word, as `\b`
+// reads one.
+func sweepWordByte(b byte) bool {
+	return b == '_' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
+
+// sweepWordIndex is where word, which begins and ends with a byte of a word (sweepWordByte), first
+// stands in text at from or past it with no byte of a word beside it in text, -1 for none: what
+// `\bword\b` finds there.
+func sweepWordIndex(text, word string, from int) int {
+	for {
+		found := strings.Index(text[from:], word)
+		if found < 0 {
+			return -1
+		}
+		at, end := from+found, from+found+len(word)
+		if (at == 0 || !sweepWordByte(text[at-1])) && (end == len(text) || !sweepWordByte(text[end])) {
+			return at
+		}
+		from = at + 1
+	}
+}
+
+// sweepReplaceWord is text with each word that stands with no byte of a word beside it
+// (sweepWordIndex) put as replacement, left to right: what `\bword\b` replaced does.
+func sweepReplaceWord(text, word, replacement string) string {
+	var replaced strings.Builder
+	written := 0
+	for at := sweepWordIndex(text, word, 0); at >= 0; at = sweepWordIndex(text, word, written) {
+		replaced.WriteString(text[written:at])
+		replaced.WriteString(replacement)
+		written = at + len(word)
+	}
+	if written == 0 {
+		return text
+	}
+	replaced.WriteString(text[written:])
+	return replaced.String()
+}
+
+// sweepFoldIndex is where word, lowercase ASCII letters, first stands in text in any case, -1 for
+// none: what (?i:word) finds where no letter of word is k or s, the two ASCII letters a rune beyond
+// ASCII folds to, as none of sweepWord's is. The text is read with its ASCII capitals made small,
+// which moves no byte.
+func sweepFoldIndex(text, word string) int {
+	folded := []byte(text)
+	for at, b := range folded {
+		if 'A' <= b && b <= 'Z' {
+			folded[at] = b + 'a' - 'A'
+		}
+	}
+	return bytes.Index(folded, []byte(word))
 }
 
 // settle waits until the background work the world's requests left is done: the server's own
 // work (awaitWork), the completion barriers the read drive's windows join.
 func (j *sweepJudge) settle(t *testing.T) {
 	t.Helper()
+	defer j.spent.since("settles", time.Now())
 	j.world.awaitWork(t)
 }
 
+// targetDigest is the digest of TGT's rows, kept from the record of writes.
 func (j *sweepJudge) targetDigest(t *testing.T) sweepDigest {
 	t.Helper()
-	return j.world.readDigest(t, "TGT's rows", j.target, sweepTargetRows)
+	defer j.spent.since("TGT digests", time.Now())
+	j.readRecord(t)
+	return j.target.read(t, j.world)
 }
 
+// effectDigest is the digest of every row but sweepEffectMachinery's, kept from the record of
+// writes.
 func (j *sweepJudge) effectDigest(t *testing.T) sweepDigest {
 	t.Helper()
-	return j.world.readDigest(t, "every row", j.effect)
+	defer j.spent.since("effect digests", time.Now())
+	j.readRecord(t)
+	return j.effect.read(t, j.world)
+}
+
+// serve is the world's answer to request, its time counted among the calls.
+func (j *sweepJudge) serve(t *testing.T, request *http.Request) *httptest.ResponseRecorder {
+	t.Helper()
+	defer j.spent.since("calls", time.Now())
+	return j.world.serve(t, request)
 }
 
 // sweepSentValues is every value send itself sent, which a marker in its answer may be: each
@@ -557,19 +860,42 @@ func sweepMask(text string, sent []string) string {
 	values := slices.Clone(sent)
 	sort.Slice(values, func(a, b int) bool { return len(values[a]) > len(values[b]) })
 	for _, value := range slices.Compact(values) {
-		if len(value) < 3 {
-			continue
-		}
-		pattern := regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(value) + `($|[^A-Za-z0-9_-])`)
-		for {
-			masked := pattern.ReplaceAllString(text, "${1}<sent>${2}")
-			if masked == text {
-				break
-			}
-			text = masked
+		if len(value) >= 3 {
+			text = sweepMaskValue(text, value)
 		}
 	}
 	return text
+}
+
+// sweepTokenByte reports whether b is a letter, a digit, '_' or '-': a byte of a token, which
+// sweepMask holds a value beside to be no whole token.
+func sweepTokenByte(b byte) bool { return b == '-' || sweepWordByte(b) }
+
+// sweepMaskValue is text with each value that stands as a whole token put as <sent>, in one pass
+// from left to right with a literal search: the byte before a value is the text's, or the '>' of
+// the <sent> just put before it, and the byte after it the text's.
+func sweepMaskValue(text, value string) string {
+	var masked strings.Builder
+	written := 0
+	for from := 0; ; {
+		found := strings.Index(text[from:], value)
+		if found < 0 {
+			break
+		}
+		at, end := from+found, from+found+len(value)
+		if (at == written || !sweepTokenByte(text[at-1])) && (end == len(text) || !sweepTokenByte(text[end])) {
+			masked.WriteString(text[written:at])
+			masked.WriteString("<sent>")
+			written, from = end, end
+			continue
+		}
+		from = at + 1
+	}
+	if written == 0 {
+		return text
+	}
+	masked.WriteString(text[written:])
+	return masked.String()
 }
 
 // markerIn is the first marker of a hidden item in text, with what stands around it, and "" for
@@ -633,7 +959,7 @@ func sameAsMissing(hiddenAnswer, missingAnswer *httptest.ResponseRecorder, hidde
 		want = strings.ReplaceAll(want, missing.id, hidden.id)
 		hiddenKey, missingKey := sweepIssueKey.FindStringSubmatch(hidden.id), sweepIssueKey.FindStringSubmatch(missing.id)
 		if hiddenKey != nil && missingKey != nil {
-			want = regexp.MustCompile(`\b`+regexp.QuoteMeta(missingKey[1])+`\b`).ReplaceAllString(want, hiddenKey[1])
+			want = sweepReplaceWord(want, missingKey[1], hiddenKey[1])
 		}
 	}
 	sent := append(sweepSentValues(hidden), sweepSentValues(missing)...)
@@ -699,50 +1025,91 @@ func (j *sweepJudge) probed(route apiRoute) (http.Handler, *atomic.Bool) {
 	return mux, ran
 }
 
-// mount is the subtest of one mount for the judge's reader (plan C2): the reader's call of the
-// hidden item and of its missing twin, judged by (b) and (c), the digest of TGT's rows around them
-// for a write (d), then the control's call (a).
+// mount is the subtest of one mount for each of the five readers, who share the judge's world
+// (plan C2): each reader's call of the hidden item and of its missing twin, judged by (b) and (c),
+// one reader after another, with the digest of TGT's rows read before the first reader's calls and
+// after each reader's for a write (d), then the control's call (a). Every reader's requests are
+// built before any reader sends one, so no build stands between one reader's digest after and the
+// next reader's calls, and it is the next reader's digest before. A GET is built for each reader:
+// a GET that writes is made a fresh row of its own for each call (freshGETValue). The readers of a
+// write that names its item are sent one target, made fresh for the mount (sweepCall.hidden), each
+// request with an Idempotency-Key of its own where it carries one (sweepSend.rekeyed): a reader's
+// refused call changes no row of the target, a row of TGT's or one that holds sweepWord, and the
+// digest after each reader's calls shows it; the control is then sent a target of its own, built
+// after the readers' calls as each reader's world had it built. A write that names no item, which
+// a reader may make (a project it creates), and one whose hidden item is no item a reader may not
+// read (sweepNotHidden), which a reader's call may change, is built for each reader.
 func (j *sweepJudge) mount(t *testing.T, mount string, build sweepRequest) {
 	route, ok := j.routes[mount]
 	if !ok {
 		t.Fatalf("the world's server mounts no route %s", mount)
 	}
 	writes := route.Method != http.MethodGet || route.Read.Writes != readWritesNothing
+	_, notHidden := sweepNotHidden[mount]
+	built := time.Now()
 	call := build(t, j.world)
-	hidden, missing := call.hidden(t), call.missing(t)
+	sends := make([]struct{ hidden, missing sweepSend }, len(sweepReaderRoles))
+	sends[0].hidden, sends[0].missing = call.hidden(t), call.missing(t)
+	oneTarget := route.Method != http.MethodGet && !notHidden && sends[0].hidden.id != ""
+	for at := 1; at < len(sends); at++ {
+		if oneTarget {
+			sends[at].hidden, sends[at].missing = sends[0].hidden.rekeyed(), sends[0].missing.rekeyed()
+		} else {
+			sends[at].hidden, sends[at].missing = call.hidden(t), call.missing(t)
+		}
+	}
+	j.spent.since("builds", built)
 	var before sweepDigest
 	if writes {
 		j.settle(t)
 		before = j.targetDigest(t)
 	}
-	hiddenAnswer := j.world.serve(t, j.reader.present(t, hidden))
-	missingAnswer := j.world.serve(t, j.reader.present(t, missing))
-	report := fmt.Sprintf("%s as %s: the hidden item answered %s, the missing id %s", mount, j.reader.who, sweepAnswered(hiddenAnswer), sweepAnswered(missingAnswer))
-	if reason, notHidden := sweepNotHidden[mount]; notHidden {
-		report += " (not compared: " + reason + ")"
-	} else if difference := sameAsMissing(hiddenAnswer, missingAnswer, hidden, missing, writes); difference != "" {
-		t.Errorf("%s as %s: %s", mount, j.reader.who, difference)
-	}
-	for _, answer := range []struct {
-		what     string
-		response *httptest.ResponseRecorder
-		send     sweepSend
-	}{{"the hidden item's answer", hiddenAnswer, hidden}, {"the missing id's answer", missingAnswer, missing}} {
-		if found := j.answerMarker(answer.response, answer.send); found != "" {
-			t.Errorf("%s as %s: %s (%d) gives a marker of a hidden item: %s", mount, j.reader.who, answer.what, answer.response.Code, found)
+	for at, role := range sweepReaderRoles {
+		reader, hidden, missing := j.world.readers[role], sends[at].hidden, sends[at].missing
+		hiddenAnswer := j.serve(t, reader.present(t, hidden))
+		missingAnswer := j.serve(t, reader.present(t, missing))
+		judged := time.Now()
+		report := fmt.Sprintf("%s as %s: the hidden item answered %s, the missing id %s", mount, reader.who, sweepAnswered(hiddenAnswer), sweepAnswered(missingAnswer))
+		if reason, notHidden := sweepNotHidden[mount]; notHidden {
+			report += " (not compared: " + reason + ")"
+		} else if difference := sameAsMissing(hiddenAnswer, missingAnswer, hidden, missing, writes); difference != "" {
+			t.Errorf("%s as %s: %s", mount, reader.who, difference)
 		}
-	}
-	if writes {
-		j.settle(t)
-		after := j.targetDigest(t)
-		report += fmt.Sprintf("; TGT's rows digest %s before and %s after", before.short(), after.short())
-		if after.whole != before.whole {
-			t.Errorf("%s as %s: TGT's rows changed under the reader's write (digest %s before, %s after; tables %v)",
-				mount, j.reader.who, before.short(), after.short(), before.changed(after))
+		for _, answer := range []struct {
+			what     string
+			response *httptest.ResponseRecorder
+			send     sweepSend
+		}{{"the hidden item's answer", hiddenAnswer, hidden}, {"the missing id's answer", missingAnswer, missing}} {
+			if found := j.answerMarker(answer.response, answer.send); found != "" {
+				t.Errorf("%s as %s: %s (%d) gives a marker of a hidden item: %s", mount, reader.who, answer.what, answer.response.Code, found)
+			}
 		}
+		j.spent.since("masks and markers", judged)
+		if writes {
+			j.settle(t)
+			after := j.targetDigest(t)
+			report += fmt.Sprintf("; TGT's rows digest %s before and %s after", before.short(), after.short())
+			if after.whole != before.whole {
+				t.Errorf("%s as %s: TGT's rows changed under the reader's write (digest %s before, %s after; tables %v)",
+					mount, reader.who, before.short(), after.short(), before.changed(after))
+			}
+			before = after
+		}
+		t.Log(report)
 	}
-	report += "; " + j.control(t, mount, route, call, writes)
-	t.Log(report)
+	t.Log(mount + ": " + j.control(t, mount, route, call, writes))
+}
+
+// rekeyed is send with a fresh Idempotency-Key in place of the one it carries, and send itself
+// where it carries none, so no answer the keyed layer stored for an earlier call stands in for this
+// one.
+func (s sweepSend) rekeyed() sweepSend {
+	if s.header.Get(contracts.IdempotencyKeyHeader) == "" {
+		return s
+	}
+	s.header = s.header.Clone()
+	s.header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	return s
 }
 
 // control is the control's call of the mount (a): its answer is the entry's status; a read's holds
@@ -752,10 +1119,12 @@ func (j *sweepJudge) mount(t *testing.T, mount string, build sweepRequest) {
 // owner. It answers the control's part of the report.
 func (j *sweepJudge) control(t *testing.T, mount string, route apiRoute, call sweepCall, writes bool) string {
 	t.Helper()
+	built := time.Now()
 	send := call.hidden(t)
+	j.spent.since("builds", built)
 	request := call.control.present(t, send)
 	if !writes {
-		answer := j.world.serve(t, request)
+		answer := j.serve(t, request)
 		report := fmt.Sprintf("the control (%s) answered %s", call.control.who, sweepAnswered(answer))
 		if answer.Code != call.status {
 			t.Errorf("%s: the control %s answered %d %s, want %d", mount, call.control.who, answer.Code, cutBody(answer.Body.String()), call.status)
@@ -766,7 +1135,7 @@ func (j *sweepJudge) control(t *testing.T, mount string, route apiRoute, call sw
 		}
 		if send.id != "" {
 			twin := call.missing(t)
-			twinAnswer := j.world.serve(t, call.control.present(t, twin))
+			twinAnswer := j.serve(t, call.control.present(t, twin))
 			if sameAsMissing(answer, twinAnswer, send, twin, false) == "" {
 				t.Errorf("%s: the control %s is answered for %s what it is answered for the missing id %s, %d %s: the route does not serve it the item, so the reader's answer proves nothing",
 					mount, call.control.who, send.id, twin.id, answer.Code, cutBody(answer.Body.String()))
@@ -784,9 +1153,13 @@ func (j *sweepJudge) control(t *testing.T, mount string, route apiRoute, call sw
 	chain, ran := j.probed(route)
 	j.settle(t)
 	before := j.effectDigest(t)
+	called := time.Now()
 	answer := serveOn(t, chain, request)
+	j.spent.since("calls", called)
 	j.settle(t)
+	quiet := time.Now()
 	awaitSettledDocuments(t, j.world.database)
+	j.spent.since("quiet waits", quiet)
 	after := j.effectDigest(t)
 	report := fmt.Sprintf("the control (%s) answered %s", call.control.who, sweepAnswered(answer))
 	if answer.Code != call.status {
@@ -815,10 +1188,10 @@ func (j *sweepJudge) control(t *testing.T, mount string, route apiRoute, call sw
 // sweepEventLogLimit is the page size the event log checks read each log with: each route's bound.
 const sweepEventLogLimit = 1000
 
-// eventLogs is (e) for the judge's reader: GET /api/v1/events/log and GET /api/v2/events, read
-// whole, serve none of TGT's events, nor any event that holds a marker of a hidden item, and serve
-// LIST's; and rlsOwner, who reads TGT, is served TGT's.
-func (j *sweepJudge) eventLogs(t *testing.T) {
+// eventLogs is (e) for reader: GET /api/v1/events/log and GET /api/v2/events, read whole, serve
+// none of TGT's events, nor any event that holds a marker of a hidden item, and serve LIST's; and
+// rlsOwner, who reads TGT, is served TGT's.
+func (j *sweepJudge) eventLogs(t *testing.T, reader sweepCredential) {
 	read := func(credential sweepCredential, version string) []json.RawMessage {
 		t.Helper()
 		var events []json.RawMessage
@@ -855,11 +1228,11 @@ func (j *sweepJudge) eventLogs(t *testing.T) {
 	listedIssue := []byte(`"` + j.world.visible.listIssues[0] + `"`)
 	for _, version := range []string{"v1", "v2"} {
 		hidden, listed := 0, 0
-		for _, event := range read(j.reader, version) {
+		for _, event := range read(reader, version) {
 			if found := j.markerIn(sweepMask(string(event), sweepPublicValues())); found != "" {
 				hidden++
 				if hidden <= 5 {
-					t.Errorf("the %s event log serves %s an event that holds a marker of a hidden item: %s", version, j.reader.who, found)
+					t.Errorf("the %s event log serves %s an event that holds a marker of a hidden item: %s", version, reader.who, found)
 				}
 			}
 			if bytes.Contains(event, listedIssue) {
@@ -867,10 +1240,10 @@ func (j *sweepJudge) eventLogs(t *testing.T) {
 			}
 		}
 		if hidden > 5 {
-			t.Errorf("the %s event log serves %s %d events that hold a marker of a hidden item", version, j.reader.who, hidden)
+			t.Errorf("the %s event log serves %s %d events that hold a marker of a hidden item", version, reader.who, hidden)
 		}
 		if listed == 0 {
-			t.Errorf("the %s event log serves %s no event of %s, which it reads", version, j.reader.who, j.world.visible.listIssues[0])
+			t.Errorf("the %s event log serves %s no event of %s, which it reads", version, reader.who, j.world.visible.listIssues[0])
 		}
 		owned := 0
 		for _, event := range read(j.world.alice, version) {
@@ -882,15 +1255,15 @@ func (j *sweepJudge) eventLogs(t *testing.T) {
 			t.Errorf("the %s event log serves %s no event of TGT, so the reader's log proves nothing", version, j.world.alice.who)
 		}
 		t.Logf("the %s event log serves %s %d events of %s and none of TGT's; it serves %s %d events holding a marker of a hidden item",
-			version, j.reader.who, listed, sweepListed, j.world.alice.who, owned)
+			version, reader.who, listed, sweepListed, j.world.alice.who, owned)
 	}
 }
 
-// keptLists holds the kept list answers to the reader's sight: rlsOwner reads LIST-1's issue
-// events in each version first, which keeps her answer, and the reader's answer then counts the
-// citations of LIST-1's ask that it may read, as its own GET /api/v1/asks/{id} counts them, not the
-// citation of TGT's remark (seedMarkerRows) that rlsOwner's counts.
-func (j *sweepJudge) keptLists(t *testing.T) {
+// keptLists holds the kept list answers to reader's sight: rlsOwner reads LIST-1's issue events in
+// each version first, which keeps her answer, and the reader's answer then counts the citations of
+// LIST-1's ask that it may read, as its own GET /api/v1/asks/{id} counts them, not the citation of
+// TGT's remark (seedMarkerRows) that rlsOwner's counts.
+func (j *sweepJudge) keptLists(t *testing.T, reader sweepCredential) {
 	w := j.world
 	ask := w.visible.ask
 	read := func(who sweepCredential, target string) *httptest.ResponseRecorder {
@@ -905,42 +1278,44 @@ func (j *sweepJudge) keptLists(t *testing.T) {
 		Ask struct {
 			ReferencedByCount *int `json:"referenced_by_count"`
 		} `json:"ask"`
-	}](t, read(j.reader, "/api/v1/asks/"+ask)).Ask.ReferencedByCount
+	}](t, read(reader, "/api/v1/asks/"+ask)).Ask.ReferencedByCount
 	if own == nil {
-		t.Fatalf("GET /api/v1/asks/%s as %s answers no referenced_by_count", ask, j.reader.who)
+		t.Fatalf("GET /api/v1/asks/%s as %s answers no referenced_by_count", ask, reader.who)
 	}
 	for _, version := range []string{"v1", "v2"} {
 		target := "/api/" + version + "/issues/" + w.visible.listIssues[0] + "/events"
 		alices := citedCount(t, target+" as "+w.alice.who, read(w.alice, target).Body.Bytes(), ask)
-		readers := citedCount(t, target+" as "+j.reader.who, read(j.reader, target).Body.Bytes(), ask)
+		readers := citedCount(t, target+" as "+reader.who, read(reader, target).Body.Bytes(), ask)
 		if int(readers) != *own {
 			t.Errorf("%s answers %s %v citations of %s's ask once %s read it, and the ask's own read counts %d for it: the kept answer is another sight's",
-				target, j.reader.who, readers, w.visible.listIssues[0], w.alice.who, *own)
+				target, reader.who, readers, w.visible.listIssues[0], w.alice.who, *own)
 		}
 		if alices != readers+1 {
 			t.Errorf("%s counts %v citations of the ask for %s and %v for %s, want one more for %s, whose TGT remark cites it: the comparison proves nothing",
-				target, alices, w.alice.who, readers, j.reader.who, w.alice.who)
+				target, alices, w.alice.who, readers, reader.who, w.alice.who)
 		}
 		t.Logf("%s, kept for %s, counts %v citations of the ask for %s, as its own read of the ask does, and %v for %s",
-			target, w.alice.who, readers, j.reader.who, alices, w.alice.who)
+			target, w.alice.who, readers, reader.who, alices, w.alice.who)
 	}
 }
 
 // sweepFamily is one family of mounts the sweep times apart: the GET rows of both versions, and the
-// writes of each version. A world of a family sends at most perWorld of its mounts: each write's
-// setup makes its targets in TGT, and a world that grew with them would make each digest and each
-// settle that reads the whole of it slower, so a write family deals its mounts to a world after
-// another.
+// writes of each version. A world of a family sends perWorld of its mounts, the last one what is
+// left, and the worlds run at once (sweepSlots): each write's setup makes its targets in TGT, and a
+// world that grew with them would make each digest and each settle that reads the whole of it
+// slower. The GET family's worlds are its reads' (reads): each holds the rows its controls' markers
+// are read from (seedMarkerRows), and its first ends with the event logs (e) and the kept lists.
 type sweepFamily struct {
 	name     string
 	member   func(route apiRoute) bool
 	perWorld int
+	reads    bool
 }
 
 var sweepFamilies = []sweepFamily{
-	{"GET", func(route apiRoute) bool { return route.Method == http.MethodGet }, 0},
-	{"writes of /api/v1", func(route apiRoute) bool { return route.Method != http.MethodGet && route.Version == apiV1 }, 8},
-	{"writes of /api/v2", func(route apiRoute) bool { return route.Method != http.MethodGet && route.Version == apiV2 }, 8},
+	{"GET", func(route apiRoute) bool { return route.Method == http.MethodGet }, 54, true},
+	{"writes of /api/v1", func(route apiRoute) bool { return route.Method != http.MethodGet && route.Version == apiV1 }, 8, false},
+	{"writes of /api/v2", func(route apiRoute) bool { return route.Method != http.MethodGet && route.Version == apiV2 }, 8, false},
 }
 
 // sweepReaderNames is each reader of R2 by the short name its subtests carry.
@@ -952,20 +1327,36 @@ var sweepReaderNames = map[string]string{
 	sweepReaderRoles[4]: "the shared token",
 }
 
-// sweepMountRows is the subtest of each mount for each reader (plan C2), by family. Each reader of
-// each family has worlds of its own, clones of sweep-full, so no reader shares a mutable world;
-// the readers run at once, and each sends its mounts one after another, in the table's order, so
-// the digest of TGT's rows around one call holds no other call's write. Each world first shows
-// that digest moves on a known change. The GET family's world of each reader holds the rows its
-// controls' markers are read from (seedMarkerRows) and ends with the event logs (e) and the kept
-// lists.
-func sweepMountRows(t *testing.T) {
+// sweepMountRows is the subtest of each mount for each reader (plan C2), by family. A family's
+// mounts are dealt to worlds, clones of sweep-full, perWorld to a world, and the five readers share
+// each world: each mount is sent by one reader after another and then by its control, in the
+// table's order (sweepJudge.mount), so the digest of TGT's rows around one reader's calls holds no
+// other call's write. Each world first shows that digest moves on a known change. A world shared
+// so judges each reader as a world of its own would, in every family:
+//   - A reader's two calls, of the hidden item and of its missing twin, follow one another, so
+//     whatever the calls before them left in the world, another reader's among them, both read it.
+//   - No reader's call leaves another reader a marker to be answered: the digest after each
+//     reader's calls of a write, and of a GET that writes, shows they changed none of TGT's rows,
+//     among them the target the readers of a write share, made fresh for the mount
+//     (sweepJudge.mount), and a GET that writes is sent by each reader for a row of its own; a read
+//     writes no row but those readWritesNothing names, of which a search's record is the one that
+//     names TGT, and the window the search records' read names leaves it out
+//     (sweepWorld.searchedFrom).
+//   - The control is sent a target of its own after the readers, so no reader reads its change,
+//     and its write is in the world every later mount's readers are sent, as it was in a reader's
+//     own world.
+//
+// The worlds of every family run at once, as many as slots holds, each a subtest that a goroutine
+// of its own runs rather than a parallel subtest, so none waits for the test binary's -parallel
+// slots, which the package's other tests hold too.
+func sweepMountRows(t *testing.T, slots sweepSlots) {
 	table := sweepMounts(t)
 	requests := sweepRequests()
 	routes := map[string]apiRoute{}
 	for _, route := range readOnlyTable() {
 		routes[route.Method+" "+route.Pattern] = route
 	}
+	var families sync.WaitGroup
 	for _, family := range sweepFamilies {
 		var mounts []string
 		for _, mount := range table.routes {
@@ -973,37 +1364,47 @@ func sweepMountRows(t *testing.T) {
 				mounts = append(mounts, mount)
 			}
 		}
-		perWorld := cmp.Or(family.perWorld, len(mounts))
-		t.Run(family.name, func(t *testing.T) {
-			began := time.Now()
-			t.Cleanup(func() {
-				t.Logf("the family %s: %d mounts for each of %d readers, %d to a world, in %s, seeding included", family.name, len(mounts),
-					len(sweepReaderRoles), perWorld, time.Since(began).Round(time.Millisecond))
-			})
-			for _, role := range sweepReaderRoles {
-				t.Run(sweepReaderNames[role], func(t *testing.T) {
-					t.Parallel()
-					for first := 0; first < len(mounts); first += perWorld {
-						last := min(first+perWorld, len(mounts))
-						t.Run(fmt.Sprintf("world of mounts %d to %d", first+1, last), func(t *testing.T) {
-							world := newSweepWorld(t, true)
-							if family.perWorld == 0 {
+		families.Go(func() {
+			t.Run(family.name, func(t *testing.T) {
+				began := time.Now()
+				t.Cleanup(func() {
+					t.Logf("the family %s: %d mounts for each of %d readers, %d to a world, in %s, seeding included", family.name, len(mounts),
+						len(sweepReaderRoles), family.perWorld, time.Since(began).Round(time.Millisecond))
+				})
+				var worlds sync.WaitGroup
+				for first := 0; first < len(mounts); first += family.perWorld {
+					last := min(first+family.perWorld, len(mounts))
+					worlds.Go(func() {
+						slots.run(t, fmt.Sprintf("world of mounts %d to %d", first+1, last), func(t *testing.T) {
+							world := newSweepWorldOn(t, sweepWorldOptions{full: true, recordWrites: true})
+							if family.reads {
 								world.seedMarkerRows(t)
 							}
-							judge := newSweepJudge(t, world, role)
+							judge := newSweepJudge(t, world)
 							for _, mount := range mounts[first:last] {
 								t.Run(mount, func(t *testing.T) { judge.mount(t, mount, requests[mount]) })
 							}
-							if family.perWorld == 0 {
-								t.Run("event logs", judge.eventLogs)
-								t.Run("kept lists", judge.keptLists)
+							if family.reads && first == 0 {
+								for _, check := range []struct {
+									name  string
+									judge func(*testing.T, sweepCredential)
+								}{{"event logs", judge.eventLogs}, {"kept lists", judge.keptLists}} {
+									t.Run(check.name, func(t *testing.T) {
+										for _, role := range sweepReaderRoles {
+											t.Run(sweepReaderNames[role], func(t *testing.T) { check.judge(t, world.readers[role]) })
+										}
+									})
+								}
 							}
+							judge.requireWhole(t)
 						})
-					}
-				})
-			}
+					})
+				}
+				worlds.Wait()
+			})
 		})
 	}
+	families.Wait()
 }
 
 // sweepMarkerWrites are the writes whose rows give the GETs that list a caller's own rows, and the

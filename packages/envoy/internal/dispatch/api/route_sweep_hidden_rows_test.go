@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -625,6 +626,10 @@ func diffIssuePage(label string, vTotal, fTotal int, vKeys, fKeys []string) stri
 	return strings.Join(same, "; ")
 }
 
+// hiddenRowsPerPair is how many GET mounts one pair of worlds, a clone of sweep-stripped and one of
+// sweep-full, compares for the five readers; the pairs run at once (sweepSlots).
+const hiddenRowsPerPair = 72
+
 // compareHiddenRowWorlds is the subtest "hidden rows change no answer" of
 // TestNoRouteGivesAReaderAPrivateProjectItMayNotSee (spec R3, plan C3, check c-d-counts):
 //   - Every GET mount of both versions (and every named-family query) is answered for each of the
@@ -637,7 +642,13 @@ func diffIssuePage(label string, vTotal, fTotal int, vKeys, fKeys []string) stri
 //     between sweep-stripped and sweep-full.
 //   - Each GET listed in hiddenRowsIndependent answers success and the same raw bytes in both
 //     worlds for alice.
-func compareHiddenRowWorlds(t *testing.T) {
+//
+// The mounts are dealt to pairs of worlds, hiddenRowsPerPair to a pair, and the five readers share
+// each pair: each mount is sent by one reader after another, each reader's request to the
+// sweep-stripped world and then to the sweep-full one, so both worlds are sent the same requests in
+// the same order, and whatever one reader's request left in a world, the later requests read in
+// both. The pairs and alice's own pair run at once, as many as slots holds.
+func compareHiddenRowWorlds(t *testing.T, slots sweepSlots) {
 	began := time.Now()
 	table := sweepMounts(t)
 	requests := sweepRequests()
@@ -665,98 +676,119 @@ func compareHiddenRowWorlds(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		t.Logf("hidden rows change no answer: %d GET mounts for each of %d readers, %d hiddenRowsIndependent mounts, in %s",
-			len(mounts), len(sweepReaderRoles), len(hiddenRowsIndependent), time.Since(began).Round(time.Millisecond))
+		t.Logf("hidden rows change no answer: %d GET mounts for each of %d readers, %d to a pair of worlds, %d hiddenRowsIndependent mounts, in %s",
+			len(mounts), len(sweepReaderRoles), hiddenRowsPerPair, len(hiddenRowsIndependent), time.Since(began).Round(time.Millisecond))
 	})
 
-	t.Run("readers", func(t *testing.T) {
-		for _, role := range sweepReaderRoles {
-			t.Run(sweepReaderNames[role], func(t *testing.T) {
-				t.Parallel()
-				stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true})
-				full := newSweepWorld(t, true)
-				stripReader := stripped.readers[role]
-				fullReader := full.readers[role]
-				named := hiddenRowNamedQueries(stripped)
-				markers := full.sweepMarkers()
-				publicValues := sweepPublicValues()
-
-				for _, mount := range mounts {
-					t.Run(mount, func(t *testing.T) {
-						send := requests[mount](t, full).hidden(t)
-						stripAns := stripped.serve(t, stripReader.present(t, send))
-						fullAns := full.serve(t, fullReader.present(t, send))
-						extraBlanked := sweepHiddenRowUncomparedByMount[mount]
-						if diff := compareHiddenRowAnswers(stripAns, fullAns, extraBlanked); diff != "" {
-							t.Errorf("%s as %s (%s) differed between sweep-stripped and sweep-full: %s",
-								mount, stripReader.who, send.target, diff)
-						}
-						if len(extraBlanked) > 0 {
-							for label, ans := range map[string]*httptest.ResponseRecorder{"stripped": stripAns, "full": fullAns} {
-								masked := sweepMask(ans.Body.String(), append([]string{send.target, send.id}, publicValues...))
-								if found := markers.FindString(masked); found != "" {
-									t.Errorf("%s as %s (%s) %s answer named hidden marker %q: %s",
-										mount, stripReader.who, send.target, label, found, cutBody(ans.Body.String()))
-								}
-							}
-						}
+	var parts sync.WaitGroup
+	parts.Go(func() {
+		t.Run("readers", func(t *testing.T) {
+			var pairs sync.WaitGroup
+			for first := 0; first < len(mounts); first += hiddenRowsPerPair {
+				last := min(first+hiddenRowsPerPair, len(mounts))
+				pairs.Go(func() {
+					slots.run(t, fmt.Sprintf("worlds of mounts %d to %d", first+1, last), func(t *testing.T) {
+						compareHiddenRowPair(t, mounts[first:last], requests, first == 0)
 					})
-				}
-				for _, query := range named {
-					t.Run("named/"+query.name, func(t *testing.T) {
-						send := sweepSend{method: http.MethodGet, target: query.target}
-						stripAns := stripped.serve(t, stripReader.present(t, send))
-						fullAns := full.serve(t, fullReader.present(t, send))
-						if diff := compareHiddenRowAnswers(stripAns, fullAns, nil); diff != "" {
-							t.Errorf("%s (%s) as %s differed between sweep-stripped and sweep-full: %s",
-								query.name, query.target, stripReader.who, diff)
-						}
-					})
-				}
-			})
-		}
+				})
+			}
+			pairs.Wait()
+		})
 	})
 
-	t.Run("alice differences", func(t *testing.T) {
-		stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true})
-		full := newSweepWorld(t, true)
-		named := hiddenRowNamedQueries(stripped)
-		for _, query := range named {
-			t.Run(query.name, func(t *testing.T) {
-				send := sweepSend{method: http.MethodGet, target: query.target}
-				stripAns := stripped.serve(t, stripped.alice.present(t, send))
-				fullAns := full.serve(t, full.alice.present(t, send))
-				if stripAns.Code != http.StatusOK || fullAns.Code != http.StatusOK {
-					t.Fatalf("%s (%s) as %s: stripped=%d (%s) full=%d (%s), want 200 in both",
-						query.name, query.target, stripped.alice.who,
-						stripAns.Code, cutBody(stripAns.Body.String()), fullAns.Code, cutBody(fullAns.Body.String()))
-				}
-				if same := query.diff(t, stripAns, fullAns); same != "" {
-					t.Errorf("%s (%s) as %s did not differ between sweep-stripped and sweep-full: %s",
-						query.name, query.target, stripped.alice.who, same)
-				}
-			})
-		}
-
-		t.Run("hidden rows independent", func(t *testing.T) {
-			for _, mount := range slices.Sorted(maps.Keys(hiddenRowsIndependent)) {
-				t.Run(mount, func(t *testing.T) {
-					send := requests[mount](t, full).hidden(t)
+	parts.Go(func() {
+		slots.run(t, "alice differences", func(t *testing.T) {
+			stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true})
+			full := newSweepWorld(t, true)
+			named := hiddenRowNamedQueries(stripped)
+			for _, query := range named {
+				t.Run(query.name, func(t *testing.T) {
+					send := sweepSend{method: http.MethodGet, target: query.target}
 					stripAns := stripped.serve(t, stripped.alice.present(t, send))
 					fullAns := full.serve(t, full.alice.present(t, send))
 					if stripAns.Code != http.StatusOK || fullAns.Code != http.StatusOK {
-						t.Fatalf("%s as %s: stripped=%d (%s) full=%d (%s), want 200 in both (%s)",
-							mount, stripped.alice.who,
-							stripAns.Code, cutBody(stripAns.Body.String()), fullAns.Code, cutBody(fullAns.Body.String()),
-							hiddenRowsIndependent[mount])
+						t.Fatalf("%s (%s) as %s: stripped=%d (%s) full=%d (%s), want 200 in both",
+							query.name, query.target, stripped.alice.who,
+							stripAns.Code, cutBody(stripAns.Body.String()), fullAns.Code, cutBody(fullAns.Body.String()))
 					}
-					if !bytes.Equal(stripAns.Body.Bytes(), fullAns.Body.Bytes()) {
-						t.Errorf("%s as %s answered different bytes in sweep-stripped and sweep-full (%s):\n  stripped: %s\n  full:     %s",
-							mount, stripped.alice.who, hiddenRowsIndependent[mount],
-							cutBody(stripAns.Body.String()), cutBody(fullAns.Body.String()))
+					if same := query.diff(t, stripAns, fullAns); same != "" {
+						t.Errorf("%s (%s) as %s did not differ between sweep-stripped and sweep-full: %s",
+							query.name, query.target, stripped.alice.who, same)
 					}
 				})
 			}
+
+			t.Run("hidden rows independent", func(t *testing.T) {
+				for _, mount := range slices.Sorted(maps.Keys(hiddenRowsIndependent)) {
+					t.Run(mount, func(t *testing.T) {
+						send := requests[mount](t, full).hidden(t)
+						stripAns := stripped.serve(t, stripped.alice.present(t, send))
+						fullAns := full.serve(t, full.alice.present(t, send))
+						if stripAns.Code != http.StatusOK || fullAns.Code != http.StatusOK {
+							t.Fatalf("%s as %s: stripped=%d (%s) full=%d (%s), want 200 in both (%s)",
+								mount, stripped.alice.who,
+								stripAns.Code, cutBody(stripAns.Body.String()), fullAns.Code, cutBody(fullAns.Body.String()),
+								hiddenRowsIndependent[mount])
+						}
+						if !bytes.Equal(stripAns.Body.Bytes(), fullAns.Body.Bytes()) {
+							t.Errorf("%s as %s answered different bytes in sweep-stripped and sweep-full (%s):\n  stripped: %s\n  full:     %s",
+								mount, stripped.alice.who, hiddenRowsIndependent[mount],
+								cutBody(stripAns.Body.String()), cutBody(fullAns.Body.String()))
+						}
+					})
+				}
+			})
 		})
 	})
+	parts.Wait()
+}
+
+// compareHiddenRowPair compares mounts, and where named is set every named-family query, for each
+// of the five readers on one clone of sweep-stripped and one of sweep-full (compareHiddenRowWorlds).
+func compareHiddenRowPair(t *testing.T, mounts []string, requests map[string]sweepRequest, named bool) {
+	stripped := newSweepWorldOn(t, sweepWorldOptions{stripped: true})
+	full := newSweepWorld(t, true)
+	markers := full.sweepMarkers()
+	publicValues := sweepPublicValues()
+	for _, mount := range mounts {
+		t.Run(mount, func(t *testing.T) {
+			extraBlanked := sweepHiddenRowUncomparedByMount[mount]
+			for _, role := range sweepReaderRoles {
+				stripReader, fullReader := stripped.readers[role], full.readers[role]
+				send := requests[mount](t, full).hidden(t)
+				stripAns := stripped.serve(t, stripReader.present(t, send))
+				fullAns := full.serve(t, fullReader.present(t, send))
+				if diff := compareHiddenRowAnswers(stripAns, fullAns, extraBlanked); diff != "" {
+					t.Errorf("%s as %s (%s) differed between sweep-stripped and sweep-full: %s",
+						mount, stripReader.who, send.target, diff)
+				}
+				if len(extraBlanked) > 0 {
+					for label, ans := range map[string]*httptest.ResponseRecorder{"stripped": stripAns, "full": fullAns} {
+						masked := sweepMask(ans.Body.String(), append([]string{send.target, send.id}, publicValues...))
+						if found := markers.FindString(masked); found != "" {
+							t.Errorf("%s as %s (%s) %s answer named hidden marker %q: %s",
+								mount, stripReader.who, send.target, label, found, cutBody(ans.Body.String()))
+						}
+					}
+				}
+			}
+		})
+	}
+	if !named {
+		return
+	}
+	for _, query := range hiddenRowNamedQueries(stripped) {
+		t.Run("named/"+query.name, func(t *testing.T) {
+			send := sweepSend{method: http.MethodGet, target: query.target}
+			for _, role := range sweepReaderRoles {
+				stripReader, fullReader := stripped.readers[role], full.readers[role]
+				stripAns := stripped.serve(t, stripReader.present(t, send))
+				fullAns := full.serve(t, fullReader.present(t, send))
+				if diff := compareHiddenRowAnswers(stripAns, fullAns, nil); diff != "" {
+					t.Errorf("%s (%s) as %s differed between sweep-stripped and sweep-full: %s",
+						query.name, query.target, stripReader.who, diff)
+				}
+			}
+		})
+	}
 }

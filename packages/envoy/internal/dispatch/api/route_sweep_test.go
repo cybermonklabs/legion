@@ -21,8 +21,8 @@ import (
 type sweepCall struct {
 	// hidden is the mount's request naming the hidden item: TGT's, or a LIST item a rule of its own
 	// hides. A write's builds a fresh target on each call, with a new Idempotency-Key where the
-	// mount is keyed, so each reader and the control are sent one of their own and no control's
-	// change is read by the next reader.
+	// mount is keyed, so the mount's readers are sent one (sweepJudge.mount) and the control
+	// another, and no control's change is read by a reader.
 	hidden func(t *testing.T) sweepSend
 	// control is the credential that both reads the target and may make the operation, so its
 	// call succeeds: rlsOwner's browser, the bearer the operation admits, the broker token of the
@@ -268,13 +268,14 @@ func sweepNamesAMount(table sweepMountTable, key string) bool {
 // missing twin, and for each reader, item kind, parent chain of INFRA-7285's check c-reader-rows
 // and row-security class the world does not hold; the sight, which proves on the world, before
 // any route runs, that each reader reads each LIST control and no hidden item and that each
-// control credential reads its items; the mounts, a subtest of each mount for each reader, by
-// family (sweepMountRows); the sockets, a subtest of each view of GET /ws/live and of the
+// control credential reads its items; the mounts, a subtest of each mount, each reader's calls in
+// it, by family (sweepMountRows); the sockets, a subtest of each view of GET /ws/live and of the
 // document socket (sweepSocketRows); and hidden rows change no answer (spec R3,
 // compareHiddenRowWorlds), which compares every GET mount of both versions on sweep-stripped and
 // sweep-full for each of the five readers and checks alice's named-family differences. The
-// inventory's mount part reads no database, and runs before any world is seeded. The test logs what
-// it does not compare (sweepUncompared and sweepHiddenRowResiduals).
+// inventory's mount part reads no database, and runs before any world is seeded; the mounts, the
+// sockets and hidden rows change no answer run at once after the sight, their worlds sweepSlots'
+// at a time. The test logs what it does not compare (sweepUncompared and sweepHiddenRowResiduals).
 func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	t.Parallel()
 	for _, field := range sweepUncompared {
@@ -285,9 +286,33 @@ func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	}
 	t.Run("inventory", sweepInventory)
 	t.Run("sight", sweepSight)
-	t.Run("mounts", sweepMountRows)
-	t.Run("sockets", sweepSocketRows)
-	t.Run("hidden rows change no answer", compareHiddenRowWorlds)
+	slots := make(sweepSlots, sweepWorldsAtOnce)
+	var parts sync.WaitGroup
+	parts.Go(func() { t.Run("mounts", func(t *testing.T) { sweepMountRows(t, slots) }) })
+	parts.Go(func() { t.Run("sockets", func(t *testing.T) { sweepSocketRows(t, slots) }) })
+	parts.Go(func() { t.Run("hidden rows change no answer", func(t *testing.T) { compareHiddenRowWorlds(t, slots) }) })
+	parts.Wait()
+}
+
+// sweepWorldsAtOnce is how many of the sweep's subtests that hold a world (or the two worlds a
+// comparison of hidden rows reads) run at once: each holds its server, its pools' connections
+// (some six to nine at a time) and its database, a clone of some 20 MB.
+const sweepWorldsAtOnce = 8
+
+// sweepSlots bounds how many of the sweep's subtests that hold a world run at once
+// (sweepWorldsAtOnce). Each such subtest is run by a goroutine of its own, beside its siblings
+// (testing lets several goroutines call Run on one test at once), rather than as a parallel
+// subtest: a parallel subtest waits for one of the test binary's -parallel slots, which the
+// package's other tests hold too, and in CI the sweep's readers waited there for most of the
+// test's time.
+type sweepSlots chan struct{}
+
+// run runs f as t's subtest name once a slot is free, and frees the slot once the subtest has
+// ended, its cleanups, which shut its worlds down, included.
+func (s sweepSlots) run(t *testing.T, name string, f func(t *testing.T)) {
+	s <- struct{}{}
+	defer func() { <-s }()
+	t.Run(name, f)
 }
 
 // sweepInventory is the inventory subtest (plan A1).

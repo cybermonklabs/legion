@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -154,32 +155,35 @@ var sweepOrders = []struct {
 	aliceFirst bool
 }{{"alice first", true}, {"bob first", false}}
 
-// sweepSocketRows is the subtest of each socket row (sweepSockets), each on a world of its own,
-// all at once.
-func sweepSocketRows(t *testing.T) {
+// sweepSocketRows is the subtest of each socket row (sweepSockets), each on a world of its own, all
+// at once, as many as slots holds.
+func sweepSocketRows(t *testing.T, slots sweepSlots) {
+	var rows sync.WaitGroup
 	for _, key := range slices.Sorted(maps.Keys(sweepSockets)) {
-		t.Run(key, func(t *testing.T) {
-			t.Parallel()
-			world := newSweepWorld(t, true)
-			call := sweepSockets[key](t, world)
-			judge := &sweepJudge{world: world, markers: world.sweepMarkers()}
-			sockets := world.sockets(t)
-			switch key {
-			case liveEventsView:
-				judge.eventsSocket(t, sockets, call)
-			case liveAgentView:
-				judge.agentSocket(t, sockets, call)
-			case deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline:
-				judge.deliverySocket(t, sockets, key, call)
-			case legionBoardView, legionIssueView:
-				judge.legionSocket(t, sockets, key, call)
-			case sweepDocumentSocketPattern:
-				judge.documentSocket(t, sockets, call)
-			default:
-				t.Fatalf("sweepSockets holds %s, which no socket judge reads", key)
-			}
+		rows.Go(func() {
+			slots.run(t, key, func(t *testing.T) {
+				world := newSweepWorld(t, true)
+				call := sweepSockets[key](t, world)
+				judge := &sweepJudge{world: world, markers: world.sweepMarkers()}
+				sockets := world.sockets(t)
+				switch key {
+				case liveEventsView:
+					judge.eventsSocket(t, sockets, call)
+				case liveAgentView:
+					judge.agentSocket(t, sockets, call)
+				case deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline:
+					judge.deliverySocket(t, sockets, key, call)
+				case legionBoardView, legionIssueView:
+					judge.legionSocket(t, sockets, key, call)
+				case sweepDocumentSocketPattern:
+					judge.documentSocket(t, sockets, call)
+				default:
+					t.Fatalf("sweepSockets holds %s, which no socket judge reads", key)
+				}
+			})
 		})
 	}
+	rows.Wait()
 }
 
 // requireNoMarkerIn fails t for each of frames that holds a marker of a hidden item once sent, the
@@ -456,8 +460,21 @@ func (j *sweepJudge) deliverySocket(t *testing.T, sockets *socketWorld, kind str
 			if !same(fresh, bobAfter) {
 				t.Errorf("bob's new snapshot of the %s view differs from his GET route's body:\nlive: %s\nGET:  %s", kind, fresh, bobAfter)
 			}
-			if !same(bobHeld, bobAfter) {
-				t.Errorf("bob's %s view, its deltas applied, differs from his GET route's body after TGT's write and the witness:\nlive: %s\nGET:  %s", kind, bobHeld, bobAfter)
+			// bob's view and alice's are two views of two sights, recomputed apart, so alice's
+			// landing says nothing of when bob's delta is sent: his old subscription takes its
+			// deltas until it lands on his GET route's body, or the wait gives up and fails.
+			for !same(bobHeld, bobAfter) {
+				frame := bob.next(t, "bob's "+kind+" view to land on his GET route's body after "+hidden+" and "+witness)
+				j.requireNoMarkerIn(t, "a frame of bob's "+kind+" view", nil, frame)
+				switch frame := frame.(type) {
+				case DeliveryLiveDelta:
+					if frame.Sub == "d" {
+						bobHeld = applyLiveDelta(t, kind, bobHeld, frame)
+					}
+				case DeliveryLiveFreshness:
+				default:
+					t.Fatalf("bob's %s view was sent %+v, want its deltas", kind, frame)
+				}
 			}
 			t.Logf("%s: each subscriber of the %s view was sent its own GET route's body; after %s (TGT's) and %s (LIST's) alice's view landed on her body and bob's on his, with nothing of TGT's",
 				order.name, kind, hidden, witness)

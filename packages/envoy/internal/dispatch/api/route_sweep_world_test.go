@@ -277,6 +277,9 @@ type sweepWorldOptions struct {
 	identity func(database *store.Store) identity.Identity
 	// oidc verifies a workload's service-account token (Deps.OIDC); nil admits none.
 	oidc ServiceTokenVerifier
+	// recordWrites makes the clone record the statements that write each table a judge's digests
+	// read, before its server starts (recordSweepWrites).
+	recordWrites bool
 }
 
 // newSweepWorld is a world of its own on a clone of sweep-full where full is set, else of
@@ -287,25 +290,41 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 }
 
 // newSweepWorldOn is a world of its own on a clone of the template options names, seeding each
-// template first where no test of this binary has. A world of sweep-full asks for sweep-visible
-// too, the template storetest.OpenFromTemplate needs made first, and leaves that clone unused.
-// A world of sweep-stripped asks for sweep-visible and sweep-full first, leaving those clones
-// unused, then clones sweep-stripped.
+// template first where no test of this binary has. storetest.OpenFromTemplate makes a template
+// from one a test of this binary has asked for, so a world of sweep-full asks for sweep-visible
+// first, and a world of sweep-stripped for sweep-visible and sweep-full, where no world of this
+// binary has asked for it yet (sweepTemplatesAsked), and leaves that clone unused.
 func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 	t.Helper()
 	full := options.full && !options.stripped
-	database := storetest.OpenFrom(t, sweepVisibleTemplate, func(databaseURL string) error {
-		return seedSweepTemplate(t, sweepVisibleTemplate, databaseURL, true, seedSweepVisible)
-	})
-	if full || options.stripped {
-		database = storetest.OpenFromTemplate(t, sweepFullTemplate, sweepVisibleTemplate, func(databaseURL string) error {
+	visible := func() *store.Store {
+		return storetest.OpenFrom(t, sweepVisibleTemplate, func(databaseURL string) error {
+			return seedSweepTemplate(t, sweepVisibleTemplate, databaseURL, true, seedSweepVisible)
+		})
+	}
+	fullClone := func() *store.Store {
+		return storetest.OpenFromTemplate(t, sweepFullTemplate, sweepVisibleTemplate, func(databaseURL string) error {
 			return seedSweepTemplate(t, sweepFullTemplate, databaseURL, false, seedSweepHidden)
 		})
 	}
-	if options.stripped {
+	var database *store.Store
+	switch {
+	case options.stripped:
+		sweepAskFirst(sweepVisibleTemplate, visible)
+		sweepAskFirst(sweepFullTemplate, fullClone)
 		database = storetest.OpenFromTemplate(t, sweepStrippedTemplate, sweepFullTemplate, func(databaseURL string) error {
 			return seedSweepStrippedTemplate(t, databaseURL)
 		})
+	case full:
+		sweepAskFirst(sweepVisibleTemplate, visible)
+		database = fullClone()
+		sweepTemplatesAsked.Store(sweepFullTemplate, true)
+	default:
+		database = visible()
+		sweepTemplatesAsked.Store(sweepVisibleTemplate, true)
+	}
+	if options.recordWrites {
+		recordSweepWrites(t, database)
 	}
 	fakeListenerURL, listener := newFakeListener(t, nil, nil)
 	world := &sweepWorld{
@@ -364,6 +383,19 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 		world.resultsToken(sweepTargetResultsToken, sweepTarget, sweepTargetRepo))
 	world.tour = world.buildRouteTour()
 	return world
+}
+
+// sweepTemplatesAsked is each sweep template a world of this binary has asked storetest for, which
+// a template made from it may then be made from (newSweepWorldOn).
+var sweepTemplatesAsked sync.Map
+
+// sweepAskFirst asks storetest for the template of key by open, and leaves its clone unused, where
+// no world of this binary has asked for it yet.
+func sweepAskFirst(key string, open func() *store.Store) {
+	if _, asked := sweepTemplatesAsked.Load(key); !asked {
+		open()
+		sweepTemplatesAsked.Store(key, true)
+	}
 }
 
 // resultsToken says to the world's broker that token is a CI job's results token for project on
