@@ -1064,6 +1064,16 @@ func projectionRaceRows() []projectionRow {
 // fill).
 func TestTheAgentsProjectionAnswersWhatTheLiveReadAnswersAfterEachWrite(t *testing.T) {
 	t.Parallel()
+	t.Run(asOfCorpusDeriveRowName, func(t *testing.T) {
+		t.Parallel()
+		database := deriveSmallAsOfCorpus(t)
+		live := liveActivity(t, database)
+		if live["ses-corpus-1"].openAsks != 1 || live["ses-corpus-1"].lastActivity == nil || live["ses-corpus-2"].lastActivity == nil {
+			t.Fatalf("derived corpus live activity = %v, want ses-corpus-1 with 1 open ask and activity and ses-corpus-2 with activity", live)
+		}
+		requireActivityKept(t, database, asOfCorpusDeriveRowName)
+		requireFillCursorEmpty(t, database, "agent_activity_fill")
+	})
 	rows := slices.Concat(projectionEventRows(), projectionAskRows(), projectionIssueRows(), projectionRaceRows())
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

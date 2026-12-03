@@ -674,6 +674,12 @@ func TestTheAnchorArtifactColumnEqualsTheAnchorAfterEachWrite(t *testing.T) {
 		database, _ := rosterTemplate.open(t)
 		requireAnchorColumnKept(t, database, "listseed's inserts")
 	})
+	t.Run(asOfCorpusDeriveRowName, func(t *testing.T) {
+		t.Parallel()
+		database := deriveSmallAsOfCorpus(t)
+		requireAnchorColumnKept(t, database, asOfCorpusDeriveRowName)
+		requireFillCursorEmpty(t, database, "comments_anchor_artifact_fill")
+	})
 	for _, row := range slices.Concat(anchorWriterRows(), anchorFillRows()) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -6,17 +6,19 @@
 -- issue_key, artifact_id, project, seq, type, actor, payload and created_at. The shadows read the
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
--- artifacts, artifact_versions and document_search, events, asks, comments and messages. Each row
--- takes the columns that the shadows and the routes read from the events of its item: its first
--- event for the columns that no write changes, its newest event for the others. No event holds the
--- text of a document, so the markdown of each document version is empty. No event holds an
--- embedding, a delivery's row, a priority tuple or a link's row, so those tables stay empty.
+-- artifacts, artifact_versions and document_search, events, asks, comments, messages,
+-- agent_activity and user_agent_unread. Each row takes the columns that the shadows and the
+-- routes read from the events of its item: its first event for the columns that no write
+-- changes, its newest event for the others. No event holds the text of a document, so the
+-- markdown of each document version is empty. No event holds an embedding, a delivery's row, a
+-- priority tuple, a route_roster row or a link's row, so those tables stay empty.
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
--- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
--- functions those triggers call.
+-- the file writes the columns and kept tables that the others compute (search vectors, ref_key,
+-- comments.anchor_artifact_id, agent_activity, user_agent_unread) itself, with the functions
+-- those triggers call, and clears the three boot-fill cursor tables whose values it filled.
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
@@ -366,13 +368,14 @@ select distinct on (e.payload->>'id') (e.payload->>'id')::uuid as id, e.payload,
    and pg_input_is_valid(e.payload->>'id', 'uuid')
  order by e.payload->>'id', e.id desc;
 
-insert into public.comments (id, issue_key, author, body, anchor, resolved, suggestion, created_at, ask_id, artifact_id, search,
+insert into public.comments (id, issue_key, author, body, anchor, anchor_artifact_id, resolved, suggestion, created_at, ask_id, artifact_id, search,
                              resolved_by, resolved_at, edited_at, turn, deleted_at, deleted_by)
 select c.id,
        c.issue_key,
        coalesce(nullif(c.payload->'author', 'null'::jsonb), c.actor),
        b.body,
-       nullif(s.payload->'anchor', 'null'::jsonb),
+       an.anchor,
+       an.anchor->>'artifact_id',
        coalesce((s.payload->>'resolved')::boolean, false),
        case when s.type <> 'comment.deleted' then nullif(s.payload->'suggestion', 'null'::jsonb) end,
        coalesce((c.payload->>'created_at')::timestamptz, c.created_at),
@@ -389,6 +392,7 @@ select c.id,
   join corpus_comment_state s on s.id = c.id
  cross join lateral (select case when s.type = 'comment.deleted' then ''
                                 else coalesce(s.payload->>'body', c.payload->>'body', '') end as body) b
+ cross join lateral (select nullif(s.payload->'anchor', 'null'::jsonb) as anchor) an
  cross join lateral (select (select a.id from public.asks a
                               where pg_input_is_valid(c.payload->>'ask_id', 'uuid') and a.id = (c.payload->>'ask_id')::uuid) as ask_id) k
  where (c.issue_key is null) <> (c.artifact_id is null);
@@ -445,6 +449,53 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
+-- The agents projection's activity counts: every session that wrote an event or an ask, through
+-- the count functions the triggers call (20261203100856), keeping a row only where the session
+-- holds an open ask or an event.
+with counted as materialized (
+  select s.session_id,
+         public.agent_open_asks(s.session_id) as open_asks,
+         public.agent_last_activity(s.session_id) as last_activity
+    from (select e.actor->>'id' as session_id
+            from public.events e
+           where e.actor->>'kind' = 'session' and e.actor->>'id' is not null
+          union
+          select a.author->>'id' as session_id
+            from public.asks a
+           where a.author->>'kind' = 'session' and a.author->>'id' is not null) s
+)
+insert into public.agent_activity (session_id, open_asks, last_activity)
+select c.session_id, c.open_asks, c.last_activity
+  from counted c
+ where c.open_asks > 0 or c.last_activity is not null;
+
+-- The unread reply counter: every (canonical login, session_id) pair of a direct root written
+-- above, through the walk function the triggers call (20261203134314), keeping a row only where
+-- the count is above zero.
+with counted as materialized (
+  select p.login, p.session_id, public.user_agent_unread_count(p.login, p.session_id) as unread
+    from (select distinct lower(m.author->>'id') as login,
+                 substr(m.target, length('session:') + 1) as session_id
+            from public.messages m
+           where m.issue_key is null
+             and m.in_reply_to is null
+             and m.target like 'session:%'
+             and m.author->>'kind' = 'user'
+             and m.author->>'id' is not null) p
+)
+insert into public.user_agent_unread (login, session_id, unread)
+select c.login, c.session_id, c.unread
+  from counted c
+ where c.unread > 0;
+
+-- The derivation has written every comment's anchor_artifact_id, every session's agent_activity
+-- and every direct conversation's user_agent_unread above, and re-enables the triggers below, so
+-- none of the three boot fills is owed. Deleting their cursor rows leaves the database as a boot
+-- after its fill leaves it, so any boot run against it later reads three empty tables and stops.
+delete from public.agent_activity_fill;
+delete from public.user_agent_unread_fill;
+delete from public.comments_anchor_artifact_fill;
+
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
 alter table public.artifacts enable trigger user;
@@ -456,5 +507,5 @@ alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
-        public.asks, public.comments, public.messages;
+        public.asks, public.comments, public.messages, public.agent_activity, public.user_agent_unread;
 commit;

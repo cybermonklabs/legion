@@ -683,6 +683,16 @@ func counterRaceRows() []counterRow {
 // the count is above zero (plan task 1; task 5 builds the table, its triggers and its fill).
 func TestTheKeptUnreadCountEqualsTheWalkAfterEachWrite(t *testing.T) {
 	t.Parallel()
+	t.Run(asOfCorpusDeriveRowName, func(t *testing.T) {
+		t.Parallel()
+		database := deriveSmallAsOfCorpus(t)
+		live := liveUnread(t, database)
+		if live[unreadPair{login: "alice", session: "ses-corpus-2"}] != 1 {
+			t.Fatalf("derived corpus live unread = %v, want alice/ses-corpus-2 = 1", live)
+		}
+		requireUnreadKept(t, database, asOfCorpusDeriveRowName)
+		requireFillCursorEmpty(t, database, "user_agent_unread_fill")
+	})
 	rows := slices.Concat(counterMessageRows(), counterMarkRows(), counterFrozenRows(), counterRaceRows())
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
