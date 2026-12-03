@@ -8,6 +8,7 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"os"
@@ -65,6 +66,9 @@ var keyedWriteGuardStops = map[string]string{
 	// The pool itself: its statement methods are what the guard looks for at their call sites.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
+	// Like SendBatch, the one-trip sender is judged where the batch is sent. Its private cut
+	// transaction is read-only; at the present it sends on a bare connection.
+	"store.Pool.SendBatchInOneTrip": "",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the
@@ -184,6 +188,8 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // shared pool itself or on any other pool or connection is refused, and so is a transaction begun
 // on one of those others, which the commit step never joins, unless it is read-only. A statement
 // whose SQL it cannot read at all is refused too, since it cannot be told from a write.
+// SendBatchInOneTrip is a bare batch at the present: the guard checks the SQL queued into it at
+// the call site and refuses a batch it cannot read.
 // keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
 func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	t.Parallel()
@@ -206,7 +212,7 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
 // routes, the bare reads those handlers do make, the statement a caller names for a function that
 // takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// a select of a SQL function that writes, and a write queued into a bare one-trip batch.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -238,6 +244,9 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
 			guard.poolStatements)
 	}
+	if guard.poolStatements["texttrees.Table.ReadKeys"] == 0 {
+		t.Error("the guard sees no statement queued into the bare one-trip batch in texttrees.Table.ReadKeys")
+	}
 	if guard.graph.named["docs.Service.documentRooms"] != nil && guard.reaches("docs.Service.documentRooms") {
 		object := guard.objects[guard.graph.named["docs.Service.documentRooms"]]
 		if _, carries := guard.carriers[object]; !carries {
@@ -262,6 +271,17 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	}
 	if statement := "select search_text($1), title_lexemes($2)"; guard.writes(statement) {
 		t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
+	}
+	// Keep the reached call and batch, but give its queued statement the SQL of a write.
+	// The graph is shared by other guards; change only this guard's view of its constants.
+	graph := *guard.graph
+	graph.constants = maps.Clone(graph.constants)
+	graph.constants["texttrees.ReadKeysQuery"] = "delete from text_trees"
+	guard.graph = &graph
+	if !slices.ContainsFunc(guard.offences(), func(offence keyedWriteOffence) bool {
+		return offence.function == "texttrees.Table.ReadKeys" && offence.why == "a bare write: delete from text_trees"
+	}) {
+		t.Error("the guard did not refuse a write queued into the bare one-trip batch in texttrees.Table.ReadKeys")
 	}
 }
 
@@ -554,6 +574,16 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 				}
 			case "CopyFrom", "SendBatch":
 				refuse(fn, call, what+" writes outside a transaction")
+			case "SendBatchInOneTrip":
+				queries, known := g.oneTripBatchQueries(fn, call.Args[1])
+				if !known {
+					refuse(fn, call, what+" sends a bare batch whose SQL the guard cannot read")
+					continue
+				}
+				g.poolStatements[fn.name] += len(queries)
+				for _, queue := range queries {
+					judge(fn, queue, queue.Args[0], what)
+				}
 			case "Exec", "Query", "QueryRow":
 				if len(call.Args) < 2 {
 					continue
@@ -578,6 +608,78 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 		}
 	}
 	return offences
+}
+
+// oneTripBatchQueries reads a zero-valued local batch whose only uses are this send and direct
+// Queue calls. A batch passed to another function or changed through its fields is opaque.
+func (g *keyedWriteGuard) oneTripBatchQueries(fn *lockFunction, argument ast.Expr) ([]*ast.CallExpr, bool) {
+	address, ok := ast.Unparen(argument).(*ast.UnaryExpr)
+	if !ok || address.Op != token.AND {
+		return nil, false
+	}
+	ident, ok := ast.Unparen(address.X).(*ast.Ident)
+	if !ok {
+		return nil, false
+	}
+	batch := g.graph.info.Uses[ident]
+	var declared, opaque bool
+	var queues []*ast.CallExpr
+	ast.PreorderStack(fn.body, nil, func(node ast.Node, stack []ast.Node) bool {
+		if opaque {
+			return false
+		}
+		switch n := node.(type) {
+		case *ast.ValueSpec:
+			for _, name := range n.Names {
+				if g.graph.info.Defs[name] == batch {
+					declared = len(n.Values) == 0
+				}
+			}
+		case *ast.Ident:
+			if n == ident || g.graph.info.Uses[n] != batch {
+				return true
+			}
+			queue := directBatchQueue(stack)
+			if queue == nil {
+				opaque = true
+				return false
+			}
+			queues = append(queues, queue)
+		}
+		return true
+	})
+	return queues, declared && !opaque
+}
+
+// directBatchQueue takes the ancestors of a batch identifier. Accept only batch.Queue(sql, ...)
+// with its result discarded or used to register a callback, so the queued SQL cannot be replaced.
+func directBatchQueue(stack []ast.Node) *ast.CallExpr {
+	if len(stack) < 3 {
+		return nil
+	}
+	selector, ok := stack[len(stack)-1].(*ast.SelectorExpr)
+	if !ok || selector.Sel.Name != "Queue" {
+		return nil
+	}
+	queue, ok := stack[len(stack)-2].(*ast.CallExpr)
+	if !ok || queue.Fun != selector || len(queue.Args) == 0 {
+		return nil
+	}
+	switch parent := stack[len(stack)-3].(type) {
+	case *ast.ExprStmt:
+		return queue
+	case *ast.SelectorExpr:
+		if len(stack) < 4 || parent.X != queue {
+			return nil
+		}
+		if call, ok := stack[len(stack)-4].(*ast.CallExpr); ok && call.Fun == parent {
+			switch parent.Sel.Name {
+			case "Query", "QueryRow", "Exec":
+				return queue
+			}
+		}
+	}
+	return nil
 }
 
 // parameter reports whether sql is one of fn's own parameters, and which.

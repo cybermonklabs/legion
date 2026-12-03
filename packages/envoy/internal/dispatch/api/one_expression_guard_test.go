@@ -246,9 +246,10 @@ func sqlFilesSpellingTheRule(t *testing.T) []string {
 }
 
 // TestOneExpressionDecidesWhoWaitsInOneSpelling holds the six reads that name a person to the
-// one constant: each of the six names it, and the SQL it holds - the expression and the three
-// joins it reads over - is spelled once in the module's Go and never in its .sql files. The
-// precedent for reading the source rather than the behaviour is api/lock_level_test.go.
+// one constant. Each names it in the declaration that holds its SQL: inboxRowsQuery and
+// openAsksStatement hold their routes' queries. The expression and its three joins are spelled
+// once in the module's Go and never in its .sql files.
+// The precedent for reading the source rather than the behaviour is api/lock_level_test.go.
 func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -275,7 +276,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		}
 	}
 	for _, read := range []string{
-		"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+		"askReadColumns", "inboxRowsQuery's query", "openAsksStatement's query", "myRepliesOwner",
 		"handAskOn's query", "askWaitingOnPerson's query",
 	} {
 		node, declared := declarations[read]
