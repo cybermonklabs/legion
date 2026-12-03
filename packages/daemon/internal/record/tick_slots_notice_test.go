@@ -15,8 +15,8 @@ import (
 // passes; another controller notice and an architect notice carrying one are refused, by name.
 func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
 	oldest := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
-	reading := texts.SlotsReading{InUse: 1, Cap: 2, Working: texts.StateCount{Count: 1, Oldest: &oldest},
-		BelowFirstWaiting: texts.BelowFirstWaiting{First: "ACME-2"}}
+	reading := TickSlots{SlotsReading: texts.SlotsReading{InUse: 1, Cap: 2, Working: texts.StateCount{Count: 1, Oldest: &oldest},
+		BelowFirstWaiting: texts.BelowFirstWaiting{First: "ACME-2"}}}
 
 	tick, err := NewOutboxRow("ACME", ControllerNotice{Kind: TickNotice, Slots: &reading}, oldest)
 	if err != nil {

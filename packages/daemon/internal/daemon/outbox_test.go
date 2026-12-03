@@ -1241,6 +1241,52 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	}
 }
 
+// A tick row main's release queued (#6728, legion-v26.86.0) carries its slots reading as that
+// release's record.SlotsReading writes it: every count's key, and the reading's sentence as `line`
+// beside them. Such a row can stand in the outbox at the upgrade: one the old daemon queued before
+// it stopped, or one that waited while Envoy was down. This release decodes it strictly, as it
+// decodes every row (record.DecodeOutboxPayload), and delivers it as it delivers every controller
+// notice: once, on the controller's role topic, under the row's own key, with the counts the
+// tick's record states (texts.SlotsReading) and no `line`. A row the decode refused would be
+// retried for ever, and while it stood admission would queue no later tick
+// (record.Store.ControllerNoticePending).
+func TestATickRowMainsReleaseQueuedIsDeliveredWithItsCountsAndNoLine(t *testing.T) {
+	t.Parallel()
+	// The payload as main's daemon encodes a tick's record.Notice: its kind, and its slots reading
+	// with every count's key and the sentence record.SlotsLine wrote of those counts.
+	slots := `{"inUse":2,"cap":3,"p0":1,"working":{"count":1,"oldest":"2026-11-21T08:00:00Z"},` +
+		`"stopped":{"count":0},"person":{"count":1,"oldest":"2026-11-21T07:00:00Z"},"issue":{"count":0},` +
+		`"idle":{"count":0},"waitOnlyForSlot":{"count":1,"oldest":"2026-11-21T06:00:00Z"},` +
+		`"startedWithoutSlot":{"count":1,"oldest":"2026-11-21T06:00:00Z"},"belowFirstWaiting":{"count":1,"first":"LEGION-4"}`
+	line := `"line":"slots: 2 of 3 in use (1 P0): 1 working (oldest 2026-11-21T08:00Z), 0 stopped, ` +
+		`1 person (oldest 2026-11-21T07:00Z), 0 issue, 0 idle. Started work without a slot: ` +
+		`1 wait only for a slot (oldest 2026-11-21T06:00Z), 1 in all (oldest 2026-11-21T06:00Z). ` +
+		`1 holder ranks below LEGION-4, which waits for a slot."`
+	row := record.OutboxRow{ID: 58, Kind: record.OutboxKindControllerNotice, Issue: "LEGION",
+		Payload: []byte(`{"kind":"tick","slots":` + slots + `,` + line + `}}`)}
+	pool := isolatedOutboxPool(t)
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	publisher := &outboxPublisher{}
+	publisher.holds(legionController, "ses_controller")
+
+	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher}).execute(context.Background(), row); err != nil {
+		t.Fatalf("deliver the tick row main's release queued: %v", err)
+	}
+	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
+		t.Fatalf("the tick went to %v, want the controller's role topic alone", got)
+	}
+	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:58]" {
+		t.Fatalf("the tick went under the keys %v, want the row's own key", got)
+	}
+	published, err := json.Marshal(publisher.payloads()[0])
+	if err != nil {
+		t.Fatalf("encode the published tick: %v", err)
+	}
+	if want := `{"kind":"tick","slots":` + slots + `}}`; string(published) != want {
+		t.Fatalf("the published tick is\n%s\nwant main's counts and no line:\n%s", published, want)
+	}
+}
+
 func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

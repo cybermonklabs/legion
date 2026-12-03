@@ -218,5 +218,8 @@ body: |-
   A rollback past this release is a roll forward (docs/kubernetes.md, "Rolling back the release that
   carries a person's words in the daemon's texts").
   This release also adds the `sent-again-note` task kind, the `death`, `test_database_counted` and
-  `large_files` fields on `relaunch-note` and `cut-turn-note`, the `pull_request` and `review_id`
-  fields on `awaiting-children`, and the `seq` and `at` JSON keys on review marks.
+  `large_files` fields on `relaunch-note` and `cut-turn-note`, the `pull_request`, `review_id`,
+  `handoff_phase`, `handoff_version` and `handoff_commit` fields on `awaiting-children`, the
+  `children`, `more_children` and `list_children` fields on `phase-ended`, which name the open
+  children that its `held_reason` named before and names no longer, and the `seq` and `at` JSON
+  keys on review marks.

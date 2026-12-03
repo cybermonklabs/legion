@@ -848,19 +848,17 @@ func TestAReplyThatNamesACreditedSessionWhoseMentionFailedStillReachesIt(t *test
 	root := seedThreadComment(t, database, "T-1", "", issue.b, nil)
 	reply := seedThreadComment(t, database, "T-1", "", issue.person, &root)
 	seedMentionDelivery(t, database, reply, issue.c.ID, "failed")
-	created := appendCommentEvent(t, database, broker, "comment.created", issue.person, model.Comment{ID: reply, ReplyTo: &root}, issue.c.ID)
-	edited := appendCommentEvent(t, database, broker, "comment.edited", issue.person, model.Comment{ID: reply, ReplyTo: &root, Body: "Edited."})
-	deleted := appendCommentEvent(t, database, broker, "comment.deleted", issue.person, model.Comment{ID: reply, ReplyTo: &root})
-	items := checkSessionRecipientsReading(t, database, registry, []recipientCheck{
-		{event: created, want: []string{issue.c.ID, issue.b.ID}},
-		{event: edited, want: []string{issue.c.ID, issue.b.ID}},
-		{event: deleted, want: []string{issue.c.ID, issue.b.ID}},
-	})
+	created := appendCommentEvent(t, database, broker, commentPostTypes[0], issue.person, model.Comment{ID: reply, ReplyTo: &root}, issue.c.ID)
+	checks := []recipientCheck{{event: created, want: []string{issue.c.ID, issue.b.ID}}}
 	wantKeys := map[string]string{
 		fmt.Sprint(created.ID): contracts.AgentSendDedupeKey(issue.c.ID, model.CommentMentionIdempotencyKey(reply, "session:"+issue.c.ID, "steer")),
-		fmt.Sprint(edited.ID):  fmt.Sprintf("dispatch-%d", edited.ID),
-		fmt.Sprint(deleted.ID): fmt.Sprintf("dispatch-%d", deleted.ID),
 	}
+	for _, eventType := range commentPostTypes[1:] {
+		event := appendCommentEvent(t, database, broker, eventType, issue.person, model.Comment{ID: reply, ReplyTo: &root})
+		checks = append(checks, recipientCheck{event: event, want: []string{issue.c.ID, issue.b.ID}})
+		wantKeys[fmt.Sprint(event.ID)] = fmt.Sprintf("dispatch-%d", event.ID)
+	}
+	items := checkSessionRecipientsReading(t, database, registry, checks)
 	for _, item := range items {
 		if item.Topic == contracts.LegacyAgentSubject(issue.c.ID) && item.DedupeKey != wantKeys[item.SourceEventID] {
 			t.Fatalf("the copy of event %s to %s is keyed %q, want %q", item.SourceEventID, issue.c.ID, item.DedupeKey, wantKeys[item.SourceEventID])

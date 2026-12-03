@@ -482,7 +482,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // move, since the merge is the one fact GitHub never sends again. A merge before merging is the
 // architect's to act on, as the shipped daemon routes it: it is told, and the merge closes the
 // issue once it reaches merging (transition). A merge into the branch of another issue's pull
-// request records the merge and tells the owning architect once (otherIssueBaseReason). It
+// request records the merge and tells the owning architect once (mergedIntoOtherBase). It
 // closes no issue, moves no phase and settles no review round.
 // In either case, a merge advances production checks waiting for its branch:
 // they open when a later merge reaches the default branch or a base that is not another issue's branch.

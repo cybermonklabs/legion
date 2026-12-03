@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The slots reading names the shapes a deployment reported where they stand. A tree root
@@ -85,8 +86,8 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		oldestTurn := turnStarts["ACME-2"]
 		working, person := record.StateCount{Count: 2, Oldest: &oldestTurn}, record.StateCount{Count: 2, Oldest: &askSince}
 		waitingParent := record.StateCount{Count: 1, Oldest: &fixedNow}
-		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}
-		if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, slotsReadingFields(want)); got != wanted {
+		want := record.SlotsReading{SlotsReading: texts.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}}
+		if got, wanted := slotsReadingSaid(t, notice.Slots.SlotsReading), slotsReadingSaid(t, slotsReadingFields(want)); got != wanted {
 			t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)
 		}
 	})

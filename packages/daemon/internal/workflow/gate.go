@@ -1754,7 +1754,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	messages, byNews := 0, 0
 	for _, to := range addressed {
 		audience := record.AudienceHolder
-		if to.role == claim.RoleArchitect {
+		if to.role() == claim.RoleArchitect {
 			audience = record.AudienceArchitect
 		}
 		way := openingDelivery(owed, facts.Told, to.issue, audience, to.agent, opened, step, approved)

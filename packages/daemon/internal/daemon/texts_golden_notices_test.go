@@ -686,7 +686,7 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 		project := r.prefix
 		workingAt, personAt, issueAt, idleAt := r.at(71), r.at(72), r.at(73), r.at(74)
 		waitSlotAt, noSlotAt := r.at(75), r.at(76)
-		slots := &record.SlotsReading{
+		slots := &record.SlotsReading{SlotsReading: texts.SlotsReading{
 			InUse: 4 + r.n, Cap: 3 + r.n, P0: r.n,
 			Working:            record.StateCount{Count: r.n, Oldest: &workingAt},
 			Stopped:            record.StateCount{Count: 1},
@@ -696,7 +696,7 @@ func (b *goldenBuild) controllerNotices(r goldenRendering) {
 			WaitOnlyForSlot:    record.StateCount{Count: r.n, Oldest: &waitSlotAt},
 			StartedWithoutSlot: record.StateCount{Count: 1 + r.n, Oldest: &noSlotAt},
 			BelowFirstWaiting:  record.BelowFirstWaiting{Count: 2 + r.n, First: r.key(205)},
-		}
+		}}
 		b.notice(r, "tick", ctl, admit.TickNotice(project, held, blocked, silent, slots),
 			goldenWant("issue", project, "held#", len(held), "blocked#", len(blocked), "silent#", len(silent),
 				"held[0].issue", held[0].Issue, "blocked[0].issue", blocked[0].Issue, "silent[0].issue", silent[0].Issue,

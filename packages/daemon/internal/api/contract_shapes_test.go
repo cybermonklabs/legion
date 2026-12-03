@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // contractShapesFixture records what this daemon serves every numbered contract it supports: for
@@ -285,12 +286,12 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 	// holder ranked below it. The first body names no such issue, so `belowFirstWaiting.first` is
 	// realised here.
 	admittedAt := time.Date(2026, 9, 22, 7, 0, 0, 0, time.UTC)
-	slotsReading := record.SlotsReading{InUse: 1, Cap: 1,
+	slotsReading := record.SlotsReading{SlotsReading: texts.SlotsReading{InUse: 1, Cap: 1,
 		Person:             record.StateCount{Count: 1, Oldest: &since},
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: &declinedAt},
 		StartedWithoutSlot: record.StateCount{Count: 1, Oldest: &declinedAt},
 		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 1, First: "SHAPES-2"},
-	}
+	}}
 	slotsReading.Line = record.SlotsLine(slotsReading)
 	return State{
 		Daemon: DaemonInfo{

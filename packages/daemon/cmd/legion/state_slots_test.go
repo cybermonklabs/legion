@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -319,7 +320,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	}
 
 	// The JSON gives the numbers the records give.
-	want := record.SlotsReading{
+	want := record.SlotsReading{SlotsReading: texts.SlotsReading{
 		InUse: 6, Cap: slotCap, P0: 2,
 		Working:            record.StateCount{Count: 2, Oldest: new(before(50 * time.Minute))},
 		Stopped:            record.StateCount{Count: 1},
@@ -328,7 +329,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 		WaitOnlyForSlot:    record.StateCount{Count: 1, Oldest: new(before(100 * time.Minute))},
 		StartedWithoutSlot: record.StateCount{Count: 2, Oldest: new(before(150 * time.Minute))},
 		BelowFirstWaiting:  record.BelowFirstWaiting{Count: 3, First: "ACME-6"},
-	}
+	}}
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
 	}

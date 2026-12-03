@@ -826,12 +826,7 @@ func TickNotice(project string, held []record.HeldIssue, blocked []record.Blocke
 		tick.Held = append(tick.Held, texts.HeldIssue{Issue: issue.Issue, Reason: string(issue.Reason), HeldBy: issue.HeldBy})
 	}
 	if slots != nil {
-		tick.Slots = &texts.SlotsReading{InUse: slots.InUse, Cap: slots.Cap, P0: slots.P0,
-			Working: texts.StateCount(slots.Working), Stopped: texts.StateCount(slots.Stopped),
-			Person: texts.StateCount(slots.Person), Issue: texts.StateCount(slots.Issue), Idle: texts.StateCount(slots.Idle),
-			WaitOnlyForSlot:    texts.StateCount(slots.WaitOnlyForSlot),
-			StartedWithoutSlot: texts.StateCount(slots.StartedWithoutSlot),
-			BelowFirstWaiting:  texts.BelowFirstWaiting(slots.BelowFirstWaiting)}
+		tick.Slots = &slots.SlotsReading
 	}
 	return tick
 }

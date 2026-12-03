@@ -97,15 +97,15 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	if notice.Slots == nil {
 		t.Fatalf("the tick notice carries no slots reading: %s", payload)
 	}
-	want := record.SlotsReading{
+	want := record.SlotsReading{SlotsReading: texts.SlotsReading{
 		InUse: 5, Cap: slotCap, P0: 1,
 		Working:           record.StateCount{Count: 1, Oldest: &turnStart},
 		Stopped:           record.StateCount{Count: 1},
 		Person:            record.StateCount{Count: 1, Oldest: &personSince},
 		Idle:              record.StateCount{Count: 2, Oldest: &fixedNow},
 		BelowFirstWaiting: record.BelowFirstWaiting{Count: 3, First: "ACME-4"},
-	}
-	if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, slotsReadingFields(want)); got != wanted {
+	}}
+	if got, wanted := slotsReadingSaid(t, notice.Slots.SlotsReading), slotsReadingSaid(t, slotsReadingFields(want)); got != wanted {
 		t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)
 	}
 	// The stored row is jsonb, which Postgres prints with its own spacing, so the payload is read as
@@ -144,7 +144,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		!strings.Contains(stated.Line, "ACME-4, which waits for a slot.") {
 		t.Fatalf("the state's slots line is %q, want the slots line naming 5 of 4 in use, 1 of them P0, and ACME-4 waiting", stated.Line)
 	}
-	if got, ticked := slotsReadingSaid(t, slotsReadingFields(*stated)), slotsReadingSaid(t, *notice.Slots); got != ticked {
+	if got, ticked := slotsReadingSaid(t, slotsReadingFields(*stated)), slotsReadingSaid(t, notice.Slots.SlotsReading); got != ticked {
 		t.Fatalf("the state's admission.slots counts = %s and the tick notice's slots = %s: one reading of one project reads the same wherever it is read", got, ticked)
 	}
 }

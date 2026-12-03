@@ -592,11 +592,11 @@ type Notice struct {
 	Silent []SilentIssue `json:"silent,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
 	// spent on, the started work that waits without a slot and the holders that rank below the
-	// first issue that waits for one, as the tick's record states them (texts.SlotsReading), with no
-	// Line. Only a tick controller notice carries it, as Silent is carried: the tick is the turn that
-	// posts the day's report, and the reading is read there from the same function the state reads it
-	// from.
-	Slots *texts.SlotsReading `json:"slots,omitempty"`
+	// first issue that waits for one, as the tick's record states them (texts.SlotsReading, which
+	// TickSlots carries), with no Line. Only a tick controller notice carries it, as Silent is
+	// carried: the tick is the turn that posts the day's report, and the reading is read there from
+	// the same function the state reads it from.
+	Slots *TickSlots `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
 	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
 	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
@@ -1250,6 +1250,35 @@ type BlockedIssue = texts.BlockedIssue
 // that finds a silence runs every minute, and the bound is `worker_silence_minutes` — so no
 // reader is owed the seconds.
 type SilentIssue = texts.SilentIssue
+
+// TickSlots is the slots reading a tick notice carries (Notice.Slots): the counts the tick's
+// record states (texts.SlotsReading), and Line, a key a tick row of an earlier release carries
+// beside them.
+type TickSlots struct {
+	texts.SlotsReading
+	// Line is the reading as one sentence (SlotsLine), which main's release (#6728,
+	// legion-v26.86.0) wrote in the slots of every tick notice it queued, its Notice.Slots being a
+	// SlotsReading. No tick of this release carries it: the tick's record states the reading as its
+	// counts alone. It stays because the outbox decodes a payload strictly and refuses an unknown
+	// field (DecodeOutboxPayload): without it a tick row that release queued fails on every attempt,
+	// and while that row stands no later tick is queued (Store.ControllerNoticePending), so the
+	// controller gets no tick, and no daily report, until an operator deletes the row. The decode
+	// takes the sentence and keeps none of it (droppedString), so the tick published from such a row
+	// states the record's counts alone, as every tick of this release does. It can go once no daemon
+	// of a release before this one shares the database and no unsent controller_notice row holds it.
+	Line droppedString `json:"line,omitzero"`
+}
+
+// droppedString is a string key that a row an earlier release queued carries and this release
+// does not read (TickSlots.Line). Its decode takes a JSON string and keeps nothing of it, so it is
+// always empty and is never encoded (omitzero).
+type droppedString struct{}
+
+// UnmarshalJSON takes data, which must be a JSON string, and keeps nothing of it.
+func (*droppedString) UnmarshalJSON(data []byte) error {
+	var dropped string
+	return json.Unmarshal(data, &dropped)
+}
 
 // CatchUp is what an architect is told of the issues it owns when its claim is ready at a launch
 // (a catch-up notice). It is a child's own architect's first instruction, since a child's first
@@ -2897,11 +2926,11 @@ func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }
 // move dropped while it was still open and not withdrawn (Record).
 // It stops nothing: the recipient keeps its turn, its jobs, its process and its session.
 //
-// A row that an earlier build of this release queued carries only Reason, which names the open
-// children in its words (the reason the held start keeps, workflow's childrenWaitReason), and no
-// Project or Children: Record carries such a Reason as the message's held reason as it stands, and
-// names no child in a field. A row that carries Children carries Project too (the command that
-// lists them needs it), which the validation holds it to.
+// A row that an earlier release queued carries only Reason, which names the open children in its
+// words (the reason the held start keeps, workflow's childrenWaitReason), and no Project or
+// Children: Record carries such a Reason as the message's held reason as it stands, and names no
+// child in a field. A row that carries Children carries Project too (the command that lists them
+// needs it), which the validation holds it to.
 //
 // The kind is phase_ended, which the releases before dispatch://INFRA-4374 wrote for a head that
 // conflicts with its base, and whose queued rows INFRA-4374's migration 20261119003157 deleted. A
@@ -2948,14 +2977,15 @@ func (d DroppedMergeForward) Record(issue string) texts.MergeForwardDroppedRecor
 func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 
 // Record is what the runner publishes for issue (texts.PhaseEndedRecord, dispatch://INFRA-3320
-// R10): the phase that ended, the phase the issue is in now, the reason the held start keeps
-// (what it was for, with no child in it, or, in a row an earlier build queued, the reason that
-// names every open child, which Record carries as it stands), the first texts.PhaseEndedChildren
-// open children in the order the row holds them, each with its status, the count of the others
-// where there are any, and the command that lists them all (texts.ListChildren, over the project
-// and the issue), and the merge forward the move dropped, where it dropped one, with the role it
-// was asked of. A row with no children names none of those three. That no task of the worker's
-// follows and a completion of the phase is refused, what the worker does with the work it has —
+// R10): the phase that ended, the phase the issue is in now, what the held start was for (Reason,
+// the hold's cause, with no child in it), or, in a row an earlier release queued, the held start's
+// reason, which names every open child (Record carries it as it stands), the first
+// texts.PhaseEndedChildren open children in the order the row holds them, each with its status,
+// the count of the others where there are any, and the command that lists them all
+// (texts.ListChildren, over the project and the issue), and the merge forward the move dropped,
+// where it dropped one, with the role it was asked of. A row with no children names none of those
+// three. That no task of the worker's follows and a completion of the phase is refused, what the
+// worker does with the work it has —
 // commit and push it and do no more work on the phase; where the dropped merge forward was asked
 // of it, finish a merge it began and begin none; where it was asked of another role, write and
 // push nothing more and put what it found on the Dispatch issue — that the issue's next task comes

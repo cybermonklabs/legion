@@ -5010,8 +5010,9 @@ type Route struct {
 
 // IssueStatusTriage is the status every issue is created in: nobody has decided yet whether the
 // work is wanted. It is named because a write's advice reads it (api.computeWriteAdvice resolves
-// who owns the status only there), and one spelling is better than two.
-const IssueStatusTriage = "triage"
+// who owns the status only there), and it is the spelling IssueStatuses holds
+// (issuestatus.Triage), since one spelling is better than two.
+const IssueStatusTriage = issuestatus.Triage
 
 // IssueStatuses is the canonical Legion issue lifecycle, in the order Dispatch lists issues in.
 // The list is the public package issuestatus's (issuestatus.Order), the one source of it: the
