@@ -521,6 +521,8 @@
     "MessageRead": "type",
     "MessageReplyInput": "type",
     "MessageReplyResult": "type",
+    "MessageWithdrawnEventPayload": "type",
+    "MessageWithdrawnEventPayloadSchema": "schema:strict",
     "MyAnswerReply": "type",
     "MyAnswerRow": "type",
     "MyAnswersResponse": "type",

@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,9 +71,12 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	stream := agentstream.NewMemory()
+	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
+		agentStream:     stream,
 		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,

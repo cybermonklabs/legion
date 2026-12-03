@@ -75,7 +75,11 @@ var (
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
 	// SessionIDBlank is a {session_id} of a session's conversations that is blank.
-	SessionIDBlank = Condition{"session id blank"}
+	SessionIDBlank          = Condition{"session id blank"}
+	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
+	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
+	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
 // The conditions of what the object a request's path names is, where the route serves another.

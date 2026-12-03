@@ -41,6 +41,7 @@ var eventTurns = []eventTurn{
 	{eventType: "child.status", bySession: true},
 	{eventType: "comment.resolved", bySession: true},
 	{eventType: "message.accepted"},
+	{eventType: "message.withdrawn"},
 	{eventType: "artifact.version.created"},
 }
 

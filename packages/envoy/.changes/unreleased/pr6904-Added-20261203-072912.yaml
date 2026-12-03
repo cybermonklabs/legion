@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch live view can stop a running agent turn. Dispatch records messages that the session withdrew.
+time: 2026-12-03T07:29:12Z
+custom:
+    Issue: pr6904

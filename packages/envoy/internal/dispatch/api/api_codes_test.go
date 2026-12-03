@@ -30,6 +30,8 @@ var v1CodeExceptions = map[string]string{
 	"QUERY_KEY_UNKNOWN 400": bothVersionRowCode,
 	"STATE_INVALID 400":     bothVersionRowCode,
 	"STEP_NOT_FOUND 404":    bothVersionRowCode,
+	"AGENT_NO_ANSWER 409":   bothVersionRowCode,
+	"INTERRUPT_INPUT 400":   bothVersionRowCode,
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,

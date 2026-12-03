@@ -413,3 +413,23 @@ describe("a row written out by hand carries the tolerance it was written for", (
     ).toBe(HAND_COMPOSITION_FIELDS);
   });
 });
+
+test("MessageDelivery writes withdrawn_at and still reads a delivery from before the field", () => {
+  expect(declaredFields("MessageDelivery")).toContain("withdrawn_at");
+  const delivery = {
+    message_id: "11111111-1111-4111-8111-111111111111",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "ses_one",
+    state: "sent",
+    envelope_id: "env-1",
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-01T00:00:00Z",
+  };
+  const withdrawnAt = "2026-12-01T00:00:01Z";
+  expect(contract.MessageDeliverySchema.parse(delivery)).not.toHaveProperty("withdrawn_at");
+  expect(
+    contract.MessageDeliverySchema.parse({ ...delivery, withdrawn_at: withdrawnAt }).withdrawn_at
+  ).toBe(withdrawnAt);
+});

@@ -55,6 +55,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
 	"PATCH /api/v1/priorities/{id}",
+	// The stop belongs to the live view, not the command bar's graph operations.
+	"POST /api/v1/agents/{session_id}/interrupts",
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v1/artifacts/{id}/rebuild",
 	// The two review routes: this one, the document header's, and the one dispatch_review

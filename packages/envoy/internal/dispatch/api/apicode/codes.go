@@ -135,6 +135,7 @@ var (
 	// AdvancesRevision refuses an `advances` write the revision rule does not let through: the
 	// one refusal of that field that is not a 400.
 	AdvancesRevision                   = both("ADVANCES_REVISION", http.StatusConflict)
+	AgentNoAnswer                      = both("AGENT_NO_ANSWER", http.StatusConflict)
 	AgentSecretsAccountTokenUnreadable = both("AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE", http.StatusInternalServerError)
 	AgentSecretsUnavailable            = both("AGENT_SECRETS_UNAVAILABLE", http.StatusServiceUnavailable)
 	AgentTokenInput                    = both("AGENT_TOKEN_INPUT", http.StatusBadRequest)
@@ -263,6 +264,7 @@ var (
 	InvalidIssue         = both("INVALID_ISSUE", http.StatusBadRequest)
 	InvalidIssueRef      = both("INVALID_ISSUE_REF", http.StatusBadRequest)
 	InvalidJSON          = both("INVALID_JSON", http.StatusBadRequest)
+	InterruptInput       = both("INTERRUPT_INPUT", http.StatusBadRequest)
 	InvalidKeep          = both("INVALID_KEEP", http.StatusBadRequest)
 	InvalidKeywordsOnly  = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
 	InvalidKind          = both("INVALID_KIND", http.StatusBadRequest)

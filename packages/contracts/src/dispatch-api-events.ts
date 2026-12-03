@@ -50,6 +50,7 @@ import type {
   MessageAcceptedEventPayload,
   MessageDeliveryEventPayload,
   MessageEventPayload,
+  MessageWithdrawnEventPayload,
 } from "./dispatch-api-messages";
 import type {
   RoleUndeliveredEventPayload,
@@ -345,6 +346,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "message.accepted";
       readonly payload: MessageAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "message.withdrawn";
+      readonly payload: MessageWithdrawnEventPayload;
     })
   /** Appended by Dispatch's outbox, as a system actor, on the owner of the event whose copy for a
    *  role reached no session: an issue, a project document or a project. It wakes nobody. */

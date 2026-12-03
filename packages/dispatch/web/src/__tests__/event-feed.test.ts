@@ -899,6 +899,17 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail", "log", "message", "rootMessage", "conversationMessages", "replies"],
     spares: ["otherIssueMessage", "inbox", "pinned", "projects", "ask", "summary", "userState"],
   },
+  "a withdrawal refreshes the stopped session's conversation even for a role-targeted message": {
+    event: event("message.withdrawn", {
+      message_id: "message-2",
+      session_id: "planner",
+      target: "role:planner",
+      attempt: 2,
+      turn_id: "turn-1",
+    }),
+    refreshes: ["agentConversation", "conversationMessages", "message", "rootMessage"],
+    spares: ["otherIssueMessage", "inbox", "pinned", "replies", "userState"],
+  },
   "a message in a thread the viewer has no row in leaves the viewer's Replies alone": {
     event: event("message.created", { id: "message-2", thread_logins: ["bob"] }),
     refreshes: ["message"],
@@ -2182,6 +2193,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "message.deleted": event("message.deleted", { id: "message-2" }),
   "message.edited": event("message.edited", { id: "message-2" }),
   "message.delivery": event("message.delivery", { target: "session:planner" }),
+  "message.withdrawn": event("message.withdrawn", {
+    target: "session:planner",
+    session_id: "planner",
+  }),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },

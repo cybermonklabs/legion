@@ -282,6 +282,20 @@
   - TestAgentFileListRefusesACallerTheConversationReadRefuses  # 0.3 s
   - TestAgentStreamRefusesASessionIdThatIsNotAUUID  # 0.5 s
   - TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames  # 0.7 s
+  - TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime
+  - TestASecondAnswerNamingTheSameMessageWritesNothingMore
+  - TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute
+  - TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession
+  - TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage
+  - TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners
+  - TestTheStopAnswersOnlyAfterTheWithdrawalCommits
+  - TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits
+  - TestTheStopRouteAnswersEachOutcomeTheSessionGives
+  - TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession
+  - TestTheStopRouteLogsOneLineForEachStop
+  - TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn
+  - TestTheStopRouteRefusesASessionIDThatIsNoUUIDBeforeAnySubject
+  - TestTheStopRouteWithNoRelayIsStreamUnavailable
   - TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation  # 0.7 s
   - TestAgentTokensArePrivateRevocableAndAttributeSessionWrites  # 1.0 s
   - TestAgentUsesEveryArchitectureSourceRoute  # 0.9 s

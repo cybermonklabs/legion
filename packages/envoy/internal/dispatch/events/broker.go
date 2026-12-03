@@ -395,6 +395,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.MessageAcceptedEventPayload:
 		target = payload.Target
+	case model.MessageWithdrawnEventPayload:
+		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
 	}
@@ -478,7 +480,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
 // none of it.
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" {
+	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {

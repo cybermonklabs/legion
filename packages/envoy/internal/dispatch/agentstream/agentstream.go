@@ -10,8 +10,10 @@ package agentstream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 
@@ -45,14 +47,83 @@ type Source interface {
 	// and the only thing that tells a session that cannot stream from one that has not spoken
 	// yet - every plugin release that can stream answers, and none that cannot does.
 	Replay(ctx context.Context, sessionID string) (Frame, error)
+	// Interrupt asks the session to stop exactly turnID. It does not arm a viewer.
+	// ErrNoResponder means nobody subscribed; ErrNoAnswer means the deadline passed.
+	Interrupt(ctx context.Context, sessionID, turnID string) (Frame, error)
 	// Watch tells the session a viewer is attached. A session hears nothing for long enough
 	// stops publishing, so a viewer that stays open keeps calling it.
 	Watch(sessionID string) error
 }
 
-// ErrNoResponder is a replay request nobody was listening for. It is not a failure of the relay
-// and not an empty history: it says this session is not on the live view's control subject.
+// ErrNoResponder means nobody subscribed to the session's control subject.
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
+
+// ErrNoAnswer means the session had a control subscription but did not answer in time.
+var ErrNoAnswer = errors.New("agent stream: no interrupt answer before the deadline")
+
+// ValidTurnID applies the same nonempty code-point limit as the session's wire parser.
+func ValidTurnID(turnID string) bool {
+	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
+}
+
+type StopOutcome string
+
+const (
+	Stopped       StopOutcome = "stopped"
+	NothingToStop StopOutcome = "nothing_to_stop"
+	CannotStop    StopOutcome = "cannot_stop"
+)
+
+type InterruptAnswer struct {
+	Outcome   StopOutcome
+	Withdrawn []string
+	Reason    string
+}
+
+// ParseInterruptAnswer mirrors the variant and field-presence rules of
+// parseAgentStreamInterruptAnswer in packages/contracts/src/agent-stream.ts. In particular a
+// forbidden field may not even be null. Other fields are extensions.
+func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(frame, &fields); err != nil {
+		return InterruptAnswer{}, false
+	}
+	var version float64
+	var answer InterruptAnswer
+	if json.Unmarshal(fields["v"], &version) != nil || version != 1 ||
+		json.Unmarshal(fields["outcome"], &answer.Outcome) != nil {
+		return InterruptAnswer{}, false
+	}
+	reason, hasReason := fields["reason"]
+	withdrawn, hasWithdrawn := fields["withdrawn"]
+	switch answer.Outcome {
+	case Stopped:
+		var ids []*string
+		if hasReason || json.Unmarshal(withdrawn, &ids) != nil || ids == nil ||
+			len(ids) > contracts.AgentStreamWithdrawnMessages {
+			return InterruptAnswer{}, false
+		}
+		answer.Withdrawn = make([]string, 0, len(ids))
+		for _, id := range ids {
+			if id == nil {
+				return InterruptAnswer{}, false
+			}
+			answer.Withdrawn = append(answer.Withdrawn, *id)
+		}
+	case NothingToStop:
+		if hasReason || hasWithdrawn {
+			return InterruptAnswer{}, false
+		}
+	case CannotStop:
+		if hasWithdrawn || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
+			utf8.RuneCountInString(answer.Reason) > contracts.AgentStreamStopReasonChars {
+			return InterruptAnswer{}, false
+		}
+	default:
+		return InterruptAnswer{}, false
+	}
+	return answer, true
+}
 
 // NATS is the production Source: core NATS, never JetStream.
 type NATS struct {
@@ -87,33 +158,64 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 // it sends. The answer is taken over a channel subscription of this request's own, as
 // bus.Client.RequestCore takes the connection probe's.
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
+	frame, err := n.requestControl(ctx, sessionID, []byte(controlReplay))
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A slow session leaves the viewer with a live stream and no history.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("request agent stream replay: %w", err)
+	}
+	return frame, nil
+}
+
+func (n *NATS) Interrupt(ctx context.Context, sessionID, turnID string) (Frame, error) {
+	if !n.conn.IsConnected() {
+		return nil, nats.ErrDisconnected
+	}
+	// These fields mirror AgentStreamInterrupt in packages/contracts/src/agent-stream.ts.
+	body, err := json.Marshal(struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+		TurnID  string `json:"turnId"`
+	}{1, "interrupt", turnID})
+	if err != nil {
+		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
+	}
+	frame, err := n.requestControl(ctx, sessionID, body)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, ErrNoAnswer
+	}
+	if err != nil {
+		return nil, fmt.Errorf("request agent stream interrupt: %w", err)
+	}
+	return frame, nil
+}
+
+func (n *NATS) requestControl(ctx context.Context, sessionID string, body []byte) (Frame, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
 	subscription, err := n.conn.ChanSubscribe(reply, replies)
 	if err != nil {
-		return nil, fmt.Errorf("request agent stream replay: %w", err)
+		return nil, err
 	}
 	defer func() { _ = subscription.Unsubscribe() }()
-	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, []byte(controlReplay)); err != nil {
-		return nil, fmt.Errorf("request agent stream replay: %w", err)
+	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
+		return nil, err
 	}
 	select {
 	case answer := <-replies:
 		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-			// Nobody is listening on the session's control subject: the server's no-responders
-			// status.
 			return nil, ErrNoResponder
 		}
 		frame := make(Frame, len(answer.Data))
 		copy(frame, answer.Data)
 		return frame, nil
 	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// Somebody may well be there and slow: the viewer gets the live stream with no history
-			// behind it, which is what a session that just started offers anyway.
-			return nil, nil
-		}
-		return nil, fmt.Errorf("request agent stream replay: %w", ctx.Err())
+		return nil, ctx.Err()
 	}
 }
 

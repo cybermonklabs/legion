@@ -253,6 +253,8 @@ type requestBody struct {
 	// Type is a zero value of the Go type a bodyJSON or a bodyUpload body is decoded into; nil
 	// for every other kind.
 	Type any
+	// HandlerDecodesV1 leaves the /api/v1 body for the handler's legacy decoder.
+	HandlerDecodesV1 bool
 	// Arms are a union's arms by the value of its discriminating member, each a zero value of
 	// the Go type that arm is decoded into; nil for every kind but a union.
 	Arms map[string]any

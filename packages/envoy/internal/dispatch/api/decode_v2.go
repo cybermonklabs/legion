@@ -403,6 +403,9 @@ func (s *server) readV2Query(decoder *v2Decoder, handler http.HandlerFunc) http.
 // login checks and outside the authority gate and the keyed layer; a route whose body is no JSON
 // body - none, an upload, bytes it reads itself - is returned unwrapped.
 func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	if decoder.route.Version == apiV1 && decoder.route.Body.HandlerDecodesV1 {
+		return handler
+	}
 	switch decoder.route.Body.Kind {
 	case bodyJSON, bodyStateUnion, bodyKindUnion:
 	default:

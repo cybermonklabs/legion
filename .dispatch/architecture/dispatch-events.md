@@ -13,6 +13,9 @@ So nothing is read back in Go between the statements, and the whole append goes 
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
 `Broker.Append` is the same statements sent at once as a batch of their own.
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
+
+`message.withdrawn` is a receipt with no message body. It names the message, attempt, stopped session, original target and turn. The caller who requested the stop is its actor. The message's issue owns an issue receipt. A direct receipt has no sequence owner and routes by the message's session target. It is quiet: it reaches the event feed and outbox without waking agents. The stop handler takes all owner locks before appending and publishes only after commit.
+
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;

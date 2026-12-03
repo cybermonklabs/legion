@@ -1282,7 +1282,7 @@ A server's first boot still runs, from their start, the boot passes the seed doe
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event (`events.OpenedEventIDs`) and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
 The newest move of an issue is into the status that the issue is in now, so the second fault of `GET /api/v1/priorities` and the listing with `?moved=true` read real moves, and the report counts the moves and the moves into `backlog` or `icebox`, which are the rows of `events_backlog_moves`.
-The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
+The other filler events take types the keyword fill passes over (`child.added`, `child.status`, `comment.resolved`, `message.accepted`, `message.withdrawn` and `artifact.version.created`), and the seed person's filler messages on a document or a project carry an id of their own, so the keyword fill (`textversions.Run`) reads a seeded log to its newest event rather than stopping at the first payload it cannot read.
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
 
@@ -2593,6 +2593,8 @@ The two-build guarantee does not cover that release, and it is an outage for as 
 The pre-deploy census ("Pre-deploy census" below) is unchanged by that rule and still applies to every migration:
 it is taken before any migration of the release applies, and a census that refuses fails the deploy before the service moves.
 The rule in brief is `internal/dispatch/store/README.md`, beside the migrations directory rather than in it, since the loader below refuses a set holding a file named anything else.
+
+Migration `20261203072649_message_delivery_withdrawal` adds nullable `message_deliveries.withdrawn_at` without rewriting rows. Previous builds name their delivery columns and keep reading and writing them during a roll.
 
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
@@ -5589,6 +5591,8 @@ It is written at INFO when the request ends, through the process's own logger:
 time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=shared-token
 ```
 
+An agent stop that reached the live stream relay also writes a separate `dispatch: agent stop` Info line. It names the target session, caller kind, person, acting session, registered plugin and version, turn, outcome, and withdrawal counts (`withdrawn_recorded`, `withdrawn_skipped`). `elapsed_ms` ends at the session reply or deadline, before database writes or the registry lookup. The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`. It carries no message body.
+
 Each item below names a field of the line, then what it holds.
 
 - `method`
@@ -6046,6 +6050,12 @@ It makes the merge itself, so do not merge first: it refuses a tree that is mid-
 Each command it names carries the tree it adopts (`git -C <tree>`, `jj -R <tree>`).
 It reads both sides and the merge base before it merges, writes the branch's route changes into route files, takes `routes_table.go`, `routes_shapes.go` and `read_classes.go` from main, and lists what is left for the person; its package comment (`cmd/dispatch-route-adopt/main.go`) gives every step.
 The route list further below (each path with its method, identity and purpose) is a summary; `GET /api/v1` lists every `/api/v1` route in full, and `GET /api/v2` every `/api/v2` route.
+
+**Stopping an agent turn.** `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route. They require a session UUID and `{turn_id}` from the live view. Dispatch sends a request for that turn on the session's core NATS control subject. It waits up to 5 seconds for a reply on a subject scoped to that session.
+
+`200` echoes `turn_id` and the session's outcome. `stopped` always includes `withdrawn`, even when empty. The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates. Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session. Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt before commit. A previously marked attempt still appears in the answer but receives no new write.
+
+`nothing_to_stop` changes nothing. `cannot_stop` includes the session's reason. No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry. An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
 Each item below names a rule, then what a caller meets.

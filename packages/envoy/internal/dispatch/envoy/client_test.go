@@ -798,6 +798,37 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 	}
 }
 
+func TestSessionPluginReadsOnlyTheRegisteredPluginAndVersion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body      string
+		plugin, version string
+		status          int
+		err             error
+	}{
+		{"current registry", `{"id":"s1","plugin":"@legion/stand-in","plugin_version":"1.2.3"}`, "@legion/stand-in", "1.2.3", http.StatusOK, nil},
+		{"old registry", `{"id":"s1"}`, "", "", http.StatusOK, nil},
+		{"missing", `{"error":"not found"}`, "", "", http.StatusNotFound, ErrNotFound},
+		{"unavailable", `{"error":"not ready"}`, "", "", http.StatusServiceUnavailable, ErrUnavailable},
+		{"invalid JSON", `{`, "", "", http.StatusOK, ErrUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != "/v1/registry/s1" || r.URL.Query().Get("include") != "unresponsive" {
+					t.Errorf("unexpected registry request %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(row.status)
+				_, _ = w.Write([]byte(row.body))
+			}))
+			defer listener.Close()
+			plugin, version, err := New(listener.URL).SessionPlugin(t.Context(), "s1")
+			if !errors.Is(err, row.err) || plugin != row.plugin || version != row.version {
+				t.Fatalf("SessionPlugin = %q %q (%v), want %q %q (%v)", plugin, version, err, row.plugin, row.version, row.err)
+			}
+		})
+	}
+}
+
 // A per-session read is the question "is this session live, and how is it named", so the body it
 // decodes is one row of GET /v1/sessions: the same fields, filled the same way. The listener may
 // leave the id out of its own answer, and leaves a session with no roles or no capabilities

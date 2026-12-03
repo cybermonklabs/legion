@@ -482,6 +482,83 @@
         "x-auth": "any"
       }
     },
+    "/api/v1/agents/{session_id}/interrupts": {
+      "post": {
+        "description": "Stop the turn named by turn_id under the same caller rules as sending the session a message. Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE.",
+        "operationId": "postApiV1AgentsBySessionIdInterrupts",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentInterruptInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentInterruptResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-write-scope": "session"
+      }
+    },
     "/api/v1/agents/{session_id}/messages": {
       "get": {
         "description": "A session's targeted messages, newest first. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -15383,6 +15460,13 @@
           },
           "state": {
             "type": "string"
+          },
+          "withdrawn_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
           }
         },
         "required": [
@@ -15399,6 +15483,7 @@
           "requested_by",
           "accepted_at",
           "accepted_as",
+          "withdrawn_at",
           "body"
         ],
         "type": "object"
@@ -15598,6 +15683,46 @@
           "state",
           "open_asks",
           "last_activity"
+        ],
+        "type": "object"
+      },
+      "AgentInterruptInput": {
+        "properties": {
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "type": "object"
+      },
+      "AgentInterruptResponse": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "stopped",
+              "nothing_to_stop",
+              "cannot_stop"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "turn_id",
+          "outcome"
         ],
         "type": "object"
       },
@@ -28291,6 +28416,13 @@
           },
           "state": {
             "type": "string"
+          },
+          "withdrawn_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
           }
         },
         "required": [
@@ -28306,7 +28438,8 @@
           "created_at",
           "requested_by",
           "accepted_at",
-          "accepted_as"
+          "accepted_as",
+          "withdrawn_at"
         ],
         "type": "object"
       },

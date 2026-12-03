@@ -60,6 +60,9 @@ export const messageDeliveryFields = {
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
+  /** The attempt's session removed this message from its queue during a stop. Null on other
+   *  attempts, absent from a Dispatch older than the field. */
+  withdrawn_at: z.string().nullable().optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -207,3 +210,16 @@ export const MessageAcceptedEventPayloadSchema = z
   .readonly();
 
 export type MessageAcceptedEventPayload = z.output<typeof MessageAcceptedEventPayloadSchema>;
+
+/** `message.withdrawn`: a stop removed the message from one session's queue. */
+export const MessageWithdrawnEventPayloadSchema = z
+  .strictObject({
+    message_id: z.string(),
+    attempt: z.number().int().positive(),
+    session_id: z.string(),
+    target: z.string(),
+    turn_id: z.string(),
+  })
+  .readonly();
+
+export type MessageWithdrawnEventPayload = z.output<typeof MessageWithdrawnEventPayloadSchema>;

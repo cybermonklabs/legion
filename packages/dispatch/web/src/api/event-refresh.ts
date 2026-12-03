@@ -718,6 +718,7 @@ function isMessageEvent(event: DispatchEvent): boolean {
     event.type === "message.created" ||
     event.type === "message.delivery" ||
     event.type === "message.accepted" ||
+    event.type === "message.withdrawn" ||
     event.type === "message.answered" ||
     event.type === "message.edited" ||
     event.type === "message.deleted"
@@ -1112,6 +1113,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "message.deleted": "none",
   "message.delivery": "none",
   "message.edited": "none",
+  "message.withdrawn": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",
@@ -1694,7 +1696,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isMessageEvent(event)) {
-    const target = payloadString(event, "target");
+    const target =
+      event.type === "message.withdrawn" && event.payload.session_id
+        ? `session:${event.payload.session_id}`
+        : payloadString(event, "target");
     appendAgentConversation(targets, target);
     // The Agents page groups a conversation under its thread root, so a reply belongs to that
     // root's conversation and not to a target of its own: a session answering a message aimed
