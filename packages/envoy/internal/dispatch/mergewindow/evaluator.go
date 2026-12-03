@@ -9,7 +9,6 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,57 +146,7 @@ type passCost struct {
 	// with no run because none was published there.
 	kept, withheld int
 
-	requestMu sync.Mutex // a shared installation lookup can report on its own goroutine
-	requests  map[requestKey]int
-}
-
-type requestKey struct {
-	repository string
-	githubapp.RequestAnswer
-}
-
-// requestCount is one endpoint's count as the pass log carries it, the shape the reconcile pass
-// logs (delivery.windowRequestCount), so one reader reads both.
-type requestCount struct {
-	Endpoint     string `json:"endpoint"`
-	Repository   string `json:"repository"`
-	Installation string `json:"installation"`
-	Answer       int    `json:"answer"`
-	Count        int    `json:"count"`
-}
-
-// observeRequests tags the whole repository's pass: its token mints, its check-run writes, its
-// App identity read and its check-run reads, each counted under repo as the setting spells it.
-func (cost *passCost) observeRequests(ctx context.Context, repo string) context.Context {
-	return githubapp.WithRequestObserver(ctx, func(answer githubapp.RequestAnswer) {
-		cost.requestMu.Lock()
-		defer cost.requestMu.Unlock()
-		if cost.requests == nil {
-			cost.requests = make(map[requestKey]int)
-		}
-		cost.requests[requestKey{repository: repo, RequestAnswer: answer}]++
-	})
-}
-
-func (cost *passCost) requestCounts() []requestCount {
-	cost.requestMu.Lock()
-	counts := make([]requestCount, 0, len(cost.requests))
-	for key, count := range cost.requests {
-		var installation string
-		if key.Installation != 0 {
-			installation = strconv.FormatInt(key.Installation, 10)
-		}
-		counts = append(counts, requestCount{
-			Endpoint: key.Method + " " + key.PathTemplate, Repository: key.repository,
-			Installation: installation, Answer: key.Answer, Count: count,
-		})
-	}
-	cost.requestMu.Unlock()
-	slices.SortFunc(counts, func(a, b requestCount) int {
-		return cmp.Or(cmp.Compare(a.Endpoint, b.Endpoint), cmp.Compare(a.Repository, b.Repository),
-			cmp.Compare(a.Installation, b.Installation), cmp.Compare(a.Answer, b.Answer))
-	})
-	return counts
+	requests githubapp.RequestCounter
 }
 
 // repository is one repository's pass at now. It answers when a verdict the post bound left
@@ -251,14 +200,14 @@ func (e *Evaluator) repository(ctx context.Context, lease *pgxpool.Conn, repo st
 	// or one derived from it: the two token mints, the check-run writes, and, through post's own
 	// read context, the App identity read and the check-run reads.
 	var cost passCost
-	ctx = cost.observeRequests(ctx, repo)
+	ctx = cost.requests.Observe(ctx, repo)
 	// The pass line is written on every return from here on, so a pass whose check-token mint
-	// fails still logs the installation and grant reads that mint made; its other counts are zero.
+	// fails still logs the requests the mint made. Its other counts are zero.
 	defer func() {
 		log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
 			"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
 			"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
-			"queue_stays_withheld", cost.withheld, "github_unread", s.Unread, "requests", cost.requestCounts())
+			"queue_stays_withheld", cost.withheld, "github_unread", s.Unread, "requests", cost.requests.Counts())
 	}()
 	token, err := e.repoToken(ctx, owner, name, repo, &e.checkTokens, e.GitHub.RepositoryChecksToken)
 	if err != nil {

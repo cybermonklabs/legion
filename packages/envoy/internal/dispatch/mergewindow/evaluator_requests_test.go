@@ -2,7 +2,6 @@ package mergewindow_test
 
 import (
 	"cmp"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -52,8 +51,7 @@ func (r *requestRecorder) requests() []seenRequest {
 }
 
 // loggedRequestCount is one entry of a pass log's `requests` field, read back as the log carries
-// it. Its fields are the reconcile's (delivery.windowRequestCount), which the evaluator's
-// mergewindow.requestCount matches.
+// it. The evaluator and reconcile use the same fields.
 type loggedRequestCount struct {
 	Endpoint     string `json:"endpoint"`
 	Repository   string `json:"repository"`
@@ -62,11 +60,21 @@ type loggedRequestCount struct {
 	Count        int    `json:"count"`
 }
 
-// githubEndpoint is the endpoint template githubapp reports for path (githubapp.requestEndpoint)
-// over the routes a pass of the evaluator uses, and the installation the path itself names: the
-// token mint and the repository's installation lookup are named routes, and the App identity
-// read, the repository lookup and the check-run reads and writes are `/{other}`.
+// githubEndpoint names the evaluator routes the fake GitHub receives, without object names.
 func githubEndpoint(path string) (template string, installation int64) {
+	const repo = "/repos/{owner}/{repo}"
+	switch {
+	case path == "/app":
+		return "/app", 0
+	case path == "/repos/"+mergewindowtest.Repo:
+		return repo, 0
+	case path == "/repos/"+mergewindowtest.Repo+"/check-runs":
+		return repo + "/check-runs", 0
+	case strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/check-runs/"):
+		return repo + "/check-runs/{id}", 0
+	case strings.HasPrefix(path, "/repos/"+mergewindowtest.Repo+"/commits/") && strings.HasSuffix(path, "/check-runs"):
+		return repo + "/commits/{ref}/check-runs", 0
+	}
 	if rest, ok := strings.CutPrefix(path, "/app/installations/"); ok {
 		id, suffix, _ := strings.Cut(rest, "/")
 		if n, err := strconv.ParseInt(id, 10, 64); err == nil && n > 0 {
@@ -203,15 +211,11 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 				}
 			}
 
-			var passLines []string
+			var passLines []map[string]any
 			var noChecksWrite int
-			for line := range strings.Lines(logged.String()) {
-				var record map[string]any
-				if err := json.Unmarshal([]byte(line), &record); err != nil {
-					t.Fatalf("a log line that is no JSON: %q", line)
-				}
+			for _, record := range logtest.JSONLines(t, logged.String()) {
 				if record["msg"] == "dispatch: merge window pass" {
-					passLines = append(passLines, line)
+					passLines = append(passLines, record)
 				}
 				if record["level"] == "ERROR" && record["permission"] == "checks" {
 					noChecksWrite++
@@ -227,21 +231,26 @@ func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 			if len(passLines) != 1 {
 				t.Fatalf("the pass logged %d pass lines, want one:\n%s", len(passLines), logged.String())
 			}
-			var record struct {
-				Requests []loggedRequestCount `json:"requests"`
+			requests, ok := passLines[0]["requests"].([]any)
+			if !ok {
+				t.Fatalf("the pass log has no requests array: %+v", passLines[0])
 			}
-			if err := json.Unmarshal([]byte(passLines[0]), &record); err != nil {
-				t.Fatalf("the pass log line is no JSON: %v\n%s", err, passLines[0])
-			}
+			got := make([]loggedRequestCount, 0, len(requests))
 			var total int
-			for _, entry := range record.Requests {
-				total += entry.Count
+			for _, request := range requests {
+				entry := request.(map[string]any)
+				count := int(entry["count"].(float64))
+				total += count
+				got = append(got, loggedRequestCount{
+					Endpoint: entry["endpoint"].(string), Repository: entry["repository"].(string),
+					Installation: entry["installation"].(string), Answer: int(entry["answer"].(float64)), Count: count,
+				})
 			}
 			if total != len(seen) {
 				t.Errorf("the pass counted %d requests, GitHub received %d", total, len(seen))
 			}
-			if want := countsOf(h.GitHub, seen); !slices.Equal(record.Requests, want) {
-				t.Errorf("the pass's request counts:\n got %+v\nwant %+v\nGitHub received %+v", record.Requests, want, seen)
+			if want := countsOf(h.GitHub, seen); !slices.Equal(got, want) {
+				t.Errorf("the pass's request counts:\n got %+v\nwant %+v\nGitHub received %+v", got, want, seen)
 			}
 		})
 	}

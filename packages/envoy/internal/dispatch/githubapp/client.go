@@ -1473,7 +1473,7 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 // arbitrary path text. For an App-authenticated route by installation ID, the path supplies it.
 func requestEndpoint(route string) (template string, installation int64) {
 	switch route {
-	case "/graphql", "/app/installations", "/installation/repositories":
+	case "/app", "/graphql", "/app/installations", "/installation/repositories":
 		return route, 0
 	}
 	if rest, ok := strings.CutPrefix(route, "/app/installations/"); ok {
@@ -1492,6 +1492,20 @@ func requestEndpoint(route string) (template string, installation int64) {
 		_, rest, _ = strings.Cut(rest, "/")
 		_, rest, _ = strings.Cut(rest, "/")
 		switch {
+		case rest == "":
+			return repo, 0
+		case rest == "check-runs":
+			return repo + "/check-runs", 0
+		case strings.HasPrefix(rest, "check-runs/"):
+			_, suffix, _ := strings.Cut(strings.TrimPrefix(rest, "check-runs/"), "/")
+			if suffix == "" {
+				return repo + "/check-runs/{id}", 0
+			}
+		case strings.HasPrefix(rest, "commits/"):
+			_, suffix, _ := strings.Cut(strings.TrimPrefix(rest, "commits/"), "/")
+			if suffix == "check-runs" {
+				return repo + "/commits/{ref}/check-runs", 0
+			}
 		case rest == "installation":
 			return repo + "/installation", 0
 		case strings.HasPrefix(rest, "rules/branches/"):
