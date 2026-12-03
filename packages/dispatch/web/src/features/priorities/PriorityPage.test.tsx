@@ -7,9 +7,14 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock as onHeldClock, settle } from "../../__tests__/fake-clock";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
-import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
+import {
+  type RecordedEditors,
+  recordedEditors,
+  selectText,
+  writeAtEnd,
+} from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
   namesStored,
@@ -152,6 +157,23 @@ afterEach(() => {
   localStorage.clear();
 });
 
+// The recorded editors of the page drawn last, and whether the row has seen its description's
+// editor drawn (`onFakeClock`).
+let pageEditors: RecordedEditors | undefined;
+let descriptionDrawn = false;
+
+/** Holds the fake clock for `body`, once the page's description editor is drawn. The editor is
+ *  built after the page draws, and a build whose last step waits on a timer the held clock holds
+ *  lands when the clock is restored, outside `act`, so no row holds the clock before the editor
+ *  is there. */
+async function onFakeClock(body: () => Promise<void>): Promise<void> {
+  if (!descriptionDrawn) {
+    await pageEditors?.named("Description");
+    descriptionDrawn = true;
+  }
+  await onHeldClock(body);
+}
+
 function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(BODY);
   const listing = spyOn(api, "listIssues").mockImplementation(async (options = {}) =>
@@ -188,6 +210,8 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
   };
   // The description is drawn in the documents' own editor, whose handles a test edits through.
   const editors = recordedEditors();
+  pageEditors = editors;
+  descriptionDrawn = false;
   // What runs in the commit the next read the page takes draws, before the page's effects: after
   // the page's render of it, before the page's effects take it in (`beforeEffects`).
   const { beforeEffects, step } = stepBeforeEffects();
@@ -241,6 +265,7 @@ function page(id = "rocq-lean", issues: IssueSummary[] = [], writer = true) {
     client.clear();
     client = signedIn();
     view = draw(client);
+    descriptionDrawn = false;
     act(() => writesOf(client).resume("alice"));
     return client;
   };
@@ -498,11 +523,7 @@ test("a change made while an earlier change to the priority is out waits for it"
   // before the reader leaves the field, however long the typing takes here: each change is one
   // write, written as the reader leaves the field.
   const user = userEvent.setup({ delay: null });
-  const { client, editors, patch } = page();
-  // The description's editor is built after the page draws, and a build whose last step waits on
-  // a timer the fake clock below holds would land when that clock is restored, outside `act`.
-  // So the row starts once the editor is drawn.
-  await editors.named("Description");
+  const { client, patch } = page();
   const first = Promise.withResolvers<Priority>();
   patch.mockImplementationOnce(() => first.promise);
   await user.click(await screen.findByRole("button", { name: "Owner BET and LINUX controllers" }));
