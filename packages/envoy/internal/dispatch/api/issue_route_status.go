@@ -164,12 +164,11 @@ type rosterCache struct {
 	timeout time.Duration
 
 	mu sync.Mutex
-	// built is the roster this process last built from a stored answer, and builtSent that
+	// built is the roster this process last built from a stored answer, whose sent is that
 	// answer's sent_at, zero before any: a read of a row still carrying that sent_at takes built
 	// rather than reading and decoding the row's sessions again, and a read that found an older
 	// row stale takes built rather than fetching once more (readRouteRoster).
-	built     routeRoster
-	builtSent time.Time
+	built routeRoster
 	// fetch is the listener read in flight, nil when none is.
 	fetch *rosterFetch
 	// waiting is how many reads wait on fetch: a read counts itself from the moment it holds the
@@ -205,7 +204,7 @@ type rosterFetch struct {
 //
 // A read that found the row stale may reach the lock only after the fetch that was in flight
 // while it read has stored its answer and gone. It then takes the answer this process built
-// since its own read of the row (builtSent later than the sent_at that read saw) rather than
+// since its own read of the row (built.sent later than the sent_at that read saw) rather than
 // starting a second fetch. The row's sent_at only grows, so that answer was stored after the read
 // found the row stale - by this process's fetch, or by another process's later one, which counts
 // as storeRouteRoster counts it - and it is the answer the read would have waited for had it
@@ -223,10 +222,10 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	started := time.Now()
 	defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(started)) }()
 	if s.deps.ListenerRosterUncached {
-		// An end-to-end test process: every read asks the listener itself, with no shared fetch
-		// and nothing read from the stored answer, and stores what it got, so GET /api/v2/agents
-		// pages the roster this read accepted (fetchAndStoreRouteRoster).
-		return s.fetchAndStoreRouteRoster(ctx)
+		// An end-to-end test process: every read asks the listener itself, with no stored answer,
+		// no shared fetch and nothing kept. Only its agents lists store what they got
+		// (agentsRoster), since GET /api/v2/agents pages the stored rows.
+		return s.listRouteRoster(ctx), nil
 	}
 	roster, fresh, now, seen, err := s.storedRouteRoster(ctx)
 	if err != nil {
@@ -239,7 +238,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	cache.mu.Lock()
 	fetch := cache.fetch
 	if fetch == nil {
-		if cache.builtSent.After(seen) {
+		if cache.built.sent.After(seen) {
 			roster = cache.built
 			cache.mu.Unlock()
 			return roster, nil
@@ -302,11 +301,11 @@ const routeRosterQuery = `
 func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, fresh bool, now, sent time.Time, err error) {
 	cache := &s.rosters
 	cache.mu.Lock()
-	built, builtSent := cache.built, cache.builtSent
+	built := cache.built
 	cache.mu.Unlock()
 	var known *time.Time
-	if !builtSent.IsZero() {
-		known = &builtSent
+	if !built.sent.IsZero() {
+		known = &built.sent
 	}
 	var answered bool
 	var reason, retryAfter string
@@ -365,17 +364,17 @@ func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 		roster = buildRouteRoster(listed)
 	}
 	roster.sent = sent
-	c.keep(sent, roster)
+	c.keep(roster)
 	return roster, nil
 }
 
-// keep makes roster, built from the answer sent at sent, this process's built roster, unless the
-// one it holds came from a later answer.
-func (c *rosterCache) keep(sent time.Time, roster routeRoster) {
+// keep makes roster this process's built roster, unless the one it holds came from a later
+// answer; roster's sent is the sent_at of the answer it was built from.
+func (c *rosterCache) keep(roster routeRoster) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if sent.After(c.builtSent) {
-		c.built, c.builtSent = roster, sent
+	if roster.sent.After(c.built.sent) {
+		c.built = roster
 	}
 }
 
@@ -434,7 +433,7 @@ func (s *server) storeRouteRoster(ctx context.Context, sent time.Time, own route
 		own.answered, sessions, sent, s.rosters.ttl.Seconds(), s.rosters.silenceTTL.Seconds(),
 		own.reason, own.retryAfter).Scan(&stored)
 	if err == nil {
-		s.rosters.keep(sent, own)
+		s.rosters.keep(own)
 		return own
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -468,9 +467,10 @@ func (s *server) listRouteRoster(ctx context.Context) routeRoster {
 
 // fetchAndStoreRouteRoster asks the listener who is running on ctx, as a read with no shared fetch
 // to wait on does, and stores its answer for every process (storeRouteRoster), its call counted as
-// sent at the database's clock just before it: the uncached mode of an end-to-end process, and a
-// list served during a shutdown drain, whose process's own fetch can no longer answer. So the
-// roster such a read accepts is the one GET /api/v2/agents pages, from the rows its store kept.
+// sent at the database's clock just before it: an agents list in the uncached mode of an
+// end-to-end process, and a list served during a shutdown drain, whose process's own fetch can no
+// longer answer. So the roster such a read accepts is the one GET /api/v2/agents pages, from the
+// rows its store kept.
 // A failed read of the database's clock answers that error.
 func (s *server) fetchAndStoreRouteRoster(ctx context.Context) (routeRoster, error) {
 	var sent time.Time

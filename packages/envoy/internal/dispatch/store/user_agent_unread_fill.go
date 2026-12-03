@@ -1,10 +1,6 @@
 package store
 
-import (
-	"context"
-	"fmt"
-	"log/slog"
-)
+import "context"
 
 // UserAgentUnreadFillBatch is how many (login, session_id) pairs one batch of the unread counter's
 // fill counts (user_agent_unread_fill_batch, migration 20261203134314).
@@ -25,20 +21,5 @@ const UserAgentUnreadFillBatch = 1000
 // so a row a trigger wrote while the fill runs is never replaced by an older count, and two
 // processes filling at once take different batches (the cursor row is read `for update`).
 func (s *Store) FillUserAgentUnread(ctx context.Context) (int64, error) {
-	var counted, batches int64
-	for {
-		var taken int64
-		if err := s.Pool.QueryRow(ctx, `select user_agent_unread_fill_batch($1)`, UserAgentUnreadFillBatch).Scan(&taken); err != nil {
-			return counted, fmt.Errorf("fill a batch of user_agent_unread: %w", err)
-		}
-		if taken == 0 {
-			if batches > 0 {
-				slog.Info("dispatch: user_agent_unread fill finished", "pairs", counted, "batches", batches)
-			}
-			return counted, nil
-		}
-		counted += taken
-		batches++
-		slog.Info("dispatch: user_agent_unread fill committed a batch", "pairs", taken, "counted", counted, "batches", batches)
-	}
+	return s.fillInBatches(ctx, `user_agent_unread_fill_batch`, UserAgentUnreadFillBatch, "user_agent_unread", "pairs", "counted")
 }

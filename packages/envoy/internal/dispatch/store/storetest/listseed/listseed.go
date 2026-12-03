@@ -213,7 +213,8 @@ func (s Sizes) check() error {
 	return nil
 }
 
-// Seed writes the corpus sizes describes on a migrated, empty Dispatch database and answers what
+// Seed writes the corpus sizes describes on a migrated Dispatch database that holds no row of the
+// projects LS and LT (ListsProject and SecondProject), whatever else it holds, and answers what
 // it wrote. It writes each part in a statement of its own, so a failure names the part.
 func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	if err := sizes.check(); err != nil {

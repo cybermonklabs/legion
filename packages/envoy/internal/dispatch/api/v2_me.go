@@ -437,13 +437,19 @@ type markListV2Query struct {
 // a document, thread, message or ask named in another of uuid.Parse's spellings is the one it
 // names, and the id as written otherwise (an issue key, a session).
 func markTargetID(kind, id string) string {
-	if kind == "issue" || kind == "agent" {
+	if textMarkKind(kind) {
 		return id
 	}
 	if parsed, err := uuid.Parse(id); err == nil {
 		return parsed.String()
 	}
 	return id
+}
+
+// textMarkKind is that kind's target ids are text, an issue key or a session id, where every other
+// kind's are uuids.
+func textMarkKind(kind string) bool {
+	return kind == "issue" || kind == "agent"
 }
 
 // requireThreadV2 answers whether the id names a thread - an ask, or the root of a comment thread
@@ -498,6 +504,32 @@ func agentMark(session string, state userAgentState) markV2 {
 		Kind: "agent", ID: session, ClearedBefore: state.ClearedBefore, ReadThrough: state.ReadThrough,
 		UnreadReplies: new(state.UnreadReplies), Pinned: new(state.PinnedAt != nil), PinnedAt: state.PinnedAt,
 	}
+}
+
+// storedDocumentMark is the document mark of a read of version at readAt. The four stored kinds'
+// constructors are named for the row they are built from, which a mark list and a mark's own read
+// both scan.
+func storedDocumentMark(id string, version int, readAt time.Time) markV2 {
+	return markV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(timestampValue(readAt))}
+}
+
+// storedThreadMark is the thread mark of a read through readThrough at version, dismissed where
+// dismissedAt is not nil.
+func storedThreadMark(id string, readThrough time.Time, dismissedAt *time.Time, version int64) markV2 {
+	return markV2{
+		Kind: "thread", ID: id, ReadThrough: new(timestampValue(readThrough)),
+		Dismissed: new(dismissedAt != nil), DismissedAt: timestampPtr(dismissedAt), Version: &version,
+	}
+}
+
+// storedMessageMark is the message mark of a dismissal at dismissedAt.
+func storedMessageMark(id string, dismissedAt time.Time) markV2 {
+	return markV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(timestampValue(dismissedAt))}
+}
+
+// storedAskMark is the ask mark of a snooze until snoozedUntil.
+func storedAskMark(id string, snoozedUntil time.Time) markV2 {
+	return markV2{Kind: "ask", ID: id, SnoozedUntil: new(timestampValue(snoozedUntil))}
 }
 
 // defaultMark is a mark of kind on id the caller has not written: its target's default state.
@@ -573,48 +605,47 @@ func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 
 // scanMark reads one row of the statement of kind's marks.
 func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
-	mark := markV2{Kind: kind}
+	var id string
 	switch kind {
 	case "issue":
 		var state userIssueState
 		var pinnedItems []byte
-		if err := row.Scan(&mark.ID, &state.Pinned, &state.LastReadSeq, &pinnedItems, &state.Seq); err != nil {
+		if err := row.Scan(&id, &state.Pinned, &state.LastReadSeq, &pinnedItems, &state.Seq); err != nil {
 			return markV2{}, err
 		}
 		if err := json.Unmarshal(pinnedItems, &state.Dismissed); err != nil {
 			return markV2{}, err
 		}
-		return issueMark(mark.ID, state), nil
+		return issueMark(id, state), nil
 	case "document":
 		var version int
 		var at time.Time
-		if err := row.Scan(&mark.ID, &version, &at); err != nil {
+		if err := row.Scan(&id, &version, &at); err != nil {
 			return markV2{}, err
 		}
-		mark.ReadVersion, mark.ReadAt = &version, new(timestampValue(at))
+		return storedDocumentMark(id, version, at), nil
 	case "thread":
 		var readThrough time.Time
 		var dismissedAt *time.Time
 		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+		if err := row.Scan(&id, &readThrough, &dismissedAt, &version); err != nil {
 			return markV2{}, err
 		}
-		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(timestampValue(readThrough)), new(dismissedAt != nil), timestampPtr(dismissedAt)
-		mark.Version = &version
+		return storedThreadMark(id, readThrough, dismissedAt, version), nil
 	case "message":
 		var dismissedAt time.Time
-		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {
+		if err := row.Scan(&id, &dismissedAt); err != nil {
 			return markV2{}, err
 		}
-		mark.Dismissed, mark.DismissedAt = new(true), new(timestampValue(dismissedAt))
+		return storedMessageMark(id, dismissedAt), nil
 	case "ask":
 		var snoozedUntil time.Time
-		if err := row.Scan(&mark.ID, &snoozedUntil); err != nil {
+		if err := row.Scan(&id, &snoozedUntil); err != nil {
 			return markV2{}, err
 		}
-		mark.SnoozedUntil = new(timestampValue(snoozedUntil))
+		return storedAskMark(id, snoozedUntil), nil
 	}
-	return mark, nil
+	return markV2{Kind: kind}, nil
 }
 
 // markOf is the caller's mark of kind on id: the stored one, or its target's default state.
@@ -631,18 +662,58 @@ func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string)
 
 // marksPageSpec describes one of the six mark kinds for buildMarksPageQueries.
 type marksPageSpec struct {
-	kind    string
+	kind string
+	// kindOrd is the kind's place in markKinds, counted from 1, which a statement across kinds
+	// orders its rows by.
 	kindOrd int
-	isUUID  bool
+	// isUUID is that the kind's ids are uuids, the opposite of textMarkKind.
+	isUUID bool
+	// table and idColumn are where the kind's marks are stored and which column holds their
+	// target's id, and rawLogin is that the table is keyed on the raw actor id rather than the
+	// canonical login. The agent kind has none of the three: it reads four tables (agentIDsCTE).
+	table, idColumn string
+	rawLogin        bool
 }
 
-var marksPageSpecs = map[string]marksPageSpec{
-	"issue":    {kind: "issue", kindOrd: 1, isUUID: false},
-	"agent":    {kind: "agent", kindOrd: 2, isUUID: false},
-	"document": {kind: "document", kindOrd: 3, isUUID: true},
-	"thread":   {kind: "thread", kindOrd: 4, isUUID: true},
-	"message":  {kind: "message", kindOrd: 5, isUUID: true},
-	"ask":      {kind: "ask", kindOrd: 6, isUUID: true},
+// marksPageSpecs are the specs of markKinds by kind.
+var marksPageSpecs = func() map[string]marksPageSpec {
+	stored := map[string]marksPageSpec{
+		"issue":    {table: "user_issue_state", idColumn: "issue_key", rawLogin: true},
+		"document": {table: "user_document_reads", idColumn: "artifact_id"},
+		"thread":   {table: "user_threads", idColumn: "thread_id"},
+		"message":  {table: "user_agent_thread_dismissed", idColumn: "message_id"},
+		"ask":      {table: "user_ask_snooze", idColumn: "ask_id"},
+	}
+	specs := make(map[string]marksPageSpec, len(markKinds))
+	for index, kind := range markKinds {
+		spec := stored[kind]
+		spec.kind, spec.kindOrd, spec.isUUID = kind, index+1, !textMarkKind(kind)
+		specs[kind] = spec
+	}
+	return specs
+}()
+
+// login is the parameter that keys the kind's table: rawParam where the table is keyed on the raw
+// actor id, canonicalParam otherwise.
+func (spec marksPageSpec) login(canonicalParam, rawParam string) string {
+	if spec.rawLogin {
+		return rawParam
+	}
+	return canonicalParam
+}
+
+// idFilter is the predicate that keeps the ids the request names, on the kind's id column:
+// textParam's array for a kind whose ids are text and uuidParam's for the others, and nothing
+// where that parameter is empty because the request names no ids.
+func (spec marksPageSpec) idFilter(textParam, uuidParam string) string {
+	param, element := textParam, "text"
+	if spec.isUUID {
+		param, element = uuidParam, "uuid"
+	}
+	if param == "" {
+		return ""
+	}
+	return " and " + spec.idColumn + " = any(" + param + "::" + element + "[])"
 }
 
 // marksPageKey identifies one static statement text of listMarksV2: the kind narrowed to (empty
@@ -661,13 +732,14 @@ var marksPageQueries = buildMarksPageQueries()
 // agent) for an id= list containing no uuid.
 func buildMarksPageQueries() map[marksPageKey]string {
 	queries := make(map[marksPageKey]string, 15)
+	textKinds := slices.DeleteFunc(slices.Clone(markKinds), func(kind string) bool { return marksPageSpecs[kind].isUUID })
 	for _, kind := range markKinds {
 		spec := marksPageSpecs[kind]
 		queries[marksPageKey{kind: kind}] = buildSingleKindMarksQuery(spec, false)
 		queries[marksPageKey{kind: kind, filterText: !spec.isUUID, filterUUID: spec.isUUID}] = buildSingleKindMarksQuery(spec, true)
 	}
 	queries[marksPageKey{}] = buildMultiKindMarksQuery(markKinds, false, false)
-	queries[marksPageKey{filterText: true}] = buildMultiKindMarksQuery([]string{"issue", "agent"}, true, false)
+	queries[marksPageKey{filterText: true}] = buildMultiKindMarksQuery(textKinds, true, false)
 	queries[marksPageKey{filterText: true, filterUUID: true}] = buildMultiKindMarksQuery(markKinds, true, true)
 	return queries
 }
@@ -695,35 +767,12 @@ func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
 // markKindTotalExpr is the index-only count expression for one kind. Ordering the subquery by the
 // index's second key keeps PostgreSQL on an index-only scan even when one caller owns almost every
 // row of a narrow table, where a plain `count(*)` chooses a sequential scan on a custom plan.
-func markKindTotalExpr(kind, canonicalParam, rawParam, textParam, uuidParam string) string {
-	textFilter := func(col string) string {
-		if textParam == "" {
-			return ""
-		}
-		return " and " + col + " = any(" + textParam + "::text[])"
-	}
-	uuidFilter := func(col string) string {
-		if uuidParam == "" {
-			return ""
-		}
-		return " and " + col + " = any(" + uuidParam + "::uuid[])"
-	}
-	switch kind {
-	case "issue":
-		return `(select count(*) from (select issue_key from user_issue_state where login = ` + rawParam + textFilter("issue_key") + ` order by issue_key) c)`
-	case "agent":
+func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, uuidParam string) string {
+	if spec.kind == "agent" {
 		return `(select count(*) from agent_ids)`
-	case "document":
-		return `(select count(*) from (select artifact_id from user_document_reads where login = ` + canonicalParam + uuidFilter("artifact_id") + ` order by artifact_id) c)`
-	case "thread":
-		return `(select count(*) from (select thread_id from user_threads where login = ` + canonicalParam + uuidFilter("thread_id") + ` order by thread_id) c)`
-	case "message":
-		return `(select count(*) from (select message_id from user_agent_thread_dismissed where login = ` + canonicalParam + uuidFilter("message_id") + ` order by message_id) c)`
-	case "ask":
-		return `(select count(*) from (select ask_id from user_ask_snooze where login = ` + canonicalParam + uuidFilter("ask_id") + ` order by ask_id) c)`
-	default:
-		panic("unknown mark kind: " + kind)
 	}
+	return `(select count(*) from (select ` + spec.idColumn + ` from ` + spec.table + ` where login = ` +
+		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + ` order by ` + spec.idColumn + `) c)`
 }
 
 // markKindHydrateArm selects the hydrated columns of one kind for the ids in `page`. The five
@@ -740,21 +789,9 @@ func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, mul
 			idExpr = "id::uuid"
 		}
 	}
-	arrExpr := "array(select " + idExpr + " from page" + pageFilter + ")"
 	ord := fmt.Sprintf("%d", spec.kindOrd)
 
-	switch spec.kind {
-	case "issue":
-		return `select ` + ord + ` as kind_ord, 'issue'::text as kind, u.issue_key as id,
-			u.pinned, u.last_read_seq, u.dismissed, u.seq,
-			null::timestamptz as cleared_before, null::timestamptz as read_through,
-			null::int as unread_replies, null::timestamptz as pinned_at,
-			null::int as read_version, null::timestamptz as read_at,
-			null::timestamptz as dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until
-		from user_issue_state u
-		where u.login = ` + rawParam + ` and u.issue_key = any(` + arrExpr + `)`
-	case "agent":
+	if spec.kind == "agent" {
 		return `select ` + ord + ` as kind_ord, 'agent'::text as kind, p.id,
 			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
 			s.cleared_before, r.read_through, coalesce(un.unread, 0) as unread_replies, pin.pinned_at,
@@ -778,49 +815,62 @@ func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, mul
 			select pinned_at from user_agent_pin
 			where login = ` + canonicalParam + ` and session_id = p.id offset 0
 		) pin on true`
+	}
+	id := "u." + spec.idColumn
+	if spec.isUUID {
+		id += "::text"
+	}
+	// The columns the kind's table gives, and a null of each other kind's, in the one order every
+	// arm of the statement answers them in.
+	var columns string
+	switch spec.kind {
+	case "issue":
+		columns = `
+			u.pinned, u.last_read_seq, u.dismissed, u.seq,
+			null::timestamptz as cleared_before, null::timestamptz as read_through,
+			null::int as unread_replies, null::timestamptz as pinned_at,
+			null::int as read_version, null::timestamptz as read_at,
+			null::timestamptz as dismissed_at, null::bigint as version,
+			null::timestamptz as snoozed_until`
 	case "document":
-		return `select ` + ord + ` as kind_ord, 'document'::text as kind, u.artifact_id::text as id,
+		columns = `
 			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
 			null::timestamptz as cleared_before, null::timestamptz as read_through,
 			null::int as unread_replies, null::timestamptz as pinned_at,
 			u.version as read_version, u.read_at,
 			null::timestamptz as dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until
-		from user_document_reads u
-		where u.login = ` + canonicalParam + ` and u.artifact_id = any(` + arrExpr + `)`
+			null::timestamptz as snoozed_until`
 	case "thread":
-		return `select ` + ord + ` as kind_ord, 'thread'::text as kind, u.thread_id::text as id,
+		columns = `
 			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
 			null::timestamptz as cleared_before, u.read_through,
 			null::int as unread_replies, null::timestamptz as pinned_at,
 			null::int as read_version, null::timestamptz as read_at,
 			u.dismissed_at, u.version,
-			null::timestamptz as snoozed_until
-		from user_threads u
-		where u.login = ` + canonicalParam + ` and u.thread_id = any(` + arrExpr + `)`
+			null::timestamptz as snoozed_until`
 	case "message":
-		return `select ` + ord + ` as kind_ord, 'message'::text as kind, u.message_id::text as id,
+		columns = `
 			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
 			null::timestamptz as cleared_before, null::timestamptz as read_through,
 			null::int as unread_replies, null::timestamptz as pinned_at,
 			null::int as read_version, null::timestamptz as read_at,
 			u.dismissed_at, null::bigint as version,
-			null::timestamptz as snoozed_until
-		from user_agent_thread_dismissed u
-		where u.login = ` + canonicalParam + ` and u.message_id = any(` + arrExpr + `)`
+			null::timestamptz as snoozed_until`
 	case "ask":
-		return `select ` + ord + ` as kind_ord, 'ask'::text as kind, u.ask_id::text as id,
+		columns = `
 			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
 			null::timestamptz as cleared_before, null::timestamptz as read_through,
 			null::int as unread_replies, null::timestamptz as pinned_at,
 			null::int as read_version, null::timestamptz as read_at,
 			null::timestamptz as dismissed_at, null::bigint as version,
-			u.snoozed_until
-		from user_ask_snooze u
-		where u.login = ` + canonicalParam + ` and u.ask_id = any(` + arrExpr + `)`
+			u.snoozed_until`
 	default:
 		panic("unknown mark kind: " + spec.kind)
 	}
+	return `select ` + ord + ` as kind_ord, '` + spec.kind + `'::text as kind, ` + id + ` as id,` + columns + `
+		from ` + spec.table + ` u
+		where u.login = ` + spec.login(canonicalParam, rawParam) + ` and u.` + spec.idColumn +
+		` = any(array(select ` + idExpr + ` from page` + pageFilter + `))`
 }
 
 const marksPageOuterSelectHead = `
@@ -854,50 +904,21 @@ func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
 	}
 	var ctes []string
 	var pageSQL, orderBy string
-	switch spec.kind {
-	case "issue":
-		f := ""
-		if textParam != "" {
-			f = " and issue_key = any(" + textParam + "::text[])"
-		}
-		pageSQL = `select issue_key as id from user_issue_state where login = ` + rawParam + f + ` order by issue_key limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id`
-	case "agent":
+	if spec.kind == "agent" {
 		ctes = append(ctes, agentIDsCTE(canonicalParam, rawParam, textParam))
 		pageSQL = `select session_id as id from agent_ids order by session_id collate "C" limit ` + limitParam + ` offset ` + offsetParam
 		orderBy = ` order by hydrated.id collate "C"`
-	case "document":
-		f := ""
-		if uuidParam != "" {
-			f = " and artifact_id = any(" + uuidParam + "::uuid[])"
+	} else {
+		pageSQL = `select ` + spec.idColumn + ` as id from ` + spec.table + ` where login = ` + spec.login(canonicalParam, rawParam) +
+			spec.idFilter(textParam, uuidParam) + ` order by ` + spec.idColumn + ` limit ` + limitParam + ` offset ` + offsetParam
+		orderBy = ` order by hydrated.id`
+		if spec.isUUID {
+			orderBy += `::uuid`
 		}
-		pageSQL = `select artifact_id as id from user_document_reads where login = ` + canonicalParam + f + ` order by artifact_id limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id::uuid`
-	case "thread":
-		f := ""
-		if uuidParam != "" {
-			f = " and thread_id = any(" + uuidParam + "::uuid[])"
-		}
-		pageSQL = `select thread_id as id from user_threads where login = ` + canonicalParam + f + ` order by thread_id limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id::uuid`
-	case "message":
-		f := ""
-		if uuidParam != "" {
-			f = " and message_id = any(" + uuidParam + "::uuid[])"
-		}
-		pageSQL = `select message_id as id from user_agent_thread_dismissed where login = ` + canonicalParam + f + ` order by message_id limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id::uuid`
-	case "ask":
-		f := ""
-		if uuidParam != "" {
-			f = " and ask_id = any(" + uuidParam + "::uuid[])"
-		}
-		pageSQL = `select ask_id as id from user_ask_snooze where login = ` + canonicalParam + f + ` order by ask_id limit ` + limitParam + ` offset ` + offsetParam
-		orderBy = ` order by hydrated.id::uuid`
 	}
 	ctes = append(ctes,
 		`page as materialized (`+pageSQL+`)`,
-		`total as (select `+markKindTotalExpr(spec.kind, canonicalParam, rawParam, textParam, uuidParam)+` as n)`,
+		`total as (select `+markKindTotalExpr(spec, canonicalParam, rawParam, textParam, uuidParam)+` as n)`,
 		`hydrated as (`+markKindHydrateArm(spec, canonicalParam, rawParam, false)+`)`,
 	)
 	return "with " + strings.Join(ctes, ",\n") + marksPageOuterSelectHead + orderBy
@@ -925,41 +946,16 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 	for _, kind := range kinds {
 		spec := marksPageSpecs[kind]
 		ord := fmt.Sprintf("%d", spec.kindOrd)
-		switch kind {
-		case "issue":
-			f := ""
-			if textParam != "" {
-				f = " and issue_key = any(" + textParam + "::text[])"
-			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, t.id from (select issue_key as id from user_issue_state where login = $2`+f+` order by issue_key limit `+capLimit+`) t)`)
-		case "agent":
+		if kind == "agent" {
 			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id collate "C") as pos, t.id from (select session_id as id from agent_ids order by session_id collate "C" limit `+capLimit+`) t)`)
-		case "document":
-			f := ""
-			if uuidParam != "" {
-				f = " and artifact_id = any(" + uuidParam + "::uuid[])"
+		} else {
+			id := "t.id"
+			if spec.isUUID {
+				id = "t.id::text as id"
 			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, t.id::text as id from (select artifact_id as id from user_document_reads where login = $1`+f+` order by artifact_id limit `+capLimit+`) t)`)
-		case "thread":
-			f := ""
-			if uuidParam != "" {
-				f = " and thread_id = any(" + uuidParam + "::uuid[])"
-			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, t.id::text as id from (select thread_id as id from user_threads where login = $1`+f+` order by thread_id limit `+capLimit+`) t)`)
-		case "message":
-			f := ""
-			if uuidParam != "" {
-				f = " and message_id = any(" + uuidParam + "::uuid[])"
-			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, t.id::text as id from (select message_id as id from user_agent_thread_dismissed where login = $1`+f+` order by message_id limit `+capLimit+`) t)`)
-		case "ask":
-			f := ""
-			if uuidParam != "" {
-				f = " and ask_id = any(" + uuidParam + "::uuid[])"
-			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, t.id::text as id from (select ask_id as id from user_ask_snooze where login = $1`+f+` order by ask_id limit `+capLimit+`) t)`)
+			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, `+id+` from (select `+spec.idColumn+` as id from `+spec.table+` where login = `+spec.login("$1", "$2")+spec.idFilter(textParam, uuidParam)+` order by `+spec.idColumn+` limit `+capLimit+`) t)`)
 		}
-		totalTerms = append(totalTerms, markKindTotalExpr(kind, "$1", "$2", textParam, uuidParam))
+		totalTerms = append(totalTerms, markKindTotalExpr(spec, "$1", "$2", textParam, uuidParam))
 		hydrateArms = append(hydrateArms, markKindHydrateArm(spec, "$1", "$2", true))
 	}
 	ctes = append(ctes,
@@ -1030,16 +1026,13 @@ func scanMarksPageRow(rows pgx.Rows) (total int, mark markV2, ok bool, err error
 		}
 		return total, agentMark(*id, state), true, nil
 	case "document":
-		return total, markV2{Kind: "document", ID: *id, ReadVersion: readVersion, ReadAt: new(timestampValue(*readAt))}, true, nil
+		return total, storedDocumentMark(*id, *readVersion, *readAt), true, nil
 	case "thread":
-		return total, markV2{
-			Kind: "thread", ID: *id, ReadThrough: new(timestampValue(*readThrough)),
-			Dismissed: new(dismissedAt != nil), DismissedAt: timestampPtr(dismissedAt), Version: version,
-		}, true, nil
+		return total, storedThreadMark(*id, *readThrough, dismissedAt, *version), true, nil
 	case "message":
-		return total, markV2{Kind: "message", ID: *id, Dismissed: new(true), DismissedAt: new(timestampValue(*dismissedAt))}, true, nil
+		return total, storedMessageMark(*id, *dismissedAt), true, nil
 	case "ask":
-		return total, markV2{Kind: "ask", ID: *id, SnoozedUntil: new(timestampValue(*snoozedUntil))}, true, nil
+		return total, storedAskMark(*id, *snoozedUntil), true, nil
 	default:
 		return 0, markV2{}, false, fmt.Errorf("no mark has the kind %q", *kind)
 	}
@@ -1058,42 +1051,38 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[markListV2Query](r)
 	canonical := model.CanonicalLogin(actor.ID)
+	// Every kind and the agent kind take both logins; the other kinds take the one that keys them.
+	args := []any{canonical, actor.ID, query.Limit, query.Offset}
 	key := marksPageKey{}
-	var args []any
 	if query.Kind != nil {
 		key.kind = *query.Kind
-		if key.kind == "agent" {
-			args = []any{canonical, actor.ID, query.Limit, query.Offset}
-		} else if key.kind == "issue" {
+		switch key.kind {
+		case "agent":
+		case "issue":
 			args = []any{actor.ID, query.Limit, query.Offset}
-		} else {
+		default:
 			args = []any{canonical, query.Limit, query.Offset}
 		}
-	} else {
-		args = []any{canonical, actor.ID, query.Limit, query.Offset}
 	}
 	if len(query.ID) > 0 {
 		textIDs, uuidIDs := uniqueMarkIDs(query.ID)
-		if key.kind != "" {
-			spec := marksPageSpecs[key.kind]
-			if spec.isUUID {
-				if len(uuidIDs) == 0 {
-					WriteJSON(w, http.StatusOK, newPage([]markV2{}, 0, query.pageQuery))
-					return
-				}
-				key.filterUUID = true
-				args = append(args, uuidIDs)
-			} else {
-				key.filterText = true
-				args = append(args, textIDs)
-			}
-		} else {
+		switch spec := marksPageSpecs[key.kind]; {
+		case key.kind == "":
 			key.filterText = true
 			args = append(args, textIDs)
 			if len(uuidIDs) > 0 {
 				key.filterUUID = true
 				args = append(args, uuidIDs)
 			}
+		case !spec.isUUID:
+			key.filterText = true
+			args = append(args, textIDs)
+		case len(uuidIDs) == 0:
+			WriteJSON(w, http.StatusOK, newPage([]markV2{}, 0, query.pageQuery))
+			return
+		default:
+			key.filterUUID = true
+			args = append(args, uuidIDs)
 		}
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), marksPageQueries[key], args...)

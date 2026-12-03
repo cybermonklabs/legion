@@ -14,10 +14,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // conversation window still lists it by activity, like any other conversation the session is in. It is the recursive part of a
 // `with recursive` query and ends in two relations: `unread_direct_replies(session_id, root_id,
 // reply_id, created_at)`, and the marks it reads them against,
-// `direct_marks(session_id, read_through, cleared_before, at)`, which is one of the three
-// sources `GET /api/v1/me/agents/state` joins (the viewer's pin is the third).
+// `direct_marks(session_id, read_through, cleared_before, at)`.
 //
-// Both endpoints that read this definition must stay in step: `GET /api/v2/agents/{session_id}/messages`
+// Every reader of this definition must stay in step: `GET /api/v2/agents/{session_id}/messages`
 // (and its `/api/v1` counterpart, plus the Inbox) runs this fragment directly to union unread
 // roots into the conversation window, while `GET /api/v1/me/agents/state` and `GET /api/v2/me/marks`
 // read the kept counter `user_agent_unread` (migration 20261203134314), whose SQL function

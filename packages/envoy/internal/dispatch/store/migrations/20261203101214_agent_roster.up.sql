@@ -6,20 +6,27 @@
 -- one statement through agent_roster_last_seen_session, in the agents list's order (the newest
 -- heartbeat first, then the session id byte for byte), where it read every session of the roster
 -- and cut the page in Go. agent_roster_state's one row is the sent_at of the roster agent_roster
--- holds, which the page reads in the same statement, so a page is never answered from a roster
--- older than the one its request accepted (internal/dispatch/api/v2_misc.go, listAgentsV2).
+-- holds and the number of its sessions, which the page reads in the same statement, so a page is
+-- never answered from a roster older than the one its request accepted and its total is read from
+-- one row, where a count over agent_roster reads its heap (internal/dispatch/api/v2_misc.go,
+-- listAgentsV2).
 --
 -- A trigger on route_roster keeps both, for every writer of the row: storeRouteRoster of this
 -- build and of the release before it, which stores a newer sent_at only, so the trigger follows
 -- the newest answer, and the tests and fixtures that store it with a bare statement. An answer
--- makes agent_roster equal to its sessions in one statement (agent_roster_keep): it inserts the
--- sessions that joined, deletes the ones that left, and updates only the rows whose last_seen,
--- state or session changed, since a heartbeat moves each session's last_seen every 90 s and a
--- store every 5 s then changes a few hundred rows of a fleet of thousands, not every row. A
--- silence or a refill stores no sessions and leaves both tables as they were: the agents list
--- answers 503 then. A delete or a truncate of the roster row empties both, as no roster is then
--- stored. The trigger runs in the roster's own store, so a reader sees the stored answer and its
--- rows together, and a store the database refuses keeps neither.
+-- makes agent_roster equal to its sessions in one statement (agent_roster_keep): it joins the
+-- answer to agent_roster once and writes only the rows that differ, inserting the sessions that
+-- joined, deleting the ones that left and updating the ones whose last_seen, state or session
+-- changed, so a store of an unchanged answer locks and logs no row of agent_roster, and a store
+-- every 5 s changes a few hundred rows of a fleet of thousands (a heartbeat moves each session's
+-- last_seen every 90 s), not every row. The function sets work_mem to 64MB while it runs: at
+-- 22,890 sessions its sort, the answer it holds for its readers and the hash of its join take
+-- about 7 MB each, which the default 4MB spills to disk (a store of an unchanged answer took 115
+-- ms there, measured, and 70 ms at 64MB). A silence or a refill stores no sessions and leaves
+-- both tables as they were: the agents list answers 503 then. A delete or a truncate of the
+-- roster row empties both, as no roster is then stored. The trigger runs in the roster's own
+-- store, so a reader sees the stored answer and its rows together, and a store the database
+-- refuses keeps neither.
 --
 -- The boot's fill (store.FillAgentProjection) copies the row stored before this migration, by
 -- agent_roster_fill, below.
@@ -33,15 +40,21 @@ create index agent_roster_last_seen_session on agent_roster (last_seen desc, ses
 
 create table agent_roster_state (
   singleton boolean primary key default true check (singleton),
-  sent_at timestamptz not null
+  sent_at timestamptz not null,
+  sessions integer not null
 );
 
 -- agent_roster_keep makes agent_roster the sessions of $1, a roster's stored answer, and
--- agent_roster_state its sent_at $2, in one statement. A session the answer lists twice keeps
--- its last entry, as the roster's index of sessions does (buildRouteRoster). A session that names
--- no state is live, as the roster reads one the release before session states stored (remember,
--- internal/dispatch/api/issue_route_status.go), and the row keeps the session as it was stored.
-create function agent_roster_keep(sessions jsonb, sent timestamptz) returns void language sql as $$
+-- agent_roster_state its sent_at $2 and the number of those sessions, in one statement. A session
+-- the answer lists twice keeps its last entry, as the roster's index of sessions does
+-- (buildRouteRoster). A session that names no state is live, as the roster reads one the release
+-- before session states stored (remember, internal/dispatch/api/issue_route_status.go), and the
+-- row keeps the session as it was stored. The rows to write are worked out once, by `changed`,
+-- a full join of the answer and agent_roster that keeps the pairs which differ; the delete and
+-- the insert read only those, and the `where` of the insert's `on conflict` stays as a guard
+-- against writing a row that did not change (the roster row's lock serializes every writer, so
+-- nothing changes agent_roster between the join and the write).
+create function agent_roster_keep(sessions jsonb, sent timestamptz) returns void language sql set work_mem = '64MB' as $$
   with listed as (
     select distinct on (coalesce(entry.value->>'session_id', ''))
            coalesce(entry.value->>'session_id', '') as session_id,
@@ -51,18 +64,24 @@ create function agent_roster_keep(sessions jsonb, sent timestamptz) returns void
       from jsonb_array_elements(case when jsonb_typeof($1) = 'array' then $1 else '[]'::jsonb end)
            with ordinality as entry (value, position)
      order by coalesce(entry.value->>'session_id', ''), entry.position desc
+  ), changed as (
+    select kept.session_id as kept_id, listed.session_id, listed.last_seen, listed.state, listed.session
+      from public.agent_roster kept
+           full join listed on listed.session_id = kept.session_id
+     where (kept.last_seen, kept.state, kept.session) is distinct from (listed.last_seen, listed.state, listed.session)
   ), gone as (
-    delete from public.agent_roster kept
-     where not exists (select 1 from listed where listed.session_id = kept.session_id)
+    delete from public.agent_roster kept using changed
+     where changed.session_id is null and kept.session_id = changed.kept_id
   ), joined as (
     insert into public.agent_roster as kept (session_id, last_seen, state, session)
-    select session_id, last_seen, state, session from listed
+    select session_id, last_seen, state, session from changed where session_id is not null
     on conflict (session_id) do update
        set last_seen = excluded.last_seen, state = excluded.state, session = excluded.session
      where (kept.last_seen, kept.state, kept.session) is distinct from (excluded.last_seen, excluded.state, excluded.session)
   )
-  insert into public.agent_roster_state (singleton, sent_at) values (true, $2)
-  on conflict (singleton) do update set sent_at = excluded.sent_at
+  insert into public.agent_roster_state (singleton, sent_at, sessions)
+  values (true, $2, (select count(*) from listed))
+  on conflict (singleton) do update set sent_at = excluded.sent_at, sessions = excluded.sessions
 $$;
 
 create function agent_roster_kept() returns trigger language plpgsql as $$
@@ -97,7 +116,7 @@ begin
     return 0;
   end if;
   perform agent_roster_keep(stored.sessions, stored.sent_at);
-  return (select count(*) from agent_roster);
+  return (select sessions from agent_roster_state);
 end;
 $$;
 

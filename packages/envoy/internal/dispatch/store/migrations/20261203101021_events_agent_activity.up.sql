@@ -17,13 +17,17 @@
 -- sees the event.
 --
 -- A new event moves its session's newest activity to the later of the two, and changes no count,
--- so its trigger updates the row it finds in one statement, `greatest`, which an update applies
--- to the row's latest version once a writer holding it has committed: no change is lost and none
--- is counted. A session with no row is counted whole (agent_activity_refresh), since the row it
--- lacks may be one the fill owes. An update that moves an event's created_at or actor, and a
--- delete, can move a newest event earlier or away, so those count the old and the new actor
--- again. A truncate fires no row trigger: its statement trigger counts again every session whose
--- row names an activity, from what is left.
+-- so its trigger sets the row it finds to the event's created_at in one statement where that is
+-- later than the row's (or the row has none), which an update applies to the row's latest
+-- version once a writer holding it has committed: no change is lost and none is counted. Where
+-- it finds the row already as late, as every event after the first of a transaction does, since
+-- an event's created_at is the transaction's start, it writes no new version of the row: it takes
+-- the row `for update`, the lock a written row would hold to the commit, and looks again once it
+-- holds it, since a writer that held the row may have moved it earlier. A session with no row is
+-- counted whole (agent_activity_refresh), since the row it lacks may be one the fill owes. An
+-- update that moves an event's created_at or actor, and a delete, can move a newest event earlier
+-- or away, so those count the old and the new actor again. A truncate fires no row trigger: its
+-- statement trigger counts again every session whose row names an activity, from what is left.
 --
 -- Functions and triggers alone, so the pre-deploy census exempts the migration from its
 -- table-size limit (internal/pgmigrate/exempt.go): no statement reads a row of events, the
@@ -34,10 +38,16 @@
 create function agent_activity_events() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' then
-    update agent_activity set last_activity = greatest(last_activity, new.created_at)
-     where session_id = new.actor->>'id';
+    update agent_activity set last_activity = new.created_at
+     where session_id = new.actor->>'id' and (last_activity is null or last_activity < new.created_at);
     if not found then
-      perform agent_activity_refresh(array[new.actor->>'id']);
+      perform 1 from agent_activity where session_id = new.actor->>'id' for update;
+      if found then
+        update agent_activity set last_activity = new.created_at
+         where session_id = new.actor->>'id' and (last_activity is null or last_activity < new.created_at);
+      else
+        perform agent_activity_refresh(array[new.actor->>'id']);
+      end if;
     end if;
   elsif tg_op = 'DELETE' then
     perform agent_activity_refresh(array[old.actor->>'id']);

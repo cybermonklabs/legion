@@ -12,16 +12,15 @@ package api
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"io"
 	"net"
 	"net/http"
-	"slices"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -192,8 +191,8 @@ func (w *callerWriter) Flush() {
 // Hijack serves a socket's upgrade. The upgrader (gorilla/websocket, which the live socket and the
 // document service's ygo both use) takes the connection and writes its 101 answer on it in one
 // write, reading no header of the writer's, so the connection this hands out adds the caller's
-// line to that write (callerConn), as docs' processHeaderWriter adds the process's. A connection
-// taken for a request that resolved no caller is handed out as it is.
+// line to that write (docs.UpgradeLineConn), as docs' processHeaderWriter adds the process's. A
+// connection taken for a request that resolved no caller is handed out as it is.
 func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := w.ResponseWriter.(http.Hijacker)
 	if !ok {
@@ -208,44 +207,12 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !resolved {
 		return conn, buffered, nil
 	}
-	return &callerConn{Conn: conn, line: []byte(callerHeader + ": " + value + "\r\n")}, buffered, nil
+	return docs.UpgradeLineConn(conn, []byte(callerHeader+": "+value+"\r\n")), buffered, nil
 }
 
 // Unwrap gives http.ResponseController the writer beneath, so a handler that moves its
 // connection's deadlines reaches it through this wrapper.
 func (w *callerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-// callerConn is a hijacked connection whose first write, the upgrade's answer, gains line after its
-// status line. line is cleared by that write, which the upgrade makes before it hands the
-// connection to any other goroutine, so every later write, the socket's frames, passes straight
-// through.
-type callerConn struct {
-	net.Conn
-	line []byte
-}
-
-func (c *callerConn) Write(p []byte) (int, error) {
-	line := c.line
-	if line == nil {
-		return c.Conn.Write(p)
-	}
-	c.line = nil
-	status := bytes.Index(p, []byte("\r\n"))
-	if status < 0 || !bytes.HasPrefix(p, []byte("HTTP/1.1 101 ")) {
-		return c.Conn.Write(p)
-	}
-	status += len("\r\n")
-	written, err := c.Conn.Write(slices.Concat(p[:status], line, p[status:]))
-	// What was written, counted in p's bytes.
-	switch {
-	case written <= status:
-	case written < status+len(line):
-		written = status
-	default:
-		written -= len(line)
-	}
-	return written, err
-}
 
 // callerHeaderValue is me, GET /api/v2/me's answer, as Dispatch-Caller carries it: an RFC 9651
 // Dictionary (section 4.1.2) holding one member per member of the JSON answer, in its order, each

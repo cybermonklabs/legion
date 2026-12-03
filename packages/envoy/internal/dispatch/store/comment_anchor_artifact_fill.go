@@ -1,10 +1,6 @@
 package store
 
-import (
-	"context"
-	"fmt"
-	"log/slog"
-)
+import "context"
 
 // CommentAnchorArtifactFillBatch is how many comments one batch of comments.anchor_artifact_id's
 // fill passes (comments_anchor_artifact_fill_batch, migration 20261203150231). It is small because
@@ -26,20 +22,5 @@ const CommentAnchorArtifactFillBatch = 500
 // row the trigger wrote while the fill runs is left as the trigger left it, and two processes
 // filling at once take different batches (the cursor row is read `for update`).
 func (s *Store) FillCommentAnchorArtifacts(ctx context.Context) (int64, error) {
-	var passed, batches int64
-	for {
-		var taken int64
-		if err := s.Pool.QueryRow(ctx, `select comments_anchor_artifact_fill_batch($1)`, CommentAnchorArtifactFillBatch).Scan(&taken); err != nil {
-			return passed, fmt.Errorf("fill a batch of comments.anchor_artifact_id: %w", err)
-		}
-		if taken == 0 {
-			if batches > 0 {
-				slog.Info("dispatch: comments.anchor_artifact_id fill finished", "comments", passed, "batches", batches)
-			}
-			return passed, nil
-		}
-		passed += taken
-		batches++
-		slog.Info("dispatch: comments.anchor_artifact_id fill committed a batch", "comments", taken, "passed", passed, "batches", batches)
-	}
+	return s.fillInBatches(ctx, `comments_anchor_artifact_fill_batch`, CommentAnchorArtifactFillBatch, "comments.anchor_artifact_id", "comments", "passed")
 }

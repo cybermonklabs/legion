@@ -3382,21 +3382,23 @@ failed; the manifest ends the Job on 3 and 4 rather than running it again.
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
 with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, and a
-6-hour deadline, past the 4 hours the Spot class gives a pod that cannot resume; its header
-gives each size's source. It holds seven placeholders, which these lines fill, for the base run
-(the harness at the branch's pushed head, Dispatch at the base) and,
-with the head's commit in both, for a head run. The image and the bucket are the deployment's,
+12-hour deadline (43200 s) on the on-demand class, past the 4 hours the Spot class gives a pod that
+cannot resume; its header gives each size's source. It holds nine placeholders, which these lines
+fill, for the base run (the harness at the branch's pushed head, Dispatch at the base) and, with
+the head's commit in both, for a head run. The image and the bucket are the deployment's,
 named at render and never in the repository, which is public:
 
 ```bash
 cd packages/envoy/loadtest/job
 head=<the pushed head, 40 hex> dispatch=5273c550e7a7d3c1280d9857ee3099dc906ab573 run=base-1
 image=<the worker image the issue pod runs, by digest> bucket=gs://<build bucket>/out/infra-7293
+dump_in= dump_out=  # empty, or one of them set as lists-job.yaml's header says
 id=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-$PI_SESSION_ID}} title='INFRA-7293 c-limits'
 t=$(<lists-job.yaml)
 t=${t//'${OMP_SESSION_ID}'/"$id"}; t=${t//'${OMP_SESSION_TITLE}'/"${title//"'"/"''"}"}
 t=${t//'${LISTS_HARNESS_COMMIT}'/"$head"}; t=${t//'${LISTS_DISPATCH_COMMIT}'/"$dispatch"}; t=${t//'${LISTS_RUN}'/"$run"}
 t=${t//'${LISTS_IMAGE}'/"$image"}; t=${t//'${LISTS_BUCKET}'/"$bucket"}
+t=${t//'${LISTS_CORPUS_DUMP_IN}'/"$dump_in"}; t=${t//'${LISTS_CORPUS_DUMP_OUT}'/"$dump_out"}
 printf '%s\n' "$t" >"$TMPDIR/lists-$run.yaml"
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/lists-$run.yaml" -o jsonpath='{.spec.managedBy}'
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/lists-$run.yaml"

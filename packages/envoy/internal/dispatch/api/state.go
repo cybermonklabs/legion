@@ -283,36 +283,42 @@ type userAgentStates map[string]userAgentState
 // own clock, and a browser a few seconds fast must not be refused.
 const agentStateCutoffSkew = time.Minute
 
-// userAgentStatesQuery and userAgentStateOneQuery read a viewer's per-session state from three
-// sources, so a session named by any one of them is in the answer: `direct_marks`, every session
-// with a Clear (user_agent_state, keyed on the raw actor id $2) or a read mark (user_agent_read,
-// keyed on the canonical login $1); `unread`, the kept unread counter (user_agent_unread,
-// migration 20261203134314, keyed on $1, which triggers hold equal to unreadDirectRepliesCTE's
-// count); and `pinned`, every session the viewer pinned (user_agent_pin, keyed on $1). A pinned
-// session with neither a mark nor an unread reply is named by `pinned` alone, which is why the
-// join is three ways and not two. Two statements rather than one with an optional $3 arm so each
-// keeps its primary-key plan on both custom and generic plans.
-const (
-	userAgentStatesQuery = `
+// userAgentStatesStatement is a viewer's per-session state read from three sources, so a session
+// named by any one of them is in the answer: `direct_marks`, every session with a Clear
+// (user_agent_state, keyed on the raw actor id $2) or a read mark (user_agent_read, keyed on the
+// canonical login $1); `unread`, the kept unread counter (user_agent_unread, migration
+// 20261203134314, keyed on $1, which triggers hold equal to unreadDirectRepliesCTE's count); and
+// `pinned`, every session the viewer pinned (user_agent_pin, keyed on $1). A pinned session with
+// neither a mark nor an unread reply is named by `pinned` alone, which is why the join is three
+// ways and not two. narrow is appended to each source's filter: empty for every session, or
+// ` and session_id = $3` for one.
+//
+// The kept count (user_agent_unread_count, migration 20261203134314) reads the Clear by the
+// canonical login, where this statement reads it by the raw actor id $2, so the two name one
+// Clear only on the assumption that every Clear's login is already canonical: every identity
+// names a person by a lowercase login, which TestClearIsKeyedOnTheCanonicalPerson
+// (direct_messages_test.go) holds.
+func userAgentStatesStatement(narrow string) string {
+	return `
 	with direct_marks as (
 		select coalesce(marked.session_id, cleared.session_id) as session_id,
 		       marked.read_through, cleared.cleared_before
 		from (
 			select session_id, read_through from user_agent_read
-			where login = $1
+			where login = $1` + narrow + `
 		) marked
 		full join (
 			select session_id, cleared_before from user_agent_state
-			where login = $2
+			where login = $2` + narrow + `
 		) cleared on cleared.session_id = marked.session_id
 	),
 	unread as (
 		select session_id, unread from user_agent_unread
-		where login = $1
+		where login = $1` + narrow + `
 	),
 	pinned as (
 		select session_id, pinned_at from user_agent_pin
-		where login = $1
+		where login = $1` + narrow + `
 	)
 	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
 	       direct_marks.cleared_before, direct_marks.read_through,
@@ -322,35 +328,14 @@ const (
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
 	order by 1
 `
-	userAgentStateOneQuery = `
-	with direct_marks as (
-		select coalesce(marked.session_id, cleared.session_id) as session_id,
-		       marked.read_through, cleared.cleared_before
-		from (
-			select session_id, read_through from user_agent_read
-			where login = $1 and session_id = $3
-		) marked
-		full join (
-			select session_id, cleared_before from user_agent_state
-			where login = $2 and session_id = $3
-		) cleared on cleared.session_id = marked.session_id
-	),
-	unread as (
-		select session_id, unread from user_agent_unread
-		where login = $1 and session_id = $3
-	),
-	pinned as (
-		select session_id, pinned_at from user_agent_pin
-		where login = $1 and session_id = $3
-	)
-	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
-	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), pinned.pinned_at
-	from direct_marks
-	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
-	order by 1
-`
+}
+
+// The two statements of loadUserAgentStates, one for every session and one for the session $3
+// names, so neither holds an optional $3 arm and each keeps its primary-key plan on both custom
+// and generic plans.
+var (
+	userAgentStatesQuery   = userAgentStatesStatement("")
+	userAgentStateOneQuery = userAgentStatesStatement(" and session_id = $3")
 )
 
 // loadUserAgentStates reads login's per-session agent state from user_agent_read,

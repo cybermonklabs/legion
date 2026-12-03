@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -72,12 +73,12 @@ func (s *server) agentActivities(ctx context.Context, sessionIDs []string) (map[
 
 // agentAnswerRow is one row of either agents list: session as the listener answered it, with the
 // machine_id standing in for a host the listener did not name, and its kept counts.
-func agentAnswerRow(session envoy.Session, openAsks int, lastActivity *time.Time) agentResponse {
+func agentAnswerRow(session envoy.Session, kept agentActivity) agentResponse {
 	// A listener that predates the "host" field (packages/envoy/internal/session's
 	// SessionEntry.Host) answers with none; fall back to the routing machine_id rather than
 	// showing an empty machine on the Agents page during a partial rollout.
 	session.Host = cmp.Or(session.Host, session.MachineID)
-	return agentResponse{Session: session, OpenAsks: openAsks, LastActivity: timestampPtr(lastActivity)}
+	return agentResponse{Session: session, OpenAsks: kept.openAsks, LastActivity: timestampPtr(kept.lastActivity)}
 }
 
 // listAgents is readable by any authenticated caller: a session picks a target by the
@@ -107,7 +108,9 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 // copy answers as the database's error. Once the process is shutting down, a list the drain still
 // serves asks the listener on its own request instead, since the shared fetch runs on the
 // process's lifetime and can no longer answer, and stores its answer (fetchAndStoreRouteRoster),
-// so GET /api/v2/agents pages the roster that request accepted.
+// so GET /api/v2/agents pages the roster that request accepted. An end-to-end process in the
+// uncached mode (Deps.ListenerRosterUncached) asks the listener on every list's own request and
+// stores the answer the same way, which no other read of the roster does (readRouteRoster).
 func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return routeRoster{}, false
@@ -117,7 +120,15 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRost
 		return routeRoster{}, false
 	}
 
-	roster, err := s.readRouteRoster(r.Context())
+	var roster routeRoster
+	var err error
+	if s.deps.ListenerRosterUncached {
+		started := time.Now()
+		roster, err = s.fetchAndStoreRouteRoster(r.Context())
+		accesslog.TimingOf(r.Context()).AddRosterWait(time.Since(started))
+	} else {
+		roster, err = s.readRouteRoster(r.Context())
+	}
 	if err == nil && !roster.answered && s.lifetime.Err() != nil {
 		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
 		// failed at once, and its silence says nothing about the listener. A request the drain
@@ -179,8 +190,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
-		kept := activity[session.SessionID]
-		rows = append(rows, agentAnswerRow(session, kept.openAsks, kept.lastActivity))
+		rows = append(rows, agentAnswerRow(session, activity[session.SessionID]))
 	}
 	return rows, true
 }

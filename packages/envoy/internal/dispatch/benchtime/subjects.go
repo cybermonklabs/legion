@@ -14,16 +14,16 @@ import (
 )
 
 // Subjects are the rows the measured statements read: the largest project and its most heavily
-// linked issue, the document most anchors point at, the sessions the agents list reads, the
-// embedding a meaning arm searches by, three words of three frequencies, and the window and the
-// three sessions of the agents' answers read.
+// linked issue, the document most anchors point at, the embedding a meaning arm searches by,
+// three words of three frequencies, and the window and the three sessions of the agents' answers
+// read.
 //
 // Each is read from the database when the run starts rather than written here as the key the
 // seed printed, so a re-seed, a scale flag or a second seeded database moves the subjects with
 // it and the harness still measures the heaviest row rather than one that no longer exists. On
 // the 13 GB database seeded on 31 October 2026 they resolve to SEED1, SEED1-1 (104 children, 99
-// blockers), the artifact behind SEED1-401/spec (10,581 anchored comments), seed-session-00001
-// to seed-session-00005, seed-embed-v1, and words of the seed's Zipf vocabulary.
+// blockers), the artifact behind SEED1-401/spec (10,581 anchored comments), seed-embed-v1, and
+// words of the seed's Zipf vocabulary.
 type Subjects struct {
 	// Project is the project holding the most issues: the listing's and the search's scope.
 	Project string

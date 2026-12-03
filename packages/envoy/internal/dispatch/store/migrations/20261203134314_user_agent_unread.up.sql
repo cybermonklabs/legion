@@ -36,6 +36,14 @@ insert into user_agent_unread_fill default values;
 -- this viewer targeted at that session, newer than the later of their read mark and Clear, and
 -- not read by id. Keeping `target like 'session:%'` beside `target = 'session:' || $2` implies
 -- messages_direct_roots' partial predicate so the planner always reads that index.
+--
+-- It reads the Clear (user_agent_state) by the canonical login $1, where the walk reads it by the
+-- raw actor id $2. The two agree on the assumption that every Clear's login is already
+-- canonical: the one writer of Clears keys it on the actor id as written (putUserAgentState,
+-- internal/dispatch/api/state.go), and every identity names a person by a lowercase login, which
+-- TestClearIsKeyedOnTheCanonicalPerson (internal/dispatch/api/direct_messages_test.go) holds. A
+-- Clear stored under a login that is not lower case would count for the walk and not for this
+-- function, and so not for the kept counts.
 create function user_agent_unread_count(of_login text, of_session text) returns integer language sql stable as $$
   with recursive direct_roots as (
     select id as root_id
@@ -109,6 +117,21 @@ begin
 end;
 $$;
 
+-- user_agent_unread_pair_of answers the (canonical login, session_id) pair a message counts for:
+-- the message's own pair when it is a root, a person's direct message to a session (the test
+-- user_agent_unread_root_pair applies to the root it finds), and the pair of its root when it is
+-- a reply (user_agent_unread_root_pair), or no row otherwise. The triggers on messages call it
+-- for the row before and the row after a change.
+create function user_agent_unread_pair_of(in_reply_to uuid, issue_key text, target text, author jsonb)
+returns table(login text, session_id text) language sql stable as $$
+  select lower($4->>'id'), substr($3, length('session:') + 1)
+   where $1 is null and $2 is null and $3 like 'session:%' and $4->>'kind' = 'user'
+  union all
+  select pair.login, pair.session_id
+    from public.user_agent_unread_root_pair($1) pair
+   where $1 is not null
+$$;
+
 -- user_agent_unread_refresh counts each named (login, session_id) pair again under the pair's row
 -- lock and keeps a row only where the count is above zero. The lock loop is agent_activity_refresh's
 -- (20261203100856): take an existing row `for update`, or insert a row of 1 and take it, then
@@ -142,6 +165,48 @@ begin
        where login = pair.l and session_id = pair.s;
     end if;
   end loop;
+end;
+$$;
+
+-- user_agent_unread_recounted answers whether this transaction has already recounted the pair
+-- since the statement that wrote the row a trigger fired for, whose xmin and cmin are new_xmin
+-- and new_cmin: a recount's update stamps the pair's row with this transaction's xmin and the
+-- command that made it, so a row stamped by a later command than the one that wrote the trigger's
+-- row has counted that row. When one statement writes many rows of one pair, the first deferred
+-- trigger recounts with every row of that statement visible and the others skip. A pair whose
+-- count reached zero has no row to carry the stamp, and is counted again by each trigger that
+-- follows.
+create function user_agent_unread_recounted(of_login text, of_session text, new_xmin xid, new_cmin cid)
+returns boolean language sql as $$
+  select exists (
+    select 1 from public.user_agent_unread
+     where login = $1 and session_id = $2 and xmin = $3 and cmin::text::bigint > $4::text::bigint
+  )
+$$;
+
+-- user_agent_unread_refresh_every_pair counts every direct pair again: the statement trigger of a
+-- truncate of user_agent_read, user_agent_state or user_agent_reply_read (20261203134316 through
+-- 20261203134318), which fires no row trigger and may have moved any pair's read mark, Clear or
+-- read-by-id rows.
+create function user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$
+declare
+  v_logins text[];
+  v_sessions text[];
+begin
+  select coalesce(array_agg(p.login order by p.login, p.session_id), '{}'),
+         coalesce(array_agg(p.session_id order by p.login, p.session_id), '{}')
+    into v_logins, v_sessions
+    from (
+      select distinct lower(m.author->>'id') as login,
+                      substr(m.target, length('session:') + 1) as session_id
+        from public.messages m
+       where m.issue_key is null
+         and m.in_reply_to is null
+         and m.target like 'session:%'
+         and m.author->>'kind' = 'user'
+    ) p;
+  perform public.user_agent_unread_refresh(v_logins, v_sessions);
+  return null;
 end;
 $$;
 

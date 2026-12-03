@@ -35,20 +35,5 @@ func (s *Store) FillAgentProjection(ctx context.Context) (int64, error) {
 	if copied > 0 {
 		slog.Info("dispatch: agent_roster filled from the stored roster", "sessions", copied)
 	}
-	var counted, batches int64
-	for {
-		var taken int64
-		if err := s.Pool.QueryRow(ctx, `select agent_activity_fill_batch($1)`, AgentActivityFillBatch).Scan(&taken); err != nil {
-			return counted, fmt.Errorf("fill a batch of agent_activity: %w", err)
-		}
-		if taken == 0 {
-			if batches > 0 {
-				slog.Info("dispatch: agent_activity fill finished", "sessions", counted, "batches", batches)
-			}
-			return counted, nil
-		}
-		counted += taken
-		batches++
-		slog.Info("dispatch: agent_activity fill committed a batch", "sessions", taken, "counted", counted, "batches", batches)
-	}
+	return s.fillInBatches(ctx, `agent_activity_fill_batch`, AgentActivityFillBatch, "agent_activity", "sessions", "counted")
 }

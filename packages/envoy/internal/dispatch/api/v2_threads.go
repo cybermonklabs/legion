@@ -750,7 +750,7 @@ func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner
 	case owner.ArtifactID != nil:
 		statement, arguments = documentCommentPageQuery, append(arguments, *owner.ArtifactID)
 	default:
-		return page[model.Comment]{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return page[model.Comment]{}, ownerInvalid()
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, arguments...)
 	if err != nil {

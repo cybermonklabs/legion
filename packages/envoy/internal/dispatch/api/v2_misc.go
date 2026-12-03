@@ -94,8 +94,8 @@ var agentRosterNotStoredRefusal = apicode.Refusal{Condition: apicode.AgentRoster
 const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
 
 // agentsPageQuery is one page of GET /api/v2/agents in one statement, which answers one row
-// whatever the page holds: the sent_at of the roster agent_roster holds (agent_roster_state, null
-// before any answer is kept), the count of agent_roster's sessions, and each session of the page,
+// whatever the page holds: the sent_at of the roster agent_roster holds and the number of its
+// sessions (agent_roster_state, both null before any answer is kept), and each session of the page,
 // $1 sessions from $2 in the agents list's order, the newest heartbeat first, then the session id
 // byte for byte, with its state and its kept counts (agent_activity, migration 20261203100856);
 // an empty page answers that one row with no session. One statement reads all of it in one
@@ -108,10 +108,11 @@ const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
 // rows of either table, however deep its offset. Each primary-key read is a lateral subquery fenced
 // with `offset 0`, so the planner probes the key for each id of the page rather than reading
 // either table whole to join it, on the plan made for the binds and on the generic one. The total
-// is a count over an index of agent_roster, whose entries the heap is not read for once the table
-// is vacuumed.
+// is read from agent_roster_state's one row, which agent_roster_keep writes in the statement that
+// writes the rows, where a count over agent_roster reads the heap of a table whose heartbeats
+// update an indexed column on every store (migration 20261203101214).
 const agentsPageQuery = `
-	select kept.sent_at, (select count(*) from agent_roster), listed.session, coalesce(listed.state, ''),
+	select kept.sent_at, coalesce(kept.sessions, 0), listed.session, coalesce(listed.state, ''),
 	       coalesce(listed.open_asks, 0), listed.last_activity
 	from (values (true)) as one (present)
 	left join agent_roster_state kept on true
@@ -164,9 +165,8 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var session []byte
 		var state string
-		var openAsks int
-		var lastActivity *time.Time
-		if err := rows.Scan(&kept, &total, &session, &state, &openAsks, &lastActivity); err != nil {
+		var activity agentActivity
+		if err := rows.Scan(&kept, &total, &session, &state, &activity.openAsks, &activity.lastActivity); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("scan a page of agent_roster: %w", err))
 			return
 		}
@@ -179,7 +179,7 @@ func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		listed.State = state
-		items = append(items, agentAnswerRow(listed, openAsks, lastActivity))
+		items = append(items, agentAnswerRow(listed, activity))
 	}
 	if err := rows.Err(); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
