@@ -540,7 +540,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
 // (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
-// merge-window-reconcile) and R25's one-time fix of parents' statuses
+// merge-window-reconcile), the merge window's evaluator (mergewindow.Run, lease merge-window) and
+// R25's one-time fix of parents' statuses
 // (api.RunParentStatusFix, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
 // at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
@@ -579,13 +580,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more, the per-issue Legion facts one more, the merge window reconcile one more, the search
-// items fill one more and the four sequential boot repairs together one more. A serving process
-// opens at most 124 (ConnectionsPerProcess), where it opened 112 without them. The default
-// tier's 500 connections less PostgreSQL's 3 reserved slots still admit four app pods holding
-// connections at once (496 of 497) and still refuse five (620), as at 112 (448 and 560), so none
-// of them moves a replica boundary. A deployment on another tier reads SHOW max_connections
-// against its own roll, as sharedPoolSize's note says.
+// one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
+// window's evaluator one more and the search items fill one more. The four sequential boot
+// repairs take R25's fix's caller and add none: a step-off process finishes the fix before it
+// starts them, and a step-on process does not run the fix. A serving process opens at most 124
+// (ConnectionsPerProcess), where it opened 112 without them. The default tier's 500 connections
+// less PostgreSQL's 3 reserved slots still admit four app pods holding connections at once (496
+// of 497) and still refuse five (620), as at 112 (448 and 560), so none of them moves a replica
+// boundary. A deployment on another tier reads SHOW max_connections against its own roll, as
+// sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop

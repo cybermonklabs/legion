@@ -165,11 +165,6 @@ func dispatchServerSettingNames(t *testing.T) map[string]bool {
 
 func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 	names := dispatchServerSettingNames(t)
-	// INFRA-7206 (PR #6695) adds the reader for this staged setting. Remove the exception
-	// when that reader and its settings row merge.
-	const staged = "DISPATCH_MERGE_WINDOW_WORKER_URL"
-	require.NotContains(t, names, staged, "remove the exception now that the server lists the setting")
-	names[staged] = true
 	fixtures := append(dispatchPodFixtures(t), dispatchPodFixture{golden: "settings without pod goldens", args: dispatchArgsWith(func(a *gcp.DispatchArgs) {
 		a.ServedOrigins = []string{dispatchServedOrigin}
 		a.FormerOrigins = []string{dispatchFormerOrigin}
@@ -209,7 +204,7 @@ func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
 					}
 				}
 				require.NotEmpty(t, seen, "the inventory found Dispatch settings in pods")
-				require.Equal(t, args.MergeWindowImage != "", seen[staged])
+				require.Equal(t, args.MergeWindowImage != "", seen["DISPATCH_MERGE_WINDOW_WORKER_URL"])
 				if step {
 					m.One(t, dispatchMigrateJobType)
 				} else {

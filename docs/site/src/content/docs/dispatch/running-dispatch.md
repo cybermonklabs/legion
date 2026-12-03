@@ -751,9 +751,9 @@ first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 33 for the work it runs once across the servers (including
-one connection shared by the one-shot boot repairs), the intakes' holds and the keyword fill's hold,
-up to 8 for saving what people type in documents,
+to 64 connections for requests, up to 33 for the work it runs once across the servers (the
+one-shot boot repairs use the connection of the one-time parent status fix), the intakes' holds
+and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
 display trees, one for the health check, two for publishing
