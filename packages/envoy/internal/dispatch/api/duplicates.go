@@ -192,10 +192,10 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // with `union`, which takes distinct (key, lexeme, idf) before the sum, and idf is a function of
 // the lexeme.
 //
-// A candidate's snippet is its title as written, with a word marked where its lexemes are among
-// the terms the check matched against that candidate: the title's tokens, each with whether its
-// lexemes hold one of the candidate's shared lexemes (duplicateCandidatesSQL), read into the
-// title as written (candidateSnippet).
+// A candidate's snippet is its title as written, with a word marked where its lexemes, or the
+// lexemes of one of its parts, are among the terms the check matched against that candidate: the
+// title's tokens, each with whether its lexemes hold one of the candidate's shared lexemes
+// (duplicateCandidatesSQL), read into the title as written (candidateSnippet).
 //
 // A candidate is left out when the new title names other issues than the candidate is about
 // (duplicateNamesAnotherIssue).
@@ -265,9 +265,9 @@ scored as (
 // a title's lexemes hold each key it names as a compound lexeme (`infra-431`), so two titles that
 // name different keys hold the same lexemes only when each also writes the other's key.
 //
-// A candidate's snippet is its title as written, with a word marked where its lexemes are among
-// the terms the check matched against that candidate, read as duplicateScoreQuery's are
-// (duplicateCandidatesSQL).
+// A candidate's snippet is its title as written, with a word marked where its lexemes, or the
+// lexemes of one of its parts, are among the terms the check matched against that candidate, read
+// as duplicateScoreQuery's are (duplicateCandidatesSQL).
 //
 // Parameters: $1 project, $2 the new title, $3 the new spec as it would be stored, $4 the new
 // issue's ancestors.
@@ -566,9 +566,10 @@ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 }
 
 // candidateSnippet is a candidate's snippet: title, every byte as written and HTML-escaped, with a
-// word marked where its lexemes are among the terms the check matched against that candidate,
-// each such word in a <mark>. A title is never cut and never balanced. Where the title's words do
-// not write it byte for byte (titleWords), the snippet is the escaped title with no mark.
+// word marked where its lexemes, or the lexemes of one of its parts (titleWords), are among the
+// terms the check matched against that candidate, each such word in a <mark>. A title is never cut
+// and never balanced. Where the title's words do not write it byte for byte (titleWords), the
+// snippet is the escaped title with no mark.
 func candidateSnippet(title string, tokens []string, marked []bool) string {
 	words, ok := titleWords(title, tokens, marked)
 	if !ok {
