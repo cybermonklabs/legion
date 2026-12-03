@@ -157,7 +157,7 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			from embeddings group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
-			select kind, to_kind, count(*) as rows from graph_edges group by 1, 2) e order by kind, to_kind`},
+			select kind, to_kind, count(*) as rows from ` + store.GraphEdgesView + ` group by 1, 2) e order by kind, to_kind`},
 		{"issues advancing a priority", `with recursive ` + priorityMemberTerms + `
 			select 'priorities=' || (select count(*) from priority_nodes where state = '` + prioritystore.StateLive + `') ||
 			       ' relations stated=' || (select count(*) from stated) ||

@@ -315,8 +315,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		select viewname
 		from pg_views
 		where schemaname = current_schema()
-	`, []string{"graph_edges"})
-
+	`, []string{"graph_edges", GraphEdgesView})
 	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select event_object_table

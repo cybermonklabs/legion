@@ -386,7 +386,7 @@ func createPreviousGraphEdges(t *testing.T, database *store.Store) {
 	if _, err := database.Pool.Exec(context.Background(), `create view `+previousCountedEdges+` as
 		select from_kind, from_id, kind, to_kind, to_id from `+previousGraphEdges+`
 		union all
-		select from_kind, from_id, kind, to_kind, to_id from graph_edges
+		select from_kind, from_id, kind, to_kind, to_id from `+store.GraphEdgesView+`
 		where kind in (`+store.QuoteLiterals(storeClassKinds)+`)
 		   or (kind in (`+store.QuoteLiterals(storeClassOwnKinds)+`) and from_kind in (`+store.QuoteLiterals(storeClassSources)+`))`); err != nil {
 		t.Fatalf("create the previous release's view with the class store beside it: %v", err)
@@ -434,15 +434,15 @@ func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, tupl
 func readEachArm(t *testing.T, database *store.Store, stage string, moved []movedArm, tuple movedArm, stored []graphEdgeRow) graphEdgesReading {
 	t.Helper()
 	reading := graphEdgesReading{
-		view:     graphEdgeRows(t, database, "graph_edges"),
+		view:     graphEdgeRows(t, database, store.GraphEdgesView),
 		previous: graphEdgeRows(t, database, previousGraphEdges),
 		arms:     make([][]graphEdgeRow, len(moved)),
 		tuple:    armAnswers(t, database, tuple),
 	}
 	view, viewStored := splitStoreClass(reading.view)
 	tupled, tupleStored := splitStoreClass(reading.tuple)
-	requireSameEdges(t, stage, "graph_edges answers it", view, "the previous release's view reads it", reading.previous)
-	requireSameEdges(t, stage+", the store class", "graph_edges answers it", viewStored, "the fixture states it", stored)
+	requireSameEdges(t, stage, store.GraphEdgesView+" answers it", view, "the previous release's view reads it", reading.previous)
+	requireSameEdges(t, stage+", the store class", store.GraphEdgesView+" answers it", viewStored, "the fixture states it", stored)
 	requireSameEdges(t, fmt.Sprintf("%s, arm %d (graph_tuples), the store class", stage, tuple.place),
 		"the tuple arm answers it", tupleStored, "the fixture states it", stored)
 	unmarked := make([][]graphEdgeRow, len(moved))
@@ -470,7 +470,7 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved []move
 }
 
 // storeClass is whether row is one the tuple arms answer as the class `store` (migration
-// 20261126050002): a relation the store holds with no projection row behind it, of a kind
+// 20261203125611): a relation the store holds with no projection row behind it, of a kind
 // changed_by_run, has_kind, triggered_by, constrained_by or prevented_by out of any node, or
 // part_of or authored_by out of an interaction, a lens, a finding of a lens (the lens_block the
 // arm after the tuple arm writes it as), a risk or a constraint. It is the migration's own rule,
@@ -701,17 +701,17 @@ func armReport(read []graphEdgesArm) []string {
 	return lines
 }
 
-// readGraphEdgesArms reads graph_edges out of the catalogue and answers one entry per arm, each
-// naming the relation that arm reads first and carrying the arm's own text. pg_get_viewdef's
-// pretty form puts every top-level UNION ALL on a line of its own and opens each arm's own FROM
-// at three spaces; an arm whose FROM opens a sub-select is named by the first relation inside
-// it, which the store's own arm reads under a `distinct on`.
+// readGraphEdgesArms reads store.GraphEdgesView out of the catalogue and answers one entry per
+// arm, each naming the relation that arm reads first and carrying the arm's own text.
+// pg_get_viewdef's pretty form puts every top-level UNION ALL on a line of its own and opens each
+// arm's own FROM at three spaces; an arm whose FROM opens a sub-select is named by the first
+// relation inside it, which the store's own arm reads under a `distinct on`.
 func readGraphEdgesArms(t *testing.T, database *store.Store) []graphEdgesArm {
 	t.Helper()
 	var definition string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('`+store.GraphEdgesView+`'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
 	}
 	var arms []graphEdgesArm
 	for index, text := range strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n") {
@@ -1310,7 +1310,7 @@ const (
 )
 
 // writeTheStoreClass states, through the store's own writer, one tuple of each kind the view's
-// tuple arm answers as its class `store` (migration 20261126050002) and a part_of out of a lens:
+// tuple arm answers as its class `store` (migration 20261203125611) and a part_of out of a lens:
 // a lens placed under CORE-1, of the kind pre-mortem, triggered by a second lens, which is placed
 // under CORE-1 before it, since a lens is triggered only by a lens invoked before it (graphstore's
 // pointerRules), written by alice and changed by a run; a risk that a check block covers; and the

@@ -689,13 +689,13 @@ request agent POST "/api/v1/artifacts/$owner_document/asks" "$(jq -cn --argjson 
 want_status 201 H2 "the agent bearer opens an ask on the document $owner_ref through this head"
 owned_ask="$(jq -er '.id' "$work/body")" || fail H2 "open an ask on the document $owner_ref" "no id: $(body)"
 readonly owned_ask
-want_value H2 "the ask $owned_ask belongs to no issue, its row names its node and the document $owner_ref, its node states owned_by $owner_ref, and graph_edges answers that edge" \
+want_value H2 "the ask $owned_ask belongs to no issue, its row names its node and the document $owner_ref, its node states owned_by $owner_ref, and graph_edges_20261203125611 answers that edge" \
   "1|1|1" \
   "select (select count(*) from asks where id = '$owned_ask' and issue_key is null and artifact_id = '$owner_document'
              and node_kind = 'ask' and node_address = '$owned_ask') || '|'
           || (select count(*) from graph_tuples where from_kind = 'ask' and from_id = '$owned_ask' and kind = 'owned_by'
              and to_kind = 'artifact' and to_id = '$owner_ref' and asserted) || '|'
-          || (select count(*) from graph_edges where from_kind = 'ask' and from_id = '$owned_ask' and kind = 'owned_by'
+          || (select count(*) from graph_edges_20261203125611 where from_kind = 'ask' and from_id = '$owned_ask' and kind = 'owned_by'
              and to_kind = 'artifact' and to_id = '$owner_ref')"
 wait_settled H2 "the document $owner_ref and its ask $owned_ask"
 pass H2 "the agent bearer opened the ask $owned_ask on $owner_ref, a document of $project that belongs to no issue, which owns it"

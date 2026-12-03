@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // heldTuples is the store side of a kind held triple by triple (projection.tuples): every
@@ -193,10 +194,10 @@ const edgeSuffix = "_edge"
 // edge the view answers that no tuple states is a row no tuple states, a tuple the view answers no
 // edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
-// The view's last restatement (store/migrations/20261126050007_graph_edges_store_class_last.up.sql:
-// 20261125163553's arms with 20261120122700's filter of the tuple arm, and 20261126050002's class
-// `store` and lens_block arm, which answer none of these ties) answers each of these ties from one
-// arm, which the projection row decides. For a row that names its
+// Migration 20261203125611_graph_edges_store_class creates store.GraphEdgesView
+// (graph_edges_20261203125611): 20261125163554's arms (with 20261120122700's filter of the tuple
+// arm), plus the class `store` and lens_block arm, which answer none of these ties. It answers
+// each of these ties from one arm, which the projection row decides. For a row that names its
 // node, the tuple arm answers the newest tuple of the triple while it asserts, out of a node not
 // gone: shaped, from_ask and decided_by out of a block node, and shaped out of an ask's node, while
 // a block_refs row of that node, kind and far end stands (a block's pointer only while its target
@@ -219,7 +220,7 @@ const edgeSuffix = "_edge"
 // that kind counts beside it.
 func edgeProjection(name, kind, note, unmarked, pastBound string, holders ...string) projection {
 	return projection{
-		name: name, nodeKind: strings.Join(holders, ", "), table: "graph_edges", note: note, emptyAgrees: true,
+		name: name, nodeKind: strings.Join(holders, ", "), table: store.GraphEdgesView, note: note, emptyAgrees: true,
 		rows:      graphEdgesOut(kind, unmarked, holders...),
 		tuples:    heldTuples(`t.kind = '`+kind+`'`, holders...),
 		pastBound: pastBound,
@@ -252,10 +253,10 @@ const (
 // either.
 func graphEdgesOut(kind, unmarked string, holders ...string) string {
 	read := `
-		select 'graph_edges ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
+		select '` + store.GraphEdgesView + ` ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
 		from graph_nodes n
 		cross join lateral (
-			select e.kind, e.to_kind, e.to_id from graph_edges e
+			select e.kind, e.to_kind, e.to_id from ` + store.GraphEdgesView + ` e
 			where e.from_kind = n.kind and ` + kindIn("e.from_kind", holders) + `
 			  and e.from_id = n.id and e.kind = '` + kind + `'
 			offset 0

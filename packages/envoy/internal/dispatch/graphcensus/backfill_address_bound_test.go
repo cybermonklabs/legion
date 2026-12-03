@@ -76,12 +76,12 @@ func TestTheBackfillLeavesOutAnOwnedByTuplePastTheBound(t *testing.T) {
 	}
 	var edges int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges where from_kind = $1 and from_id = $2 and kind = $3 and to_id = $4
+		select count(*) from `+store.GraphEdgesView+` where from_kind = $1 and from_id = $2 and kind = $3 and to_id = $4
 	`, graphstore.KindComment, commentID, graphstore.TupleOwnedBy, refKey).Scan(&edges); err != nil {
 		t.Fatalf("count the comment's owned_by edges: %v", err)
 	}
 	if edges != 1 {
-		t.Fatalf("graph_edges answers %d owned_by edge(s) of the comment, want exactly one from the old arm", edges)
+		t.Fatalf("%s answers %d owned_by edge(s) of the comment, want exactly one from the old arm", store.GraphEdgesView, edges)
 	}
 }
 

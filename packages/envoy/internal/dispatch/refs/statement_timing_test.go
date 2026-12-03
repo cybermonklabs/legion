@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -152,7 +153,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	issueIDs := []string{subjects.Issue}
 	runner.Pair(t, "refs.BacklinkCounts over an issue",
-		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
+		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL(store.GraphEdgesView, "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
 		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}})
 
 	// The ask page's count: every ask of one issue at once, each ask's own clarification thread
@@ -166,7 +167,7 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatal("backlinkArms declares no arm for an ask, so the ask page's count has no statement")
 	}
 	runner.Pair(t, "refs.BacklinkCounts over an issue's asks",
-		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
+		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL(store.GraphEdgesView, "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
 		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}})
 
 	// The edges pairs' subjects, each with the count it was chosen by.
@@ -178,7 +179,7 @@ func TestStatementTimings(t *testing.T) {
 	comment := itemBlocksSubject(t, runner, ItemComment)
 	document := timingSubject(t, runner, "subjects.AnchoredDocument, by its ref_key", "links that end at its current blocks", `
 		select a.ref_key, (select count(*) from document_blocks d
-		                   join graph_edges g on g.to_kind = 'block' and g.to_id = d.node_id
+		                   join `+store.GraphEdgesView+` g on g.to_kind = 'block' and g.to_id = d.node_id
 		                   where d.artifact_id = a.id)
 		from artifacts a where a.id = $1::uuid`, subjects.AnchoredDocument)
 
@@ -354,7 +355,7 @@ func itemBlocksSubject(t *testing.T, runner *benchtime.Runner, kind ItemKind) st
 	}
 	return timingSubject(t, runner, "the "+string(kind)+" whose "+blocks+" most links end at", "links", `
 		select b.`+tables.item+`::text, count(*) from `+tables.blocks+` b
-		join graph_edges g on g.to_kind = '`+kind.BlockKind()+`' and g.to_id = b.node_id
+		join `+store.GraphEdgesView+` g on g.to_kind = '`+kind.BlockKind()+`' and g.to_id = b.node_id
 		where b.position is not null
 		group by b.`+tables.item+` order by count(*) desc, b.`+tables.item+` limit 1`)
 }

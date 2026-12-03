@@ -1269,13 +1269,13 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	// The view answers both edges, so the read below meets them and has to skip them.
 	var listed int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges
+		select count(*) from `+store.GraphEdgesView+`
 		where (from_kind = 'telepathy' and to_kind = 'issue' and to_id = $1)
 		   or (from_kind = 'issue' and from_id = $1 and to_kind = 'telepathy')`, issue.Key).Scan(&listed); err != nil {
-		t.Fatalf("read the unknown kind's edges out of graph_edges: %v", err)
+		t.Fatalf("read the unknown kind's edges out of %s: %v", store.GraphEdgesView, err)
 	}
 	if listed != 2 {
-		t.Fatalf("graph_edges holds %d of the two edges of the unknown kind, so the read below never meets them", listed)
+		t.Fatalf("%s holds %d of the two edges of the unknown kind, so the read below never meets them", store.GraphEdgesView, listed)
 	}
 	if after := read("beside an unknown kind"); after != now {
 		t.Fatalf("the unknown kind changed the read:\n before %v\n after  %v", now, after)

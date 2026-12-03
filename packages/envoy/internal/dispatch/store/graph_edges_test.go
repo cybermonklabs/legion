@@ -55,9 +55,9 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		t.Fatalf("seed graph: %v", err)
 	}
 
-	rows, err := store.Pool.Query(ctx, `select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from graph_edges`)
+	rows, err := store.Pool.Query(ctx, `select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from `+GraphEdgesView)
 	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
+		t.Fatalf("read %s: %v", GraphEdgesView, err)
 	}
 	defer rows.Close()
 	var got []graphEdgeRow
@@ -69,7 +69,7 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 		got = append(got, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate graph_edges: %v", err)
+		t.Fatalf("iterate %s: %v", GraphEdgesView, err)
 	}
 	want := []graphEdgeRow{
 		{"message", ids.Message, "mentions", "issue", "CORE-2", true},
@@ -112,31 +112,31 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	sortGraphEdges(got)
 	sortGraphEdges(want)
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("graph_edges = %#v\nwant %#v", got, want)
+		t.Fatalf("%s = %#v\nwant %#v", GraphEdgesView, got, want)
 	}
 
 	// With sequential scans disabled the planner still falls back to one when no index can
 	// serve an arm, so a plan free of them proves every arm of the view has the index 0032
 	// gives it for the predicates the read API pushes down.
 	for name, query := range map[string]string{
-		"to artifact":            `select * from graph_edges where to_kind = 'artifact' and to_id = 'CORE-1/spec'`,
-		"to issue":               `select * from graph_edges where to_kind = 'issue' and to_id = 'CORE-1'`,
-		"to component":           `select * from graph_edges where to_kind = 'component' and to_id = 'CORE/web'`,
-		"from ask":               `select * from graph_edges where from_kind = 'ask' and from_id = '` + ids.PlainAsk + `'`,
-		"from issue":             `select * from graph_edges where from_kind = 'issue' and from_id = 'CORE-2'`,
-		"from block":             `select * from graph_edges where from_kind = 'block' and from_id = 'CORE-1/spec#b1'`,
-		"to a document's blocks": `select * from graph_edges where to_kind = 'block' and to_id in (select node_id from document_blocks where artifact_id = '` + ids.Spec + `')`,
-		"to comment":             `select * from graph_edges where to_kind = 'comment' and to_id = '` + ids.AnchoredComment + `'`,
-		"to message":             `select * from graph_edges where to_kind = 'message' and to_id = '` + ids.Message + `'`,
-		"to comment block":       `select * from graph_edges where to_kind = 'comment_block' and to_id = 'comment/` + ids.AnchoredComment + `#b1'`,
-		"from comment block":     `select * from graph_edges where from_kind = 'comment_block' and from_id = 'comment/` + ids.AnchoredComment + `#b1'`,
-		"to message block":       `select * from graph_edges where to_kind = 'message_block' and to_id = 'message/` + ids.Message + `#b1'`,
-		"from message block":     `select * from graph_edges where from_kind = 'message_block' and from_id = 'message/` + ids.Message + `#b1'`,
-		"to a comment's blocks":  `select * from graph_edges where to_kind = 'comment_block' and to_id in (select node_id from comment_blocks where comment_id = '` + ids.AnchoredComment + `')`,
-		"to a message's blocks":  `select * from graph_edges where to_kind = 'message_block' and to_id in (select node_id from message_blocks where message_id = '` + ids.Message + `')`,
-		"to ask block":           `select * from graph_edges where to_kind = 'ask_block' and to_id = 'ask/` + ids.PlainAsk + `#b1'`,
-		"from ask block":         `select * from graph_edges where from_kind = 'ask_block' and from_id = 'ask/` + ids.PlainAsk + `#b1'`,
-		"to an ask's blocks":     `select * from graph_edges where to_kind = 'ask_block' and to_id in (select node_id from ask_blocks where ask_id = '` + ids.PlainAsk + `')`,
+		"to artifact":            `select * from ` + GraphEdgesView + ` where to_kind = 'artifact' and to_id = 'CORE-1/spec'`,
+		"to issue":               `select * from ` + GraphEdgesView + ` where to_kind = 'issue' and to_id = 'CORE-1'`,
+		"to component":           `select * from ` + GraphEdgesView + ` where to_kind = 'component' and to_id = 'CORE/web'`,
+		"from ask":               `select * from ` + GraphEdgesView + ` where from_kind = 'ask' and from_id = '` + ids.PlainAsk + `'`,
+		"from issue":             `select * from ` + GraphEdgesView + ` where from_kind = 'issue' and from_id = 'CORE-2'`,
+		"from block":             `select * from ` + GraphEdgesView + ` where from_kind = 'block' and from_id = 'CORE-1/spec#b1'`,
+		"to a document's blocks": `select * from ` + GraphEdgesView + ` where to_kind = 'block' and to_id in (select node_id from document_blocks where artifact_id = '` + ids.Spec + `')`,
+		"to comment":             `select * from ` + GraphEdgesView + ` where to_kind = 'comment' and to_id = '` + ids.AnchoredComment + `'`,
+		"to message":             `select * from ` + GraphEdgesView + ` where to_kind = 'message' and to_id = '` + ids.Message + `'`,
+		"to comment block":       `select * from ` + GraphEdgesView + ` where to_kind = 'comment_block' and to_id = 'comment/` + ids.AnchoredComment + `#b1'`,
+		"from comment block":     `select * from ` + GraphEdgesView + ` where from_kind = 'comment_block' and from_id = 'comment/` + ids.AnchoredComment + `#b1'`,
+		"to message block":       `select * from ` + GraphEdgesView + ` where to_kind = 'message_block' and to_id = 'message/` + ids.Message + `#b1'`,
+		"from message block":     `select * from ` + GraphEdgesView + ` where from_kind = 'message_block' and from_id = 'message/` + ids.Message + `#b1'`,
+		"to a comment's blocks":  `select * from ` + GraphEdgesView + ` where to_kind = 'comment_block' and to_id in (select node_id from comment_blocks where comment_id = '` + ids.AnchoredComment + `')`,
+		"to a message's blocks":  `select * from ` + GraphEdgesView + ` where to_kind = 'message_block' and to_id in (select node_id from message_blocks where message_id = '` + ids.Message + `')`,
+		"to ask block":           `select * from ` + GraphEdgesView + ` where to_kind = 'ask_block' and to_id = 'ask/` + ids.PlainAsk + `#b1'`,
+		"from ask block":         `select * from ` + GraphEdgesView + ` where from_kind = 'ask_block' and from_id = 'ask/` + ids.PlainAsk + `#b1'`,
+		"to an ask's blocks":     `select * from ` + GraphEdgesView + ` where to_kind = 'ask_block' and to_id in (select node_id from ask_blocks where ask_id = '` + ids.PlainAsk + `')`,
 	} {
 		plan := explainWithoutSeqScan(t, store, query)
 		for _, table := range []string{"refs", "artifacts", "asks", "comments", "messages", "issues", "issue_links", "ask_followers", "issue_component_members", "issue_components", "document_blocks", "block_refs", "document_block_versions", "comment_blocks", "message_blocks", "comment_block_refs", "message_block_refs", "ask_blocks", "ask_block_refs"} {
@@ -169,10 +169,10 @@ func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 	}
 
 	rows, err := store.Pool.Query(ctx, `
-		select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from graph_edges
+		select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from `+GraphEdgesView+`
 		where from_kind = 'block'`)
 	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
+		t.Fatalf("read %s: %v", GraphEdgesView, err)
 	}
 	defer rows.Close()
 	var got []graphEdgeRow
@@ -184,7 +184,7 @@ func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 		got = append(got, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate graph_edges: %v", err)
+		t.Fatalf("iterate %s: %v", GraphEdgesView, err)
 	}
 	want := []graphEdgeRow{
 		{"block", "CORE-1/spec#b1", "mentions", "issue", "CORE-2", true},
@@ -246,10 +246,10 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 	}
 
 	rows, err := store.Pool.Query(ctx, `
-		select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from graph_edges
+		select from_kind, from_id, kind, to_kind, to_id, source_seq is not null from `+GraphEdgesView+`
 		where from_kind in ('comment_block', 'message_block', 'ask_block') or to_kind in ('comment_block', 'message_block', 'ask_block')`)
 	if err != nil {
-		t.Fatalf("read graph_edges: %v", err)
+		t.Fatalf("read %s: %v", GraphEdgesView, err)
 	}
 	defer rows.Close()
 	var got []graphEdgeRow
@@ -261,7 +261,7 @@ func TestItemBlockArmsAreGraphEdges(t *testing.T) {
 		got = append(got, row)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate graph_edges: %v", err)
+		t.Fatalf("iterate %s: %v", GraphEdgesView, err)
 	}
 	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
 	askBlock := "ask/" + ask + "#b1"

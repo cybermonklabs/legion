@@ -296,16 +296,16 @@ func TestAnAttributeHistoryWrittenByTheBlockIndexReadsBackAsARelationHistoryDoes
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) filter (where kind = 'part_of' and to_kind = 'artifact' and to_id = $3),
 		       count(*) filter (where to_kind = $4 or to_id = any($5))
-		from graph_edges where from_kind = $1 and from_id = $2
+		from `+store.GraphEdgesView+` where from_kind = $1 and from_id = $2
 	`, refs.BlockNodeKind, subject, refKey, graphstore.KindValue,
 		[]string{graphstore.StateLive, graphstore.StateGone, graphstore.VisibilityProject}).Scan(&edges, &literals); err != nil {
 		t.Fatalf("read the edges of %s: %v", subject, err)
 	}
 	if edges != 1 {
-		t.Errorf("graph_edges holds %d edges from %s to its document %s, want the one its in_document tuple states: its row names its node, so the tuple arm answers it",
-			edges, subject, refKey)
+		t.Errorf("%s holds %d edges from %s to its document %s, want the one its in_document tuple states: its row names its node, so the tuple arm answers it",
+			store.GraphEdgesView, edges, subject, refKey)
 	}
 	if literals != 0 {
-		t.Errorf("graph_edges holds %d edges from %s whose far end is a value, want none: the tuple arm excludes a literal far end", literals, subject)
+		t.Errorf("%s holds %d edges from %s whose far end is a value, want none: the tuple arm excludes a literal far end", store.GraphEdgesView, literals, subject)
 	}
 }

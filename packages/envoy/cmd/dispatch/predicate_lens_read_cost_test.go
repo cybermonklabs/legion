@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -114,12 +115,12 @@ const predicateCostSessionJIT = `select current_setting('jit'), coalesce((select
 	join pg_database d on d.oid = s.setdatabase where d.datname = current_database() and s.setrole = 0), '{}')`
 
 // predicateCostInboundLookup is the lookup the tuples-into-a-node read makes of one block, $1 its
-// node id, read as a value before the read as readEdgeRows reads it: the edges of graph_edges into
-// it, newest first, as refs' readEdgeRows selects them, less the predicate of each far end, which
-// reads graph_nodes and no index of graph_tuples.
+// node id, read as a value before the read as readEdgeRows reads it: the edges of
+// store.GraphEdgesView into it, newest first, as refs' readEdgeRows selects them, less the
+// predicate of each far end, which reads graph_nodes and no index of graph_tuples.
 const predicateCostInboundLookup = `
 	select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq
-	from graph_edges g where g.to_kind = 'block' and g.to_id = (select $1::text)
+	from ` + store.GraphEdgesView + ` g where g.to_kind = 'block' and g.to_id = (select $1::text)
 	order by g.created_at desc, g.kind, g.from_kind, g.from_id`
 
 // predicateCostControlOf reads LEGION_READ_COST_CONTROL: empty where it is unset, which is the

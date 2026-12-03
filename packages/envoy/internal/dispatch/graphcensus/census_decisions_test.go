@@ -380,26 +380,26 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 
 	var edges []string
 	for _, held := range projections {
-		if held.table != "graph_edges" {
+		if held.table != store.GraphEdgesView {
 			continue
 		}
 		edges = append(edges, held.name)
 		plan := planWithoutSeqScans(t, database, held.rows)
-		if keyed := requireKeyedTupleReads(t, keys, "graph_edges' "+held.name, plan); keyed != 1 {
-			t.Errorf("graph_edges' %s reads graph_tuples through %d keyed scan(s), want 1: the probe of each node's tuples",
-				held.name, keyed)
+		if keyed := requireKeyedTupleReads(t, keys, store.GraphEdgesView+"'s "+held.name, plan); keyed != 1 {
+			t.Errorf("%s's %s reads graph_tuples through %d keyed scan(s), want 1: the probe of each node's tuples",
+				store.GraphEdgesView, held.name, keyed)
 		}
 		for _, scan := range explaintest.IndexScans(t, plan) {
 			if strings.HasPrefix(scan.Index, "graph_tuples") && !strings.Contains(scan.Cond, "from_id = n.id") {
-				t.Errorf("graph_edges' %s reads %s under the condition %q, want it keyed by each node's id: %s",
-					held.name, scan, scan.Cond, plan)
+				t.Errorf("%s's %s reads %s under the condition %q, want it keyed by each node's id: %s",
+					store.GraphEdgesView, held.name, scan, scan.Cond, plan)
 			}
 		}
 	}
 	for _, tie := range []string{refs.TupleShaped, refs.TupleFromAsk, graphstore.TupleDecidedBy,
 		graphstore.TupleFollowedBy, "ask_parent", "ask_anchor"} {
 		if !slices.Contains(edges, tie+edgeSuffix) {
-			t.Errorf("the census holds graph_edges' answer of %v, and not of %s, a tie graph_edges answers", edges, tie)
+			t.Errorf("the census holds %s's answer of %v, and not of %s, a tie %s answers", store.GraphEdgesView, edges, tie, store.GraphEdgesView)
 		}
 	}
 }
@@ -651,9 +651,9 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 	}
 	var answered int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges where from_kind = 'block' and from_id = $1 and kind = 'shaped' and to_id = $2
+		select count(*) from `+store.GraphEdgesView+` where from_kind = 'block' and from_id = $1 and kind = 'shaped' and to_id = $2
 	`, decision, far).Scan(&answered); err != nil || answered != 1 {
-		t.Fatalf("graph_edges answers the shaped row past the bound %d time(s) (%v), want once, so this test would hold nothing", answered, err)
+		t.Fatalf("%s answers the shaped row past the bound %d time(s) (%v), want once, so this test would hold nothing", store.GraphEdgesView, answered, err)
 	}
 	report := storeCensusOf(t, database)
 	requireTheCensusAgrees(t, "the census of a shaped row past the bound", report)

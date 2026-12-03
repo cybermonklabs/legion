@@ -286,12 +286,12 @@ func storeNodeKinds(t *testing.T, ctx context.Context, database *store.Store) []
 	}
 	var definition string
 	if err := database.Pool.QueryRow(ctx,
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('`+store.GraphEdgesView+`'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
 	}
 	matches := viewNodeKind.FindAllStringSubmatch(definition, -1)
 	if len(matches) == 0 {
-		t.Fatalf("the graph_edges definition names no node kind this test can read:\n%s", definition)
+		t.Fatalf("the %s definition names no node kind this test can read:\n%s", store.GraphEdgesView, definition)
 	}
 	for _, match := range matches {
 		held[match[1]] = struct{}{}

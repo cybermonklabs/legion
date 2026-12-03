@@ -189,13 +189,13 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	}
 	var edges int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges
+		select count(*) from `+store.GraphEdgesView+`
 		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5`,
 		graphstore.KindLens, lens, graphstore.TupleHasKind, graphstore.KindLensKind, added.ID).Scan(&edges); err != nil {
 		t.Fatalf("read the lens's has_kind edge: %v", err)
 	}
 	if edges != 1 {
-		t.Errorf("graph_edges holds %d has_kind edges from the lens to %s, want one", edges, added.ID)
+		t.Errorf("%s holds %d has_kind edges from the lens to %s, want one", store.GraphEdgesView, edges, added.ID)
 	}
 	if node, found, err := refs.Node(ctx, database.Pool, model.Actor{}, graphstore.KindLensKind, added.ID, true); err != nil || !found ||
 		node.Ref != "dispatch://lens_kind/"+added.ID {

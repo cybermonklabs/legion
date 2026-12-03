@@ -457,7 +457,7 @@ func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) s
 // nothing points at, which must be absent from every answer.
 func viewBacklinkTargets(t *testing.T, q Queryer, toKind string) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select distinct to_id from graph_edges where to_kind = $1 order by to_id`, toKind)
+	rows, err := q.Query(context.Background(), `select distinct to_id from `+store.GraphEdgesView+` where to_kind = $1 order by to_id`, toKind)
 	if err != nil {
 		t.Fatalf("read the %s nodes the view points at: %v", toKind, err)
 	}
@@ -516,7 +516,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	var arms int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from (
-			select distinct g.from_kind, g.kind from graph_edges g where g.to_kind = 'issue' and g.to_id = $1
+			select distinct g.from_kind, g.kind from `+store.GraphEdgesView+` g where g.to_kind = 'issue' and g.to_id = $1
 		) pair
 	`, fixture.manyArms).Scan(&arms); err != nil {
 		t.Fatalf("count the arms pointing at %s: %v", fixture.manyArms, err)
@@ -547,7 +547,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 			if err != nil {
 				t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 			}
-			want := docstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+			want := docstest.ViewBacklinkCounts(t, pool, store.GraphEdgesView, toKind, ids, nodeKinds, exclusions)
 			if !maps.Equal(counts, want) {
 				t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 			}
@@ -761,7 +761,7 @@ var graphViewArms = []graphViewArm{
 	// mentionBacklinkArms reads graph_tuples for exactly that reason.
 	{table: "graph_tuples"},
 	// The store's arm over the relations out of a finding of a lens, which writes its from_kind,
-	// lens_block, as a literal and every other item as a column (migration 20261126050002): its
+	// lens_block, as a literal and every other item as a column (migration 20261203125611): its
 	// edges are counted by the arms of the store alone (storedFrom) that name a lens_block.
 	{table: "graph_tuples", fromKind: "lens_block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
@@ -787,17 +787,17 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	fixture := newBacklinkFixture(t)
 	var definition string
 	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef('`+store.GraphEdgesView+`'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
 	}
 
 	got := parseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
-		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
+		t.Fatalf("%s's arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
 			"Declare each new arm in backlinkArms (or, when its to_kind is a column, in mentionBacklinkArms), "+
 			"add it to graphViewArms in this test, and fill it in newBacklinkFixture.",
-			strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
+			store.GraphEdgesView, strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
 	}
 
 	// An arm whose to_kind is a literal is a structural arm, and backlinkArms must declare it
@@ -877,7 +877,7 @@ func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
 	var arms []graphViewArm
 	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+		where := fmt.Sprintf("arm %d of %s", index+1, store.GraphEdgesView)
 		lines := strings.Split(text, "\n")
 		if !strings.HasPrefix(lines[0], " SELECT ") {
 			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
