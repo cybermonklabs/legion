@@ -7,21 +7,26 @@ package api
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -72,6 +77,7 @@ type driveWorld struct {
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
 	values                                             map[string]string
+	resultIssues                                       map[string]string
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -109,32 +115,83 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	return world
 }
 
-// newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener
-// and the test hooks, and mints the four tokens; it seeds nothing else.
-func newDriveRig(t *testing.T) *driveWorld {
+const v1SampleSize = 30
+
+func driveRepository(i int) (owner, repo string) {
+	if i == 0 {
+		owner, repo, _ := strings.Cut(driveRepo, "/")
+		return owner, repo
+	}
+	return fmt.Sprintf("org-%02d", i), fmt.Sprintf("repo-%02d", i)
+}
+
+// driveKeys are the two signing keys a replay must use again.
+type driveKeys struct {
+	AppPEM string
+	Caller []byte
+}
+
+func newDriveKeys(t *testing.T) driveKeys {
 	t.Helper()
-	raw := storetest.Open(t)
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	app, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate the GitHub App's key: %v", err)
 	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	caller, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate the caller's key: %v", err)
+	}
+	encoded, err := x509.MarshalECPrivateKey(caller)
+	if err != nil {
+		t.Fatalf("marshal the caller's key: %v", err)
+	}
+	return driveKeys{
+		AppPEM: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(app)})),
+		Caller: encoded,
+	}
+}
+
+// newDriveRig builds a drive on its own database with fresh credentials.
+func newDriveRig(t *testing.T) *driveWorld {
+	t.Helper()
+	raw := storetest.Open(t)
+	world := newDriveRigOn(t, raw, newDriveKeys(t), 1, true)
+	seedPeople(t, raw, drivePerson)
+	world.mintTokens(t, time.Now().Add(pastTheRun))
+	return world
+}
+
+// newDriveRigOn installs the same stand-ins on a supplied database without minting credentials.
+func newDriveRigOn(t *testing.T, raw *store.Store, keys driveKeys, samples int, trace bool) *driveWorld {
+	t.Helper()
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, resultIssues: map[string]string{}}
+	key, err := x509.ParseECPrivateKey(keys.Caller)
+	if err != nil {
+		t.Fatalf("parse the caller's saved key: %v", err)
+	}
+	caller := ciphertokentest.NewCallerWith(t, key)
+	world.caller = &brokerCaller{caller: caller, jkt: caller.JKT()}
+	var tracer pgx.QueryTracer
+	if trace {
+		tracer = world.tracer
+	}
+	sessions := make([]string, 0, samples)
+	interests := make(map[string][]string, samples)
+	for i := range samples {
+		project, session, _ := driveSampleIdentity(i)
+		sessions = append(sessions, strings.ReplaceAll(driveSessionsJSON[1:len(driveSessionsJSON)-1], driveSession, session))
+		interests[session] = []string{"notifications.dispatch.issue." + project + "-1.>", "notifications.dispatch.document." + project + ".>"}
+	}
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:         raw,
-		tracer:        world.tracer,
+		tracer:        tracer,
 		testHooks:     true,
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: keys.AppPEM},
 		githubAPIBase: world.github.serve(t),
-		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
-			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
-		}),
+		envoyURL:      driveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 	})
 	world.rig.served.readWorkers = &backgroundWork{}
 	world.tracer.waitWork = world.waitReadWork
-	world.caller = newBrokerCaller(t)
-	seedPeople(t, raw, drivePerson)
-	world.mintTokens(t)
 	return world
 }
 
@@ -202,32 +259,19 @@ func driveWaitForWork(ctx context.Context, work *backgroundWork) error {
 	}
 }
 
+type driveMachineTokens struct {
+	ReadOnly, Writer             string
+	ReadOnlyAnswer, WriterAnswer ciphertoken.Introspection
+}
+
 // mintTokens says the two broker tokens to the stub broker, for the caller's key, and mints P's
 // two personal tokens through the route a person mints one on; each is held to be the credential
 // it must be.
-func (w *driveWorld) mintTokens(t *testing.T) {
+func (w *driveWorld) mintTokens(t *testing.T, expiry time.Time) driveMachineTokens {
 	t.Helper()
-	// The narrowed token expires past the run (pastTheRun), staged state: one that lapsed in the
-	// middle of the run would be refused as expired.
-	answer := ciphertokentest.NarrowedAnswers(t, w.caller.jkt, driveSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
-	if answer.Person != drivePerson || answer.AsOf != "" {
-		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, drivePerson)
-	}
-	writer := answer
-	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
-	w.readOnly, w.writer = "the-drive-read-only-token", "the-drive-writer-token"
-	w.rig.broker.Says(w.readOnly, answer)
-	w.rig.broker.Says(w.writer, writer)
-	for _, token := range []struct {
-		name     string
-		readOnly bool
-	}{{w.readOnly, true}, {w.writer, false}} {
-		actor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", token.name, nil))
-		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != token.readOnly ||
-			actor.Owner == nil || *actor.Owner != drivePerson || actor.ID != driveSession {
-			t.Fatalf("%s: Dispatch's actor is %+v (%v), want session %s of %s, read-only %v", token.name, actor, err, driveSession, drivePerson, token.readOnly)
-		}
-	}
+	tokens := w.machineTokens(t, expiry)
+	w.stageMachineTokens(tokens)
+	w.checkMachineTokens(t)
 	for _, token := range []struct {
 		target   *string
 		scopes   []string
@@ -244,6 +288,43 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 				token.scopes, credential, err, drivePerson, token.readOnly)
 		}
 		*token.target = minted.Token
+	}
+	return tokens
+}
+
+func (w *driveWorld) machineTokens(t *testing.T, expiry time.Time) driveMachineTokens {
+	t.Helper()
+	// The narrowed token expires past the run (pastTheRun), staged state: one that lapsed in the
+	// middle of the run would be refused as expired.
+	answer := ciphertokentest.NarrowedAnswers(t, w.caller.jkt, driveSession, expiry.Unix())["machine-login"]
+	if answer.Person != drivePerson || answer.AsOf != "" {
+		t.Fatalf("the golden machine-login answer names %q with the cut %q, want %s and no cut", answer.Person, answer.AsOf, drivePerson)
+	}
+	writer := answer
+	writer.ProjectScope, writer.Scope = ciphertoken.ProjectScopePerson, ""
+	return driveMachineTokens{
+		ReadOnly: "the-drive-read-only-token", Writer: "the-drive-writer-token",
+		ReadOnlyAnswer: answer, WriterAnswer: writer,
+	}
+}
+
+func (w *driveWorld) stageMachineTokens(tokens driveMachineTokens) {
+	w.readOnly, w.writer = tokens.ReadOnly, tokens.Writer
+	w.rig.broker.Says(w.readOnly, tokens.ReadOnlyAnswer)
+	w.rig.broker.Says(w.writer, tokens.WriterAnswer)
+}
+
+func (w *driveWorld) checkMachineTokens(t *testing.T) {
+	t.Helper()
+	for _, token := range []struct {
+		name     string
+		readOnly bool
+	}{{w.readOnly, true}, {w.writer, false}} {
+		actor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", token.name, nil))
+		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != token.readOnly ||
+			actor.Owner == nil || *actor.Owner != drivePerson || actor.ID != driveSession {
+			t.Fatalf("%s: Dispatch's actor is %+v (%v), want session %s of %s, read-only %v", token.name, actor, err, driveSession, drivePerson, token.readOnly)
+		}
 	}
 }
 
@@ -308,50 +389,69 @@ const driveSpec = "# The drive\n\n" +
 	"A paragraph the anchors quote: before the cut, and after it.\n\n" +
 	"- [ ] A task of the spec\n"
 
-// seed writes every kind of state the GET rows read. Each step says which rows read it.
+func driveSampleIdentity(i int) (project, session, person string) {
+	if i == 0 {
+		return driveProject, driveSession, drivePerson
+	}
+	return fmt.Sprintf("DRV%02d", i), fmt.Sprintf("ses_%012x", i), fmt.Sprintf("drive%02d@example.com", i)
+}
+
 func (w *driveWorld) seed(t *testing.T) {
 	t.Helper()
-	alice, ada := "alice", drivePerson
-	w.values["session"] = driveSession
-	w.values["person"] = drivePerson
-	w.values["project"] = driveProject
-	w.values["relatedProject"] = driveRelatedProject
-	w.values["precheckProject"] = precheckRelatedProject
+	w.seedSample(t, 0)
+}
 
-	// The projects: the drive project, whose default repository is driveRepo, defaulting to P and
-	// reading its architecture from legion/arch; and the two projects with no work and no term
-	// statistics.
-	for _, project := range []string{driveProject, driveRelatedProject, precheckRelatedProject} {
-		w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
+// seedSample writes every kind of state the GET rows read. Each step says which rows read it.
+func (w *driveWorld) seedSample(t *testing.T, i int) {
+	t.Helper()
+	project, session, ada := driveSampleIdentity(i)
+	alice := "alice"
+	repoOwner, repoName := driveRepository(i)
+	repo := repoOwner + "/" + repoName
+	related, precheck, suffix := driveRelatedProject, precheckRelatedProject, ""
+	if i != 0 {
+		seedPeople(t, w.raw, ada)
+		related, precheck, suffix = fmt.Sprintf("RELB%02d", i), "", fmt.Sprintf("-%02d", i)
 	}
-	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/default-repository", map[string]any{"repo": driveRepo}, http.StatusOK)
-	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)
-	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/architecture-sources/legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
-	w.as(t, alice, http.MethodPost, "/api/v1/projects/"+driveProject+"/architecture-sources/legion/arch/sync", nil, http.StatusOK)
+	w.values["session"], w.values["person"], w.values["project"] = session, ada, project
+	w.values["relatedProject"], w.values["precheckProject"] = related, precheck
+	w.values["githubOwner"], w.values["githubRepo"] = repoOwner, repoName
+
+	// The drive project has a default repository and assignee and reads its architecture from
+	// legion/arch. The related projects have no work and no term statistics.
+	for _, key := range []string{project, related, precheck} {
+		if key != "" {
+			w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
+		}
+	}
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
+	w.as(t, alice, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/legion/arch/sync", nil, http.StatusOK)
 
 	// The Legion daemon setting, naming a daemon nothing samples here.
 	daemon := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(daemon.Close)
-	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
 	// The drive issue, routed to S, with a child, and a finished issue with its plan and steps.
 	issue := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": driveProject, "title": "The drive reads every row", "spec": driveSpec,
+		"project": project, "title": "The drive reads every row", "spec": strings.Replace(driveSpec, "#r1}", "#r1"+suffix+"}", 1),
 	}, http.StatusCreated))
 	w.values["issue"] = issue.Key
 	w.values["issueRef"] = url.QueryEscape("dispatch://" + issue.Key)
 	w.values["spec"] = issue.PrimaryArtifactID
 	w.values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
-	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + driveSession, "assignee": ada}, http.StatusOK)
+	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
 	w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": driveProject, "title": "A child the drive issue holds", "parent": issue.Key,
+		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
 	}, http.StatusCreated)
 	finished := decodeBody[model.Issue](t, w.as(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": driveProject, "title": "Finished work with a plan",
+		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
-	daemonActor := daemonSessionOf(driveProject)
+	daemonActor := daemonSessionOf(project)
 	putPlanRecordOK(t, w.rig.handler, finished, uuid.NewString(), defaultPlanBody(daemonActor, 1))
-	recordRuns(t, w.rig.handler, driveProject, finished,
+	recordRuns(t, w.rig.handler, project, finished,
 		run{"step", "planner", 1, new(at(0)), new(at(5)), "passed"},
 		run{"step", "implementer", 2, new(at(5)), new(at(20)), "passed"},
 	)
@@ -360,11 +460,11 @@ func (w *driveWorld) seed(t *testing.T) {
 	// The drive issue's steps, handoff and role holders.
 	putStepOK(t, w.rig.handler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
 	w.values["phase"] = "planning"
-	handoff := w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
+	handoff := w.asSession(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/handoffs/planning",
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.values["handoff"] = idOf(t, "handoff", handoff)
 	if published := putRoleHoldersAs(t, w.rig.handler, issue.Key, map[string]any{
-		"holders": []issueRoleHolder{{Role: "implementer", Session: driveSession}}, "actor": daemonActor,
+		"holders": []issueRoleHolder{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
@@ -372,20 +472,21 @@ func (w *driveWorld) seed(t *testing.T) {
 	// Documents: notes in two versions, reviewed; the decisions; a project document; and a file in
 	// S's conversation.
 	owner := "/api/v1/issues/" + issue.Key
-	uploadDocument(t, w.rig.handler, owner, "notes.md", "# Notes\n\nThe first version.\n")
-	notes := uploadDocument(t, w.rig.handler, owner, "notes.md", "# Notes\n\nThe second version.\n")
+	uploadDocument(t, w.rig.handler, owner, "notes"+suffix+".md", "# Notes\n\nThe first version.\n")
+	notes := uploadDocument(t, w.rig.handler, owner, "notes"+suffix+".md", "# Notes\n\nThe second version.\n")
 	w.values["notes"] = notes.Artifact.ID
 	w.values["notesSlug"] = notes.Artifact.Slug
 	openApprovalAsk(t, w.rig.handler, notes.Artifact.ID)
 	w.as(t, ada, http.MethodPost, "/api/v1/artifacts/"+notes.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 	decisions := uploadDocument(t, w.rig.handler, owner, "decisions.md",
-		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1.\n")
+		"## Read every row\n\nShapes dispatch://"+issue.Key+"/spec#r1"+suffix+".\n")
 	w.values["decisionsRef"] = url.QueryEscape("dispatch://" + issue.Key + "/artifact/" + decisions.Artifact.Slug)
-	guide := uploadDocument(t, w.rig.handler, "/api/v1/projects/"+driveProject, "guide.md", "# Guide\n\nHow the drive project works.\n")
+	guide := uploadDocument(t, w.rig.handler, "/api/v1/projects/"+project, "guide"+suffix+".md", "# Guide\n\nHow the drive project works.\n")
 	w.values["guide"] = guide.Artifact.ID
 	w.values["guideSlug"] = guide.Artifact.Slug
-	file := multipartRequest(t, w.rig.handler, "/api/v1/agents/"+driveSession+"/artifacts", map[string]string{"name": "notes.txt"},
-		"notes.txt", "text/plain", []byte("Plain notes in S's conversation."), ada)
+	fileName := "notes" + suffix + ".txt"
+	file := multipartRequest(t, w.rig.handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": fileName},
+		fileName, "text/plain", []byte("Plain notes in S's conversation."), ada)
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload a file to S's conversation: status=%d body=%s", file.Code, file.Body.String())
 	}
@@ -418,12 +519,12 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// Messages: P's message to S on the issue and S's reply; P's direct message to S.
 	message := createIssueMessage(t, w.rig.handler, issue.Key, map[string]any{
-		"body": "P's message to the session.", "target": "session:" + driveSession, "delivery": "btw",
+		"body": "P's message to the session.", "target": "session:" + session, "delivery": "btw",
 	}, ada)
 	w.values["message"] = message.ID
-	w.asSession(t, driveSession, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+	w.asSession(t, session, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 		map[string]any{"body": "The session's reply.", "in_reply_to": message.ID}, http.StatusCreated)
-	if direct := postAgentMessage(t, w.rig.handler, driveSession, map[string]any{"body": "P's direct note to the session.", "delivery": "btw"}, ada); direct.Code != http.StatusCreated {
+	if direct := postAgentMessage(t, w.rig.handler, session, map[string]any{"body": "P's direct note to the session.", "delivery": "btw"}, ada); direct.Code != http.StatusCreated {
 		t.Fatalf("P's direct message to S: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 
@@ -446,13 +547,13 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, alice, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way does the drive go?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
 	}, http.StatusCreated)
-	answered := openAskAs(t, w.rig.handler, issue.Key, driveSession, "Shall the session go on?")
+	answered := openAskAs(t, w.rig.handler, issue.Key, session, "Shall the session go on?")
 	w.values["followedAsk"] = answered
 	w.as(t, ada, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil}, http.StatusOK)
 	w.values["ask"] = openAnchoredAsk(t, w.rig.handler, issue.Key, "spec", "after it", "Is the cut in the right place?")
 
 	// A broadcast to S.
-	broadcast := postBroadcast(t, w.rig.handler, map[string]any{"body": "Report your state.", "delivery": "btw", "session_ids": []string{driveSession}}, ada)
+	broadcast := postBroadcast(t, w.rig.handler, map[string]any{"body": "Report your state.", "delivery": "btw", "session_ids": []string{session}}, ada)
 	if broadcast.Code != http.StatusCreated {
 		t.Fatalf("broadcast to S: status=%d body=%s", broadcast.Code, broadcast.Body.String())
 	}
@@ -460,18 +561,18 @@ func (w *driveWorld) seed(t *testing.T) {
 
 	// A priority the drive issue advances.
 	w.values["priority"] = createTestPriority(t, w.rig.handler, map[string]any{
-		"id": "drive-every-row", "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
+		"id": "drive-every-row" + suffix, "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
 	}, alice).ID
 	w.as(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.values["priority"]}}, http.StatusOK)
 
 	// A spec source of the drive project, named as a person names one, which the spec sources row
 	// lists.
-	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/spec-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
+	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/spec-sources/"+driveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
 
 	// P's own state: the issue pinned, the notes read, and S's conversation pinned.
 	w.as(t, ada, http.MethodPut, "/api/v1/me/issues/"+issue.Key+"/state", map[string]any{"pinned": true}, http.StatusOK)
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
-	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
+	putAgentState(t, w.rig.handler, ada, session, map[string]any{"pinned": true})
 
 	// The results: a verification document with a before_merge, an after_merge and a
 	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
@@ -487,35 +588,23 @@ func (w *driveWorld) seed(t *testing.T) {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
 	}
-	w.github.answersPulls(func(repo, sha string) string {
-		if sha != headCommit {
-			return `[]`
-		}
-		return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
-			"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
-			"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
-			issue.Key+" the work", repo, baseMergeCommit, headCommit, repo)
-	})
-	w.github.answersCompare(func(base, head string) string {
-		if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {
-			return "behind"
-		}
-		return "diverged"
-	})
+	w.resultIssues[repo] = issue.Key
+	w.github.serveDriveResults(w.resultIssues)
 
 	// The delivery and going state the GETs that write read (seedWrites), and the session answers
 	// row's window, which starts at a moment fixed here, before every write the seed made, so two
 	// reads of it answer one since rather than each its own three days back.
-	w.seedWrites(t)
+	w.seedWriteSample(t, i)
 	w.values["answersSince"] = url.QueryEscape(time.Now().UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
 
 	// A CI reconcile pass, and the near-copy gate's answer to a drive project create.
-	openCIPass(t, w.raw, uuid.NewString(), time.Minute)
+	if i == 0 {
+		openCIPass(t, w.raw, uuid.NewString(), time.Minute)
+	}
 	var nearCopy string
 	if err := w.raw.Pool.QueryRow(context.Background(), `
 		select id::text from near_copy_checks where project_key = $1 order by created_at limit 1
-	`, driveProject).Scan(&nearCopy); err != nil {
+	`, project).Scan(&nearCopy); err != nil {
 		t.Fatalf("read the near-copy gate's answer to a drive project create: %v", err)
 	}
 	w.values["nearCopy"] = nearCopy
@@ -533,6 +622,28 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, alice, http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 }
 
+// serveDriveResults restores what GitHub knew about the recorded checks at seed time.
+func (g *driveGitHub) serveDriveResults(issues map[string]string) {
+	issues = maps.Clone(issues)
+	g.answersPulls(func(repo, sha string) string {
+		issue, known := issues[repo]
+		if !known || sha != headCommit {
+			return `[]`
+		}
+		return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
+			"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
+			"updated_at":"2026-11-05T07:15:08Z",
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
+			issue+" the work", repo, baseMergeCommit, headCommit, repo)
+	})
+	g.answersCompare(func(base, head string) string {
+		if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {
+			return "behind"
+		}
+		return "diverged"
+	})
+}
+
 // seedWrites writes the state the GETs that write read (getWriteDrives): the delivery settings and
 // three deploy runs on main with no job the settings name as production's, each the unmatched run
 // of one delivery read, the newest the timeline's, the middle the measures', the oldest the
@@ -540,9 +651,16 @@ func (w *driveWorld) seed(t *testing.T) {
 // credential.
 func (w *driveWorld) seedWrites(t *testing.T) {
 	t.Helper()
-	settings := pipelineSettings()
-	if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
+	w.seedWriteSample(t, 0)
+}
+
+func (w *driveWorld) seedWriteSample(t *testing.T, i int) {
+	t.Helper()
+	if i == 0 {
+		settings := pipelineSettings()
+		if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
+			t.Fatalf("seed the delivery settings: %v", err)
+		}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	runs := []struct {
@@ -550,6 +668,10 @@ func (w *driveWorld) seedWrites(t *testing.T) {
 		id   int64
 		at   time.Time
 	}{{"pipelineRun", 9001, now.Add(-30 * time.Hour)}, {"measuresRun", 9002, now.Add(-20 * time.Hour)}, {"timelineRun", 9003, now.Add(-10 * time.Hour)}}
+	if i != 0 {
+		runs = runs[:1]
+		runs[0].id += int64(10 * i)
+	}
 	for _, unmatched := range runs {
 		seedPipelineRun(t, w.raw.Pool, delivery.DeliveryRun{
 			RunID: unmatched.id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: unmatched.at,
@@ -558,12 +680,14 @@ func (w *driveWorld) seedWrites(t *testing.T) {
 		}, []pipelineFixtureJob{{name: "build / unit", conclusion: "success", start: unmatched.at, end: unmatched.at.Add(5 * time.Minute)}})
 		w.values[unmatched.name] = strconv.FormatInt(unmatched.id, 10)
 	}
-	window := func(at time.Time) (string, string) {
-		return url.QueryEscape(at.Add(-time.Minute).Format(time.RFC3339)), url.QueryEscape(at.Add(time.Minute).Format(time.RFC3339))
+	if i == 0 {
+		window := func(at time.Time) (string, string) {
+			return url.QueryEscape(at.Add(-time.Minute).Format(time.RFC3339)), url.QueryEscape(at.Add(time.Minute).Format(time.RFC3339))
+		}
+		w.values["timelineFrom"], w.values["timelineTo"] = window(runs[2].at)
+		w.values["measuresFrom"], w.values["measuresTo"] = window(runs[1].at)
+		w.values["pipelineAt"] = url.QueryEscape(now.Format(time.RFC3339))
 	}
-	w.values["timelineFrom"], w.values["timelineTo"] = window(runs[2].at)
-	w.values["measuresFrom"], w.values["measuresTo"] = window(runs[1].at)
-	w.values["pipelineAt"] = url.QueryEscape(now.Format(time.RFC3339))
 
 	writerActor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", w.writer, nil))
 	if err != nil {

@@ -812,6 +812,41 @@ the driver set the run aside, the counts did not reconcile, or a judged route an
 4xx other than 429. With `--subscribers reported`, the four subscriber routes are shown
 as report-only and their latency and status do not decide the verdict.
 
+## Compare `/api/v1` answers between commits
+
+Run this in a build Job from a checkout that contains both commits:
+
+```bash
+bash packages/envoy/loadtest/compare-answers.sh "$POSTGRES_BIN_DIR" "$BASE_COMMIT" "$HEAD_COMMIT" "$WORK_DIR"
+```
+
+Use a non-root user, Go, Python 3, and PostgreSQL binaries with the `vector` extension installed.
+Give the Job a work directory short enough to hold a PostgreSQL Unix socket path. The script starts
+its own PostgreSQL server without a TCP listener. It seeds once using the base build and the head's
+test drives, checks that two base replays agree, then compares the head with the base. Each replay
+starts from a new copy of the template. Each GET that writes uses a separate copy.
+
+The dump walks the mounted `/api/v1` GET table. It reads 30 distinct objects, including the largest
+seeded case, for each path, query or caller that selects an object. A row that selects no object
+reports zero selected objects and still sends a request with each of its drive's credentials and
+forms. The dump sends each request with and without display trees and with and without an `as_of`
+cut. The template fills the keyword history up to the saved cut so the historical search rows
+can answer it. The script prints the count of identical bodies, the objects per row, and the volatile
+members replaced in the comparison. It keeps every other byte, including the credential in the
+`whoami` answer. The work directory holds the JSON lines and test logs. Each line's `body` is
+base64 so the dump can round-trip arbitrary bytes. The seed state contains test credentials and
+signing keys; it is private to this run.
+
+Any unexpected status or difference fails the command. To check that a real body change is
+detected, run:
+
+```bash
+bash packages/envoy/loadtest/compare-answers.sh --control "$POSTGRES_BIN_DIR" "$BASE_COMMIT" "$HEAD_COMMIT" "$WORK_DIR"
+```
+
+The head replay changes one saved reply. The comparison must exit nonzero and name the changed
+body.
+
 ## Run the series
 
 ```bash
