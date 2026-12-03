@@ -397,6 +397,81 @@ func TestTheCopyDoesNothingOnceTheContractDropsTheTable(t *testing.T) {
 	}
 }
 
+// On a server below PostgreSQL 17, which lacks the transaction_timeout that every transaction of
+// the copy sets first, a tick copies nothing. With the copy's read of server_version_num answering
+// 160000 (serverVersion), each of two ticks does nothing and logs one line, which names the
+// server's version, the missing transaction_timeout, and that the copy and C1 wait for PostgreSQL
+// 17 or later, and no other line of the copy; no hook of a transaction or a plan of the copy fires,
+// and the owed entry, the spans and the copy row are as they were. Given the server's own version
+// again, the next ticks copy the document.
+func TestTheCopyCopiesNothingOnAServerBelowPostgreSQL17(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	document := newCopyDocument(t, database, "below-17")
+	legacyWrite(t, database, document.ID, 1, []string{"child", "holder"}, []string{"beta", "alpha beta gamma"})
+	const spansQuery = `select artifact_id::text, block_id, version, coalesce(text, held_in || '@' || start || '+' || length) from document_block_spans`
+	spans, copyRow := textsOf(t, database, spansQuery), copyState(t, database)
+	found, generation, rehold, _ := owedEntry(t, database, document.ID)
+	if !found {
+		t.Fatal("main's statement left the document owed nothing, so this test proves nothing")
+	}
+	service, logs := copyService(t, database)
+	c := &service.blockTextsCopy
+	var fired []string
+	record := func(_ context.Context, event copyEvent) error {
+		fired = append(fired, event.Step+" "+event.Stage)
+		return nil
+	}
+	c.duringCopyBatch, c.duringVerifyRange, c.duringOversizedCopy, c.duringOwedEntry = record, record, record, record
+	c.duringCopyPlan = func(ctx context.Context, event copyEvent) { _ = record(ctx, event) }
+	c.stopCopy = func(event copyEvent) bool {
+		_ = record(context.Background(), event)
+		return false
+	}
+	read := 0
+	c.serverVersion = func(version int) int {
+		read = version
+		return 160000
+	}
+	loop := &copyLoop{service: service}
+	for tick := 1; tick <= 2; tick++ {
+		if copied := loop.tick(t); copied != (BlockTextsCopied{}) || loop.cursors.BlockTexts != "" {
+			t.Errorf("tick %d on a server below PostgreSQL 17 did %+v and left the owed documents' cursor at %q, want nothing done and the cursor where it was",
+				tick, copied, loop.cursors.BlockTexts)
+		}
+	}
+	if read == 0 {
+		t.Error("the ticks handed serverVersion no server_version_num: the copy did not read the server's version")
+	}
+	lines := linesHolding(logs.String(), "block texts")
+	if count := strings.Count(lines, "\n"); count != 2 {
+		t.Errorf("the two ticks logged %d lines of the copy, want one each:\n%s", count, lines)
+	}
+	for line := range strings.Lines(lines) {
+		for _, want := range []string{"level=WARN", "server_version_num=160000", "transaction_timeout", "C1", "PostgreSQL 17 or later"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("the copy's line on a server below PostgreSQL 17 does not say %q:\n%s", want, line)
+			}
+		}
+	}
+	if len(fired) != 0 {
+		t.Errorf("the ticks on a server below PostgreSQL 17 ran transactions or plans of the copy, whose hooks saw %v", fired)
+	}
+	if after, generationAfter, reholdAfter, _ := owedEntry(t, database, document.ID); !after || generationAfter != generation || derefInt(reholdAfter) != derefInt(rehold) {
+		t.Errorf("after the ticks the owed entry is found %v with generation %d and rehold %v, want it as it was: generation %d, rehold %v",
+			after, generationAfter, reholdAfter, generation, rehold)
+	}
+	requireSameTexts(t, "document_block_spans after the ticks", textsOf(t, database, spansQuery), spans)
+	if state := copyState(t, database); state != copyRow {
+		t.Errorf("after the ticks the copy reads %s, want it as it was: %s", state, copyRow)
+	}
+
+	c.serverVersion, c.duringCopyBatch, c.duringVerifyRange, c.duringOversizedCopy, c.duringOwedEntry, c.duringCopyPlan, c.stopCopy =
+		nil, nil, nil, nil, nil, nil, nil
+	loop.untilCopied(t, database, document.ID)
+	requireConsistent(t, database)
+}
+
 // A tick of the reconciliation that an arm before the windows, the retirement and the copy ends
 // with an error hands back each of their cursors as it was given, so the next tick goes on past
 // the owner or the owed document each had reached rather than from the first one again. The
@@ -810,6 +885,92 @@ func TestAStalePlanOfAStoredFormIsNotApplied(t *testing.T) {
 			loop.untilCopied(t, database, document.ID)
 			requireSpan(t, database, document.ID, "beta", 1, spanAs{heldIn: "B", start: 6, length: 4})
 			requireConsistent(t, database)
+		})
+	}
+}
+
+// The copy plans the repair of a version main's statement rewrote, and a write of this build that
+// commits during the plan's own read, which its REPEATABLE READ snapshot does not see, changes the
+// version again before the repair's first locked batch: in one row main's statement rewrote a
+// holder, whose dependent the repair detaches first, and in the other a dependent, which it stores
+// as its own text. Each time that first batch finds the generation raised and writes nothing, the
+// tick counts and logs no mismatch, logs no failure and leaves the document owed as this build's
+// write left it, and the next tick plans again and gives the version its stored form.
+func TestAStalePlanOfARepairIsNotApplied(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		// step is the repair's first batch; rewrite is the block main's statement rewrites and its
+		// text; markdown and blocks are the version this build writes during the plan's read, and
+		// want how the spans store each block after it, and after the copy.
+		step     string
+		rewrite  [2]string
+		markdown string
+		blocks   []handBlock
+		want     map[string]spanAs
+	}{
+		{"a rewritten holder", copyStepDetach, [2]string{"A", "alpha beta, rewritten"},
+			"alpha beta, rewritten twice", []handBlock{{"A", 0, 27}, {"beta", 6, 10}},
+			map[string]spanAs{"A": {text: "alpha beta, rewritten twice"}, "beta": {heldIn: "A", start: 6, length: 4}}},
+		{"a rewritten dependent", copyStepRepair, [2]string{"beta", "beta, rewritten"},
+			"alpha beta\n\nbeta, rewritten twice", []handBlock{{"A", 0, 10}, {"beta", 12, 33}},
+			map[string]spanAs{"A": {text: "alpha beta"}, "beta": {text: "beta, rewritten twice"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			document := newCopyDocument(t, database, "stale-repair")
+			writeHandVersion(t, database, document.ID, 1, "alpha beta", false, handBlock{"A", 0, 10}, handBlock{"beta", 6, 10})
+			requireSpan(t, database, document.ID, "beta", 1, spanAs{heldIn: "A", start: 6, length: 4})
+			legacyWrite(t, database, document.ID, 1, []string{c.rewrite[0]}, []string{c.rewrite[1]})
+			service, logs := copyService(t, database)
+			var once sync.Once
+			service.blockTextsCopy.duringCopyPlan = func(_ context.Context, event copyEvent) {
+				if event.Artifact == document.ID && event.Stage == copyStageRowsRead {
+					once.Do(func() { writeHandVersion(t, database, document.ID, 1, c.markdown, true, c.blocks...) })
+				}
+			}
+			var repairBatches []copyEvent
+			service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+				switch event.Step {
+				case copyStepDetach, copyStepReplace, copyStepRepair:
+					if event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack {
+						repairBatches = append(repairBatches, event)
+					}
+				}
+				return nil
+			}
+			requireStored := func(when string) {
+				t.Helper()
+				for block, want := range c.want {
+					if got := readSpan(t, database, document.ID, block, 1); got != want {
+						t.Errorf("%s, %s@v1 is stored as %s, want %s", when, block, got, want)
+					}
+				}
+			}
+			loop := &copyLoop{service: service}
+			copied := loop.tick(t)
+			if len(repairBatches) == 0 || repairBatches[0].Step != c.step || repairBatches[0].Stage != copyStageRolledBack || repairBatches[0].Rows != 0 {
+				t.Fatalf("the repair's batches of the stale plan ended %+v, want the first, its %s, rolled back having written nothing", repairBatches, c.step)
+			}
+			if counted := copyCount(t, database, `select mismatches from document_block_spans_copy`); copied.Mismatches != 0 || counted != 0 {
+				t.Errorf("the tick counted %d mismatches and the copy row %d, want none", copied.Mismatches, counted)
+			}
+			for _, line := range []string{"read back another text", "left a document owed"} {
+				if lines := linesHolding(logs.String(), line); lines != "" {
+					t.Errorf("the tick of the stale plan logged:\n%s", lines)
+				}
+			}
+			if !owedOf(t, database, document.ID) {
+				t.Fatal("the tick of the stale plan left the document owed nothing")
+			}
+			requireStored("after the tick of the stale plan")
+			loop.untilCopied(t, database, document.ID)
+			requireStored("once the copy is done")
+			requireConsistent(t, database)
+			want := textsOf(t, database, oldTextsQuery)
+			refstest.ApplyContract(t, database.Pool)
+			requireSameTexts(t, "the history after the contract migrations", textsOf(t, database, historyTextsQuery), want)
 		})
 	}
 }
@@ -1330,19 +1491,35 @@ func TestACopyBatchHoldsNoReadOrWriteOfItsDocumentForASecond(t *testing.T) {
 // inside one statement (pg_sleep) on a context the Go deadline does not end, the statement is
 // cancelled at statement_timeout and the batch rolls back; paused so inside one statement on the
 // batch's own context, its Go deadline ends the statement, and pgx cancels it on the server and
-// closes the connection; and paused across its Go deadline between two statements, for less than
-// the idle bound, it holds the lock until the statement after the pause fails on that deadline and
-// the batch rolls back. Each time this build's write of the document's next version, from another
+// closes the connection; paused across its Go deadline between two statements, for less than the
+// idle bound, it holds the lock until the statement after the pause fails on that deadline and
+// the batch rolls back; and paused between two statements past the idle bound but within its Go
+// deadline, as Go work between two statements under the lock can take, its session is ended at the
+// idle bound, and the statement after the pause fails on the ended session, which the copy counts
+// as a missed bound though no deadline of its own has passed, whether the client reads the
+// server's error (25P03) or, its socket closed first, as a reset can reach it first, finds the
+// connection lost. Each time this build's write of the document's next version, from another
 // connection, waits behind the batch and commits within a second of the moment the batch took the
-// lock, its new history row read back in both tables; the batch's work is lost, the document stays
-// owed, and the next tick copies it. After the ended batch, and after the next tick's committed
-// one, every idle connection of the pool reads each of the four settings as the session's default,
-// in a transaction of its own: the committed batch's connection among them, and the ended batch's
-// where its session outlived it.
+// lock, its new history row read back in both tables; the batch's work is lost, the document's
+// batch cap halves for the next ticks, the document stays owed, and the next tick copies it. After
+// the ended batch, and after the next tick's committed one, every idle connection of the pool
+// reads each of the four settings as the session's default, in a transaction of its own: the
+// committed batch's connection among them, and the ended batch's where its session outlived it.
 func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *testing.T) {
 	// Not parallel: it times a write against the copy's bounds, which the package's parallel
 	// tests would load.
 	const pause = 2 * time.Second
+	// idlePause is past the idle bound by 100 ms and short of copyBatchDeadline by 200 ms.
+	// pastTheIdleBound sleeps it in a batch's hook, and answers an error where the sleep passed the
+	// batch's Go deadline, after which the row would tell nothing of the idle bound.
+	const idlePause = copyIdleBound + 100*time.Millisecond
+	pastTheIdleBound := func(ctx context.Context) error {
+		time.Sleep(idlePause)
+		if ctx.Err() != nil {
+			return fmt.Errorf("the pause of %s passed the batch's Go deadline", idlePause)
+		}
+		return nil
+	}
 	for _, row := range []struct {
 		name string
 		// pause holds the batch, from its hook, as tx, and answers the hook's error, which ended
@@ -1379,6 +1556,15 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			time.Sleep(time.Until(deadline) + 60*time.Millisecond)
 			return nil
 		}, func(err error) bool { return err == nil }, "no error: the statement after the pause fails on the Go deadline", false},
+		{"a pause between two statements past the idle bound, within the batch's Go deadline", func(ctx context.Context, _ pgx.Tx) error {
+			return pastTheIdleBound(ctx)
+		}, func(err error) bool { return err == nil }, "no error: the server ends the session at the idle bound while the hook sleeps, within the batch's Go deadline", true},
+		{"a pause between two statements past the idle bound, the server's error never read", func(ctx context.Context, tx pgx.Tx) error {
+			if err := pastTheIdleBound(ctx); err != nil {
+				return err
+			}
+			return tx.Conn().PgConn().Conn().Close()
+		}, func(err error) bool { return err == nil }, "no error: the hook closes the batch's socket once the server has ended its session", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -1434,6 +1620,9 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			}
 			if !owedOf(t, database, document.ID) {
 				t.Error("the document is owed nothing after its paused batch ended")
+			}
+			if halved := service.blockTextsCopy.capOf(document.ID); halved != copyBatchRows/2 {
+				t.Errorf("after the ended batch the document's batches take %d rows, want the cap halved to %d", halved, copyBatchRows/2)
 			}
 			if kept := slices.Contains(requirePoolDefaults(t, database, "the ended batch"), batch); kept == row.session {
 				t.Errorf("the ended batch's connection, backend %d, is in the pool %v, want it there only where its session outlived the batch", batch, kept)
@@ -2169,6 +2358,7 @@ func TestAnOversizedTextIsCopiedInATransactionOfItsOwn(t *testing.T) {
 		{"a copy longer than the batch's Go deadline", oversizedCopyPastTheBatchDeadline},
 		{"a 9 MB child in a 20 MB holder", oversizedChildInAHolder},
 		{"a repair of that holder", oversizedRepairOfTheHolder},
+		{"a repaired holder within the cap whose dependent's old text is over it", oversizedLargeDependentOfARepairedHolder},
 		{"a short child near the end of a large holder", oversizedShortChildNearTheEnd},
 		{"a legacy rewrite into a substring during an initial copy, before B's write", oversizedSubstringBeforeTheWrite},
 		{"a legacy rewrite into a substring during an initial copy, after B's write", oversizedSubstringAfterTheWrite},
@@ -2364,6 +2554,38 @@ func oversizedRepairOfTheHolder(t *testing.T, r *oversizedRow) {
 		t.Errorf("the repair ran the transactions of its own %q, want %q", steps, want)
 	}
 	requireLargeSpan(t, r.database, r.document.ID, "child", spanIn("holder", rewritten, at, child))
+}
+
+// oversizedLargeDependentOfARepairedHolder is the row a repaired holder within the cap whose
+// dependent's old text is over it: this build writes a version whose holder, a short text, holds a
+// dependent, and main's statement then rewrites both at the same version, the holder to another
+// short text and the dependent to a 9 MB text. The repair of the holder detaches the dependent,
+// which takes its old row's 9 MB text, alone, in a transaction of its own scaled to that text and
+// logged as every large key's is, and no ordinary detach batch writes a row; the holder is then
+// replaced, and the version reaches its stored form, each text its own.
+func oversizedLargeDependentOfARepairedHolder(t *testing.T, r *oversizedRow) {
+	writeHandVersion(t, r.database, r.document.ID, 1, "alpha beta", false, handBlock{"holder", 0, 10}, handBlock{"dependent", 6, 10})
+	requireSpan(t, r.database, r.document.ID, "dependent", 1, spanAs{heldIn: "holder", start: 6, length: 4})
+	const holder = "alpha beta, rewritten"
+	dependent := largeText(17, oversizedChildBytes)
+	r.legacyWrite(t, []string{"dependent", "holder"}, []string{dependent, holder})
+	var ordinary []copyEvent
+	r.service.blockTextsCopy.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+		if event.Artifact == r.document.ID && event.Step == copyStepDetach && event.Stage == copyStageCommitted && event.Rows > 0 {
+			ordinary = append(ordinary, event)
+		}
+		return nil
+	}
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	detaches := r.large.of(copyStepDetach, "dependent")
+	if len(detaches) != 1 || detaches[0].ended != copyStageCommitted || detaches[0].bytes != int64(len(dependent)) {
+		t.Errorf("the dependent of %d bytes was detached in %d transactions of its own, ended %v, want one committed, scaled to its bytes", len(dependent), len(detaches), endings(detaches))
+	}
+	if len(ordinary) != 0 {
+		t.Errorf("ordinary detach batches wrote rows: %+v, want the dependent detached only in its own transaction", ordinary)
+	}
+	requireLargeSpan(t, r.database, r.document.ID, "dependent", spanAs{text: dependent})
+	requireSpan(t, r.database, r.document.ID, "holder", 1, spanAs{text: holder})
 }
 
 // oversizedShortChildNearTheEnd is the row a short child near the end of a large holder: a

@@ -9,13 +9,15 @@ package docs
 // sweeping, the next documents of document_block_texts keyset on artifact_id, each given its owed
 // entry first, and then, while it is verifying, checks document_block_texts against the spans in
 // key ranges. Where document_block_texts is gone, as after the contract migration of
-// dispatch://INFRA-7288's pull request, it does nothing and logs nothing.
+// dispatch://INFRA-7288's pull request, it does nothing and logs nothing; on a server below
+// PostgreSQL 17, which lacks the transaction_timeout its bounds set, it copies nothing and logs one
+// line a tick that says so.
 //
 // Every transaction of the copy that takes a document's owner lock begins with the server bounds
 // statement (copyBoundsStatement), each setting local to the transaction, so the server ends the
 // session, and with it every lock, once the transaction passes its bound or waits between two
 // statements, whatever the client does. A batch reads, holds and writes under the lock; a version
-// over the cap, and the stored form of a repaired version, are planned outside the lock in a
+// over the cap, and a repaired version and its stored form, are planned outside the lock in a
 // read-only REPEATABLE READ transaction, and each of their locked batches first checks that the
 // document's owed generation is the one the plan read, which every write of either build raises.
 // A key whose own text or whose holder's text is over the byte cap is read and written in a
@@ -26,6 +28,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"slices"
 	"sync"
 	"time"
@@ -64,23 +68,28 @@ const (
 	oversizedCopyBytesPerSecond int64 = 32 << 20
 )
 
-// copyStatementBound and copyTransactionBound are a locked batch's server bounds: each statement
-// at most 500 ms, the whole transaction at most 800 ms. copyListBatch is how many owed entries,
-// and how many documents of the sweep, one read lists.
+// copyStatementBound, copyTransactionBound and copyIdleBound are a locked batch's server bounds:
+// each statement at most 500 ms, the whole transaction at most 800 ms, and at most 200 ms idle
+// between two statements. copyListBatch is how many owed entries, and how many documents of the
+// sweep, one read lists. copyServerVersion is the least server_version_num the copy runs on:
+// PostgreSQL 17, the first release that knows transaction_timeout, which copyBoundsStatement sets
+// first, so on an earlier one every transaction of the copy would fail at that statement.
 const (
 	copyStatementBound   = 500 * time.Millisecond
 	copyTransactionBound = 800 * time.Millisecond
+	copyIdleBound        = 200 * time.Millisecond
 	copyListBatch        = 20
+	copyServerVersion    = 170000
 )
 
 // copyBoundsStatement is the first statement of every transaction of the copy that writes or takes
 // a document's owner lock (dispatch://INFRA-7336/comment/10aed022-050a-4c1c-a672-2792afe9d1b6):
-// Postgres ends the session once the transaction passes $1 or waits 200 ms between two statements,
-// a lock wait ends at 500 ms and each statement at $2. transaction_timeout starts its timer when it
-// is set, so it is set first. Each setting is local to the transaction (is_local true), so a later
-// transaction on the same pool connection gets none of them.
+// Postgres ends the session once the transaction passes $1 or waits $3 (copyIdleBound) between two
+// statements, a lock wait ends at 500 ms and each statement at $2. transaction_timeout starts its
+// timer when it is set, so it is set first. Each setting is local to the transaction (is_local
+// true), so a later transaction on the same pool connection gets none of them.
 const copyBoundsStatement = `select set_config('transaction_timeout', $1, true),
-	set_config('idle_in_transaction_session_timeout', '200ms', true),
+	set_config('idle_in_transaction_session_timeout', $3, true),
 	set_config('lock_timeout', '500ms', true),
 	set_config('statement_timeout', $2, true)`
 
@@ -166,15 +175,10 @@ const (
 		on conflict (artifact_id, block_id, version) do update set
 			text = null, held_in = excluded.held_in, start = excluded.start, length = excluded.length
 		returning block_id, version`
-	// copyDetachStatement gives at most $4 rows of version $2 of document $1 held in $3 a text of
-	// their own: each its old row's, where one exists, else the text it holds. The rows are chosen
-	// once, in the subquery the array holds, and each is then reached by the primary key, its old
-	// row and its holder read for it by theirs, so the statement's work is its rows whatever plan
-	// the table's statistics give. Joined to the rows it chose, the update was planned, where the
-	// statistics counted the holder's dependents as one, from every row of the version, each
-	// compared with every chosen row (TestEveryCopyStepIsBoundedOnALargeDocument). The foreign key
-	// of held_in keeps the holder there while a row is held in it.
-	copyDetachStatement = `
+	// copyDetachSet is the start of copyDetachStatement and copyDetachKeyStatement, up to the
+	// condition that chooses their rows: each row of version $2 of document $1 it updates, held in
+	// $3, takes a text of its own, its old row's, where one exists, else the text it holds.
+	copyDetachSet = `
 		update document_block_spans s set
 			text = (
 				select case when t.block_id is not null then t.text else substr(h.text, s.start + 1, s.length) end
@@ -183,11 +187,25 @@ const (
 				where h.artifact_id = $1 and h.block_id = $3 and h.version = $2
 			),
 			held_in = null, start = null, length = null
-		where s.artifact_id = $1 and s.version = $2 and s.block_id = any(array(
+		where s.artifact_id = $1 and s.version = $2 and `
+	// copyDetachStatement gives at most $4 rows of version $2 of document $1 held in $3 a text of
+	// their own (copyDetachSet). The rows are chosen once, in the subquery the array holds, and
+	// each is then reached by the primary key, its old row and its holder read for it by theirs, so
+	// the statement's work is its rows whatever plan the table's statistics give. Joined to the rows
+	// it chose, the update was planned, where the statistics counted the holder's dependents as
+	// one, from every row of the version, each compared with every chosen row
+	// (TestEveryCopyStepIsBoundedOnALargeDocument). The foreign key of held_in keeps the holder
+	// there while a row is held in it.
+	copyDetachStatement = copyDetachSet + `s.block_id = any(array(
 			select d.block_id from document_block_spans d
 			where d.artifact_id = $1 and d.version = $2 and d.held_in = $3
 			order by d.block_id limit $4
 		))
+		returning s.block_id`
+	// copyDetachKeyStatement gives row $4 of version $2 of document $1, where it is held in $3, a
+	// text of its own (copyDetachSet), reached by the primary key: a dependent whose old text is
+	// over the byte cap, which a repair detaches alone.
+	copyDetachKeyStatement = copyDetachSet + `s.block_id = $4 and s.held_in = $3
 		returning s.block_id`
 	// copyHeldCountStatement counts the rows of version $2 of document $1 held in $3, through
 	// document_block_spans_held_in.
@@ -277,10 +295,10 @@ const (
 )
 
 // copyEvent is what the copy hands a test hook: the step and its stage, the document and the
-// version (0 for a batch of several), the key of a large key's transaction (for a detach, the
-// holder until it has detached a dependent, and that dependent from then on) and the bytes that
-// scale its limits, the rows the step wrote, Held of them as spans, or the keys it compared, and
-// the transaction while one is open.
+// version (0 for a batch of several), the key of a large key's transaction (for a large holder's
+// detach, the holder until it has detached a dependent, and that dependent from then on) and the
+// bytes that scale its limits, the rows the step wrote, Held of them as spans, or the keys it
+// compared, and the transaction while one is open.
 type copyEvent struct {
 	Step, Stage string
 	Artifact    string
@@ -325,6 +343,9 @@ type blockTextsCopy struct {
 	// stopCopy is given each step once its transaction has committed and each plan once it is
 	// made; where it answers true, the tick ends there, as a stop of the process would end it.
 	stopCopy func(event copyEvent) bool
+	// serverVersion is given the server_version_num a tick read and answers the one the tick goes
+	// by; the read one where it is nil.
+	serverVersion func(read int) int
 
 	mu sync.Mutex
 	// sizes is, by document, the cap of its batches and the keys of its check ranges that a
@@ -816,15 +837,28 @@ func (tick *copyTick) now() time.Time {
 
 // copyBlockTexts runs one tick of the copy arm, from after in the owed entries (empty: the start),
 // and answers what it did and where the next tick's owed entries start. It does nothing at all
-// where document_block_texts is gone. A document it cannot copy is logged and left owed; the error
-// it answers is the context's or one of its own reads'.
+// where document_block_texts is gone. On a server below PostgreSQL 17 (copyServerVersion), whose
+// version it reads in the same statement, it copies nothing, runs no transaction of the copy, and
+// logs one line that says why. A document it cannot copy is logged and left owed; the error it
+// answers is the context's or one of its own reads'.
 func (s *Service) copyBlockTexts(ctx context.Context, after string) (BlockTextsCopied, string, error) {
 	var present bool
-	if err := s.store.Pool.QueryRow(ctx, `select to_regclass('public.document_block_texts') is not null`).Scan(&present); err != nil {
-		return BlockTextsCopied{}, after, fmt.Errorf("read whether document_block_texts is there: %w", err)
+	var version int
+	if err := s.store.Pool.QueryRow(ctx, `
+		select to_regclass('public.document_block_texts') is not null, current_setting('server_version_num')::integer
+	`).Scan(&present, &version); err != nil {
+		return BlockTextsCopied{}, after, fmt.Errorf("read whether document_block_texts is there, and the server's version: %w", err)
 	}
 	if !present {
 		return BlockTextsCopied{Absent: true}, "", nil
+	}
+	if hook := s.blockTextsCopy.serverVersion; hook != nil {
+		version = hook(version)
+	}
+	if version < copyServerVersion {
+		s.log().Warn("dispatch: block texts copy copies nothing: the server lacks transaction_timeout, which PostgreSQL 17 added and every transaction of the copy sets first, so the copy, and the contract migration C1 that waits for it, wait for PostgreSQL 17 or later",
+			"server_version_num", version)
+		return BlockTextsCopied{}, after, nil
 	}
 	tick := &copyTick{s: s, c: &s.blockTextsCopy}
 	tick.budget = tick.c.limits.perTick()
@@ -1359,11 +1393,12 @@ func (tick *copyTick) planned(document string, number int, step string) bool {
 }
 
 // repairVersion repairs one version of document whose spans read some key otherwise than its old
-// row, or store it otherwise than the stored form, and sets the version's stored form: it names
-// the version in rehold in its first batch that writes a row of it; copies each key that differs
-// from its old row, the old row winning, each holder's dependents first taking a text of their
-// own; and once no key differs, plans the stored form outside the lock and sets it in batches,
-// the last of which sets rehold null. It answers whether the version reached its stored form.
+// row, or store it otherwise than the stored form, and sets the version's stored form, each from a
+// plan made outside the lock: it names the version in rehold in its first batch that writes a row
+// of it; copies each key that differs from its old row, the old row winning, each holder's
+// dependents first taking a text of their own (runRepair); and once no key differs, sets the
+// stored form in batches, the last of which sets rehold null. It answers whether the version
+// reached its stored form.
 func (tick *copyTick) repairVersion(ctx context.Context, document string, number int) (bool, error) {
 	for range 3 {
 		if tick.over() {
@@ -1393,24 +1428,43 @@ func (tick *copyTick) repairVersion(ctx context.Context, document string, number
 			}
 			return tick.runPlanned(ctx, document, number, entry.generation, chunks, copyStepForm, true)
 		}
-		if done, err := tick.runRepair(ctx, document, v, holders, others); err != nil || !done {
+		if done, err := tick.runRepair(ctx, document, v, entry.generation, holders, others); err != nil || !done {
 			return false, err
 		}
 	}
 	return false, nil
 }
 
-// runRepair copies what repairOps found: for each holder, its dependents' own texts in batches of
-// the cap, then, in a batch of its own that first counts again the rows held in it, the holder;
-// then the other keys in batches. A large holder's dependents are each a large key: they take
-// their own texts one a transaction, as many as the plan read held in it, so no transaction of a
-// large key detaches nothing, and the replacement's count finds any held since. Every batch names
-// the version in rehold first. It answers whether every batch committed.
-func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVersion, holders []string, others []copyOp) (bool, error) {
+// runRepair copies what repairOps found in a plan made at generation: for each holder, its
+// dependents' own texts, then, in a batch of its own that first counts again the rows held in it,
+// the holder; then the other keys in batches. A dependent takes its old row's text, so one whose
+// old text is over the cap is a large key, which takes it alone, in a transaction of its own
+// scaled to the larger of that text and its holder's. The other dependents take theirs in batches
+// of the cap; a large holder's are each a large key too, and take their texts one a transaction,
+// as many as the plan read held in it, so no transaction of a large key detaches nothing, and the
+// replacement's count finds any held since. Every batch first checks that the owed entry still
+// holds generation and names the version in rehold (nameReholdAt), so a write since the plan
+// leaves it writing nothing. It answers whether every batch committed.
+func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVersion, generation int64, holders []string, others []copyOp) (bool, error) {
 	byteCap := tick.c.limits.cap()
 	for _, holder := range holders {
 		holderBytes := max(v.storedHolderBytes(holder), v.holderBytes(holder))
-		large, left := holderBytes > byteCap, len(v.deps[holder])
+		left := 0
+		for _, dep := range v.deps[holder] {
+			bytes := textBytes(v.keys[dep].text)
+			if bytes <= byteCap {
+				left++
+				continue
+			}
+			if tick.over() {
+				return false, nil
+			}
+			spec := copyTx{step: copyStepDetach, document: document, version: v.number, block: v.keys[dep].id, bytes: max(bytes, holderBytes), oversized: true}
+			if _, err := tick.detach(ctx, spec, generation, holder, v.keys[dep].id, 1); err != nil || tick.stopped {
+				return false, err
+			}
+		}
+		large := holderBytes > byteCap
 		for !large || left > 0 {
 			if tick.over() {
 				return false, nil
@@ -1420,33 +1474,7 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 			if large {
 				limit, spec.oversized, spec.bytes, spec.block = 1, true, holderBytes, holder
 			}
-			detached := 0
-			err := tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
-				if err := nameRehold(ctx, tx, document, v.number, tick.now()); err != nil {
-					return err
-				}
-				rows, err := tx.Query(ctx, copyDetachStatement, document, v.number, holder, limit)
-				if err != nil {
-					return err
-				}
-				ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-				if err != nil {
-					return err
-				}
-				detached = len(ids)
-				if spec.oversized && detached == 1 {
-					event.Block = ids[0]
-				}
-				event.wrote(len(ids), 0)
-				if err := stage(copyStageWritten); err != nil {
-					return err
-				}
-				keys := make([]copyKeyRef, len(ids))
-				for index, id := range ids {
-					keys[index] = copyKeyRef{id, v.number}
-				}
-				return readBack(ctx, tx, document, keys)
-			})
+			detached, err := tick.detach(ctx, spec, generation, holder, "", limit)
 			if err != nil || tick.stopped {
 				return false, err
 			}
@@ -1463,7 +1491,7 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 			spec.oversized, spec.bytes, spec.block = true, holderBytes, holder
 		}
 		err := tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
-			if err := nameRehold(ctx, tx, document, v.number, tick.now()); err != nil {
+			if err := tick.nameReholdAt(ctx, tx, document, v.number, generation); err != nil {
 				return err
 			}
 			var held int
@@ -1497,7 +1525,7 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 			spec.oversized, spec.bytes, spec.block = true, chunk[0].reads, chunk[0].id
 		}
 		err := tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
-			if err := nameRehold(ctx, tx, document, v.number, tick.now()); err != nil {
+			if err := tick.nameReholdAt(ctx, tx, document, v.number, generation); err != nil {
 				return err
 			}
 			own, _, _, err := writeOps(ctx, tx, document, chunk)
@@ -1515,6 +1543,55 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 		}
 	}
 	return true, nil
+}
+
+// detach runs one detach batch, spec, of a repair planned at generation: it gives rows of the
+// version held in holder a text of their own, dependent alone where it names one
+// (copyDetachKeyStatement), else at most limit of them (copyDetachStatement), reads them back, and
+// answers how many it detached.
+func (tick *copyTick) detach(ctx context.Context, spec copyTx, generation int64, holder, dependent string, limit int) (int, error) {
+	detached := 0
+	err := tick.inTx(ctx, spec, func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error {
+		if err := tick.nameReholdAt(ctx, tx, spec.document, spec.version, generation); err != nil {
+			return err
+		}
+		statement, chosen := copyDetachStatement, any(limit)
+		if dependent != "" {
+			statement, chosen = copyDetachKeyStatement, dependent
+		}
+		rows, err := tx.Query(ctx, statement, spec.document, spec.version, holder, chosen)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		detached = len(ids)
+		if spec.oversized && detached == 1 {
+			event.Block = ids[0]
+		}
+		event.wrote(len(ids), 0)
+		if err := stage(copyStageWritten); err != nil {
+			return err
+		}
+		keys := make([]copyKeyRef, len(ids))
+		for index, id := range ids {
+			keys[index] = copyKeyRef{id, spec.version}
+		}
+		return readBack(ctx, tx, spec.document, keys)
+	})
+	return detached, err
+}
+
+// nameReholdAt is the first work of a repair's locked batch planned at generation: it answers
+// errCopyStale where a write has raised document's owed generation since the plan
+// (requireGeneration), and otherwise names version number in rehold (nameRehold).
+func (tick *copyTick) nameReholdAt(ctx context.Context, tx pgx.Tx, document string, number int, generation int64) error {
+	if err := requireGeneration(ctx, tx, document, generation); err != nil {
+		return err
+	}
+	return nameRehold(ctx, tx, document, number, tick.now())
 }
 
 // runPlanned applies chunks, a plan of version number of document made at generation: each a
@@ -2054,7 +2131,10 @@ const oversizedLine = "dispatch: block text over the byte cap held in a transact
 // (oversizedLine) once it ends: its key (the event's Block, which a detach sets to the dependent
 // it detached), its step, its bytes, how long it held the owner lock, to the microsecond, and how
 // it ended. It hands each stage to its hook, and the step to the stop hook once it commits. A
-// transaction that passes its deadline answers an error wrapping errCopyDeadline.
+// transaction that passes its Go deadline or a server bound (serverEndedOnTime), or whose
+// connection is lost once it has held the owner lock for copyIdleBound (connectionLost), as the
+// server's end of a session idle past that bound can reach the client, answers an error wrapping
+// errCopyDeadline.
 func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error) error {
 	c := tick.c
 	deadline := c.limits.batchDeadline()
@@ -2093,7 +2173,7 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 			return err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if _, err := tx.Exec(batchCtx, copyBoundsStatement, milliseconds(transaction), milliseconds(statement)); err != nil {
+		if _, err := tx.Exec(batchCtx, copyBoundsStatement, milliseconds(transaction), milliseconds(statement), milliseconds(copyIdleBound)); err != nil {
 			return err
 		}
 		if !spec.unlocked {
@@ -2148,7 +2228,7 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 		}
 		return nil
 	}
-	if ctx.Err() == nil && (batchCtx.Err() != nil || serverEndedOnTime(err)) {
+	if ctx.Err() == nil && (batchCtx.Err() != nil || serverEndedOnTime(err) || held >= copyIdleBound && connectionLost(err)) {
 		tick.missed = true
 		if copyWrites(spec.step) {
 			c.halve(spec.document, false)
@@ -2169,10 +2249,21 @@ func copyWrites(step string) bool {
 }
 
 // serverEndedOnTime reports an error of the server's bounds: a statement over statement_timeout
-// (57014) or a transaction over transaction_timeout (25P04).
+// (57014), a transaction over transaction_timeout (25P04), or one idle between two statements past
+// idle_in_transaction_session_timeout (25P03).
 func serverEndedOnTime(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "25P04")
+	return errors.As(err, &pgErr) && (pgErr.Code == "57014" || pgErr.Code == "25P04" || pgErr.Code == "25P03")
+}
+
+// connectionLost reports an error of a connection the server closed or the network lost: its end
+// of file, a reset or a broken pipe (a net.Error), or a statement pgx refused on the connection it
+// closed after one of those. The server can close the socket of a session it ends at a bound
+// before the client reads the error that names the bound.
+func connectionLost(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, pgconn.ErrConnClosed) ||
+		errors.As(err, &netErr)
 }
 
 // milliseconds is d as a setting's value in milliseconds.
