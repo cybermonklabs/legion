@@ -8,6 +8,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
 // probeRead is the path the probe reads once with each identity: the caller's own identity, which
@@ -30,6 +32,13 @@ type probeStep struct {
 	lg      *log.Logger
 }
 
+// probedWrite is a write of the probe that was answered 2xx: its marker and its kind. The probe
+// numbers its markers in the order of eventKinds, so a slice of them is in both orders.
+type probedWrite struct {
+	marker int64
+	kind   string
+}
+
 // run sends the probe's writes and reads and answers what failed, one line each, none when the
 // step can drive and time its workload: a write that was not answered 2xx, a write answered 2xx
 // whose marker has no row of its kind's primary event in public.loadtest_event_commits (so the
@@ -41,7 +50,7 @@ func (p probeStep) run(ctx context.Context, nonce int64) []string {
 	var failed []string
 	w := newWriter(p.a, p.sf, nil, nonce, p.lg)
 	is := p.sf.Issues[0]
-	written := map[int64]string{}
+	var written []probedWrite
 	var marker int64
 	for _, kind := range eventKinds {
 		if p.mix.Weights[kind] <= 0 {
@@ -61,37 +70,36 @@ func (p probeStep) run(ctx context.Context, nonce int64) []string {
 			failed = append(failed, fmt.Sprintf("the %s write on %s was answered %d %s %s", kind, is.Key, rec.Status, rec.Code, rec.TransportErr))
 			continue
 		}
-		written[marker] = kind
+		written = append(written, probedWrite{marker: marker, kind: kind})
 	}
 	if restore := p.restoreRevision(ctx, w); restore != "" {
 		failed = append(failed, restore)
 	}
 	if len(written) > 0 {
-		markers := make([]int64, 0, len(written))
-		for m := range written {
-			markers = append(markers, m)
+		markers := make([]int64, len(written))
+		for index, sent := range written {
+			markers[index] = sent.marker
 		}
 		rows, err := p.commits(ctx, nonce, markers)
 		if err != nil {
 			failed = append(failed, fmt.Sprintf("the commit rows of the probe's writes could not be read: %v", err))
 		} else {
 			byMarker := commitsByMarker(rows)
-			for _, kind := range eventKinds {
-				for m, k := range written {
-					if k == kind && primaryCommit(byMarker[m], primaryEventType[kind]) == nil {
-						failed = append(failed, fmt.Sprintf("the %s write was answered 2xx and its %s event (marker %s) has no row in public.loadtest_event_commits", kind, primaryEventType[kind], markerTag(nonce, m)))
-					}
+			for _, sent := range written {
+				if primaryCommit(byMarker[sent.marker], primaryEventType[sent.kind]) == nil {
+					failed = append(failed, fmt.Sprintf("the %s write was answered 2xx and its %s event (marker %s) has no row in public.loadtest_event_commits", sent.kind, primaryEventType[sent.kind], markerTag(nonce, sent.marker)))
 				}
 			}
 		}
 	}
+	login := listseed.Login(0)
 	reads := []struct {
 		what string
 		id   who
 	}{
-		{"a person's identity header (" + routePerson(0) + ")", who{person: routePerson(0)}},
+		{"a person's identity header (" + login + ")", who{person: login}},
 		{"the stack's shared token", who{}},
-		{"a personal agent token (" + routePerson(0) + "'s)", who{token: p.tokens[routePerson(0)]}},
+		{"a personal agent token (" + login + "'s)", who{token: p.tokens[login]}},
 	}
 	for _, read := range reads {
 		res := p.a.call(ctx, "GET", probeRead, read.id, nil)

@@ -21,12 +21,12 @@ package listseed
 import (
 	"context"
 	"crypto/md5"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -178,9 +178,7 @@ const idPrefix = "listseed/"
 // ID is the id the seed gives row n of kind: md5("listseed/<kind>/<n>") read as a uuid, which is
 // what the statements below write as md5('listseed/' || kind || '/' || n)::uuid.
 func ID(kind string, n int) string {
-	sum := md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))
-	h := hex.EncodeToString(sum[:])
-	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+	return uuid.UUID(md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))).String()
 }
 
 // rootComment is whether comment n of a list is a root: neither a reply (n%10 == 5) nor in an
@@ -305,7 +303,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		return Corpus{}, fmt.Errorf("listseed: encode the roster: %w", err)
 	}
 	var stored bool
-	if err := db.QueryRow(ctx, storeRosterStatement,
+	if err := db.QueryRow(ctx, StoreRosterStatement,
 		true, roster, now, rosterTTL.Seconds(), rosterTTL.Seconds(), "", "").Scan(&stored); err != nil {
 		return Corpus{}, fmt.Errorf("listseed: store the roster: %w", err)
 	}
@@ -711,10 +709,13 @@ const (
 	from generate_series(0, $2::int - 1) k`
 )
 
-// storeRosterStatement is the statement the server stores a listener answer with
+// StoreRosterStatement is the statement the server stores a listener answer with
 // (storeRouteRosterQuery, internal/dispatch/api/issue_route_status.go), word for word, so the
-// roster row is written as every build writes it and a trigger on it fires as it fires there.
-const storeRosterStatement = `
+// roster row is written as every build writes it and a trigger on it fires as it fires there. It
+// is a copy, not an import of the server, so this package builds in a tree older than the kept
+// values; internal/dispatch/api's TestTheListSeedStoresItsRosterWithTheStatementTheServerDoes
+// holds the two equal.
+const StoreRosterStatement = `
 	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
 	values ($1::boolean, $2::jsonb, $3::timestamptz,
 	        case when $1::boolean then $3::timestamptz + make_interval(secs => $4::float8)

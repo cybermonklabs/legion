@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
 // tokensFileName is the people's own agent tokens under $LOADTEST_ROOT, which loadgen seed-lists
@@ -26,7 +28,7 @@ type personTokens map[string]string
 func mintTokens(ctx context.Context, a *api) (personTokens, error) {
 	tokens := personTokens{}
 	for n := range routePeople {
-		login := routePerson(n)
+		login := listseed.Login(n)
 		res := a.callRetry(ctx, "POST", "/api/v1/me/agent-tokens", who{person: login},
 			map[string]any{"name": "loadtest " + login})
 		if res.err != nil {
@@ -46,33 +48,38 @@ func mintTokens(ctx context.Context, a *api) (personTokens, error) {
 	return tokens, nil
 }
 
-// writeTokens writes tokens to path, readable by its owner alone: the file holds credentials. It
-// writes a new file beside path and renames it over path, so a reader never meets half a file
-// and a file another process opened before keeps its own contents.
+// writeTokens writes tokens to path, readable by its owner alone: the file holds credentials.
 func writeTokens(path string, tokens personTokens) error {
 	b, err := json.MarshalIndent(tokens, "", " ")
 	if err != nil {
 		return err
 	}
-	// CreateTemp makes the file 0600.
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if _, err := f.Write(append(b, '\n')); err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(f.Name())
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		_ = os.Remove(f.Name())
+	if err := writePrivateFile(path, append(b, '\n')); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
+}
+
+// writePrivateFile replaces path with data in one rename, from a file beside it that only its
+// owner can read (os.CreateTemp makes it mode 600), so a reader never meets half of the file, a
+// file another process opened before keeps its own contents, and no other user can read the
+// credential it holds. It answers the first error as it came and leaves no temporary file behind.
+func writePrivateFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 // readTokens reads the tokens file at path and refuses one that lacks a token of any of the
@@ -87,8 +94,8 @@ func readTokens(path string) (personTokens, error) {
 		return nil, fmt.Errorf("tokens file %s: %w", path, err)
 	}
 	for n := range routePeople {
-		if tokens[routePerson(n)] == "" {
-			return nil, fmt.Errorf("tokens file %s holds no token of %s: run loadgen seed-lists, which mints one for each of person-0 to person-%d", path, routePerson(n), routePeople-1)
+		if tokens[listseed.Login(n)] == "" {
+			return nil, fmt.Errorf("tokens file %s holds no token of %s: run loadgen seed-lists, which mints one for each of person-0 to person-%d", path, listseed.Login(n), routePeople-1)
 		}
 	}
 	return tokens, nil
@@ -101,9 +108,9 @@ func readTokens(path string) (personTokens, error) {
 func (cfg *runConfig) requestIdentity(rt *route, r *rand.Rand) who {
 	switch rt.Identity {
 	case identityPerson:
-		return who{person: routePerson(r.IntN(routePeople))}
+		return who{person: listseed.Login(r.IntN(routePeople))}
 	case identityToken:
-		return who{token: cfg.tokens[routePerson(r.IntN(routePeople))]}
+		return who{token: cfg.tokens[listseed.Login(r.IntN(routePeople))]}
 	}
 	return who{}
 }

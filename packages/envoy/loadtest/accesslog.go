@@ -13,12 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-)
 
-// accessMessage is the message of Dispatch's one line per served request (accesslog.Message,
-// internal/dispatch/accesslog). Lines are matched on the whole message: the previous-shared-token
-// warning's message starts with the same words.
-const accessMessage = "dispatch: request"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+)
 
 // The read limits of c-limits (dispatch://INFRA-7293, R3): a route's p95 of elapsed_ms at most
 // 300 ms and its p99 at most 1,000 ms, at most one 5xx answer in 1,000, and a route that served
@@ -29,7 +26,6 @@ const (
 	limitFaultsPer    = 1000
 	limitServedShare  = 0.95
 	slowRequestMs     = 1000
-	statusClientLeft  = 499
 	statusFaultLowest = 500
 )
 
@@ -101,14 +97,16 @@ func textFields(line string) (map[string]string, error) {
 // an error that names the field: a reader that skipped it would count fewer requests than the
 // route served.
 func parseAccessLine(line string) (accessLine, bool, error) {
-	if !strings.Contains(line, `msg="`+accessMessage+`"`) {
+	// A line is matched on the whole message: the previous-shared-token warning's message starts
+	// with the same words.
+	if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
 		return accessLine{}, false, nil
 	}
 	fields, err := textFields(line)
 	if err != nil {
 		return accessLine{}, false, err
 	}
-	if fields["msg"] != accessMessage {
+	if fields["msg"] != accesslog.Message {
 		return accessLine{}, false, nil
 	}
 	l := accessLine{Method: fields["method"], Route: fields["route"], Path: fields["path"],
@@ -199,7 +197,7 @@ func reportRoute(route string, lines []accessLine, offered int) routeReport {
 		switch {
 		case l.Status >= statusFaultLowest:
 			r.Faults++
-		case l.Status == statusClientLeft:
+		case l.Status == accesslog.StatusClientClosed:
 			r.Left++
 		case l.Status >= 400:
 			r.Refused++

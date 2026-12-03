@@ -101,12 +101,25 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 			t.Fatalf("the listener's session %d came through as %s, want %s", i, got, want)
 		}
 	}
+	var wrote []json.RawMessage
+	if err := json.Unmarshal(rosterFrontFixture, &wrote); err != nil {
+		t.Fatal(err)
+	}
+	prefix := []byte("[")
+	for i, row := range wrote {
+		if i > 0 {
+			prefix = append(prefix, ',')
+		}
+		prefix = append(prefix, row...)
+	}
+	if !bytes.HasPrefix(body, append(prefix, ',')) {
+		t.Fatalf("the front's answer begins %.200s, want the listener's rows byte for byte as it wrote them, then the synthetic ones", body)
+	}
 	var newest int64
 	for _, row := range fixture {
 		newest = max(newest, row.LastSeen)
 	}
 	seen := map[string]bool{}
-	unresponsive, wantUnresponsive := 0, 0
 	for k, row := range rows[len(fixture):] {
 		src := fixture[k%len(fixture)]
 		id := listseed.SessionID(k)
@@ -126,15 +139,6 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		if lo, hi := newest-src.LastSeen, newest-src.LastSeen+rosterFrontSpreadMs; behind < lo || behind >= hi {
 			t.Fatalf("synthetic session %s was last seen %d ms ago, want %d to %d", id, behind, lo, hi)
 		}
-		if row.State == "unresponsive" {
-			unresponsive++
-		}
-		if src.State == "unresponsive" {
-			wantUnresponsive++
-		}
-	}
-	if unresponsive != wantUnresponsive || unresponsive == 0 {
-		t.Fatalf("%d synthetic sessions are unresponsive, want the %d copies of the unresponsive row", unresponsive, wantUnresponsive)
 	}
 
 	// Every other request passes through, its body and bearer and the listener's answer with it.

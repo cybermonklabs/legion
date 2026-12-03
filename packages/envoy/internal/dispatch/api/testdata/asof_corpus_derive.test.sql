@@ -18,7 +18,8 @@
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
 -- the file writes the columns and kept tables that the others compute (search vectors, ref_key,
 -- comments.anchor_artifact_id, agent_activity, user_agent_unread) itself, with the functions
--- those triggers call, and clears the three boot-fill cursor tables whose values it filled.
+-- those triggers call (comments.anchor_artifact_id is its anchor's artifact_id, written beside
+-- the anchor), and clears the three boot-fill cursor tables whose values it filled.
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;

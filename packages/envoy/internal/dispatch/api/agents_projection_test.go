@@ -37,8 +37,10 @@ import (
 // user_agent_unread, the same way.
 //
 // The tests are written before the kept values exist, so they name the head's tables and fill
-// functions in SQL text alone and reference no Go symbol the base lacks: on the base tree every
-// row's write runs, and its comparison then fails naming the table or function the base has not.
+// batches in SQL text, and reference one Go symbol the base lacks, the boot's fill
+// (store.Store.FillAgentProjection), in the row that races it: on the base tree every row's write
+// runs, and its comparison then fails naming the table or function the base has not, once that
+// method is supplied for the file to build.
 // Each write is made the way its writer makes it: through the route that writes it
 // (newTestServer), through the base's Go function where no route reaches it (storeRouteRoster,
 // graphcensus.BackfillAsks), or, for a pod of the older build, a fix-up the end-to-end seed
@@ -48,11 +50,12 @@ import (
 // live answer of the sessions it names, so a row whose write silently did nothing fails as such
 // rather than passing.
 //
-// Each row runs on a database of its own, a clone of rosterTemplate (list_pages_test.go): 300
-// roster sessions with events, asks in every state on open and closed issues and on documents,
-// and three people's direct threads with read marks, Clears and pins, so every comparison reads a
-// corpus of sessions the row's write must leave alone. These are equality tests, not size tests,
-// and that corpus is the smallest of the package's seeded ones.
+// Each row but the derived corpus's (asOfCorpusDeriveRowName) runs on a database of its own, a
+// clone of rosterTemplate (list_pages_test.go): 300 roster sessions with events, asks in every
+// state on open and closed issues and on documents, and three people's direct threads with read
+// marks, Clears and pins, so every comparison reads a corpus of sessions the row's write must
+// leave alone. These are equality tests, not size tests, and that corpus is the smallest of the
+// package's seeded ones.
 
 // The sessions the agents projection's rows write as. The asker is a roster session that already
 // holds open asks and events in the seed, so a trigger that counts its new ask alone, or keeps
@@ -362,23 +365,6 @@ func raceBehind(t *testing.T, database *store.Store, holder pgx.Tx, what string,
 	return answered
 }
 
-// drainFill runs batch, one batch of a kept value's fill (the head's agent_activity_fill_batch
-// or user_agent_unread_fill_batch), until it answers that it took no row: the fill done, as the
-// boot's loop runs it.
-func drainFill(t *testing.T, database *store.Store, batch string) {
-	t.Helper()
-	for range 10000 {
-		var taken int
-		if err := database.Pool.QueryRow(context.Background(), `select `+batch+`($1)`, 1000).Scan(&taken); err != nil {
-			t.Fatalf("run a batch of the fill, %s: %v", batch, err)
-		}
-		if taken == 0 {
-			return
-		}
-	}
-	t.Fatalf("the fill took rows on each of 10,000 batches of %s", batch)
-}
-
 // requireMoved holds a row's write to what the row says it writes, on the live answers read
 // before and after it: each key of moved answers otherwise after the write, and where moved names
 // none, no key does. A key absent from a reading answers zero. A row whose write silently did
@@ -550,7 +536,6 @@ type projectionRig struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
-	corpus    listseed.Corpus
 	issue     string
 	spec      string
 	// document is a project document a row makes for itself; empty until one does.
@@ -563,7 +548,7 @@ type projectionRig struct {
 // wait for a settlement, and admits the browser peer a row removes a block through.
 func newProjectionRig(t *testing.T) *projectionRig {
 	t.Helper()
-	database, corpus := rosterTemplate.open(t)
+	database, _ := rosterTemplate.open(t)
 	handler, _, deps := newTestServer(t, testServerOptions{store: database, documentSocket: true})
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
@@ -571,7 +556,7 @@ func newProjectionRig(t *testing.T) *projectionRig {
 	}
 	issue := createInteractionIssue(t, handler, "TEST", "The agents projection's issue", "Context\n")
 	return &projectionRig{
-		handler: handler, database: database, documents: documents, corpus: corpus,
+		handler: handler, database: database, documents: documents,
 		issue: issue.Key, spec: issue.PrimaryArtifactID,
 		askerAsks: []string{
 			openAskAs(t, handler, issue.Key, projectionAsker, "The asker's first?"),
@@ -581,18 +566,10 @@ func newProjectionRig(t *testing.T) *projectionRig {
 	}
 }
 
-// requireStatus fails t unless response is status, naming what was sent.
-func requireStatus(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
-	}
-}
-
 // patchIssueStatus moves the rig's issue to status through the route a person uses.
 func (rig *projectionRig) patchIssueStatus(t *testing.T, status string) {
 	t.Helper()
-	requireStatus(t, "PATCH the issue's status to "+status, dispatchRequest(t, rig.handler, http.MethodPatch,
+	wantStatus(t, "PATCH the issue's status to "+status, dispatchRequest(t, rig.handler, http.MethodPatch,
 		"/api/v1/issues/"+rig.issue, map[string]string{"status": status}, "alice"), http.StatusOK)
 }
 
@@ -601,7 +578,7 @@ func (rig *projectionRig) patchIssueStatus(t *testing.T, status string) {
 // it once it has.
 func (rig *projectionRig) writeBlockAsk(t *testing.T) string {
 	t.Helper()
-	requireStatus(t, "write the ask block", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
+	wantStatus(t, "write the ask block", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": projectionQuiet},
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": transportAsk}},
 	}), http.StatusOK)
@@ -632,7 +609,7 @@ func (rig *projectionRig) awaitBlockAsk(t *testing.T, blockID, state string) str
 // waits for it, read from the asks table.
 func (rig *projectionRig) settleSpec(t *testing.T, marker string) {
 	t.Helper()
-	requireStatus(t, "insert the marker block "+marker, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
+	wantStatus(t, "insert the marker block "+marker, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op": "insert", "after": "end", "markdown": ":::ask{#" + marker + " urgency=\"low\" multiple=\"false\"}\nMarker " + marker + "?\n:::\n",
 		}},
@@ -693,7 +670,7 @@ func projectionEventRows() []projectionRow {
 			name:  "events.Broker.Append: the event of a session's comment",
 			moves: []string{projectionAsker},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "the asker's comment", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
+				wantStatus(t, "the asker's comment", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
 					"body": "A session's comment appends its event.", "actor": map[string]any{"kind": "session", "id": projectionAsker},
 				}), http.StatusCreated)
 			},
@@ -798,7 +775,7 @@ func projectionAskRows() []projectionRow {
 				rig.document = createProjectDocument(t, rig.handler, "TEST", "Notes", "# Notes\n").ID
 			},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "an ask on the project document", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/asks", map[string]any{
+				wantStatus(t, "an ask on the project document", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/asks", map[string]any{
 					"question": "Is the document ready?", "actor": map[string]any{"kind": "session", "id": projectionQuiet},
 				}), http.StatusCreated)
 			},
@@ -807,7 +784,7 @@ func projectionAskRows() []projectionRow {
 			name:  "an approval request (api/reviews.go)",
 			moves: []string{projectionQuiet},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "request approval of the spec", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{
+				wantStatus(t, "request approval of the spec", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/approval-requests", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": projectionQuiet},
 				}), http.StatusCreated)
 			},
@@ -831,7 +808,7 @@ func projectionAskRows() []projectionRow {
 			name:  "an answer (asks.Settle, through the answer route)",
 			moves: []string{projectionAsker},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "answer the asker's first ask", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+rig.askerAsks[0]+"/answer", map[string]any{
+				wantStatus(t, "answer the asker's first ask", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+rig.askerAsks[0]+"/answer", map[string]any{
 					"selected": []string{"Yes"},
 				}, "alice"), http.StatusOK)
 			},
@@ -840,7 +817,7 @@ func projectionAskRows() []projectionRow {
 			name:  "a retraction by its asker (asks.Settle, through the resolve route)",
 			moves: []string{projectionAsker},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "retract the asker's first ask", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+rig.askerAsks[0]+"/resolve", map[string]any{
+				wantStatus(t, "retract the asker's first ask", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+rig.askerAsks[0]+"/resolve", map[string]any{
 					"kind": "retracted", "reason": "No longer needed.", "actor": map[string]any{"kind": "session", "id": projectionAsker},
 				}), http.StatusOK)
 			},
@@ -873,7 +850,7 @@ func projectionAskRows() []projectionRow {
 				rig.retractBlockAsk(t)
 			},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "restore the ask block", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
+				wantStatus(t, "restore the ask block", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": transportAsk}},
 				}, "alice"), http.StatusOK)
 				rig.settleSpec(t, "after-restore")
@@ -890,7 +867,7 @@ func projectionAskRows() []projectionRow {
 			name:  "an edit of an ask's wording by its asker (api/asks.go)",
 			moves: []string{projectionAsker},
 			write: func(t *testing.T, rig *projectionRig) {
-				requireStatus(t, "reword the asker's first ask", sessionRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+rig.askerAsks[0], map[string]any{
+				wantStatus(t, "reword the asker's first ask", sessionRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+rig.askerAsks[0], map[string]any{
 					"question": "The asker's first, reworded?", "actor": map[string]any{"kind": "session", "id": projectionAsker},
 				}), http.StatusOK)
 			},
@@ -1033,7 +1010,7 @@ func projectionRaceRows() []projectionRow {
 					t.Fatalf("run the fill's first batch: %v", err)
 				}
 				// A write between two batches, by a session the fill may or may not have passed.
-				requireStatus(t, "the quiet session's comment", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
+				wantStatus(t, "the quiet session's comment", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
 					"body": "Written between two batches of the fill.", "actor": map[string]any{"kind": "session", "id": projectionQuiet},
 				}), http.StatusCreated)
 				// A write whose trigger holds the asker's row while a batch that reads the
@@ -1050,7 +1027,9 @@ func projectionRaceRows() []projectionRow {
 				if err := testwait.Receive(t, "the batch of the fill that raced the write", answered); err != nil {
 					t.Fatalf("the batch of the fill that raced the write: %v", err)
 				}
-				drainFill(t, rig.database, "agent_activity_fill_batch")
+				if _, err := rig.database.FillAgentProjection(ctx); err != nil {
+					t.Fatalf("run the boot's fill of the agents projection: %v", err)
+				}
 			},
 		},
 	}
@@ -1360,9 +1339,9 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 		kept = storedRoster{}
 		requireRosterEmpty(t, database, "a delete of the roster row")
 	})
-	// A process that has built a roster serves it again while no row is stored (readRouteRoster's
-	// builtSent), so the store after the delete is a new process's first, as the next end-to-end
-	// scenario's server makes it.
+	// A process that has built a roster serves it again while no row is stored (readRouteRoster,
+	// from rosterCache.built), so the store after the delete is a new process's first, as the next
+	// end-to-end scenario's server makes it.
 	third := newRosterListener(t)
 	newHandler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: third.url})
 	answered("a new process's first store after the delete", third, newHandler, roster)

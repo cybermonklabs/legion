@@ -355,6 +355,7 @@ packages/envoy:
       - internal/dispatch/model
       - internal/dispatch/accesslog
       - internal/dispatch/accesslog/accesslogtest
+      - internal/dispatch/callerheadertest
       - internal/dispatch/searchorigin
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies

@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // defaultRouteMixName is the committed route mix a step uses when -route-mix is empty.
@@ -54,13 +52,11 @@ const (
 	identityToken  identity = "token"
 )
 
-// routePeople is how many people the person and token identities draw from: person-0 to
-// person-6, the people the stack's writes and editors act as and the list seed writes marks and
-// threads for.
-const routePeople = 7
-
-// routePerson is the n'th of those people.
-func routePerson(n int) string { return fmt.Sprintf("person-%d", n) }
+// routePeople is how many people the person and token identities draw from: the list seed's own
+// (listSeedSizes), person-0 to person-6 (listseed.Login names the n'th), the people the stack's
+// writes and editors act as and the list seed writes marks and threads for, so a token is minted
+// for each person the seed's marks and threads belong to.
+var routePeople = len(listSeedSizes().People)
 
 type routeMix struct {
 	Source string
@@ -315,25 +311,11 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 	return b.String()
 }
 
-// routesUse says whether a route of any of the mixes is sent as ident.
-func routesUse(ident identity, mixes ...routeMix) bool {
+// routesAny says whether match holds for a route of any of the mixes.
+func routesAny(match func(route) bool, mixes ...routeMix) bool {
 	for _, m := range mixes {
-		for _, rt := range m.Routes {
-			if rt.Identity == ident {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// routesUseHole says whether a route of any of the mixes uses the placeholder hole.
-func routesUseHole(hole string, mixes ...routeMix) bool {
-	for _, m := range mixes {
-		for _, rt := range m.Routes {
-			if slices.Contains(rt.holes, hole) {
-				return true
-			}
+		if slices.ContainsFunc(m.Routes, match) {
+			return true
 		}
 	}
 	return false
@@ -342,13 +324,10 @@ func routesUseHole(hole string, mixes ...routeMix) bool {
 // readEventHead reads the event log's newest id over a direct Postgres connection, the value a
 // route's {event_head} takes for the whole run.
 func readEventHead(ctx context.Context, pgURL string) (string, error) {
-	conn, err := pgx.Connect(ctx, pgURL)
+	h := &eventHead{url: pgURL}
+	defer h.close()
+	head, err := h.read(ctx)
 	if err != nil {
-		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
-	}
-	defer conn.Close(context.Background())
-	var head int64
-	if err := conn.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&head); err != nil {
 		return "", fmt.Errorf("read the event log's head for {%s}: %w", eventHeadHole, err)
 	}
 	return strconv.FormatInt(head, 10), nil

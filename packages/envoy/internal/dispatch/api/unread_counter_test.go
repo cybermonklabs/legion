@@ -20,17 +20,18 @@ import (
 // they have not read, to the walk the base counts them with (unreadDirectRepliesCTE, as
 // userAgentStatesQuery counts it; frozenUnreadDirectRepliesCTE, list_pages_test.go), after each
 // writer of the walk's inputs (dispatch://INFRA-7293, plan task 1; task 5 builds the counter). As
-// agents_projection_test.go says of its two tables, the file names the counter and its fill only
-// in SQL text, so on the base tree every row's write runs and its comparison fails naming the
-// table the base has not; each write is made through its route, or as SQL in the statement text
-// its writer sends, frozen below from 5273c550; and each row first checks that its write moved the
-// live count of the pairs it names.
+// agents_projection_test.go says of its two tables, the file names the counter in SQL text and
+// calls its fill (store.Store.FillUserAgentUnread) in the one row that races it, so on the base
+// tree every row's write runs and its comparison fails naming the table the base has not, once
+// that method is supplied for the file to build; each write is made through its route, or as SQL
+// in the statement text its writer sends, frozen below from 5273c550; and each row first checks
+// that its write moved the live count of the pairs it names.
 //
-// Each row runs on a clone of rosterTemplate, whose three people hold direct threads to two
-// roster sessions with read marks, Clears, pins and replies read by id, so every comparison reads
-// pairs the row's write must leave alone, and adds a conversation of its own through the routes:
-// alice's and bob's direct messages to s1, the stand-in listener's one live session
-// (sessionListener), each with one reply of s1's.
+// Each row but the derived corpus's (asOfCorpusDeriveRowName) runs on a clone of rosterTemplate,
+// whose three people hold direct threads to two roster sessions with read marks, Clears, pins and
+// replies read by id, so every comparison reads pairs the row's write must leave alone, and adds a
+// conversation of its own through the routes: alice's and bob's direct messages to s1, the
+// stand-in listener's one live session (sessionListener), each with one reply of s1's.
 
 // counterSession is the session the rows' own conversations are with: the one sessionListener
 // lists live, so a person's message to it is delivered and its reply is taken.
@@ -179,7 +180,6 @@ type counterRig struct {
 	aliceRoot  model.Message
 	aliceReply model.Message
 	bobRoot    model.Message
-	bobReply   model.Message
 	// extra is a message a row's setup writes for its write to act on.
 	extra model.Message
 }
@@ -196,7 +196,7 @@ func newCounterRig(t *testing.T) *counterRig {
 	rig.aliceRoot = rig.send(t, "alice", "Where is the dashboard?")
 	rig.aliceReply = rig.reply(t, rig.aliceRoot.ID, "On it.")
 	rig.bobRoot = rig.send(t, "bob", "Where are the logs?")
-	rig.bobReply = rig.reply(t, rig.bobRoot.ID, "Looking.")
+	rig.reply(t, rig.bobRoot.ID, "Looking.")
 	return rig
 }
 
@@ -209,8 +209,7 @@ func (rig *counterRig) send(t *testing.T, login, body string, fields ...any) mod
 		input[fields[index].(string)] = fields[index+1]
 	}
 	response := postAgentMessage(t, rig.handler, counterSession, input, login)
-	requireStatus(t, login+"'s message to s1", response, http.StatusCreated)
-	return decodeBody[model.Message](t, response)
+	return decodeBody[model.Message](t, wantStatus(t, login+"'s message to s1", response, http.StatusCreated))
 }
 
 // reply is s1's reply to the root rootID, as `dispatch message` answers one, a follow-up threaded
@@ -218,24 +217,20 @@ func (rig *counterRig) send(t *testing.T, login, body string, fields ...any) mod
 func (rig *counterRig) reply(t *testing.T, rootID, body string) model.Message {
 	t.Helper()
 	response := replyTo(t, rig.handler, rootID, body)
-	requireStatus(t, "s1's reply to "+rootID, response, http.StatusCreated)
-	return decodeBody[model.Message](t, response)
+	return decodeBody[model.Message](t, wantStatus(t, "s1's reply to "+rootID, response, http.StatusCreated))
 }
 
 // putState is login's PUT /api/v1/me/agents/s1/state of body.
 func (rig *counterRig) putState(t *testing.T, login string, body map[string]any) {
 	t.Helper()
-	requireStatus(t, login+"'s state of s1", dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+counterSession+"/state", body, login), http.StatusOK)
+	wantStatus(t, login+"'s state of s1", dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+counterSession+"/state", body, login), http.StatusOK)
 }
 
 // patchMark is alice's PATCH /api/v2/me/marks/agent/s1 of body.
 func (rig *counterRig) patchMark(t *testing.T, body map[string]any) {
 	t.Helper()
-	requireStatus(t, "alice's agent mark on s1", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks/agent/"+counterSession, body, "alice"), http.StatusOK)
+	wantStatus(t, "alice's agent mark on s1", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks/agent/"+counterSession, body, "alice"), http.StatusOK)
 }
-
-// bodyTime is at as a route's body writes a time.
-func bodyTime(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 
 // now is the database's clock, which stamps every message and every mark a write clamps.
 func (rig *counterRig) now(t *testing.T) time.Time {
@@ -317,7 +312,7 @@ func counterMessageRows() []counterRow {
 				response := postBroadcast(t, rig.handler, map[string]any{
 					"body": "Report status.", "delivery": "aside", "session_ids": []string{counterSession},
 				}, "alice")
-				requireStatus(t, "alice's broadcast", response, http.StatusCreated)
+				wantStatus(t, "alice's broadcast", response, http.StatusCreated)
 				created := decodeBody[broadcastResponse](t, response)
 				if len(created.Recipients) != 1 {
 					t.Fatalf("the broadcast reached %d sessions, want s1 alone: %s", len(created.Recipients), response.Body.String())
@@ -336,20 +331,20 @@ func counterMessageRows() []counterRow {
 			name:  "the end-to-end seed's setCreatedAt moving a reply from after the read mark to before it",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": bodyTime(beforeTheMark(rig))})
+				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(beforeTheMark(rig))})
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				update(t, rig, frozenSetMessageCreated, bodyTime(beforeTheMark(rig).Add(-time.Minute)), rig.aliceReply.ID)
+				update(t, rig, frozenSetMessageCreated, timestampValue(beforeTheMark(rig).Add(-time.Minute)), rig.aliceReply.ID)
 			},
 		},
 		{
 			name:  "the end-to-end seed's setCreatedAt moving a reply from before the read mark to after it",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": bodyTime(rig.aliceReply.CreatedAt)})
+				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(rig.aliceReply.CreatedAt)})
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				update(t, rig, frozenSetMessageCreated, bodyTime(rig.aliceReply.CreatedAt.Add(time.Minute)), rig.aliceReply.ID)
+				update(t, rig, frozenSetMessageCreated, timestampValue(rig.aliceReply.CreatedAt.Add(time.Minute)), rig.aliceReply.ID)
 			},
 		},
 		{
@@ -445,14 +440,14 @@ func counterMarkRows() []counterRow {
 			name:  "a read mark (PUT /api/v1/me/agents/{session_id}/state, writeUserAgentStateIn)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": bodyTime(rig.now(t))})
+				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(rig.now(t))})
 			},
 		},
 		{
 			name:  "a Clear (PUT /api/v1/me/agents/{session_id}/state, writeUserAgentStateIn)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"cleared_before": bodyTime(rig.now(t))})
+				rig.putState(t, "alice", map[string]any{"cleared_before": timestampValue(rig.now(t))})
 			},
 		},
 		{
@@ -470,28 +465,28 @@ func counterMarkRows() []counterRow {
 				rig.putState(t, "alice", map[string]any{"read_replies": []string{rig.extra.ID}})
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "alice", map[string]any{"read_through": bodyTime(rig.extra.CreatedAt)})
+				rig.putState(t, "alice", map[string]any{"read_through": timestampValue(rig.extra.CreatedAt)})
 			},
 		},
 		{
 			name:  "a read mark (PATCH /api/v2/me/marks/agent/{id})",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.patchMark(t, map[string]any{"read_through": bodyTime(rig.now(t))})
+				rig.patchMark(t, map[string]any{"read_through": timestampValue(rig.now(t))})
 			},
 		},
 		{
 			name:  "a Clear (PATCH /api/v2/me/marks/agent/{id})",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.patchMark(t, map[string]any{"cleared_before": bodyTime(rig.now(t))})
+				rig.patchMark(t, map[string]any{"cleared_before": timestampValue(rig.now(t))})
 			},
 		},
 		{
 			name:  "the Inbox's mark-all (POST /api/v1/me/inbox/read, inboxReadMarkAgentReplies)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				requireStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": bodyTime(rig.now(t))}), http.StatusOK)
+				wantStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": timestampValue(rig.now(t))}), http.StatusOK)
 			},
 		},
 		{
@@ -510,7 +505,7 @@ func counterMarkRows() []counterRow {
 				}
 			},
 			write: func(t *testing.T, rig *counterRig) {
-				requireStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": bodyTime(rig.now(t))}), http.StatusOK)
+				wantStatus(t, "alice's mark-all", postInboxRead(t, rig.handler, "alice", map[string]any{"read_through": timestampValue(rig.now(t))}), http.StatusOK)
 			},
 		},
 		{
@@ -522,8 +517,8 @@ func counterMarkRows() []counterRow {
 			name:  "a filtered write of the marks (PATCH /api/v2/me/marks, patchMarksByFilter)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				requireStatus(t, "alice's filtered marks write", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{
-					"filter": map[string]any{}, "set": map[string]any{"read_through": bodyTime(rig.now(t))},
+				wantStatus(t, "alice's filtered marks write", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{
+					"filter": map[string]any{}, "set": map[string]any{"read_through": timestampValue(rig.now(t))},
 				}, "alice"), http.StatusOK)
 			},
 		},
@@ -542,7 +537,7 @@ func counterMarkRows() []counterRow {
 			name:  "a read mark sent under another casing of the login (aLiCe)",
 			moves: alice,
 			write: func(t *testing.T, rig *counterRig) {
-				rig.putState(t, "aLiCe", map[string]any{"read_through": bodyTime(rig.now(t))})
+				rig.putState(t, "aLiCe", map[string]any{"read_through": timestampValue(rig.now(t))})
 			},
 		},
 	}
@@ -670,7 +665,9 @@ func counterRaceRows() []counterRow {
 				if err := testwait.Receive(t, "the batch of the fill that raced the reply", answered); err != nil {
 					t.Fatalf("the batch of the fill that raced the reply: %v", err)
 				}
-				drainFill(t, rig.database, "user_agent_unread_fill_batch")
+				if _, err := rig.database.FillUserAgentUnread(ctx); err != nil {
+					t.Fatalf("run the boot's fill of the unread counter: %v", err)
+				}
 			},
 		},
 	}

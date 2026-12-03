@@ -10,11 +10,12 @@ import (
 )
 
 // TestTheAccessLogReaderReadsEveryShapeOfLine reads every captured access-log fixture
-// (testdata/accesslog: production's textPayload lines, a stack step's dispatch.log lines) and
-// holds the reader to each shape a line takes: an answer, a 304, a client that left (499), a 503
-// that waited on the roster, a bearer that named a session (credential=), a search (search_key and
-// its shapes), an aborted download, a quoted caller and user agent. Lines of another message, and
-// another program's JSON, are skipped; a request line that does not read is refused by its number.
+// (testdata/accesslog: production.txt, production's textPayload lines, the same text as a stack
+// step's dispatch.log) and holds the reader to each shape a line takes: an answer, a 304, a client
+// that left (499), a 503 that waited on the roster, a bearer that named a session (credential=), a
+// search (search_key and its shapes), an aborted download, a quoted caller and user agent. Lines
+// of another message, and another program's JSON, are skipped; a request line that does not read
+// is refused by its number.
 func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	fixtures, err := filepath.Glob(filepath.Join("testdata", "accesslog", "*.txt"))
 	if err != nil || len(fixtures) == 0 {
@@ -30,7 +31,10 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		raw, _ := os.ReadFile(path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if want := strings.Count(string(raw), `msg="dispatch: request"`); len(lines) != want {
 			t.Fatalf("%s: read %d request lines of %d", path, len(lines), want)
 		}
@@ -145,12 +149,8 @@ func accessLogOf(route string, n int, elapsed func(int) int64, status func(int) 
 // judged reads log and judges each of its routes with the offers given (nil: none known).
 func judged(t *testing.T, log string, mix *routeMix, offered map[string]int) map[string]routeReport {
 	t.Helper()
-	lines, err := readAccessLog(strings.NewReader(log), time.Time{}, time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	out := map[string]routeReport{}
-	for _, r := range accessReport(lines, mix, offered) {
+	for _, r := range accessReport(judgedLines(t, log), mix, offered) {
 		r.judge()
 		out[r.Route] = r
 	}

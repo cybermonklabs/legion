@@ -4,13 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,13 +37,10 @@ func agentsListAnswer(t *testing.T, handler http.Handler, ctx context.Context, a
 	return answer
 }
 
-// accessLineStatus is the status an access-log line names.
-var accessLineStatus = regexp.MustCompile(` status=(\d+) `)
-
 // agentsListLine is the one access-log line of GET /api/v1/agents that logged holds for the
 // request whose User-Agent is agent, failing the test when there is not exactly one, and the status
 // that line names.
-func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line, status string) {
+func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line string, status int) {
 	t.Helper()
 	var named []string
 	for _, line := range routeLines(t, logged, http.MethodGet, "/api/v1/agents") {
@@ -55,23 +51,11 @@ func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line, status
 	if len(named) != 1 {
 		t.Fatalf("the request of %s wrote %d access-log lines, want one:\n%s", agent, len(named), logged.String())
 	}
-	match := accessLineStatus.FindStringSubmatch(named[0])
-	if match == nil {
+	status, ok := accesslogtest.Status(named[0])
+	if !ok {
 		t.Fatalf("the access-log line %q names no status", named[0])
 	}
-	return named[0], match[1]
-}
-
-// faultLines are the access-log lines logged holds whose status is a 5xx.
-func faultLines(t *testing.T, logged *logBuffer) []string {
-	t.Helper()
-	var faults []string
-	for _, line := range accessLines(t, logged) {
-		if match := accessLineStatus.FindStringSubmatch(line); match != nil && strings.HasPrefix(match[1], "5") {
-			faults = append(faults, line)
-		}
-	}
-	return faults
+	return named[0], status
 }
 
 // A client that leaves GET /api/v1/agents while its read waits on the shared roster fetch is
@@ -104,13 +88,13 @@ func TestAnAgentsListWhoseClientLeftWhileItWaitedIsLoggedClosed(t *testing.T) {
 		t.Fatalf("the reader that waited on the same fetch answered %d %s, want 200 with the roster's ses-sre", patient.Code, patient.Body.String())
 	}
 
-	if line, status := agentsListLine(t, logged, left); status != strconv.Itoa(accesslog.StatusClientClosed) {
-		t.Errorf("the access-log line of the client that left reads status=%s, want %d: a client's leaving is no server fault\n%s", status, accesslog.StatusClientClosed, line)
+	if line, status := agentsListLine(t, logged, left); status != accesslog.StatusClientClosed {
+		t.Errorf("the access-log line of the client that left reads status=%d, want %d: a client's leaving is no server fault\n%s", status, accesslog.StatusClientClosed, line)
 	}
-	if line, status := agentsListLine(t, logged, waited); status != "200" {
-		t.Errorf("the access-log line of the client that waited reads status=%s, want 200\n%s", status, line)
+	if line, status := agentsListLine(t, logged, waited); status != http.StatusOK {
+		t.Errorf("the access-log line of the client that waited reads status=%d, want 200\n%s", status, line)
 	}
-	if faults := faultLines(t, logged); len(faults) > 0 {
+	if faults := accesslogtest.FaultLines(logged.String()); len(faults) > 0 {
 		t.Errorf("a client's leaving wrote %d access-log lines of a 5xx, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 	}
 }
@@ -140,7 +124,7 @@ func TestAnAgentsListWhoseListenerTimedOutIsStillLogged503(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a live client whose listener did not answer was answered %d %s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
 	}
-	if line, status := agentsListLine(t, logged, stayed); status != "503" {
-		t.Errorf("the access-log line of a live client whose listener did not answer reads status=%s, want 503: the listener's silence is a server fault\n%s", status, line)
+	if line, status := agentsListLine(t, logged, stayed); status != http.StatusServiceUnavailable {
+		t.Errorf("the access-log line of a live client whose listener did not answer reads status=%d, want 503: the listener's silence is a server fault\n%s", status, line)
 	}
 }

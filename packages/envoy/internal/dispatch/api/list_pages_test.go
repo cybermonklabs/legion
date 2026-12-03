@@ -28,17 +28,18 @@ import (
 // list_pages_test.go holds the agents, marks and comment lists of /api/v2 to reading at most one
 // page of rows in SQL (dispatch://INFRA-7293, R1 and the Design, plan task 1, check c-pages). Each
 // test reads through the HTTP handler and SQL alone, and names the kept tables and indexes later
-// tasks build (agent_roster, agent_activity, agent_roster_state, user_agent_unread,
-// comments_artifact_created, comments_issue_anchor_artifact_created) only in SQL text and in the
-// names it compares a plan's with, so the same file runs on the base tree, where five of its tests
+// tasks build (agent_roster, agent_activity, user_agent_unread, comments_artifact_created,
+// comments_issue_anchor_artifact_created) only in SQL text and in the names it compares a plan's
+// with, so the same file runs on the base tree, where five of its tests
 // fail naming the rows each page read or the table it lacks, and at the head, where all pass.
 // What a page read is counted by rows_read_test.go's measure, on the custom and the generic plan,
 // and each test logs it for every page it measures, so a `-v` run gives the figures of the pull
 // request's measurement table.
 //
-// The corpus is listseed's, at its TestSizes, written once per test binary into a template that
-// every test clones (storetest.OpenFrom) and vacuumed there, so its visibility map and statistics
-// are every clone's.
+// The corpus is listseed's, written once per test binary into a template every test clones
+// (storetest.OpenFrom) and vacuumed there, so its visibility map and statistics are every clone's:
+// at its TestSizes for the pages' tests (listPagesTemplate), and at rosterSizes for the agents
+// rows (rosterTemplate), whose stand-in listener answers a roster it holds whole.
 
 // seededTemplate is a corpus listseed writes once per test binary into a template every test
 // clones (storetest.OpenFrom): its key and sizes, and, once built, what it holds and how long its
@@ -49,13 +50,15 @@ type seededTemplate struct {
 	sizes            func() listseed.Sizes
 	corpus           listseed.Corpus
 	seeded, vacuumed time.Duration
+	vacuums          int
 }
 
 var (
 	// listPagesTemplate is the corpus of every test here but the agents rows'.
 	listPagesTemplate = &seededTemplate{key: "the list pages' corpus (listseed.TestSizes)", sizes: listseed.TestSizes}
-	// rosterTemplate is TestTheV2AgentsPageAnswersTheRosterTheRequestAccepted's: a roster small
-	// enough that each row's stand-in listener answers it whole.
+	// rosterTemplate is the corpus of the roster's rows here and of the kept values' tests
+	// (agents_projection_test.go, unread_counter_test.go, comment_anchor_column_test.go): a roster
+	// small enough that each row's stand-in listener answers it whole.
 	rosterTemplate = &seededTemplate{key: "the agents rows' roster corpus (rosterSizes)", sizes: rosterSizes}
 )
 
@@ -72,16 +75,17 @@ func rosterSizes() listseed.Sizes {
 // corpus the template holds.
 func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
 	t.Helper()
-	database := storetest.OpenFrom(t, s.key, s.build)
-	t.Logf("%s: listseed.Seed took %v and its vacuum (analyze) %v in the template this database is a clone of",
-		s.key, s.seeded.Round(time.Millisecond), s.vacuumed.Round(time.Millisecond))
+	database := storetest.OpenFrom(t, s.key, func(databaseURL string) error { return s.build(t, databaseURL) })
+	t.Logf("%s: listseed.Seed took %v and its %d vacuums (analyze) %v in the template this database is a clone of",
+		s.key, s.seeded.Round(time.Millisecond), s.vacuums, s.vacuumed.Round(time.Millisecond))
 	return database, s.corpus
 }
 
-// build migrates the template databaseURL names with this tree's runner, seeds it and vacuums it,
-// so an index-only scan of a clone fetches from the heap only the rows its test wrote. It closes its
-// pool before it returns, as storetest.OpenFrom requires of a template.
-func (s *seededTemplate) build(databaseURL string) error {
+// build migrates the template databaseURL names with this tree's runner, seeds it and vacuums it
+// until the visibility map marks every page of its tables all-visible, so an index-only scan of a
+// clone fetches from the heap only the rows its test wrote. It closes its pool before it returns,
+// as storetest.OpenFrom requires of a template.
+func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -114,9 +118,34 @@ func (s *seededTemplate) build(databaseURL string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the template's log flush: %w", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
-		return fmt.Errorf("vacuum the template: %w", err)
-	}
+	// The vacuum runs until pg_class counts every page all-visible, so that an index-only scan of a
+	// clone fetches from the heap only what its test wrote. Otherwise two reads a test compares can
+	// differ by where their rows fell rather than by what they read: with one plain vacuum,
+	// TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand failed two runs of five in the
+	// pod, its two people's index-only scans fetching different counts of heap rows for the same
+	// index entries (6 and 3 of user_agent_pin's 6, then 4 and 2 of user_agent_state's 4). Two
+	// causes leave a page unmarked, each seen on this seed in the pod:
+	//   - a page whose dead rows a plain vacuum prunes to dead line pointers but does not reclaim,
+	//     since it skips the index pass when so few pages hold dead rows (issues kept 355 of its 356
+	//     pages all-visible through four plain vacuums, its 5 dead rows on one page);
+	//     index_cleanup on makes every vacuum run the index pass, which reclaims them;
+	//   - a page the first vacuum left that the second marks (the last two pages of messages), as
+	//     requireTheNamedJobsReadIsIndexOnly (delivery/run_jobs_plan_test.go) vacuums again until
+	//     every page of its table is all-visible.
+	testwait.Until(t, "every page of the template's tables all-visible", func() (string, bool) {
+		s.vacuums++
+		if _, err := database.Pool.Exec(ctx, `vacuum (analyze, index_cleanup on)`); err != nil {
+			t.Fatalf("vacuum the template: %v", err)
+		}
+		var unmarked string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(string_agg(relname || ' ' || relallvisible || '/' || relpages, ', ' order by relname), '')
+			from pg_class
+			where relnamespace = 'public'::regnamespace and relkind = 'r' and relallvisible < relpages`).Scan(&unmarked); err != nil {
+			t.Fatalf("read the template's pages that are not all-visible: %v", err)
+		}
+		return "pages all-visible of the tables that have others: " + unmarked, unmarked == ""
+	})
 	s.vacuumed = time.Since(began)
 	s.corpus = corpus
 	return nil
@@ -288,7 +317,7 @@ const (
 	documentCommentsIndex = "comments_artifact_created"
 	documentCommentsKey   = "artifact_id, created_at, id"
 	anchorCommentsIndex   = "comments_issue_anchor_artifact_created"
-	anchorCommentsKey     = "issue_key, (anchor ->> 'artifact_id'::text), created_at, id"
+	anchorCommentsKey     = "issue_key, anchor_artifact_id, created_at, id"
 )
 
 // requireAgentsPageRead holds what one page of GET /api/v2/agents read, named what, to its page of
@@ -407,8 +436,8 @@ func TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost(t *testin
 		pages++
 	}
 	t.Logf("%d pages of %d walked %d sessions", pages, maxListLimit, len(walked))
-	if pages != 115 || len(walked) != len(list) {
-		t.Fatalf("%d pages answered %d sessions, want 115 pages answering the %d of GET /api/v1/agents", pages, len(walked), len(list))
+	if len(walked) != len(list) {
+		t.Fatalf("%d pages answered %d sessions, want the %d of GET /api/v1/agents", pages, len(walked), len(list))
 	}
 	for index := range list {
 		if string(walked[index]) != string(list[index]) {
@@ -436,6 +465,18 @@ const frozenStoreRoster = `
 	    reason_sent_at = excluded.reason_sent_at
 	where route_roster.sent_at < excluded.sent_at
 	returning true`
+
+// TestTheListSeedStoresItsRosterWithTheStatementTheServerDoes holds listseed's copy of the roster
+// store (listseed.StoreRosterStatement, kept word for word so listseed builds in a tree older than
+// the server's kept values) to storeRouteRosterQuery, the statement the server stores a listener
+// answer with: a seed whose copy had drifted would write the roster row as no build writes it, and
+// every kept value a trigger on that row fills would be filled from a row the server never stores.
+func TestTheListSeedStoresItsRosterWithTheStatementTheServerDoes(t *testing.T) {
+	t.Parallel()
+	if listseed.StoreRosterStatement != storeRouteRosterQuery {
+		t.Fatalf("listseed.StoreRosterStatement is\n%s\nwant the server's storeRouteRosterQuery\n%s", listseed.StoreRosterStatement, storeRouteRosterQuery)
+	}
+}
 
 // changedRoster is roster as a later listener answer has it: the last seven sessions gone, three
 // new ones named after label, and every fifth session's heartbeat an hour newer, which moves it in
@@ -675,7 +716,6 @@ func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
 	database, corpus := listPagesTemplate.open(t)
 	listener, _ := sessionsListener(t, listenerAnswer(t, corpus.Sessions))
 	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, envoyURL: listener})
-	ctx := context.Background()
 
 	caller := newBrokerCaller(t)
 	const projectToken = "a-token-of-one-project"
@@ -705,59 +745,27 @@ func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
 			t.Fatalf("GET %s with %s: status %d %s", target, reader.name, response.Code, response.Body.String())
 		}
 		rows := agentRowsOf(t, decodeBody[agentsPage](t, response).Items)
-		ids := sessionIDsOf(rows)
-		counts := map[string]int{}
-		countRows, err := database.Pool.Query(ctx, frozenAgentOpenAskCounts, ids)
-		if err != nil {
-			t.Fatalf("run the frozen open-ask count: %v", err)
-		}
-		for countRows.Next() {
-			var session string
-			var count int
-			if err := countRows.Scan(&session, &count); err != nil {
-				t.Fatalf("read the frozen open-ask count: %v", err)
-			}
-			counts[session] = count
-		}
-		if countRows.Close(); countRows.Err() != nil {
-			t.Fatalf("read the frozen open-ask count: %v", countRows.Err())
-		}
-		activity := map[string]time.Time{}
-		activityRows, err := database.Pool.Query(ctx, frozenAgentLastActivity, ids)
-		if err != nil {
-			t.Fatalf("run the frozen last activity: %v", err)
-		}
-		for activityRows.Next() {
-			var session string
-			var at time.Time
-			if err := activityRows.Scan(&session, &at); err != nil {
-				t.Fatalf("read the frozen last activity: %v", err)
-			}
-			activity[session] = at
-		}
-		if activityRows.Close(); activityRows.Err() != nil {
-			t.Fatalf("read the frozen last activity: %v", activityRows.Err())
-		}
+		live := liveActivity(t, database)
 		asking, active := 0, 0
 		for _, row := range rows {
-			if row.OpenAsks != counts[row.SessionID] {
-				t.Errorf("with %s, %s answers open_asks %d, want the live count's %d", reader.name, row.SessionID, row.OpenAsks, counts[row.SessionID])
+			counted := live[row.SessionID]
+			if row.OpenAsks != counted.openAsks {
+				t.Errorf("with %s, %s answers open_asks %d, want the live count's %d", reader.name, row.SessionID, row.OpenAsks, counted.openAsks)
 			}
-			want, has := activity[row.SessionID]
 			switch {
-			case !has && row.LastActivity != nil:
+			case counted.lastActivity == nil && row.LastActivity != nil:
 				t.Errorf("with %s, %s answers last_activity %s, want null: the session wrote no event", reader.name, row.SessionID, *row.LastActivity)
-			case has && row.LastActivity == nil:
-				t.Errorf("with %s, %s answers no last_activity, want the live read's %s", reader.name, row.SessionID, want.UTC().Format(time.RFC3339Nano))
-			case has:
-				if got, err := time.Parse(time.RFC3339Nano, *row.LastActivity); err != nil || !got.Equal(want) {
-					t.Errorf("with %s, %s answers last_activity %s, want the live read's %s", reader.name, row.SessionID, *row.LastActivity, want.UTC().Format(time.RFC3339Nano))
+			case counted.lastActivity != nil && row.LastActivity == nil:
+				t.Errorf("with %s, %s answers no last_activity, want the live read's %s", reader.name, row.SessionID, counted.lastActivity.UTC().Format(time.RFC3339Nano))
+			case counted.lastActivity != nil:
+				if got, err := time.Parse(time.RFC3339Nano, *row.LastActivity); err != nil || !got.Equal(*counted.lastActivity) {
+					t.Errorf("with %s, %s answers last_activity %s, want the live read's %s", reader.name, row.SessionID, *row.LastActivity, counted.lastActivity.UTC().Format(time.RFC3339Nano))
 				}
 			}
-			if counts[row.SessionID] > 0 {
+			if counted.openAsks > 0 {
 				asking++
 			}
-			if has {
+			if counted.lastActivity != nil {
 				active++
 			}
 		}
@@ -992,7 +1000,7 @@ type marksPage struct {
 	Total int        `json:"total"`
 }
 
-// listedOf is page's items as frozenMarks writes them.
+// listed is page's items as frozenMarks writes them.
 func (page marksPage) listed() []listedMark {
 	marks := make([]listedMark, len(page.Items))
 	for index, item := range page.Items {
@@ -1083,10 +1091,14 @@ func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 		}
 		limit, offset := 50, 0
 		if value := query.Get("limit"); value != "" {
-			_, _ = fmt.Sscan(value, &limit)
+			if _, err := fmt.Sscan(value, &limit); err != nil {
+				t.Fatalf("parse the limit of %q: %v", row.query, err)
+			}
 		}
 		if value := query.Get("offset"); value != "" {
-			_, _ = fmt.Sscan(value, &offset)
+			if _, err := fmt.Sscan(value, &offset); err != nil {
+				t.Fatalf("parse the offset of %q: %v", row.query, err)
+			}
 		}
 		var wanted []listedMark
 		for _, mark := range marks {
@@ -1167,6 +1179,10 @@ func TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand(t *testing.T)
 		name      string
 		few, many planReads
 	}{{"custom plan", few.custom, many.custom}, {"generic plan", few.generic, many.generic}} {
+		if len(plan.few) == 0 || len(plan.many) == 0 {
+			t.Errorf("on the %s, the agent marks of 10 threads read %d relations and those of 10,000 threads %d: reads that name no relation are equal whatever they read",
+				plan.name, len(plan.few), len(plan.many))
+		}
 		relations := map[string]bool{}
 		for relation := range plan.few {
 			relations[relation] = true

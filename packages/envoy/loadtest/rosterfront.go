@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -128,9 +129,9 @@ func (f *rosterFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // sessions asks the listener for its sessions with the request's own query and headers (the
-// bearer among them) and answers its rows followed by as many synthetic ones as make the pad. An
-// answer other than 200 - a refill's 503, a refused bearer - passes through as it came, and so
-// does the listener's failure to answer at all, as a 502.
+// bearer among them) and answers its rows, each as the listener wrote it, followed by as many
+// synthetic ones as make the pad. An answer other than 200 - a refill's 503, a refused bearer -
+// passes through as it came, and so does the listener's failure to answer at all, as a 502.
 func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 	target := *f.upstream
 	target.Path = strings.TrimRight(target.Path, "/") + r.URL.Path
@@ -153,29 +154,25 @@ func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if resp.StatusCode != http.StatusOK {
-		for key, values := range resp.Header {
-			w.Header()[key] = values
-		}
+		maps.Copy(w.Header(), resp.Header)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
 		return
 	}
-	var rows []listenerwire.SessionInfo
+	var rows []json.RawMessage
 	if err := json.Unmarshal(body, &rows); err != nil {
 		http.Error(w, "roster-front: the listener's sessions do not decode: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	listed, err := json.Marshal(rows)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if rows == nil {
-		listed = []byte("[]")
-	}
 	var answer bytes.Buffer
-	answer.Grow(len(listed) + len(f.synthetic))
-	answer.Write(listed[:len(listed)-1])
+	answer.Grow(len(body) + len(f.synthetic) + 2)
+	answer.WriteByte('[')
+	for index, row := range rows {
+		if index > 0 {
+			answer.WriteByte(',')
+		}
+		answer.Write(row)
+	}
 	if n := f.pad - len(rows); n > 0 {
 		if len(rows) > 0 {
 			answer.WriteByte(',')
@@ -195,7 +192,7 @@ func runRosterFront(args []string) error {
 	fs := flag.NewFlagSet("roster-front", flag.ExitOnError)
 	listen := fs.String("listen", "", "the address the front listens on, host:port (required)")
 	upstream := fs.String("upstream", "", "the listener's base URL, such as http://127.0.0.1:<the stack's listener port> (required)")
-	pad := fs.Int("pad", 22890, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones up to this count")
+	pad := fs.Int("pad", listSeedSizes().Sessions, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones up to this count (default the list seed's roster size)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

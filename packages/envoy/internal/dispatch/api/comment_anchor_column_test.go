@@ -46,12 +46,14 @@ const (
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	`
 	// frozenInsertDeliveryReply is a session's reply to a delivery attempt
-	// (internal/dispatch/api/comment_delivery.go), which writes no anchor.
+	// (internal/dispatch/api/comment_delivery.go), which writes no anchor. Its returning list is
+	// the base's commentColumns pasted as the base wrote it, not the live constant, which a later
+	// change to the comments select list would move under this frozen text.
 	frozenInsertDeliveryReply = `
 			insert into comments (id, issue_key, artifact_id, author, body, reply_to, ask_id, turn, replies_to_block,
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-			returning ` + commentColumns + `
+			returning id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by
 		`
 	// frozenOrphanAnchor is recordOrphanedCommentAnchor's write (internal/dispatch/api/
 	// comment_actions.go): the anchor's mark is gone from the document.
@@ -184,8 +186,7 @@ func (rig *anchorColumnRig) documentAnchoredComment(t *testing.T, quote string) 
 	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.document+"/comments", map[string]any{
 		"body": "On the notes.", "anchor": map[string]any{"artifact": rig.document, "quote": quote},
 	}, "alice")
-	requireStatus(t, "comment on the project document", response, http.StatusCreated)
-	return decodeBody[model.Comment](t, response).ID
+	return decodeBody[model.Comment](t, wantStatus(t, "comment on the project document", response, http.StatusCreated)).ID
 }
 
 // storedAnchor is an anchor as a row of the base build stores it: the document, the quote, and a
@@ -479,7 +480,7 @@ func anchorWriterRows() []anchorColumnRow {
 					"body": "On the fox alone.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
 				}, "alice")
 				before := commentAnchors(t, rig.database)[anchored.ID]
-				requireStatus(t, "replace the anchored quote", editDocument(t, rig.handler, rig.spec, map[string]any{
+				wantStatus(t, "replace the anchored quote", editDocument(t, rig.handler, rig.spec, map[string]any{
 					"ops": []map[string]any{{"op": "replace", "find": "fox", "with": "cat"}},
 				}), http.StatusOK)
 				if commentAnchors(t, rig.database)[anchored.ID] == before {

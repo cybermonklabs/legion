@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 )
 
 // probeStandIn is a Dispatch for the probe: it answers the writes and reads loadgen sends and keeps
@@ -117,7 +119,7 @@ func probeWith(t *testing.T, refuse, noRow string, known personTokens) (*probeSt
 	t.Helper()
 	tokens := personTokens{}
 	for n := range routePeople {
-		tokens[routePerson(n)] = "dsp_" + strconv.Itoa(n)
+		tokens[listseed.Login(n)] = "dsp_" + strconv.Itoa(n)
 	}
 	if known == nil {
 		known = tokens

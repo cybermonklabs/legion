@@ -174,12 +174,11 @@ var v1SameReads = []v1SameRead{
 // v1SameOwner is one issue of the matrix and the document its ?artifact= names.
 type v1SameOwner struct{ key, artifact string }
 
-// v1SameFixtures is what the two builds read: the seed's corpus, the 30 people's personal tokens,
-// the 30 issues (BigIssue, the largest, first) and the 30 documents no issue holds (the big
-// document first) the comment lists are read on, and the cut, the database's clock between the
-// two rounds of comments the head's API wrote.
+// v1SameFixtures is what the two builds read: the 30 people's personal tokens, the 30 issues
+// (BigIssue, the largest, first) and the 30 documents no issue holds (the big document first) the
+// comment lists are read on, and the cut, the database's clock between the two rounds of comments
+// the head's API wrote.
 type v1SameFixtures struct {
-	corpus    listseed.Corpus
 	tokens    []string
 	issues    []v1SameOwner
 	documents []string
@@ -319,7 +318,7 @@ func v1SameComment(t *testing.T, head *dispatchProcess, route string, header htt
 func writeV1SameFixtures(t *testing.T, head *dispatchProcess, conn *pgx.Conn, corpus listseed.Corpus) *v1SameFixtures {
 	t.Helper()
 	ctx := context.Background()
-	fixtures := &v1SameFixtures{corpus: corpus}
+	fixtures := &v1SameFixtures{}
 	head.createProject(t, v1SameProject, "The v1 comparison")
 	fixtures.issues = append(fixtures.issues, v1SameOwner{key: listseed.BigIssue, artifact: corpus.AnchorDocument})
 	for n := 1; len(fixtures.issues) < v1SameSubjects; n++ {

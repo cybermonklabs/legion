@@ -436,7 +436,7 @@ func runLoad(args []string) error {
 	// A route of the token identity sends a person's own token: the file that holds them is read,
 	// and refused when it lacks one of the people, before the first connection.
 	var tokens personTokens
-	if routesUse(identityToken, routes, baselineRoutes) {
+	if routesAny(func(rt route) bool { return rt.Identity == identityToken }, routes, baselineRoutes) {
 		if *tokensPath == "" {
 			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
 		}
@@ -888,7 +888,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		lg.Print(err)
 		return err
 	}
-	if routesUseHole(eventHeadHole, cfg.routes, cfg.baselineRoutes) {
+	if routesAny(func(rt route) bool { return slices.Contains(rt.holes, eventHeadHole) }, cfg.routes, cfg.baselineRoutes) {
 		if cfg.eventHead, err = readEventHead(ctx, cfg.ep.pg); err != nil {
 			return err
 		}

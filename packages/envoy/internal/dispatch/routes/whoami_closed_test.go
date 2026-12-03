@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -82,33 +80,19 @@ func serveWhoamiOn(t *testing.T, handler http.Handler, ctx context.Context) <-ch
 	return answered
 }
 
-// lineStatus is the status an access-log line names.
-var lineStatus = regexp.MustCompile(` status=(\d+) `)
-
 // whoamiLineStatus is the status of the one access-log line of GET /auth/whoami logged holds,
 // failing the test when it holds not exactly one.
-func whoamiLineStatus(t *testing.T, logged *logBuffer) string {
+func whoamiLineStatus(t *testing.T, logged *logBuffer) int {
 	t.Helper()
 	lines := routeLines(logged, "/auth/whoami")
 	if len(lines) != 1 {
 		t.Fatalf("one whoami wrote %d access-log lines, want one:\n%s", len(lines), logged.String())
 	}
-	match := lineStatus.FindStringSubmatch(lines[0])
-	if match == nil {
+	status, named := accesslogtest.Status(lines[0])
+	if !named {
 		t.Fatalf("the access-log line %q names no status", lines[0])
 	}
-	return match[1]
-}
-
-// serverFaultLines are the access-log lines logged holds whose status is a 5xx.
-func serverFaultLines(logged *logBuffer) []string {
-	var faults []string
-	for _, line := range accesslogtest.Lines(logged.String()) {
-		if match := lineStatus.FindStringSubmatch(line); match != nil && strings.HasPrefix(match[1], "5") {
-			faults = append(faults, line)
-		}
-	}
-	return faults
+	return status
 }
 
 // A whoami whose client leaves while the router's login reads its cookie's session is logged 499,
@@ -136,11 +120,11 @@ func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) 
 	leave()
 	testwait.Receive(t, "the answer to a whoami whose client left during its session read", answered)
 
-	if status := whoamiLineStatus(t, logged); status != strconv.Itoa(accesslog.StatusClientClosed) {
-		t.Errorf("the access-log line of a whoami whose client left during its session read reads status=%s, want %d: a client's leaving is no server fault",
+	if status := whoamiLineStatus(t, logged); status != accesslog.StatusClientClosed {
+		t.Errorf("the access-log line of a whoami whose client left during its session read reads status=%d, want %d: a client's leaving is no server fault",
 			status, accesslog.StatusClientClosed)
 	}
-	if faults := serverFaultLines(logged); len(faults) > 0 {
+	if faults := accesslogtest.FaultLines(logged.String()); len(faults) > 0 {
 		t.Errorf("a client's leaving wrote %d access-log lines of a 5xx, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 	}
 }
@@ -162,8 +146,8 @@ func TestAWhoamiWhoseSessionStoreFailsIsStillAFault(t *testing.T) {
 	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"IDENTITY_ERROR"`) {
 		t.Fatalf("a live whoami whose session store failed was answered %d %s, want 500 IDENTITY_ERROR", response.Code, response.Body.String())
 	}
-	if status := whoamiLineStatus(t, logged); status != strconv.Itoa(response.Code) {
-		t.Errorf("the access-log line of a live whoami whose session store failed reads status=%s, want the %d it was answered: the store's failure is a server fault",
+	if status := whoamiLineStatus(t, logged); status != response.Code {
+		t.Errorf("the access-log line of a live whoami whose session store failed reads status=%d, want the %d it was answered: the store's failure is a server fault",
 			status, response.Code)
 	}
 
