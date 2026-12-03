@@ -614,7 +614,7 @@ func (m *newsModel) handover() {
 	fresh := m.entered(claim.Agent(claim.RoleReviewer), newsModelUnknown)
 	// The record takes the credits the tester's keeps waiting too.
 	fresh.final = slices.Clone(took.final)
-	fresh.openSeq = m.toldRows()[toldKey{pathChild, record.AudienceHolder, fresh.agent}].Opening
+	fresh.openSeq = m.toldRows()[record.ToldKey{Issue: pathChild, Audience: record.AudienceHolder, Agent: fresh.agent}].Opening
 	in.seq = fresh.openSeq
 	fresh.inherited = in
 	fresh.start()
@@ -760,7 +760,7 @@ func (m *newsModel) opened() {
 	reached := m.stepRecord()
 	for _, row := range m.rows() {
 		for _, rec := range row.records {
-			rec.openSeq = told[toldKey{row.issue, row.audience, rec.agent}].Opening
+			rec.openSeq = told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}].Opening
 			if row == m.child && rec != reached {
 				rec.told[rec.openSeq] = true
 			}
