@@ -46,7 +46,7 @@ import {
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
  * of its functions alone. */
-const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch}`;
+const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key}`;
 
 // Every test here runs rig.sh and its stand-ins as real processes, which a loaded machine
 // stretches with no bound, so each test gets the limit test-limit.ts computes from the bounds of
@@ -5748,10 +5748,9 @@ describe("the recorded plans answer", () => {
         ],
       })}\n`
     );
-    const source = bash(`${defs("fail", "plans_source")}\nhere=$3\nplans_source "$1" "$2"`, [
+    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
       answer,
       "c".repeat(40),
-      import.meta.dir,
     ]);
     expect(source.code).toBe(0);
     expect(JSON.parse(source.stdout)).toEqual({
@@ -6507,10 +6506,9 @@ describe("a kept notice", () => {
         ],
       })}\n`
     );
-    const source = bash(`${defs("fail", "plans_source")}\nhere=$3\nplans_source "$1" "$2"`, [
+    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
       path.join(plans, "plans-answer.json"),
       "a".repeat(40),
-      import.meta.dir,
     ]);
     expect({ code: source.code, stderr: source.stderr }).toEqual({ code: 0, stderr: "" });
     writeFileSync(path.join(plans, "plans-answer.source"), source.stdout);

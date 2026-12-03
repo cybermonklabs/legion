@@ -426,10 +426,10 @@ root=$(cd "$here/../../../.." && pwd -P)
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
 work=$(realpath -m -- "$work")
 
-# The world of a phase worker (worker_fixture below): its repository and default branch,
-# rig-world.json's, which the pane's addressing (daemon-pane.go) reads too, so the text an agent
-# gets names the world it reads; the run's own issue, which run_tester_proof sets once seed.ts has
-# filed it; and the date of the fixture's commits, which fixture_repo sets.
+# rig-world.json supplies the project key for plans_source and the phase worker's repository
+# and default branch. The pane's addressing (daemon-pane.go) reads it too, so the text an agent
+# gets names the world it reads. run_tester_proof sets the worker's issue once seed.ts has
+# filed it, and fixture_repo sets the date of the fixture's commits.
 worker_key=''
 worker_repo=$(jq -er .repository "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no repository" >&2
@@ -437,6 +437,10 @@ worker_repo=$(jq -er .repository "$here/rig-world.json") || {
 }
 worker_base=$(jq -er .defaultBranch "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no defaultBranch" >&2
+  exit 1
+}
+world_project=$(jq -er .project.key "$here/rig-world.json") || {
+  echo "skill-scenarios: $here/rig-world.json names no project.key" >&2
   exit 1
 }
 fixture_when=''
@@ -2764,7 +2768,7 @@ scored_session() {
   # branch, the label's contract and its register_plan, which reads the run's Dispatch itself, not
   # through the proxy. Its project is the project's token, lower case, as the daemon's
   # claim.ProjectToken makes it from the Dispatch project.
-  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "${project,,}" "$owner" architect \
+  start_process daemon bun "$here/daemon-standin.ts" 0 "$R/daemon.log" "$R/secrets/boot" "$(jq -nr --arg project "$project" '$project | ascii_downcase')" "$owner" architect \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "$phase" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$R/logs/daemon.log"
@@ -2968,9 +2972,7 @@ cmd_unpatch_holds() {
 # the answer's project to WORLD_PROJECT.key, and its issues, in the order of their numbers, to
 # the first keys that seed.ts owner-walk gets from Dispatch.
 plans_source() {
-  local project
-  project=$(jq -er .project.key "$here/rig-world.json") || fail "$here/rig-world.json names no project.key"
-  jq -c --arg commit "$2" --arg sha256 "$(sha256sum <"$1" | cut -d' ' -f1)" --arg project "$project" '
+  jq -c --arg commit "$2" --arg sha256 "$(sha256sum <"$1" | cut -d' ' -f1)" --arg project "$world_project" '
     ([.issues[].issue] | unique | sort_by(sub("^.*-"; "") | tonumber)) as $keys
     | {commit: $commit, sha256: $sha256,
        keyMap: ({(.project): $project} + ([range(0; $keys | length) | {($keys[.]): "\($project)-\(. + 1)"}] | add // {}))}' "$1"
