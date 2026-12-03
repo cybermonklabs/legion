@@ -4,6 +4,9 @@
 // agent-secrets CLI can answer. It parses the source with go/ast and runs none of it.
 //
 //	broker-refgen <repository root> <out dir>
+//	broker-refgen --refusals <repository root>
+//
+// With --refusals it prints the API's coded refusals and their body fields as JSON.
 //
 // docs/site/generators/broker-reference.sh runs it at site build. It refuses to write a page from
 // source it cannot read, a route without a comment saying what it does, or a variable or code
@@ -21,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: broker-refgen <repository root> <out dir>")
+		fmt.Fprintln(os.Stderr, "usage: broker-refgen <repository root> <out dir> | broker-refgen --refusals <repository root>")
 		os.Exit(2)
 	}
 	if err := run(os.Args[1], os.Args[2]); err != nil {
@@ -30,7 +33,12 @@ func main() {
 	}
 }
 
-func run(rootArg, out string) error {
+func run(first, second string) error {
+	rootArg := first
+	refusalsOnly := first == "--refusals"
+	if refusalsOnly {
+		rootArg = second
+	}
 	root, err := filepath.Abs(rootArg)
 	if err != nil {
 		return err
@@ -39,6 +47,10 @@ func run(rootArg, out string) error {
 	if err != nil {
 		return err
 	}
+	if refusalsOnly {
+		return writeRefusals(os.Stdout, a)
+	}
+	out := second
 	api, err := apiPage(a)
 	if err != nil {
 		return err

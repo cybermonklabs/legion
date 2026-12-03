@@ -5,13 +5,9 @@ package api
 // call, and drives a refusal through both versions: /api/v2 answers it under the code it
 // declares, with the broker's message and the members its refusal carries beside it, and /api/v1
 // relays the broker's bytes (dispatch://INFRA-4071/spec R6 and R7; R3.1 for /api/v1).
-//ci:builds packages/envoy ./cmd/cipher-refgen readBrokerReference runs `go run ./cmd/cipher-refgen` in the module
-//ci:reads-set refgen_api readBrokerReference's cipher-refgen parses the broker's API package and the packages its routes and bodies name (readAPI, apiPage)
-//ci:reads packages/envoy/internal/cipher/config/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
-//ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (configPage)
-//ci:reads packages/envoy/internal/cipher/helper/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
-//ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, docConsts)
-//ci:reads packages/envoy/internal/cipher/proxy/*.go !**/*_test.go readBrokerReference's cipher-refgen parses it (errorsPage, checkRefusalWrites)
+//ci:builds packages/envoy ./cmd/cipher-refgen readBrokerReference runs `go run ./cmd/cipher-refgen --refusals` in the module
+//ci:reads-set refgen_api cipher-refgen --refusals parses the broker's routes and their credential adapters and refusal bodies (readAPI, writeRefusals)
+//ci:reads packages/envoy/internal/dispatch/api/testdata/broker-refusals.json TestTheBrokerReferenceReaderDecodesARefusalAndItsBody reads captured cipher-refgen output
 
 import (
 	"encoding/json"
@@ -25,7 +21,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -211,93 +206,87 @@ type brokerReference struct {
 	Members  map[string]map[string]bool
 }
 
-// readBrokerReference reads the broker's generated HTTP reference: cmd/cipher-refgen's api.md,
-// which reads the refusals and their bodies from the broker's source (internal/cipher/api) with
-// go/ast and runs none of it, so no broker has to run to say what it answers.
+// Capture from packages/envoy:
+//
+//	go run ./cmd/cipher-refgen --refusals ../.. | jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' > internal/dispatch/api/testdata/broker-refusals.json
+func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
+	data, err := os.ReadFile("testdata/broker-refusals.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := decodeBrokerReference(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "POST /v1/credential-requests/{record}/approve"
+	if !reference.Refusals[route]["403 DECIDE_ON_BROKER_PAGE"] {
+		t.Errorf("%s refusals = %v, want 403 DECIDE_ON_BROKER_PAGE", route, reference.Refusals[route])
+	}
+	if !reference.Members[route]["DECIDE_ON_BROKER_PAGE approve_url"] {
+		t.Errorf("%s refusal members = %v, want DECIDE_ON_BROKER_PAGE approve_url", route, reference.Members[route])
+	}
+}
+
+// readBrokerReference reads the refusals and their bodies from the model that generates the
+// broker's HTTP reference. The generator parses the broker's source without running the broker.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
 	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := t.TempDir()
-	command := exec.Command("go", "run", "./cmd/cipher-refgen", filepath.Join(module, "..", ".."), out)
+	command := exec.Command("go", "run", "./cmd/cipher-refgen", "--refusals", filepath.Join(module, "..", ".."))
 	command.Dir = module
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("write the broker's reference with cmd/cipher-refgen: %v\n%s", err, output)
-	}
-	page, err := os.ReadFile(filepath.Join(out, "api.md"))
+	output, err := command.Output()
 	if err != nil {
-		t.Fatalf("read the broker's reference: %v", err)
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("cipher-refgen --refusals: %v\n%s", err, exit.Stderr)
+		}
+		t.Fatalf("cipher-refgen --refusals: %v", err)
 	}
-	reference, err := parseBrokerReference(string(page))
+	reference, err := decodeBrokerReference(output)
 	if err != nil {
 		t.Fatalf("read the broker's reference: %v", err)
 	}
 	return reference
 }
 
-// The lines of the broker's generated HTTP reference this reads: a row of a route's refusal
-// table, "| 404 | `NOT_FOUND` | …"; an entry of a credential's refusal cell, "401 `PROOF_INVALID`";
-// the heading of a refusal's richer body, "The `DECIDE_ON_BROKER_PAGE` refusal's body (JSON):";
-// and a row of the table of that body's fields, "| `approve_url` | `string` | …".
-var (
-	brokerReferenceRow   = regexp.MustCompile("^\\| ([0-9]{3}) \\| `([A-Z0-9_]+)` \\|")
-	brokerReferenceEntry = regexp.MustCompile("([0-9]{3}) `([A-Z0-9_]+)`")
-	brokerReferenceBody  = regexp.MustCompile("^The `([A-Z0-9_]+)` refusal's body \\(JSON\\):$")
-	brokerReferenceField = regexp.MustCompile("^\\| `([A-Za-z0-9_]+)` \\|")
-)
-
-// parseBrokerReference reads api.md (readBrokerReference): its Authentication table, a row a
-// credential with its refusals in the last cell, and a section "### <method> <pattern>" for each
-// route, naming its credential ("- Credential: …"), listing its refusals, and listing the fields
-// of each refusal whose body carries more than code and error.
-func parseBrokerReference(page string) (brokerReference, error) {
-	credentials := map[string][]string{}
-	reference := brokerReference{Refusals: map[string]map[string]bool{}, Members: map[string]map[string]bool{}}
-	credentialOf := map[string]string{}
-	section, route, richer := "", "", ""
-	for line := range strings.SplitSeq(page, "\n") {
-		switch {
-		case strings.HasPrefix(line, "## "):
-			section, route = line, ""
-		case strings.HasPrefix(line, "### "):
-			route, richer = strings.TrimPrefix(line, "### "), ""
-			reference.Refusals[route], reference.Members[route] = map[string]bool{}, map[string]bool{}
-		case route != "":
-			if label, named := strings.CutPrefix(line, "- Credential: "); named {
-				credentialOf[route] = label
-			} else if row := brokerReferenceRow.FindStringSubmatch(line); row != nil {
-				reference.Refusals[route][row[1]+" "+row[2]] = true
-			} else if body := brokerReferenceBody.FindStringSubmatch(line); body != nil {
-				richer = body[1]
-			} else if field := brokerReferenceField.FindStringSubmatch(line); field != nil && richer != "" {
-				if field[1] != "code" && field[1] != "error" {
-					reference.Members[route][richer+" "+field[1]] = true
-				}
-			} else if line != "" && !strings.HasPrefix(line, "|") {
-				// Any other line ends the richer body's table: a request's or an answer's body, or
-				// the fields of a nested object, whose members are none of the refusal's own.
-				richer = ""
-			}
-		case section == "## Authentication" && strings.HasPrefix(line, "| ") && strings.HasSuffix(line, " |"):
-			cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ")
-			credentials[cells[0]] = []string{}
-			for _, entry := range brokerReferenceEntry.FindAllStringSubmatch(cells[len(cells)-1], -1) {
-				credentials[cells[0]] = append(credentials[cells[0]], entry[1]+" "+entry[2])
-			}
-		}
+func decodeBrokerReference(data []byte) (brokerReference, error) {
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
 	}
-	if len(reference.Refusals) == 0 {
+	if err := json.Unmarshal(data, &printed); err != nil {
+		return brokerReference{}, err
+	}
+	if len(printed.Routes) == 0 {
 		return brokerReference{}, errors.New("it lists no route")
 	}
-	for route, refusals := range reference.Refusals {
-		refusedFirst, listed := credentials[credentialOf[route]]
-		if !listed {
-			return brokerReference{}, fmt.Errorf("%s takes the credential %q, which its Authentication table does not list", route, credentialOf[route])
-		}
-		for _, refusal := range refusedFirst {
-			refusals[refusal] = true
+	reference := brokerReference{
+		Refusals: make(map[string]map[string]bool, len(printed.Routes)),
+		Members:  make(map[string]map[string]bool),
+	}
+	for route, refusals := range printed.Routes {
+		answered := make(map[string]bool, len(refusals))
+		reference.Refusals[route] = answered
+		var members map[string]bool
+		for _, refusal := range refusals {
+			answered[refusal] = true
+			_, code, ok := strings.Cut(refusal, " ")
+			if !ok {
+				return brokerReference{}, fmt.Errorf("%s: refusal %q has no status and code", route, refusal)
+			}
+			for _, field := range printed.Bodies[code] {
+				if field == "code" || field == "error" {
+					continue
+				}
+				if members == nil {
+					members = make(map[string]bool)
+					reference.Members[route] = members
+				}
+				members[code+" "+field] = true
+			}
 		}
 	}
 	return reference, nil

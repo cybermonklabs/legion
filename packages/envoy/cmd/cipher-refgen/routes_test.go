@@ -1,14 +1,51 @@
 package main
 
-//ci:reads-set refgen_api TestTheApprovalPagesRoutesAreReadInTheirOwnPackage and TestAVerbatimJSONFieldIsNamedAsTheJSONItIs and TestTheSignInClassRefusesPastTheRateLimit and TestTheReleaseDocumentsEachNamesVariables readAPI(repo root) and apiPage of what it read parse it
+//ci:reads-set refgen_api Tests that call readAPI(repo root), including through --refusals, parse the broker sources.
 
 import (
+	"encoding/json"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
+	root := repoRoot()
+	a, err := readAPI(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("go", "run", ".", "--refusals", root).CombinedOutput()
+	if err != nil {
+		t.Fatalf("cipher-refgen --refusals: %v\n%s", err, out)
+	}
+	var printed struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}
+	if err := json.Unmarshal(out, &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out)
+	}
+	if len(printed.Routes) != len(a.routes) {
+		t.Errorf("printed %d routes, want %d", len(printed.Routes), len(a.routes))
+	}
+	for _, r := range a.routes {
+		route := r.Method + " " + r.Pattern
+		if printed.Routes[route] == nil {
+			t.Errorf("no refusal list for %s", route)
+		}
+	}
+	const approve = "POST /v1/credential-requests/{record}/approve"
+	if !slices.Contains(printed.Routes[approve], "403 DECIDE_ON_BROKER_PAGE") {
+		t.Errorf("%s refusals = %q, want 403 DECIDE_ON_BROKER_PAGE", approve, printed.Routes[approve])
+	}
+	if fields := printed.Bodies["DECIDE_ON_BROKER_PAGE"]; !slices.Contains(fields, "approve_url") {
+		t.Errorf("DECIDE_ON_BROKER_PAGE fields = %q, want approve_url", fields)
+	}
+}
 
 // TestTheApprovalPagesRoutesAreReadInTheirOwnPackage reads the broker's own source, as the docs
 // build does. A route whose handler is a method of *approval.Page is read in the approval package,

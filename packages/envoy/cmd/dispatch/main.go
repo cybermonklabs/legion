@@ -236,7 +236,7 @@ type bootConfig struct {
 	// process-level test can wait a minute for a pass.
 	MaintenanceSweepInterval time.Duration
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
-	// processes, zero for processes.HeartbeatInterval's five seconds; only
+	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
 	// keeps its ratio of three beats to it, since no process-level test can wait a live window
 	// and a heartbeat for a refusal to stand.
