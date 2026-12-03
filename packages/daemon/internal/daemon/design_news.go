@@ -644,11 +644,13 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 // root and its row is owed, and the holder form of each member in accepting it owns, naming the
 // agent of that member's accepting step. Which architect owns such a member is the owner walk over
 // the machine's live view (record.NewsClaims.WithLiveView, the outbox's holdsItsRole), as the
-// outbox routes a notice of the member, so a start carries a member's news to no architect a
-// decision in flight is stopping. Each told row it speaks for carries the opening too, where the
-// row owes it and the standing gate is open. An architect is never handed a worker's news, and a
-// worker never an architect's. Where the tree's root is not among its issues, nothing is carried,
-// since every holder is named over the root's record (record.NewsClaims).
+// outbox routes a notice of the member, but for a child architect a silence report stands on,
+// which a notice passes over (routesToArchitect) and this walk does not; so a start carries a
+// member's news to no architect a decision in flight is stopping. Each told row it speaks for
+// carries the opening too, where the row owes it and the standing gate is open. An architect is
+// never handed a worker's news, and a worker never an architect's. Where the tree's root is not
+// among its issues, nothing is carried, since every holder is named over the root's record
+// (record.NewsClaims).
 func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, role claim.Role,
 	token claim.Token) ([]record.DeliveryNewsItem, []record.DeliveryOpening, error) {
 	owed := record.OwedNews(facts)

@@ -155,15 +155,15 @@ func MarkClaimMessageTx(ctx context.Context, tx pgx.Tx, token claim.Token, at ti
 
 // OpenMessageWakeTx is the moment an open message wake of issue's role was recorded in
 // pod_resumes, and whether one stands: a resume with no first turn and no close whose kind is a
-// role, agent or followed-topic message wake. project is the project token, as pod_resumes holds it.
+// wake of a message (pods.MessageWakes). project is the project token, as pod_resumes holds it.
 func OpenMessageWakeTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (time.Time, bool, error) {
 	var at time.Time
 	err := tx.QueryRow(ctx, `select at from pod_resumes
 		where project = $1 and issue = $2 and role = $3
 		and first_turn_at is null and closed_at is null
-		and kind in ($4, $5, $6)
+		and kind = any($4)
 		order by id limit 1`,
-		project, issue, string(role), pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic).Scan(&at)
+		project, issue, string(role), pods.MessageWakes).Scan(&at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}

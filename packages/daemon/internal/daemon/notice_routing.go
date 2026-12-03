@@ -99,17 +99,16 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 	return nil
 }
 
-// noticeRoute is what routes a notice of a tree: the tree's project token, its root, and every
-// issue of the tree whose key makes a claim token, by key. An issue whose key makes no claim token
-// owns nothing, so it is left out: a walk that meets it ends at the root, and an earlier notice of
-// it holds nothing back.
+// noticeRoute is what routes a notice of a tree: the tree's project token, its root, every issue
+// of the tree whose key makes a claim token, by key, and the architect claims of those issues as
+// the store records them, which carry each one's silence report (routesToArchitect). An issue whose
+// key makes no claim token owns nothing, so it is left out: a walk that meets it ends at the root,
+// and an earlier notice of it holds nothing back.
 type noticeRoute struct {
-	project string
-	root    record.Issue
-	issues  map[string]record.Issue
-	// silentReported holds the standing silence report timestamp for each non-root architect claim
-	// in the tree whose silence report has not yet been ended by a turn start.
-	silentReported map[claim.Token]time.Time
+	project    string
+	root       record.Issue
+	issues     map[string]record.Issue
+	architects record.ArchitectClaims
 }
 
 // treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
@@ -234,27 +233,10 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	if route.root, ok = route.issues[recorded.Tree]; !ok {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
 	}
-	var childTokens []claim.Token
-	for key := range route.issues {
-		if claim.IsTreeRoot(key, route.root.Key) {
-			continue
-		}
-		if token, err := claim.NewToken(route.project, key, claim.RoleArchitect); err == nil {
-			childTokens = append(childTokens, token)
-		}
-	}
-	if len(childTokens) > 0 {
-		held, err := r.records.RoleClaims(ctx, tx, childTokens)
-		if err != nil {
+	// Only a child's own architect takes a silence report, so a tree of its root alone reads none.
+	if len(route.issues) > 1 {
+		if route.architects, err = record.ReadArchitectClaims(ctx, r.records, tx, route.project, route.issues); err != nil {
 			return record.Issue{}, noticeRoute{}, err
-		}
-		for token, c := range held {
-			if c != nil && c.ReportedSilent() {
-				if route.silentReported == nil {
-					route.silentReported = map[claim.Token]time.Time{}
-				}
-				route.silentReported[token] = c.SilentReportedAt
-			}
 		}
 	}
 	routes[recorded.Tree] = route
@@ -338,25 +320,28 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 }
 
 // holdsItsRole is holdsRole for token's claim: the outbox's runs for the owner walk
-// (record.OwningArchitect).
+// (record.OwningArchitect) of a start's news (design_news.go's owedToClaim). The walk of a notice
+// is routesToArchitect, which also passes over a child architect a silence report stands on.
 func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
 
-// routesToArchitect is the owner walk's runs predicate for routing notices over route: it holds
-// holdsItsRole and also treats any child architect claim with a standing silence report (no turn
-// started at or after the report) as not holding its role, without changing supervise.HoldsRole.
+// routesToArchitect is the owner walk's runs for a notice of route's tree (record.NoticeArchitect):
+// holdsRole of the claim's live view, and no silence report standing on the claim, which a notice
+// passes over as a claim that holds no role while supervise.HoldsRole holds for it unchanged. The
+// report is the one the store records (noticeRoute.architects), and whether it stands is read once
+// (supervise.SilenceReportStands) from the later of the live view's turn start, which a turn moves
+// before the store has it, and the turn start of the step record as the store records it, which the
+// machine's claim carries only as it last read the claim (supervise.Claim.Step).
 func (r *outbox) routesToArchitect(route noticeRoute) func(claim.Token) bool {
 	return func(token claim.Token) bool {
 		held := r.supervisedClaim(token)
 		if !holdsRole(held) {
 			return false
 		}
-		if reported, ok := route.silentReported[token]; ok &&
-			reported.After(held.LastTurnStart) && reported.After(held.Step.TurnStartedAt) {
-			return false
-		}
-		return true
+		stored := route.architects[token]
+		return stored == nil ||
+			!supervise.SilenceReportStands(stored.SilentReportedAt, supervise.LastTurnStarted(held.LastTurnStart, stored.Step.TurnStartedAt))
 	}
 }
 

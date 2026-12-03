@@ -2090,7 +2090,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
 // will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (tellControllerOfKeptPod).
+// notice of the issue pod's disk (tellController).
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -2323,7 +2323,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.tellController(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree", true); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
@@ -2885,7 +2885,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, topic,
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
 // notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
 // architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
+// tellController); an issue whose pod an update round cannot replace (`update-stalled`,
 // the daemon's reconcilePodUpdates); a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
@@ -3447,7 +3447,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 				return nil
 			}
-			if payload.ExitWake && (held.State != supervise.StateSuspended || held.SuspendedBy != supervise.SuspendedByExit) {
+			if payload.ExitWake && !held.ExitSuspended() {
 				r.log.Info("outbox wake start of a role its own exit no longer holds suspended; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "state", held.State, "suspendedBy", held.SuspendedBy)
 				return nil
@@ -3700,8 +3700,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// retry writes a mark that does not stand (the store's MarkClaimMessageTx). The
 		// machine is told the mark the store holds, in whatever state the claim is: a start that
 		// meets a wake already waiting asks for no launch, and that wake moves by the mark alone.
-		switch payload.WakeKind {
-		case pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic:
+		if pods.IsMessageWake(payload.WakeKind) {
 			mark, err := store.MarkClaimMessage(ctx, r.pool, token, row.CreatedAt.UTC())
 			if err != nil {
 				return err

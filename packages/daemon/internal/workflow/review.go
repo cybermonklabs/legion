@@ -797,7 +797,9 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 // walk from issue itself, as the outbox routes a notice of issue's phase, over the architect
 // claims of issue's tree this transaction reads (record.ReadOwnerWalk). That is issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
-// the tree root's. A tree root is its own without a read.
+// the tree root's. A tree root is its own without a read. A child architect a silence report
+// stands on still owns its issue here, where a notice passes over it (the daemon's
+// routesToArchitect).
 func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return issue.Tree, nil

@@ -90,9 +90,9 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 // (issue.Tree), whose architect is the tree's own claim. The daemon starts a child's architect
 // with the child's first phase, and starts a failed one again at the child's next phase start.
 // While a child's architect does not hold its role, which supervise.HoldsRole decides (and the
-// daemon's holdsRole over the machine's live view), or stands reported silent (Claim.ReportedSilent,
-// which the daemon's routesToArchitect reads), the child's notices go on up to the architect above
-// it.
+// daemon's holdsRole over the machine's live view), the child's notices go on up to the architect
+// above it, and so do they while a silence report stands on that architect's claim
+// (supervise.SilenceReportStands, which the daemon's routesToArchitect reads for a notice alone).
 // An issue whose key makes no claim token has no architect and owns nothing (TreeByKey), so a walk
 // that starts at one ends at the tree root.
 //
@@ -178,30 +178,47 @@ func ClaimEnded(state supervise.ClaimState) bool {
 	return state == "" || supervise.FailedOrRetired(state)
 }
 
-// ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads
-// in tx the architect claims of tree's issues in one statement (Store.RoleClaims), and answers
-// whether a token's claim holds its role as the store records it (supervise.HoldsRole, the whole
-// rule for such a reader). A token the store holds no claim for holds no role, and neither does
-// one of an issue outside tree, which the read did not cover. project is the claim project token
-// (claim.ProjectToken); an issue whose key makes no claim token has no claim, so it is left out of
-// the read. The daemon's outbox reads the same rule over the machine's live view and also passes
-// over a claim whose process a decision in flight is stopping (the daemon's holdsRole), which no
-// record shows.
-func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+// ArchitectClaims is the architect claims of one tree's issues as the store records them, by
+// token (ReadArchitectClaims). A token it holds no claim for has none in the store, or is of an
+// issue outside the tree the read covered.
+type ArchitectClaims map[claim.Token]*RoleClaim
+
+// ReadArchitectClaims reads in tx, in one statement (Store.RoleClaims), the architect claim of
+// each of tree's issues. project is the claim project token (claim.ProjectToken); an issue whose
+// key makes no claim token has no claim, so it is left out of the read.
+func ReadArchitectClaims(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (ArchitectClaims, error) {
 	tokens := make([]claim.Token, 0, len(tree))
 	for key := range tree {
 		if token, err := claim.NewToken(project, key, claim.RoleArchitect); err == nil {
 			tokens = append(tokens, token)
 		}
 	}
-	held, err := store.RoleClaims(ctx, tx, tokens)
+	return store.RoleClaims(ctx, tx, tokens)
+}
+
+// Runs is the owner walk's runs over a: whether token's claim holds its role as the store records
+// it (supervise.HoldsRole, the whole rule for a reader in a transaction). A token a holds no claim
+// for holds no role.
+func (a ArchitectClaims) Runs(token claim.Token) bool {
+	c := a[token]
+	return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy)
+}
+
+// ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads
+// in tx the architect claims of tree's issues (ReadArchitectClaims), and answers whether a token's
+// claim holds its role as the store records it (ArchitectClaims.Runs). A token the store holds no
+// claim for holds no role, and neither does one of an issue outside tree, which the read did not
+// cover. project is the claim project token (claim.ProjectToken). The daemon's outbox reads the
+// same rule over the machine's live view and also passes over a claim whose process a decision in
+// flight is stopping (the daemon's holdsRole), which no record shows, and, as it routes a notice,
+// over a child architect a silence report stands on (the daemon's routesToArchitect), which this
+// walk does not.
+func ArchitectRuns(ctx context.Context, store Store, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+	held, err := ReadArchitectClaims(ctx, store, tx, project, tree)
 	if err != nil {
 		return nil, err
 	}
-	return func(token claim.Token) bool {
-		c := held[token]
-		return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy)
-	}, nil
+	return held.Runs, nil
 }
 
 // OwnerWalk is the owner walk over one tree as a transaction reads it (ReadOwnerWalk), for as

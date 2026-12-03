@@ -91,8 +91,10 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 //
 // It never writes the claim's silence report (claims.silent_reported_at) either, for the same
 // reason, and MarkClaimSilentReportedTx alone writes it. This write clears the report when the
-// claim retires or its last turn start is at or after the report, so the report ends where the
-// claim starts a turn.
+// claim retires or once the report no longer stands by supervise.SilenceReportStands: the later of
+// the last turn start it writes and the turn start the row's step record holds (turn_started_at,
+// which PutClaimStep alone writes) is at or after the report. So the report ends where the claim
+// starts a turn.
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -118,13 +120,16 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 }
 
 // MarkClaimSilentReportedTx records that a silence report stands on token's claim at at
-// (claims.silent_reported_at). The report stands while it is later than the claim's last turn
-// start (supervise.Claim.ReportedSilent), and PutClaim clears it when the claim starts a turn at
-// or after it or retires. It is the only write of the column beside that clear, so a machine's
-// write of the claim it holds in memory never erases a report made since it last read.
+// (claims.silent_reported_at). It writes nothing to a retired claim, nor to one that has started a
+// turn at or after at: one whose last turn start, or its step record's turn start, is at or after
+// it, by the rule of supervise.SilenceReportStands, so the store holds no report the rule reads as
+// ended. PutClaim clears it by the same rule. It is the only write of the column beside that clear,
+// so a machine's write of the claim it holds in memory never erases a report made since it last
+// read.
 func MarkClaimSilentReportedTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
 	if _, err := tx.Exec(ctx, `update claims set silent_reported_at = $2
-		where token = $1 and state <> $3 and (last_turn_start is null or $2 > last_turn_start)`,
+		where token = $1 and state <> $3
+		and (greatest(last_turn_start, turn_started_at) is null or $2 > greatest(last_turn_start, turn_started_at))`,
 		string(token), at, string(supervise.StateRetired)); err != nil {
 		return fmt.Errorf("mark %s reported silent: %w", token, err)
 	}
@@ -644,8 +649,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			from unnest(claims.delivered_rows || excluded.delivered_rows) as delivered),
 		last_turn_start = excluded.last_turn_start, last_turn_end = excluded.last_turn_end,
 		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
+		-- The silence report ends by supervise.SilenceReportStands: at a retirement, or once the
+		-- later of the claim's last turn start and its step record's is at or after it (PutClaim's
+		-- doc). greatest() passes over a null, and a comparison with a null clears nothing.
 		silent_reported_at = case when excluded.state = 'retired'
-			or (excluded.last_turn_start is not null and claims.silent_reported_at is not null and excluded.last_turn_start >= claims.silent_reported_at)
+			or greatest(excluded.last_turn_start, claims.turn_started_at) >= claims.silent_reported_at
 			then null else claims.silent_reported_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,

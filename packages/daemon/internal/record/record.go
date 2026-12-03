@@ -4170,13 +4170,22 @@ type Store interface {
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
-	// first: the rows the fence reads, from which the daemon keeps those that go to the same
-	// architect as the later one (its earlierNoticeFor), since a child's own architect and the
-	// root's each take notices of the one tree.
+	// first, or for an id of 0 every one of them: the rows the fence reads, from which the daemon
+	// keeps those that go to the same architect as the later one (its earlierNoticeFor), since a
+	// child's own architect and the root's each take notices of the one tree, and, with no bound,
+	// the notices the silence check weighs as owed to a child's own architect (workflow's
+	// SilentChildArchitects).
 	// Each row comes whole, its next_at among it, so the holder can wait for the moment the row it
 	// waits behind is due rather than climb a backoff to it (the daemon's deliverNotice, whose
 	// fence waits with wait.Until for a catch-up the wake pacing holds).
 	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
+	// ArchitectOwedRows is every unfinished row queued for token, the architect claim of issue, an
+	// issue of tree, oldest first, that the silence check weighs as owed to it (workflow's
+	// SilentChildArchitects): a start of issue's architect, a role message to token, and a hook
+	// prompt or a phase-ended message of issue's architect. Every row of them stands on an issue of
+	// tree: a role message is queued on the issue of its row, which need not be token's issue, and
+	// the rest on issue itself.
+	ArchitectOwedRows(ctx context.Context, tx pgx.Tx, tree, issue string, token claim.Token) ([]OutboxRow, error)
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
@@ -4364,8 +4373,8 @@ type RoleClaim struct {
 	LastTurnStart time.Time
 	// MessageMarkAt is when a wake for a waiting Envoy message marked the claim, and zero for none.
 	MessageMarkAt time.Time
-	// SilentReportedAt is when a silence report was last recorded on a child architect claim, and
-	// zero when none stands.
+	// SilentReportedAt is when a silence report was last recorded on a child architect claim
+	// (claims.silent_reported_at), and zero when none was; ReportedSilent says whether it stands.
 	SilentReportedAt time.Time
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row.
 	ProviderErrorRun int
@@ -4379,13 +4388,16 @@ func (c RoleClaim) HeldForCyberPolicy() bool {
 	return supervise.CyberPolicyHolds(c.State, c.FailureCause)
 }
 
-// ReportedSilent is whether a silence report stands on this claim: a report was recorded and the
-// claim has started no turn at or after it.
+// LastTurnStarted is when the claim last started a turn as the store records it
+// (supervise.LastTurnStarted: the later of LastTurnStart and its step record's turn start).
+func (c RoleClaim) LastTurnStarted() time.Time {
+	return supervise.LastTurnStarted(c.LastTurnStart, c.Step.TurnStartedAt)
+}
+
+// ReportedSilent is whether a silence report stands on this claim as the store records it
+// (supervise.SilenceReportStands).
 func (c RoleClaim) ReportedSilent() bool {
-	if c.SilentReportedAt.IsZero() {
-		return false
-	}
-	return c.SilentReportedAt.After(c.LastTurnStart) && c.SilentReportedAt.After(c.Step.TurnStartedAt)
+	return supervise.SilenceReportStands(c.SilentReportedAt, c.LastTurnStarted())
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

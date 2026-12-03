@@ -3729,12 +3729,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			value.CheckLook != 0 || value.News || value.NeedsSlot || value.RetroWake) {
 			return fmt.Errorf("a supervise retro run names a start of a role of the issue with no phase, no entry and no look, for neither news nor a slot nor a wake of the root architect")
 		}
-		if value.RetroWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
-			value.Entry != 0 || value.CheckLook != 0 || value.News || value.NeedsSlot) {
+		if value.RetroWake && !plainArchitectWake(value) {
 			return fmt.Errorf("a supervise retro wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot")
 		}
-		if value.ExitWake && (value.Op != "start" || value.Role != claim.RoleArchitect || value.WakeKind == "" || value.Phase != "" ||
-			value.Entry != 0 || value.CheckLook != 0 || value.RetroRun != 0 || value.RetroWake || value.News || value.NeedsSlot) {
+		if value.ExitWake && (!plainArchitectWake(value) || value.RetroRun != 0 || value.RetroWake) {
 			return fmt.Errorf("a supervise exit wake names a start of the architect with a wake kind and no phase, no entry, no look and no retro run, for neither news nor a slot nor a retro's finding")
 		}
 		if value.Awaiting != nil && (value.Op != "start" || value.Role != claim.RoleArchitect || value.Task != "" || value.Phase != "" || value.Kept != nil) {
@@ -4270,7 +4268,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // the architect's because no live role of the issue is there to push the work, and the architect
 // is who can bring one back. Where the owning architect will not hold its role again, the notice
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
+// (internal/daemon's tellController), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
 //
@@ -4443,4 +4441,12 @@ func validWakeKind(kind string) bool {
 // `production_check` setting takes (tester). An architect's look is refused.
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
+}
+
+// plainArchitectWake says whether value is a start of the architect with a wake kind and no phase,
+// no entry and no look, for neither news nor a slot: the shape a retro's wake
+// (SuperviseRequest.RetroWake) and an exit's wake (SuperviseRequest.ExitWake) each take.
+func plainArchitectWake(value SuperviseRequest) bool {
+	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
+		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
 }

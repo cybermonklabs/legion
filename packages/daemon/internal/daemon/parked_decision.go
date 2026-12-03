@@ -144,46 +144,76 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 }
 
 // keptPodControllerSource is the processed-event source of the copies of workspace-kept and
-// workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
+// workspace-taken notices that the outbox queues for the controller (tellController). Its
 // event id is the dedupe key the undelivered notice went under (record.Notice.Published: a re-held
 // copy's is its original row's), so one notice queues one controller row however often its row
 // runs and however many copies carry it.
 const keptPodControllerSource = "workspace-kept-controller"
 
-// silentChildArchitectControllerSource is the processed_events source under which an undelivered
-// child-architect-silent notice is handed over to the project's controller once.
+// silentChildArchitectControllerSource is the processed-event source of the copies of
+// child-architect-silent notices that the outbox queues for the controller (tellController), under
+// the event id keptPodControllerSource's copies take.
 const silentChildArchitectControllerSource = "child-architect-silent-controller"
 
-// diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
-// told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
-// still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
-// Where its owning architect will not hold its role again, it goes to the controller
-// (tellControllerOfKeptPod).
-func diskNotice(kind record.NoticeKind) bool {
-	return kind == record.WorkspaceKeptNotice || kind == record.WorkspaceTakenNotice
+// controllerHandover is how the outbox hands the project's controller a notice of one kind
+// (tellController): the processed-event source its copy is queued under, the two lines its
+// handover logs, one for a copy queued now and one for a copy queued before under the same key,
+// and finishedTree, whether it is handed over where its architect stopped with its finished tree
+// as well as where its architect will not hold its role again.
+type controllerHandover struct {
+	source       string
+	sent, before string
+	finishedTree bool
 }
 
-// tellControllerOfKeptPod hands a notice of an issue pod's disk (diskNotice) whose owning
-// architect will not hold its role again, for why, to the project's controller (the Legion
-// reviewer's point 1 on R6 of #5285). The daemon counts a kept pod told when it
-// queues the notice (store's recordDecline), and keeps the pod until a read finds it clean, and a
-// workspace-taken notice is the one word of a disk that is gone, so neither must finish with
-// nobody told: the controller gets a controller notice of its own with the notice's words
-// (record.ControllerNotice, published on the controller's role topic by its own row once the
-// registered controller session holds that role live, controllerNotice), queued once under key in
-// a transaction that marks key processed, so a row whose finish did not commit runs again and
-// queues nothing more. The undelivered row then finishes.
+// diskHandover is the handover of a notice of an issue pod's disk that must not finish with
+// nobody told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement
+// that still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
+var diskHandover = controllerHandover{
+	source:       keptPodControllerSource,
+	sent:         "outbox disk notice sent to the controller: no architect will hear it",
+	before:       "outbox disk notice handed to the controller before under this key",
+	finishedTree: true,
+}
+
+// controllerHandovers is the handover of each notice kind the outbox hands to the project's
+// controller where nobody will hold its architect's role: a notice of an issue pod's disk
+// (diskHandover), and a child-architect-silent notice where the architect above the child will
+// not hold its role again, as the controller is told of a silent child architect that no architect
+// above it hears (workflow's childArchitectSilent).
+var controllerHandovers = map[record.NoticeKind]controllerHandover{
+	record.WorkspaceKeptNotice:  diskHandover,
+	record.WorkspaceTakenNotice: diskHandover,
+	record.ChildArchitectSilentNotice: {
+		source: silentChildArchitectControllerSource,
+		sent:   "outbox child-architect-silent notice sent to the controller: no architect above will hear it",
+		before: "outbox child-architect-silent notice handed to the controller before under this key",
+	},
+}
+
+// tellController hands notice, whose owning architect will not hold its role again (why), to the
+// project's controller where controllerHandovers names its kind, and, where that architect stopped
+// with its finished tree instead (finishedTree), only where the kind's handover says so, as a disk
+// notice's does (the Legion reviewer's point 1 on R6 of #5285). The daemon counts a
+// kept pod told when it queues the notice (store's recordDecline), and keeps the pod until a read
+// finds it clean, and a workspace-taken notice is the one word of a disk that is gone, so neither
+// must finish with nobody told. The controller gets a controller notice of its own with the
+// notice's words (record.ControllerNotice, published on the controller's role topic by its own row
+// once the registered controller session holds that role live, controllerNotice), queued once
+// under key in a transaction that marks key processed under the handover's source, so a row whose
+// finish did not commit runs again and queues nothing more. The undelivered row then finishes.
 //
-// It does nothing for a kind that is no disk notice, as parkDecision does nothing for a kind that
-// is no spec decision, so every place a notice finishes undelivered because nobody will hold its
-// architect's role calls both, before its own line: an architect that will not hold its role
-// again (noticeAnswered), and one that stopped with its finished tree, found before a publish
+// It does nothing for any other kind, as parkDecision does nothing for a kind that is no spec
+// decision, so every place a notice finishes undelivered because nobody will hold its architect's
+// role calls both, before its own line: an architect that will not hold its role again
+// (noticeAnswered), and one that stopped with its finished tree, found before a publish
 // (deliverNotice, the Legion reviewer's point 3 on R6's review fixes) or before a re-hold
 // (reholdNotice). Every outcome logs one line that pairs the undelivered row with what became of
 // its notice, sent or handed over before under the same key, once the transaction has committed.
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if !diskNotice(notice.Kind) {
+func (r *outbox) tellController(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+	architect claim.Token, why string, finishedTree bool) error {
+	handover, ok := controllerHandovers[notice.Kind]
+	if !ok || (finishedTree && !handover.finishedTree) {
 		return nil
 	}
 	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
@@ -192,50 +222,16 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
+		fresh, err := r.records.MarkProcessed(ctx, tx, handover.source, key)
 		if err != nil {
 			return err
 		}
 		store.OnCommit(ctx, func() {
 			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
+				r.log.Info(handover.before, args...)
 				return
 			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
-		})
-		if !fresh {
-			return nil
-		}
-		return r.records.Enqueue(ctx, tx, copied)
-	}); err != nil {
-		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
-	}
-	return nil
-}
-
-// tellControllerOfSilentChildArchitect hands a child-architect-silent notice whose owning
-// architect above the child ended before delivery to the project's controller once under key.
-func (r *outbox) tellControllerOfSilentChildArchitect(ctx context.Context, issue string, row int64, notice record.Notice, key string,
-	architect claim.Token, why string) error {
-	if notice.Kind != record.ChildArchitectSilentNotice {
-		return nil
-	}
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
-	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, silentChildArchitectControllerSource, key)
-		if err != nil {
-			return err
-		}
-		store.OnCommit(ctx, func() {
-			if !fresh {
-				r.log.Info("outbox child-architect-silent notice handed to the controller before under this key", args...)
-				return
-			}
-			r.log.Info("outbox child-architect-silent notice sent to the controller: no architect above will hear it", args...)
+			r.log.Info(handover.sent, args...)
 		})
 		if !fresh {
 			return nil

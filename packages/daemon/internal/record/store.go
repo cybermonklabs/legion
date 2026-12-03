@@ -5531,50 +5531,45 @@ func (s *Postgres) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Is
 }
 
 func (s *Postgres) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error) {
+	fail := func(err error) error {
+		if id == 0 {
+			return fmt.Errorf("read the notices of %s: %w", tree, err)
+		}
+		return fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+	}
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and id < $2 and issue in (select key from issues where tree = $3)
+		where kind = $1 and ($2::bigint = 0 or id < $2) and issue in (select key from issues where tree = $3)
 		order by id`, string(OutboxKindNotice), id, tree)
 	if err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, fail(err)
 	}
 	defer rows.Close()
 	earlier := []OutboxRow{}
 	for rows.Next() {
 		row, err := scanOutbox(rows)
 		if err != nil {
-			return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+			return nil, fail(err)
 		}
 		earlier = append(earlier, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the notices of %s before row %d: %w", tree, id, err)
+		return nil, fail(err)
 	}
 	return earlier, nil
 }
 
-// TreeNotices reads every unfinished notice row of tree, oldest first.
-func TreeNotices(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error) {
+// ArchitectOwedRows reads the rows on tree's issues alone, which the outbox's index on issue
+// (outbox_issue) serves, rather than every role message of the outbox.
+func (s *Postgres) ArchitectOwedRows(ctx context.Context, tx pgx.Tx, tree, issue string, token claim.Token) ([]OutboxRow, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = $1 and issue in (select key from issues where tree = $2)
-		order by id`, string(OutboxKindNotice), tree)
-	if err != nil {
-		return nil, fmt.Errorf("read the notices of %s: %w", tree, err)
-	}
-	defer rows.Close()
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) { return scanOutbox(row) })
-}
-
-// ArchitectOwedRows reads every unfinished start, role-message, hook-prompt or phase-ended row
-// queued for issue's own architect claim token, oldest first.
-func ArchitectOwedRows(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) ([]OutboxRow, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where (kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3)
+		where issue in (select key from issues where tree = $8)
+		and ((kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3)
 			or (kind = $4 and payload->>'role' = $5)
-			or (kind in ($6, $7) and issue = $2 and payload->>'role' = $3)
+			or (kind in ($6, $7) and issue = $2 and payload->>'role' = $3))
 		order by id`,
 		string(OutboxKindSupervise), issue, string(claim.RoleArchitect),
 		string(OutboxKindRoleMessage), string(token),
-		string(OutboxKindHookPrompt), string(OutboxKindPhaseEnded))
+		string(OutboxKindHookPrompt), string(OutboxKindPhaseEnded), tree)
 	if err != nil {
 		return nil, fmt.Errorf("read the owed outbox rows of %s's architect: %w", issue, err)
 	}

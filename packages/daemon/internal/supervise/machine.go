@@ -600,11 +600,14 @@ type Claim struct {
 	// its role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
 	// SilentReportedAt is when the daemon last reported a silent child issue's own architect
-	// claim, and the zero time when no report stands. The silence handler writes it in the store
-	// beside the report notice, and a machine write clears it when the claim starts a turn at or
-	// after it or when the claim retires. The report stands while it is later than LastTurnStart
-	// (Claim.ReportedSilent), so notice routing treats the claim as not holding its role until
-	// the claim starts a turn.
+	// claim, and the zero time when no report stands. The store holds it
+	// (claims.silent_reported_at) and no write of this package's reaches it there: the silence
+	// handler writes it beside the report notice (store.MarkClaimSilentReportedTx), and the
+	// store's write of the claim clears it once the claim has started a turn at or after it, or
+	// retires (store.PutClaim). So the copy here is the store's as the claim was last read from it,
+	// and a turn start leaves it as it stands. The report stands while no turn has started at or
+	// after it (SilenceReportStands, Claim.ReportedSilent), and while it stands notice routing
+	// passes over the claim as one that holds no role.
 	SilentReportedAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
@@ -976,13 +979,29 @@ func (c Claim) MessageMarked() bool {
 	return !c.MessageMarkAt.IsZero() && c.MessageMarkAt.After(c.LastTurnStart)
 }
 
-// ReportedSilent is whether a silence report stands on this claim: a report was recorded and the
-// claim has started no turn at or after it.
-func (c Claim) ReportedSilent() bool {
-	if c.SilentReportedAt.IsZero() {
-		return false
+// LastTurnStarted is when a claim last started a turn: the later of lastTurnStart, the start its
+// machine dates (Claim.LastTurnStart), and stepTurnStarted, the start its step record holds
+// (StepRecord.TurnStartedAt).
+func LastTurnStarted(lastTurnStart, stepTurnStarted time.Time) time.Time {
+	if stepTurnStarted.After(lastTurnStart) {
+		return stepTurnStarted
 	}
-	return c.SilentReportedAt.After(c.LastTurnStart) && c.SilentReportedAt.After(c.Step.TurnStartedAt)
+	return lastTurnStart
+}
+
+// SilenceReportStands is whether a silence report made at reported stands on a claim that last
+// started a turn at lastTurn (LastTurnStarted): a report was made, and the claim has started no
+// turn at or after it. It is the one statement of when a report stands: Claim.ReportedSilent and
+// record.RoleClaim.ReportedSilent read it, the daemon's notice routing reads it over the
+// machine's live turn start, and the store's clear and mark follow it in SQL (store.PutClaim,
+// store.MarkClaimSilentReportedTx).
+func SilenceReportStands(reported, lastTurn time.Time) bool {
+	return !reported.IsZero() && reported.After(lastTurn)
+}
+
+// ReportedSilent is whether a silence report stands on this claim (SilenceReportStands).
+func (c Claim) ReportedSilent() bool {
+	return SilenceReportStands(c.SilentReportedAt, LastTurnStarted(c.LastTurnStart, c.Step.TurnStartedAt))
 }
 
 // RuleMayResume says whether the rule may resume this suspended claim: every suspension but one
@@ -3705,7 +3724,6 @@ func (m *Machine) logTurn(line, delivery string) {
 // A turn under a compaction writes its end line at its end (turnEnded).
 func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
-	m.claim.SilentReportedAt = time.Time{}
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
 }

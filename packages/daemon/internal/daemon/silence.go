@@ -126,8 +126,7 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		if c.Issue == "" || c.Role == "" {
 			continue
 		}
-		if c.Role == claim.RoleArchitect && c.Tree != "" && !claim.IsTreeRoot(c.Issue, c.Tree) &&
-			workflow.ChildArchitectSilenceEligible(c.State, c.SuspendedBy) && !c.ReportedSilent() {
+		if workflow.ChildArchitectSilenceCandidate(*c) {
 			childArchitects = append(childArchitects, *c)
 		}
 		if c.State != supervise.StateReady && c.State != supervise.StateIdle {

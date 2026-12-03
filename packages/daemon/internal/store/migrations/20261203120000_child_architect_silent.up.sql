@@ -5,9 +5,10 @@
 -- null when no report stands. The silence handler writes it in the same transaction as the report
 -- notice (store.MarkClaimSilentReportedTx). No machine write sets it (store.PutClaim), which clears
 -- it when the claim starts a turn at or after the report or when the claim retires. A report stands
--- while silent_reported_at is later than last_turn_start (supervise.Claim.ReportedSilent), so the
--- routing of the child's notices treats the claim as one that does not hold its role until the
--- claim starts a turn, including across a daemon restart.
+-- while silent_reported_at is later than both last_turn_start and turn_started_at, the step
+-- record's turn start (supervise.SilenceReportStands), so the routing of the child's notices
+-- treats the claim as one that does not hold its role until the claim starts a turn, including
+-- across a daemon restart.
 --
 -- An earlier release names its columns in every write, so it runs over the migrated database, but
 -- it decodes outbox notices strictly and refuses the child-architect-silent notice kind, and it

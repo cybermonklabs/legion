@@ -7,15 +7,16 @@ body: |-
     project answers still goes to its newest session, and a publish the listener hands to the
     role's stopped newest agent records that agent's session. A role of a project the post's
     author may not reach (the author does not see the project, and the post is not in it) fails
-    at once with the listener's no-holder text, and nothing is read for the role or published. A
-    role token that is no Legion role's (a role name that is neither one of Legion's six roles nor
-    one the daemon recorded a claim of on the issue, or an issue, for a controller's role a
-    project, that Dispatch does not hold) fails with that text too in every project, as before,
-    and nothing is published. A token's project part is checked only against the token the daemon
-    of the role's project reports, in a project whose settings name a daemon, for a workflow role
-    and a controller alike, and no project key stands in for that token: a project part that is
-    not the token, and any project part while the daemon has reported none, fail the same way, and
-    so does a controller's token of a project whose settings name no daemon. Before
+    at once with the listener's no-holder text: nothing of the role's registry, claim or hold is
+    read, and nothing is published. A role token that is no Legion role's (a role name that is
+    neither one of Legion's six roles nor one the daemon recorded a claim of on the issue, or an
+    issue, for a controller's role a project, that Dispatch does not hold) fails with that text
+    too in every project, as before, and nothing is published. A token's project part is checked
+    only against the token the daemon of the role's project reports, in a project whose settings
+    name a daemon, for a workflow role and a controller alike, and no project key stands in for
+    that token: a project part that is not the token, and any project part while the daemon has
+    reported none, fail the same way, and so does a controller's token of a project whose
+    settings name no daemon. Before
     the keep, Dispatch reads the hold of the role's claim from the daemon's state: a role whose
     agent the daemon suspended at a person's or the controller's request fails at once with a
     reason that names who asked and ends `The Dispatch server sent nothing.`,

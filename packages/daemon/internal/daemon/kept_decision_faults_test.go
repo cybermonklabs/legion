@@ -470,7 +470,8 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if err != nil {
 		r.fatalf("read the tree of catch-up row %d for a seek: %v", c.row.ID, err)
 	}
-	architect, err := record.NoticeArchitect(tree.project, tree.issues, issue, c.notice, r.runner.holdsItsRole)
+	runs := r.runner.routesToArchitect(tree.noticeRoute)
+	architect, err := record.NoticeArchitect(tree.project, tree.issues, issue, c.notice, runs)
 	if err != nil {
 		return false, 0
 	}
@@ -485,7 +486,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 	if wake.resume || wake.parked {
 		return false, 0
 	}
-	if earlier, _, _ := earlierNoticeFor(tree, architect, r.runner.holdsItsRole); earlier != 0 {
+	if earlier, _, _ := earlierNoticeFor(tree, architect, runs); earlier != 0 {
 		return false, earlier
 	}
 	return true, 0

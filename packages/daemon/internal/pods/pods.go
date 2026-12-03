@@ -7,6 +7,7 @@ package pods
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -37,6 +38,19 @@ const (
 	WakeBackstop      = "backstop"
 	WakePause         = "pause"
 )
+
+// MessageWakes is the wake kinds of a message only the Envoy listener sees: WakeRoleMessage,
+// WakeAgentMessage and WakeFollowedTopic. It is the one list of them, which IsMessageWake asks: a
+// start whose wake is one marks its claim for the waiting message (internal/daemon's outbox), and
+// the silence check of a child's own architect counts such a start, and an open resume of such a
+// wake, as a message the architect is owed (workflow's SilentChildArchitects, store's
+// OpenMessageWakeTx).
+var MessageWakes = []string{WakeRoleMessage, WakeAgentMessage, WakeFollowedTopic}
+
+// IsMessageWake is whether kind is a wake of a message only the Envoy listener sees (MessageWakes).
+func IsMessageWake(kind string) bool {
+	return slices.Contains(MessageWakes, kind)
+}
 
 // RetroWakeWindow is how long after the last retro Legion ran after a close in a tree ended the
 // architect of the tree's root still takes the wake of a retro's finding (record.SuperviseRequest.

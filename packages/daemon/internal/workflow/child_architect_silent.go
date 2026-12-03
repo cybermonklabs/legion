@@ -31,26 +31,25 @@ type ChildArchitectSilenceFinding struct {
 	LastTurnStart time.Time
 }
 
-// ChildArchitectSilenceEligible reports whether a child issue's own architect claim in state,
+// ChildArchitectSilenceCandidate reports whether the silence sweep hands c to the child architect
+// silence check (SilentChildArchitects): the architect claim of a child issue of a tree, in a state
+// the check reads (childArchitectSilenceEligible), with no silence report standing on it. The check
+// judges the claim again as its own transaction reads it (silenceTree.judge).
+func ChildArchitectSilenceCandidate(c supervise.Claim) bool {
+	return c.Role == claim.RoleArchitect && c.Issue != "" && c.Tree != "" && !claim.IsTreeRoot(c.Issue, c.Tree) &&
+		childArchitectSilenceEligible(c.State, c.SuspendedBy) && !c.ReportedSilent()
+}
+
+// childArchitectSilenceEligible reports whether a child issue's own architect claim in state,
 // suspended by by, is read by the child architect silence check: every state except working,
 // failed and retired, and suspended only when the idle release suspended it.
-func ChildArchitectSilenceEligible(state supervise.ClaimState, by supervise.SuspendSource) bool {
+func childArchitectSilenceEligible(state supervise.ClaimState, by supervise.SuspendSource) bool {
 	return supervise.HoldsRole(state, by) && state != supervise.StateWorking
 }
 
-// ClaimLastTurnStart is when a claim last started a turn: the later of its recorded turn start
-// and its step record's turn start.
-func ClaimLastTurnStart(lastTurnStart, stepTurnStarted time.Time) time.Time {
-	if stepTurnStarted.After(lastTurnStart) {
-		return stepTurnStarted
-	}
-	return lastTurnStart
-}
-
-// SilentChildArchitects reads, in tx, which of candidates — child issue architect claims in
-// eligible states — belong to a running issue in a live tree and have started no turn past bound
-// since the earliest notice, message or task the daemon owes them. While the project is paused it
-// reports none.
+// SilentChildArchitects reads, in tx, which of candidates, the claims the silence sweep hands the
+// check (ChildArchitectSilenceCandidate), the check finds silent (silenceTree.judge), reading the
+// tree of each once. While the project is paused it reports none.
 func SilentChildArchitects(ctx context.Context, tx pgx.Tx, records record.Store, dispatchProject string,
 	candidates []supervise.Claim, bound time.Duration, now time.Time,
 ) ([]ChildArchitectSilenceFinding, error) {
@@ -65,147 +64,84 @@ func SilentChildArchitects(ctx context.Context, tx pgx.Tx, records record.Store,
 		return nil, err
 	}
 	var treeOrder []string
-	byTree := map[string][]supervise.Claim{}
+	byTree := map[string][]string{}
 	for _, c := range candidates {
-		if c.Role != claim.RoleArchitect || c.Issue == "" || c.Tree == "" || claim.IsTreeRoot(c.Issue, c.Tree) {
-			continue
-		}
-		if !ChildArchitectSilenceEligible(c.State, c.SuspendedBy) || c.ReportedSilent() {
-			continue
-		}
 		if _, seen := byTree[c.Tree]; !seen {
 			treeOrder = append(treeOrder, c.Tree)
 		}
-		byTree[c.Tree] = append(byTree[c.Tree], c)
+		byTree[c.Tree] = append(byTree[c.Tree], c.Issue)
 	}
 	var findings []ChildArchitectSilenceFinding
-	for _, treeKey := range treeOrder {
-		members, err := records.TreeIssues(ctx, tx, treeKey)
+	for _, key := range treeOrder {
+		tree, live, err := readSilenceTree(ctx, tx, records, project, key)
 		if err != nil {
 			return nil, err
 		}
-		tree := record.TreeByKey(members)
-		root, ok := tree[treeKey]
-		if !ok || !record.InWorkflow(root) || root.Lingers() {
+		if !live {
 			continue
 		}
-		claimsByToken, err := readTreeArchitectClaims(ctx, tx, records, project, tree)
-		if err != nil {
-			return nil, err
-		}
-		notices, err := record.TreeNotices(ctx, tx, treeKey)
-		if err != nil {
-			return nil, err
-		}
-		for _, cand := range byTree[treeKey] {
-			issue, ok := tree[cand.Issue]
-			if !ok || claim.IsTreeRoot(issue.Key, issue.Tree) || !record.InWorkflow(issue) {
-				continue
-			}
-			stored := claimsByToken[cand.Token]
-			if stored == nil || !ChildArchitectSilenceEligible(stored.State, stored.SuspendedBy) || stored.ReportedSilent() {
-				continue
-			}
-			lastTurn := ClaimLastTurnStart(stored.LastTurnStart, stored.Step.TurnStartedAt)
-			debt, owed, err := readChildArchitectDebt(ctx, tx, project, tree, issue, cand.Token, stored, lastTurn, claimsByToken, notices)
+		for _, issue := range byTree[key] {
+			child, silent, err := tree.judge(ctx, tx, issue, bound, now)
 			if err != nil {
 				return nil, err
 			}
-			if !owed || !PastBound(debt.Since, bound, now) {
-				continue
+			if silent {
+				findings = append(findings, ChildArchitectSilenceFinding{Token: child.token, Issue: issue,
+					Launch: child.claim.Launch, LastTurnStart: child.lastTurn})
 			}
-			findings = append(findings, ChildArchitectSilenceFinding{
-				Token:         cand.Token,
-				Issue:         cand.Issue,
-				Launch:        stored.Launch,
-				LastTurnStart: lastTurn,
-			})
 		}
 	}
 	return findings, nil
 }
 
 // childArchitectSilent applies one intake.ChildArchitectSilent inside its own transaction. It
-// re-reads the child's tree, claim and owed work, marks the claim reported silent until its next
-// turn, and queues one child-architect-silent notice to the architect above the child, or to the
-// project's controller where no architect above the child holds its role.
+// judges the child's claim again as this transaction reads it (silenceTree.judge), and where the
+// claim is silent and has started no turn since the sweep read it, it marks the claim reported
+// silent until its next turn and queues one child-architect-silent notice to the architect above
+// the child, or to the project's controller where no architect above the child holds its role.
+// Every other fact is left unspent.
 func (e *Engine) childArchitectSilent(ctx context.Context, tx pgx.Tx, fact intake.ChildArchitectSilent) (intake.Result, error) {
 	if paused, err := projectPaused(ctx, tx, e.cfg.Project); err != nil || paused {
 		return intake.Result{Unspent: err == nil}, err
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if issue == nil || claim.IsTreeRoot(issue.Key, issue.Tree) || !record.InWorkflow(*issue) {
-		return intake.Result{Unspent: true}, nil
-	}
-	members, err := e.store.TreeIssues(ctx, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	tree := record.TreeByKey(members)
-	root, ok := tree[issue.Tree]
-	if !ok || !record.InWorkflow(root) || root.Lingers() {
-		return intake.Result{Unspent: true}, nil
+	if err != nil || issue == nil {
+		return intake.Result{Unspent: err == nil}, err
 	}
 	project, err := claim.ProjectToken(e.cfg.Project)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	token, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
-	if err != nil {
-		return intake.Result{Unspent: true}, nil
-	}
-	claimsByToken, err := readTreeArchitectClaims(ctx, tx, e.store, project, tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	c := claimsByToken[token]
-	if c == nil || !ChildArchitectSilenceEligible(c.State, c.SuspendedBy) {
-		return intake.Result{Unspent: true}, nil
-	}
-	if c.ReportedSilent() {
-		return intake.Result{}, nil
-	}
-	lastTurn := ClaimLastTurnStart(c.LastTurnStart, c.Step.TurnStartedAt)
-	if lastTurn.After(fact.LastTurnStart) {
-		return intake.Result{Unspent: true}, nil
-	}
-	notices, err := record.TreeNotices(ctx, tx, issue.Tree)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	debt, owed, err := readChildArchitectDebt(ctx, tx, project, tree, *issue, token, c, lastTurn, claimsByToken, notices)
-	if err != nil {
-		return intake.Result{}, err
+	tree, live, err := readSilenceTree(ctx, tx, e.store, project, issue.Tree)
+	if err != nil || !live {
+		return intake.Result{Unspent: err == nil}, err
 	}
 	now := e.now()
-	if !owed || !PastBound(debt.Since, fact.Bound, now) {
-		return intake.Result{Unspent: true}, nil
+	child, silent, err := tree.judge(ctx, tx, issue.Key, fact.Bound, now)
+	if err != nil || !silent || child.lastTurn.After(fact.LastTurnStart) {
+		return intake.Result{Unspent: err == nil}, err
 	}
-	if err := store.MarkClaimSilentReportedTx(ctx, tx, token, now); err != nil {
+	if err := store.MarkClaimSilentReportedTx(ctx, tx, child.token, now); err != nil {
 		return intake.Result{}, err
 	}
-	stateWords := childArchitectStateWords(*c)
-	reason := childArchitectSilentRecord(*issue, stateWords, debt, fact.Bound, now)
+	stateWords := childArchitectStateWords(*child.claim)
 	notice := record.Notice{
 		Kind:   record.ChildArchitectSilentNotice,
 		Role:   claim.RoleArchitect,
-		Phase:  issue.Phase,
-		Reason: reason,
+		Phase:  child.issue.Phase,
+		Reason: childArchitectSilentRecord(child.issue, stateWords, child.debt, fact.Bound, now),
 	}
-	if ancestorHoldsRole(project, tree, *issue, claimsByToken) {
-		if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
+	if tree.ancestorHoldsRole(child.issue) {
+		if err := e.notice(ctx, tx, child.issue.Key, notice); err != nil {
 			return intake.Result{}, err
 		}
 	} else {
-		if err := e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice)); err != nil {
+		if err := e.enqueue(ctx, tx, child.issue.Key, record.ControllerNotice(notice)); err != nil {
 			return intake.Result{}, err
 		}
 	}
 	e.warnOnCommit(ctx, "workflow: a child issue's own architect claim started no turn past the bound; reported",
-		"issue", issue.Key, "claim", token, "state", stateWords, "owed", debt.Kind, "since", debt.Since.UTC())
+		"issue", child.issue.Key, "claim", child.token, "state", stateWords, "owed", child.debt.Kind, "since", child.debt.Since.UTC())
 	return intake.Result{}, nil
 }
 
@@ -218,24 +154,88 @@ func projectPaused(ctx context.Context, tx pgx.Tx, project string) (bool, error)
 	return found && open.EndedAt.IsZero(), nil
 }
 
-// readTreeArchitectClaims reads the stored architect claim for every issue in tree in one query.
-func readTreeArchitectClaims(ctx context.Context, tx pgx.Tx, records record.Store, project string,
-	tree map[string]record.Issue,
-) (map[claim.Token]*record.RoleClaim, error) {
-	tokens := make([]claim.Token, 0, len(tree))
-	for key := range tree {
-		if token, err := claim.NewToken(project, key, claim.RoleArchitect); err == nil {
-			tokens = append(tokens, token)
-		}
-	}
-	return records.RoleClaims(ctx, tx, tokens)
+// silenceTree is what the child architect silence check reads of one live tree, once, in the
+// caller's transaction (readSilenceTree): the tree's key, its claim project token, its issues
+// (record.TreeByKey), their architect claims as the store records them, and its unfinished
+// notices.
+type silenceTree struct {
+	records    record.Store
+	project    string
+	key        string
+	issues     map[string]record.Issue
+	architects record.ArchitectClaims
+	notices    []record.OutboxRow
 }
 
-// readChildArchitectDebt returns the earliest notice, message or task the daemon owes issue's own
-// architect claim token that has had no turn since lastTurn, and whether any such debt exists.
-func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue,
-	issue record.Issue, token claim.Token, c *record.RoleClaim, lastTurn time.Time,
-	claimsByToken map[claim.Token]*record.RoleClaim, notices []record.OutboxRow,
+// silentChild is a child issue's own architect claim the check finds silent (silenceTree.judge):
+// its issue, its token, its claim as the store records it, when it last started a turn, and the
+// earliest work it is owed since.
+type silentChild struct {
+	issue    record.Issue
+	token    claim.Token
+	claim    *record.RoleClaim
+	lastTurn time.Time
+	debt     ChildArchitectDebt
+}
+
+// readSilenceTree reads in tx the tree key for the child architect silence check, and whether the
+// tree is live: its root is recorded, in the workflow, and does not linger. Of a tree that is not
+// live it reads nothing more. project is the claim project token (claim.ProjectToken).
+func readSilenceTree(ctx context.Context, tx pgx.Tx, records record.Store, project, key string) (silenceTree, bool, error) {
+	members, err := records.TreeIssues(ctx, tx, key)
+	if err != nil {
+		return silenceTree{}, false, err
+	}
+	issues := record.TreeByKey(members)
+	if root, ok := issues[key]; !ok || !record.InWorkflow(root) || root.Lingers() {
+		return silenceTree{}, false, nil
+	}
+	architects, err := record.ReadArchitectClaims(ctx, records, tx, project, issues)
+	if err != nil {
+		return silenceTree{}, false, err
+	}
+	notices, err := records.EarlierNotices(ctx, tx, key, 0)
+	if err != nil {
+		return silenceTree{}, false, err
+	}
+	return silenceTree{records: records, project: project, key: key, issues: issues, architects: architects, notices: notices}, true, nil
+}
+
+// judge is the silence check of the architect claim of key, an issue of t. The claim is silent
+// where key is a child issue of the tree in the workflow, and the claim as the store records it is
+// in a state the check reads (childArchitectSilenceEligible), carries no standing silence report
+// (record.RoleClaim.ReportedSilent), and has started no turn past bound before now since the
+// earliest notice, message or task the daemon owes it (readChildArchitectDebt). Every other claim
+// is not, and judge returns false for it.
+func (t silenceTree) judge(ctx context.Context, tx pgx.Tx, key string, bound time.Duration, now time.Time) (silentChild, bool, error) {
+	issue, ok := t.issues[key]
+	if !ok || claim.IsTreeRoot(issue.Key, issue.Tree) || !record.InWorkflow(issue) {
+		return silentChild{}, false, nil
+	}
+	token, err := claim.NewToken(t.project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return silentChild{}, false, nil
+	}
+	c := t.architects[token]
+	if c == nil || !childArchitectSilenceEligible(c.State, c.SuspendedBy) || c.ReportedSilent() {
+		return silentChild{}, false, nil
+	}
+	lastTurn := c.LastTurnStarted()
+	debt, owed, err := t.readChildArchitectDebt(ctx, tx, issue, token, c, lastTurn)
+	if err != nil || !owed || !PastBound(debt.Since, bound, now) {
+		return silentChild{}, false, err
+	}
+	return silentChild{issue: issue, token: token, claim: c, lastTurn: lastTurn, debt: debt}, true, nil
+}
+
+// readChildArchitectDebt returns the earliest notice, message or task the daemon owes c, the
+// architect claim token of issue, an issue of t, that has had no turn since lastTurn, and whether
+// any such debt exists: the claim's pending task, its message mark, an open message wake of its
+// role (store.OpenMessageWakeTx), each notice of the tree the owner walk over the claims the store
+// records sends to token (record.ArchitectClaims.Runs), and each start, role message, hook prompt
+// or phase-ended message queued for it (record.Store.ArchitectOwedRows).
+func (t silenceTree) readChildArchitectDebt(ctx context.Context, tx pgx.Tx, issue record.Issue, token claim.Token,
+	c *record.RoleClaim, lastTurn time.Time,
 ) (ChildArchitectDebt, bool, error) {
 	var best ChildArchitectDebt
 	consider := func(kind string, at time.Time) {
@@ -250,29 +250,21 @@ func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree
 		return !at.IsZero() && (lastTurn.IsZero() || at.After(lastTurn))
 	}
 
-	// 1. Pending task on the claim itself.
 	if c.Pending != nil && c.Pending.ConfirmedAt.IsZero() && !c.Pending.Relaunch() && unanswered(c.Pending.QueuedAt) {
 		consider("task", c.Pending.QueuedAt)
 	}
 
-	// 2. Standing Envoy message mark on the claim.
 	if unanswered(c.MessageMarkAt) {
 		consider("message", c.MessageMarkAt)
 	}
 
-	// 3. Open message wake in pod_resumes.
-	if at, open, err := store.OpenMessageWakeTx(ctx, tx, project, issue.Key, claim.RoleArchitect); err != nil {
+	if at, open, err := store.OpenMessageWakeTx(ctx, tx, t.project, issue.Key, claim.RoleArchitect); err != nil {
 		return ChildArchitectDebt{}, false, err
 	} else if open && unanswered(at) {
 		consider("message", at)
 	}
 
-	// 4. Unfinished notice rows in the tree routed to this architect under HoldsRole.
-	rawRuns := func(tok claim.Token) bool {
-		held := claimsByToken[tok]
-		return held != nil && supervise.HoldsRole(held.State, held.SuspendedBy)
-	}
-	for _, row := range notices {
+	for _, row := range t.notices {
 		if !unanswered(row.CreatedAt) {
 			continue
 		}
@@ -284,18 +276,17 @@ func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree
 		if !ok {
 			continue
 		}
-		rowIssue, ok := tree[row.Issue]
+		rowIssue, ok := t.issues[row.Issue]
 		if !ok {
 			continue
 		}
-		owner, err := record.NoticeArchitect(project, tree, rowIssue, notice, rawRuns)
+		owner, err := record.NoticeArchitect(t.project, t.issues, rowIssue, notice, t.architects.Runs)
 		if err == nil && owner == token {
 			consider("notice", row.CreatedAt)
 		}
 	}
 
-	// 5. Unfinished start, role-message, hook-prompt or phase-ended rows queued for this architect.
-	owedRows, err := record.ArchitectOwedRows(ctx, tx, issue.Key, token)
+	owedRows, err := t.records.ArchitectOwedRows(ctx, tx, t.key, issue.Key, token)
 	if err != nil {
 		return ChildArchitectDebt{}, false, err
 	}
@@ -309,7 +300,7 @@ func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree
 		}
 		switch p := payload.(type) {
 		case record.SuperviseRequest:
-			if p.WakeKind == pods.WakeRoleMessage || p.WakeKind == pods.WakeAgentMessage || p.WakeKind == pods.WakeFollowedTopic {
+			if pods.IsMessageWake(p.WakeKind) {
 				consider("message", row.CreatedAt)
 			} else if p.Task != "" {
 				consider("task", row.CreatedAt)
@@ -322,17 +313,14 @@ func readChildArchitectDebt(ctx context.Context, tx pgx.Tx, project string, tree
 	return best, !best.Since.IsZero(), nil
 }
 
-// ancestorHoldsRole reports whether the architect the owner walk finds above issue in tree, from
-// its parent up to the tree root, holds its role and carries no standing silence report. Where it
-// does not, no architect above the child will hear a notice, and the controller is told instead.
-func ancestorHoldsRole(project string, tree map[string]record.Issue, issue record.Issue,
-	claims map[claim.Token]*record.RoleClaim,
-) bool {
+// ancestorHoldsRole reports whether the architect the owner walk finds above issue in t, from its
+// parent up to the tree root, holds its role and carries no standing silence report. Where it does
+// not, no architect above the child will hear a notice, and the controller is told instead.
+func (t silenceTree) ancestorHoldsRole(issue record.Issue) bool {
 	runs := func(token claim.Token) bool {
-		c := claims[token]
-		return c != nil && supervise.HoldsRole(c.State, c.SuspendedBy) && !c.ReportedSilent()
+		return t.architects.Runs(token) && !t.architects[token].ReportedSilent()
 	}
-	above, err := record.OwningArchitect(project, tree, issue, true, runs)
+	above, err := record.OwningArchitect(t.project, t.issues, issue, true, runs)
 	return err == nil && runs(above)
 }
 

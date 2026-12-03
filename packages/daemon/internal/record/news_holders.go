@@ -222,7 +222,7 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 // (NewsClaims), and where it holds none, Member reads them, once, with the root's key. A reader in
 // a transaction weighs the architect claims the store records (ArchitectRuns); the daemon's
 // outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox routes a
-// notice.
+// notice, but for a child architect a silence report stands on, which a notice alone passes over.
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	if c.owner != nil {
 		return c.owner(member), nil
@@ -245,7 +245,9 @@ func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, 
 // WithLiveView makes c weigh the owner walk by runs, the daemon's outbox's live view of whether an
 // architect's claim holds its role, which also passes over a claim a decision in flight is
 // stopping. The outbox's start reads it so, as the outbox routes a notice, so a start never carries
-// a member's news to an architect that a notice of the member would pass.
+// a member's news to an architect that a notice of the member would pass, but one: a child
+// architect a silence report stands on, which a notice passes over (the daemon's
+// routesToArchitect) and a start's news does not.
 func (c *NewsClaims) WithLiveView(runs func(claim.Token) bool) *NewsClaims {
 	c.runs = runs
 	return c
