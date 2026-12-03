@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The bounds of the merge read: one bounded pass of GETs, resumed where it stopped.
@@ -141,7 +142,9 @@ type mergeReader struct {
 // issue's branch (judgeCandidateBase) answers the read, and the turn carries it back as one
 // intake.MergeRead fact of the row's issue and generation, and the row finishes. A search that ends
 // with no answering candidate posts nothing: an unread merge is no merge. It saves its progress as
-// unread, and the row waits for a door's refresh.
+// unread, and the row waits for a door's refresh. An ANSWERED issue's read of its known merge's
+// pull request (stage metadata) is judged the same way, and one that names another issue or merged
+// into another issue's branch ends the read unread too (nextMergeRequest).
 //
 // Every request takes the one database-wide slot (store.MergeReadSlot) and one attempt of the
 // daemon's pass (mergeReadPassCount). The attempt is reserved in the row's progress, committed on
@@ -231,7 +234,7 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
 	// A record that cannot be read leaves the attempt reserved, which the next turn counts
 	// uncertain, as a stop after the send does.
-	if err := r.judgeCandidateBase(ctx, *issue, &progress, request); err != nil {
+	if err := judgeCandidateBase(ctx, r.pool, r.engine, issue.Key, issue.DefaultBranch, &progress, request); err != nil {
 		return fmt.Errorf("judge the base of a merge candidate of %s: %w", row.Issue, err)
 	}
 	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
@@ -367,13 +370,17 @@ func mergeReadFailed(progress record.MergeReadProgress, cause error, now time.Ti
 //
 // An issue whose evidence is ANSWERED takes no candidate read: its known merge answers it, after
 // one ordinary read of its pull request where the merge lacks the base or the final head (stage
-// metadata). Otherwise the stages run in order: the issue's links, its results, each merge
-// commit's pull requests page by page, and each candidate. A read that is unread or stopped makes
-// a request only for a door's links refresh. A read at its results stage whose progress keeps no
-// resolved repository reads its links again first: every links read keeps one
-// (record.MergeReadProgress.Resolved), so such a read was saved before the links stage kept it,
-// and its results read would otherwise drop every basis in the repository Dispatch resolves the
-// issue to.
+// metadata), whose base is judged as a candidate's is (judgeCandidateBase). Where that read answers
+// that the pull request does not name the issue (record.MergeReadAnswer.Names: its branch names
+// another issue, or its merge went into another issue's branch), the known merge is no merge of
+// the issue, and the read ends unread with the zero Merge, as a search that ended with no answering
+// candidate does: it never answers with that merge. Otherwise the stages run in order: the issue's
+// links, its results, each merge commit's pull requests page by page, and each candidate. A read
+// that is unread or stopped makes a request only for a door's links refresh. A read at its results
+// stage whose progress keeps no resolved repository reads its links again first: every links read
+// keeps one (record.MergeReadProgress.Resolved), so such a read was saved before the links stage
+// kept it, and its results read would otherwise drop every basis in the repository Dispatch
+// resolves the issue to.
 func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.MergeEvidence, progress *record.MergeReadProgress) (mergeRequest, record.Merge, bool) {
 	if evidence.Class() == record.MergeHistoryAnswered {
 		known := evidence.Merge
@@ -394,6 +401,10 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 		for i, candidate := range progress.Candidates {
 			if candidate.Number != known.Number || !strings.EqualFold(candidate.Repo, repo) {
 				continue
+			}
+			if candidate.Answer != nil && !candidate.Answer.Names {
+				progress.State = mergeStateUnread
+				return mergeRequest{}, record.Merge{}, true
 			}
 			if candidate.Answer != nil || progress.State == mergeStateStopped {
 				return mergeRequest{}, mergeWithMetadata(known, progress), true
@@ -442,11 +453,12 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 }
 
 // mergeWithMetadata is known, the merge an ANSWERED issue's record holds, with the fields its one
-// metadata read answered where the record lacks them; it is known as it is where no read answered.
+// metadata read answered where the record lacks them, taken only from an answer that names the
+// issue (record.MergeReadAnswer.Names); it is known as it is where no such read answered.
 func mergeWithMetadata(known record.Merge, progress *record.MergeReadProgress) record.Merge {
 	for _, candidate := range progress.Candidates {
 		answer := candidate.Answer
-		if answer == nil || candidate.Number != known.Number || !answer.Merged {
+		if answer == nil || candidate.Number != known.Number || !answer.Merged || !answer.Names {
 			continue
 		}
 		if known.Head == "" {
@@ -540,16 +552,19 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 	return newest, newest.Merged()
 }
 
-// judgeCandidateBase judges the candidate whose read request just answered: a merged pull request
-// whose base is another issue's branch is no merge of the issue, so it never answers the read, and
-// its answer is kept as one that does not (record.MergeReadAnswer.Names), with nothing more to
-// store. The base is judged by workflow's Engine.OtherIssueBase, the one judge of that question,
+// judgeCandidateBase judges the pull request whose read request just answered, a candidate's or an
+// ANSWERED issue's known merge's (stage metadata): a merged pull request whose base is another
+// issue's branch is no merge of the issue, so it never answers the read, and its answer is kept as
+// one that does not (record.MergeReadAnswer.Names), with nothing more to store. The base is judged
+// by engine's OtherIssueBase (workflow's Engine.OtherIssueBase), the one judge of that question,
 // which the merge itself records its answer by (record.PullRequest.MergedIntoIssueBase), over the
-// issue's default branch and the candidate's repository, in a read-only transaction of its own. A
-// request of another stage, a pull request not merged, and one that names another issue already
-// read nothing.
-func (r *outbox) judgeCandidateBase(ctx context.Context, issue record.Issue, progress *record.MergeReadProgress, request mergeRequest) error {
-	if request.stage != mergeStageCandidates {
+// issue's default branch and the pull request's repository, in a read-only transaction of its own
+// on pool. The daemon's merge read (outbox.mergeRead) and the census's (ReadMergeCandidates) judge
+// by it alike. A request of another stage, a pull request not merged, and one that names another
+// issue already read nothing.
+func judgeCandidateBase(ctx context.Context, pool *store.Pool, engine *workflow.Engine, issue, defaultBranch string,
+	progress *record.MergeReadProgress, request mergeRequest) error {
+	if request.stage != mergeStageCandidates && request.stage != mergeStageMetadata {
 		return nil
 	}
 	candidate := progress.Candidates[request.candidate]
@@ -557,11 +572,11 @@ func (r *outbox) judgeCandidateBase(ctx context.Context, issue record.Issue, pro
 	if answer == nil || !answer.Merged || !answer.Names {
 		return nil
 	}
-	if r.engine == nil {
-		return errors.New("the merge read executor has no workflow engine to judge the base")
+	if engine == nil {
+		return errors.New("the merge read has no workflow engine to judge the base")
 	}
-	return store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		base, err := r.engine.OtherIssueBase(ctx, tx, issue.DefaultBranch, &record.PullRequest{Issue: issue.Key, Repo: candidate.Repo, Base: answer.Base})
+	return store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		base, err := engine.OtherIssueBase(ctx, tx, defaultBranch, &record.PullRequest{Issue: issue, Repo: candidate.Repo, Base: answer.Base})
 		if err == nil && base != nil {
 			answer.Names = false
 		}

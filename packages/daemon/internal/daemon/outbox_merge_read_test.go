@@ -833,22 +833,13 @@ func TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst(t *testing
 // #42 in both cases.
 func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 	t.Parallel()
-	const otherBranch = "legion/ACME-0"
 	stacked := mergeReadStart.Add(-24 * time.Hour)
 	rig := func(t *testing.T) *mergeReadRig {
 		t.Helper()
 		r := newMergeReadRig(t)
-		putOutboxIssue(t, r.pool, r.records, record.Issue{Key: "ACME-0", Tree: "ACME-0", Project: "ACME", Title: "ACME-0", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "ACME-0", Repo: "acme/widgets", Number: 50, Branch: otherBranch,
-				Base: "main", HeadSHA: "h50", State: record.PullRequestOpen})
-		}); err != nil {
-			t.Fatalf("record ACME-0's pull request on %s: %v", otherBranch, err)
-		}
+		r.recordOtherIssuesBranch()
 		r.clearedClock(42)
-		r.github.pulls["acme/widgets#42"] = mergeReadPull{branch: "legion/ACME-1", head: "h42", merge: "m42", base: otherBranch, merged: true, at: stacked}
+		r.github.pulls["acme/widgets#42"] = mergeReadPull{branch: "legion/ACME-1", head: "h42", merge: "m42", base: otherIssuesBranch, merged: true, at: stacked}
 		return r
 	}
 	t.Run("beside the issue's own merge into main", func(t *testing.T) {
@@ -862,7 +853,7 @@ func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 		want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 41, Head: "h41", SHA: "m41", Base: "main",
 			Repo: "acme/widgets", MergedAt: own}}}
 		if got := r.facts(); !slices.Equal(got, want) {
-			t.Fatalf("the read posted %+v, want %+v: the later merge into %s is no merge of the issue", got, want, otherBranch)
+			t.Fatalf("the read posted %+v, want %+v: the later merge into %s is no merge of the issue", got, want, otherIssuesBranch)
 		}
 	})
 	t.Run("alone", func(t *testing.T) {
@@ -871,10 +862,78 @@ func TestAMergeReadJudgesEachCandidatesBase(t *testing.T) {
 		r.queue()
 		r.drain(20)
 		if got := r.facts(); len(got) != 0 {
-			t.Fatalf("the read posted %+v, want nothing: its one merged candidate went into %s", got, otherBranch)
+			t.Fatalf("the read posted %+v, want nothing: its one merged candidate went into %s", got, otherIssuesBranch)
 		}
 		if progress, _, standing := r.pending(); !standing || progress.State != record.MergeReadStateUnread {
 			t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
 		}
 	})
+}
+
+// otherIssuesBranch is the branch of ACME-0's pull request #50, which recordOtherIssuesBranch
+// records: a merge into it is a merge into another issue's branch.
+const otherIssuesBranch = "legion/ACME-0"
+
+// recordOtherIssuesBranch records ACME-0, at work on acme/widgets, and its open pull request #50 on
+// otherIssuesBranch into main.
+func (r *mergeReadRig) recordOtherIssuesBranch() {
+	r.t.Helper()
+	putOutboxIssue(r.t, r.pool, r.records, record.Issue{Key: "ACME-0", Tree: "ACME-0", Project: "ACME", Title: "ACME-0", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", LastDispatchSeq: 1})
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "ACME-0", Repo: "acme/widgets", Number: 50, Branch: otherIssuesBranch,
+			Base: "main", HeadSHA: "h50", State: record.PullRequestOpen})
+	}); err != nil {
+		r.t.Fatalf("record ACME-0's pull request on %s: %v", otherIssuesBranch, err)
+	}
+}
+
+// An ANSWERED issue's known merge answers the read only where GitHub's read of its pull request
+// names the issue (record.MergeReadAnswer.Names), its base judged as each candidate's is
+// (judgeCandidateBase). ACME-1's production check names #70, which no row and no clock of the
+// record holds, so the check is its known merge, with no base and no final head, and the read asks
+// GitHub for #70 once. Where #70 merged on ACME-1's branch into legion/ACME-0, the branch of
+// ACME-0's pull request #50, or on another issue's branch, the read posts no merge and ends unread.
+// Where it merged on ACME-1's branch into main, it posts that merge with the base, the final head
+// and the merge time GitHub answered.
+func TestAMergeReadJudgesTheKnownMergesPullRequest(t *testing.T) {
+	t.Parallel()
+	merged := mergeReadStart.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, branch, base string
+		posts              bool
+	}{
+		{"its own pull request into another issue's branch", "legion/ACME-1", otherIssuesBranch, false},
+		{"another issue's pull request into main", "legion/ACME-2", "main", false},
+		{"its own pull request into main", "legion/ACME-1", "main", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeReadRig(t)
+			r.recordOtherIssuesBranch()
+			r.productionCheck(70, "m70")
+			r.github.pulls["acme/widgets#70"] = mergeReadPull{branch: tc.branch, head: "reviewed", merge: "m70", base: tc.base, merged: true, at: merged}
+			r.queue()
+			r.drain(5)
+			if r.github.count("") != 1 || r.github.count("/pulls/70") != 1 || r.board.counted("issue") != 0 || r.board.counted("results") != 0 {
+				t.Fatalf("the read sent %d GETs to GitHub, %d to Dispatch, want one read of #70 alone", r.github.count(""),
+					r.board.counted("issue")+r.board.counted("results"))
+			}
+			if tc.posts {
+				want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 70, Head: "reviewed", SHA: "m70",
+					Base: "main", Repo: "acme/widgets", MergedAt: merged}}}
+				if got := r.facts(); !slices.Equal(got, want) {
+					t.Fatalf("the read posted %+v, want %+v", got, want)
+				}
+				return
+			}
+			if got := r.facts(); len(got) != 0 {
+				t.Fatalf("the read posted %+v, want nothing: #70 merged on %s into %s, which is no merge of %s", got, tc.branch, tc.base, mergeReadIssue)
+			}
+			if progress, _, standing := r.pending(); !standing || progress.State != record.MergeReadStateUnread {
+				t.Fatalf("the stored row = %+v (standing %v), want it unread", progress, standing)
+			}
+		})
+	}
 }

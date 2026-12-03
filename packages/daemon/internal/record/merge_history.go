@@ -20,12 +20,16 @@ type MergeHistoryClass string
 const (
 	// MergeHistoryAnswered is positive merge evidence: the issue's merge snapshot, its retained pull
 	// request row in state merged whose merge did not go into another issue's branch, or a
-	// production check row of a nonzero pull request, which only a merge writes.
+	// production check row, which only a merge writes, of a nonzero pull request the record does not
+	// hold as another issue's or as a merge into another issue's branch (MergeEvidenceCheck.OtherMerge).
 	MergeHistoryAnswered MergeHistoryClass = "ANSWERED"
 	// MergeHistoryPartial is rows that bear on the merge and name the issue, none of them positive:
 	// a pull request row that is not merged or whose merge went into another issue's branch, a
-	// cleared pull request's clock, or a production check of pull request 0. They are candidates of a
-	// merge read, and prove no merge either way.
+	// cleared pull request's clock, or a production check of pull request 0, or of a pull request
+	// the record holds as another issue's or as a merge into another issue's branch: the carrier's
+	// merge a stacked issue's check opens on (workflow's carriedMerge), or the issue's own stacked
+	// merge a release before opened its check on. They are candidates of a merge read, and prove no
+	// merge either way.
 	MergeHistoryPartial MergeHistoryClass = "PARTIAL"
 	// MergeHistoryNone is no row that bears on the merge. Silence proves no never-merged work: a
 	// clear before the snapshot was kept, or a rename, can have taken every row.
@@ -50,11 +54,21 @@ type MergeEvidencePullRequest struct {
 }
 
 // MergeEvidenceCheck is an issue's production_checks row as the evidence reads it, closed or open:
-// the repository, the pull request number (0 for an assessment no merge opened) and the merge commit.
+// the repository, the pull request number (0 for an assessment no merge opened), the merge commit,
+// and whether the record holds that pull request's merge as no merge of the issue (OtherMerge). It
+// does where the pull_requests row of the check's repository, compared without case, and number
+// names another issue or records its merge into another issue's branch
+// (PullRequest.MergedIntoIssueBase, false where the schema records no such decision), or, where
+// no such row stands, the clock a clear kept of that pull request names another issue: a clock
+// keeps no base, so a check of the issue's own cleared pull request stays positive evidence. Where
+// the record holds neither, it cannot judge the pull request, and OtherMerge is false, so the check
+// stays positive evidence as before: the limit of 20261203030000_merged_into_issue_base's backfill
+// too, which judges only the rows the record still holds.
 type MergeEvidenceCheck struct {
-	Repo     string
-	Number   int
-	MergeSHA string
+	Repo       string
+	Number     int
+	MergeSHA   string
+	OtherMerge bool
 }
 
 // MergeEvidenceClock is a cleared_pull_requests row whose issue column names the issue: the
@@ -67,13 +81,14 @@ type MergeEvidenceClock struct {
 // MergeEvidence is what one issue's rows show of its merge. Snapshot says the issue's merge_number
 // is set, MergedRow that its own pull_requests row (MergeEvidencePullRequest) is merged and its merge
 // did not go into another issue's branch, and MergeOnlyCheck that its production_checks row names a
-// nonzero pull request. OtherRows says a row bears on the merge and proves none: that pull request
-// row where it is not merged or its merge went into another issue's branch, which is no merge of
-// the issue, a cleared clock the issue column gives it, or a production check of pull request 0.
-// Merge is the known positive merge: the snapshot where Snapshot holds, else the merged row's
-// fields, else the merge-only check's, and the zero Merge where none holds. A field no row holds
-// stays empty. PullRequest, Check and Clocks are the rows themselves, nil or empty for none, which a
-// merge read takes its candidates from.
+// nonzero pull request whose merge the record does not hold as no merge of the issue
+// (MergeEvidenceCheck.OtherMerge). OtherRows says a row bears on the merge and proves none: that
+// pull request row where it is not merged or its merge went into another issue's branch, which is
+// no merge of the issue, a cleared clock the issue column gives it, or a production check of pull
+// request 0 or of a merge that is no merge of the issue. Merge is the known positive merge: the
+// snapshot where Snapshot holds, else the merged row's fields, else the merge-only check's, and the
+// zero Merge where none holds. A field no row holds stays empty. PullRequest, Check and Clocks are
+// the rows themselves, nil or empty for none, which a merge read takes its candidates from.
 type MergeEvidence struct {
 	Snapshot       bool
 	MergedRow      bool
@@ -97,13 +112,15 @@ func (e MergeEvidence) Class() MergeHistoryClass {
 	return MergeHistoryNone
 }
 
-// MergeHistoryRow is one issue's merge history as a read derives it: its key and repository, its
-// evidence and class, its phase, whether a request stands on it (Requested: the issue is done and
-// Dispatch shows it todo), and whether its known merge lacks the base or the final head that the
-// branch of a next change starts from (MissingMetadata, ANSWERED alone).
+// MergeHistoryRow is one issue's merge history as a read derives it: its key, repository and
+// default branch, its evidence and class, its phase, whether a request stands on it (Requested: the
+// issue is done and Dispatch shows it todo), and whether its known merge lacks the base or the final
+// head that the branch of a next change starts from (MissingMetadata, ANSWERED alone). A merge read
+// judges a candidate's base over the default branch (workflow's Engine.OtherIssueBase).
 type MergeHistoryRow struct {
 	Key             string
 	Repo            string
+	DefaultBranch   string
 	Evidence        MergeEvidence
 	Class           MergeHistoryClass
 	Phase           phase.Phase
@@ -147,6 +164,13 @@ func (s *Postgres) MergeHistoryRows(ctx context.Context, tx pgx.Tx, project stri
 // holds no fact. The clocks are aggregated by issue before the join, so an issue of many clocks is
 // still one row. It writes nothing.
 //
+// It judges whose merge the production check's pull request is (MergeEvidenceCheck.OtherMerge)
+// from the pull_requests rows of the check's repository, compared without case, and number, and,
+// where none stands, from the cleared_pull_requests rows of the same: the check is the issue's own
+// merge where every such row names the issue and, for a pull request row, records no merge into
+// another issue's branch. Each is a scalar subquery that aggregates, so the judgment adds no row,
+// and a table or column the catalog shows absent is read as holding no row.
+//
 // The issue's own pull request row is its row on the issue's branch (claim.IssueBranch), as
 // PullRequestRow reads it: the one pull request of an issue of one task. The issue keeps a row for
 // each branch of its tasks (pull_requests is keyed by the issue and the branch), so the join reads
@@ -160,9 +184,19 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	if schema.snapshot {
 		snapshotColumns = "i.merge_number, i.merge_head, i.merge_sha, i.merge_base, i.merge_repo, i.merged_at"
 	}
-	checkColumns, checkJoin := "null::integer, null::text, null::text", ""
+	checkColumns, checkJoin := "null::integer, null::text, null::text, null::boolean", ""
 	if schema.checks {
-		checkColumns, checkJoin = "pc.pr_number, pc.repo, pc.merge_sha", " left join production_checks pc on pc.issue = i.key"
+		stacked := "false"
+		if schema.intoIssueBase {
+			stacked = "cpr.merged_into_issue_base"
+		}
+		checkOwn := `(select bool_and(cpr.issue = i.key and not ` + stacked + `) from pull_requests cpr
+			where lower(cpr.repo) = lower(pc.repo) and cpr.number = pc.pr_number)`
+		if schema.cleared {
+			checkOwn = `coalesce(` + checkOwn + `, (select bool_and(ccl.issue = i.key) from cleared_pull_requests ccl
+				where lower(ccl.repo) = lower(pc.repo) and ccl.number = pc.pr_number))`
+		}
+		checkColumns, checkJoin = "pc.pr_number, pc.repo, pc.merge_sha, "+checkOwn, " left join production_checks pc on pc.issue = i.key"
 	}
 	clockColumns, clockJoin := "null::text[], null::integer[]", ""
 	if schema.cleared {
@@ -173,7 +207,7 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 	if schema.intoIssueBase {
 		intoIssueBaseColumn = "coalesce(pr.merged_into_issue_base, false)"
 	}
-	rows, err := tx.Query(ctx, `select i.key, i.repo, i.phase, i.dispatch_status, `+snapshotColumns+`,
+	rows, err := tx.Query(ctx, `select i.key, i.repo, i.default_branch, i.phase, i.dispatch_status, `+snapshotColumns+`,
 		pr.branch, pr.repo, pr.number, pr.state, pr.base, pr.head_sha, pr.merge_sha, `+intoIssueBaseColumn+`, `+checkColumns+`, `+clockColumns+`
 		from issues i left join pull_requests pr on pr.issue = i.key`+checkJoin+clockJoin+`
 		where `+where+` order by i.key`, args...)
@@ -190,12 +224,13 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			head, sha, base, repo                                                      *string
 			prBranch, prRepo, prState, prBase, prHead, prMergeSHA, checkRepo, checkSHA *string
 			prIntoIssueBase                                                            bool
+			checkOwn                                                                   *bool
 			mergedAt                                                                   *time.Time
 			clockRepos                                                                 []string
 			clockNumbers                                                               []int
 		)
-		if err := rows.Scan(&row.Key, &row.Repo, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
-			&prBranch, &prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &prIntoIssueBase, &checkNumber, &checkRepo, &checkSHA,
+		if err := rows.Scan(&row.Key, &row.Repo, &row.DefaultBranch, &phaseValue, &dispatchStatus, &number, &head, &sha, &base, &repo, &mergedAt,
+			&prBranch, &prRepo, &prNumber, &prState, &prBase, &prHead, &prMergeSHA, &prIntoIssueBase, &checkNumber, &checkRepo, &checkSHA, &checkOwn,
 			&clockRepos, &clockNumbers); err != nil {
 			return nil, err
 		}
@@ -218,7 +253,7 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 		}
 		var check *MergeEvidenceCheck
 		if checkNumber != nil {
-			check = &MergeEvidenceCheck{Repo: textOf(checkRepo), Number: *checkNumber, MergeSHA: textOf(checkSHA)}
+			check = &MergeEvidenceCheck{Repo: textOf(checkRepo), Number: *checkNumber, MergeSHA: textOf(checkSHA), OtherMerge: checkOwn != nil && !*checkOwn}
 		}
 		if len(clockRepos) != len(clockNumbers) {
 			return nil, fmt.Errorf("the clocks of %s read %d repositories and %d numbers", row.Key, len(clockRepos), len(clockNumbers))
@@ -243,10 +278,12 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 // mergeEvidenceOf is the evidence of an issue's rows: its snapshot, its pull request row, its
 // production check row and its clocks, each nil or empty where it holds none. Positive evidence is
 // the snapshot, a merged row whose merge did not go into another issue's branch, or a check of a
-// nonzero pull request, and the known merge is the first of them that holds. Every other row bears
-// on the merge and proves none (OtherRows): a merge into another issue's branch is no merge of the
-// issue (PullRequest.MergedIntoIssueBase), so its row is a candidate of a merge read, which judges
-// its base again, and never the issue's merge.
+// nonzero pull request whose merge the record does not hold as no merge of the issue
+// (MergeEvidenceCheck.OtherMerge), and the known merge is the first of them that holds. Every other
+// row bears on the merge and proves none (OtherRows): a merge into another issue's branch is no
+// merge of the issue (PullRequest.MergedIntoIssueBase), and neither is another issue's merge, the
+// carrier's that a stacked issue's check opens on (workflow's carriedMerge) included, so such a row
+// or check is a candidate of a merge read, which judges its base again, and never the issue's merge.
 func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, check *MergeEvidenceCheck, clocks []MergeEvidenceClock) MergeEvidence {
 	e := MergeEvidence{PullRequest: pullRequest, Check: check, Clocks: clocks, OtherRows: len(clocks) > 0}
 	if snapshot != nil {
@@ -263,7 +300,7 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 		}
 	}
 	if check != nil {
-		if check.Number > 0 {
+		if check.Number > 0 && !check.OtherMerge {
 			e.MergeOnlyCheck = true
 			if !e.Merge.Merged() {
 				e.Merge = Merge{Number: check.Number, SHA: check.MergeSHA, Repo: check.Repo}
