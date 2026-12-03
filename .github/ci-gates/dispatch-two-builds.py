@@ -1,8 +1,14 @@
 CONTRACT_STEP = "Two-build tests against each migration contract release"
-CONTRACT_SCRIPT = """\
+CONTRACT_SCRIPT = r"""
 base=$(../../.github/scripts/edited-migrations-base.sh)
+files="$RUNNER_TEMP/dispatch-lint-added-files"
+pr=$(../../.github/scripts/dispatch-lint-admission.sh added "$files")
+admission=()
+if [[ -n "$pr" ]]; then
+  admission=(--admit-pr "$pr" --admit-files "$files")
+fi
 go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-tags=$("$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags)
+tags=$("$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags "${admission[@]}")
 if [[ -z "$tags" ]]; then
   echo "No added Dispatch contract migration."
   exit 0
@@ -13,20 +19,25 @@ mkdir -p "$RUNNER_TEMP/go-test-events"
 declare -A passed=()
 for tag in "${requested[@]}"; do
   ref="refs/tags/$tag"
-  if ! git ls-remote --exit-code --tags origin "$ref"; then
+  if ! remote=$(git ls-remote --exit-code --refs --tags origin "$ref"); then
     echo "::error::Contract release $tag is not available from origin."
     continue
   fi
-  if ! git merge-base --is-ancestor "$ref" "$base"; then
+  if ! object=$(git rev-parse --verify "$ref") || [[ "$remote" != "$object"$'\t'"$ref" ]]; then
+    echo "::error::Contract release $tag differs between origin and the checkout."
+    continue
+  fi
+  if ! commit=$(git rev-parse --verify "$object^{commit}") || ! git merge-base --is-ancestor "$commit" "$base"; then
     echo "::error::Contract release $tag is not an ancestor of $base."
     continue
   fi
-  if ! git merge-base --is-ancestor refs/tags/legion-envoy-v30.11.0 "$ref"; then
-    echo "::error::Contract release $tag is older than or does not descend from legion-envoy-v30.11.0."
-    continue
+  if [[ "$commit" == "$PREVIOUS_COMMIT" ]]; then
+    export DISPATCH_PREVIOUS_BUILD="$RUNNER_TEMP/dispatch-previous"
+    echo "Reusing the previous build for contract release $tag at $commit."
+  else
+    export DISPATCH_PREVIOUS_BUILD="$RUNNER_TEMP/dispatch-contract-$tag"
   fi
-  export DISPATCH_PREVIOUS_BUILD="$RUNNER_TEMP/dispatch-contract-$tag"
-  if ! scripts/build-dispatch-build.sh --commit "$tag" --out "$DISPATCH_PREVIOUS_BUILD"; then
+  if [[ "$commit" != "$PREVIOUS_COMMIT" ]] && ! scripts/build-dispatch-build.sh --commit "$commit" --out "$DISPATCH_PREVIOUS_BUILD"; then
     echo "::error::Could not build contract release $tag."
     continue
   fi
@@ -46,7 +57,8 @@ for tag in "${requested[@]}"; do
     status=1
   fi
 done
-exit "$status\""""
+exit "$status"
+""".strip()
 
 # Its "Build the Dispatch server" step names an output (-o), which the simple form does not
 # reduce, so the step is pinned whole, as dispatch-browser-multiprocess's is. The Go step is a
@@ -82,11 +94,8 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
 ], reads=reads(
     (EDITED_MIGRATIONS_BASE, f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} runs it for the base it compares with"),
     (".github/scripts/fetch-depth-if-shallow.sh", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} fetches the base through it"),
-    (".dispatch/architecture/**", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} loads the table owners' module notes"),
+    (DISPATCH_LINT_ADMISSION, f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} reads admission for older pull requests"),
     (f"{ENVOY}/internal/pgmigrate/cmd/edited-migrations/**", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} builds the checker"),
-    (f"{ENVOY}/internal/dispatch/store/migrations/**", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} reads the added migrations"),
-    (f"{ENVOY}/internal/dispatch/tables/owners/**", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} checks the migration's owner"),
-    (f"{ENVOY}/internal/dispatch/tables/records/**", f"{at(TWO_BUILDS_JOB, CONTRACT_STEP)} checks the tables the migration writes"),
     ("packages/dispatch/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " builds the SPA the rows read and "
      + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
      + " runs them, in packages/dispatch"),

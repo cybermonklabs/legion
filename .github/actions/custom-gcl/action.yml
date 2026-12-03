@@ -1,0 +1,54 @@
+name: Prepare the custom Dispatch linter
+description: Checks the golangci-lint pin and restores or builds the custom binary.
+inputs:
+  go-version:
+    description: Go version installed by the caller's setup-go step.
+    required: true
+  lookup-only:
+    description: Check whether the cache exists without downloading it, for the job that fills it.
+    default: 'false'
+outputs:
+  cache-hit:
+    description: Whether the cache held this exact binary.
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cache-primary-key:
+    description: Key the cache fill saves the binary under.
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - name: Check the custom linter's version pin
+      id: version
+      shell: bash
+      run: |
+        version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go)
+        [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::GolangciVersion must name the golangci-lint pin"; exit 1; }
+        [ "$(sed -n 's/^version: //p' .custom-gcl.yml)" = "$version" ] || { echo "::error file=.custom-gcl.yml::version must match GolangciVersion ($version)"; exit 1; }
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the custom Dispatch linter
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/custom-gcl
+        # Keep this list to the plugin's local Go packages and their embedded files.
+        key: >-
+          custom-gcl-${{ runner.arch }}-${{ runner.os }}-go${{ inputs.go-version }}-${{
+            hashFiles('.custom-gcl.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum',
+              'packages/envoy/sqlcheck/*.go', 'packages/envoy/internal/dispatch/tables/*.go',
+              'packages/envoy/internal/dispatch/tables/sqltree/*.go', 'packages/envoy/internal/dispatch/tables/sqltree/builtins.txt',
+              'packages/envoy/internal/dispatch/tables/records/*.yaml', 'packages/envoy/internal/dispatch/tables/owners/*.yaml',
+              'packages/envoy/internal/dispatch/architecture/notes/*.go',
+              'packages/envoy/internal/dispatch/text/*.go', 'packages/envoy/internal/dispatch/text/dashboard-pages.json',
+              'packages/envoy/internal/fold/*.go', 'packages/envoy/internal/weborigin/*.go', '!packages/envoy/**/*_test.go') }}
+        lookup-only: ${{ inputs.lookup-only }}
+
+    - name: Build the custom Dispatch linter
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        dir="$RUNNER_TEMP/quality-cache/golangci-lint-$VERSION"
+        GOBIN="$dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$VERSION"
+        "$dir/golangci-lint" custom -v --destination "$RUNNER_TEMP"

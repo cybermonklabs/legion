@@ -5777,6 +5777,47 @@ check "exits 0" "$(is "$status" 0)"
 check "and the save does name the lookup's output" \
   "$(contains "$(<"$root/.github/workflows/ci-caches.yaml")" 'key: \${{ steps.go-app.outputs.cache-primary-key }}')"
 
+echo "case: a fill and reader share a composite restore and the fill saves its computed key"
+root=$(fixture cache-composite)
+cache_workflow "$root"
+save_key "$root" '${{ steps.go-app.outputs.cache-primary-key }}'
+mkdir -p "$root/.github/actions/app-cache"
+cat > "$root/.github/actions/app-cache/action.yml" <<'YAML'
+name: App cache
+inputs:
+  platform:
+    required: true
+  lookup-only:
+    default: 'false'
+outputs:
+  cache-primary-key:
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-app-${{ inputs.platform }}
+        lookup-only: ${{ inputs.lookup-only }}
+YAML
+replace "$root/.github/workflows/ci-caches.yaml" \
+  $'        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: go-app-${{ runner.os }}\n          lookup-only: true' \
+  $'        uses: ./.github/actions/app-cache\n        with:\n          platform: ${{ runner.os }}\n          lookup-only: true'
+replace "$root/.github/workflows/ci.yaml" \
+  $'        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: |\n            ~/go/pkg/mod\n            ~/.cache/go-build\n          key: go-app-${{ runner.os }}\n          restore-keys: ${{ format(\'go-app-{0}-\', runner.os) }}' \
+  $'        uses: ./.github/actions/app-cache\n        with:\n          platform: ${{ runner.os }}'
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+replace "$root/.github/workflows/ci.yaml" 'platform: ${{ runner.os }}' 'platform: ${{ runner.arch }}'
+run_check "$root"
+check "refuses a key that differs through an action input" "$(is "$status" 1)"
+check "names both resolved keys" \
+  "$(contains "$out" 'job fill saves family go-app under key .*runner.os.*, but job app of .github/workflows/ci.yaml restores it under .*runner.arch')"
+
 echo "case: a save of ci-caches.yaml under the computed key of a step that is no restore of its job"
 root=$(fixture cache-computed-key-unknown)
 cache_workflow "$root"

@@ -268,18 +268,12 @@ def path_lines(value) -> list:
     return [line.strip() for line in str(value).splitlines() if line.strip()]
 
 
-def job_cache_steps(job: dict, action: str) -> list:
-    """Every actions/cache/<action> step of one job, as (its family, its with:)."""
-    return [(cache_family(str((step.get("with") or {}).get("key", ""))), step.get("with") or {})
-            for step in ((job or {}).get("steps") or [])
-            if str((step or {}).get("uses", "")).split("@")[0] == f"actions/cache/{action}"]
-
-
-def cache_steps(document: dict, action: str) -> list:
-    """Every actions/cache/<action> step of a workflow, as (its job, its family, its with:)."""
-    return [(job_id, family, given)
+def workflow_restores(document: dict) -> list:
+    """A workflow's cache restores as (job, family, with:), including local composite restores."""
+    return [(job_id, cache_family(str(given.get("key", ""))), given)
             for job_id, job in (document.get("jobs") or {}).items()
-            for family, given in job_cache_steps(job or {}, action)]
+            for step in ((job or {}).get("steps") or [])
+            if (given := cache_restore(step)) is not None]
 
 
 # The composite actions of this repository, whose steps a job runs as its own.
@@ -294,13 +288,63 @@ def local_actions() -> dict:
     return {path.relative_to(REPO).as_posix(): load_repository_yaml(path) or {}
             for path in sorted(directory.glob("*/action.y*ml"))}
 
+INPUT_EXPRESSION = re.compile(r"\$\{\{\s*inputs\.([\w-]+)\s*\}\}")
+
+
+def cache_restore(step: dict) -> dict | None:
+    """Read a restore used by the workflow, directly or through a local action's cache-primary-key output."""
+    if not step:
+        return None
+    action = str(step.get("uses", "")).split("@")[0]
+    given = step.get("with") or {}
+    if action == "actions/cache/restore":
+        return given
+    composite = cache_composite(action)
+    if not composite:
+        return None
+    output = ((composite.get("outputs") or {}).get("cache-primary-key") or {}).get("value", "")
+    named = COMPUTED_KEY.fullmatch(str(output).strip())
+    if not named:
+        return None  # The action uses the cache itself, without asking the workflow to save it.
+    restore = next((inner for inner in composite["runs"].get("steps", [])
+                    if inner and str(inner.get("id", "")) == named[1]
+                    and str(inner.get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+    if restore is None:
+        return None
+    inputs = {name: spec.get("default", "") for name, spec in (composite.get("inputs") or {}).items()}
+    inputs.update(given)
+
+    def resolve(value):
+        if not isinstance(value, str):
+            return value
+        return INPUT_EXPRESSION.sub(lambda m: str(inputs[m[1]]) if m[1] in inputs else m[0], value)
+
+    return {key: resolve(value) for key, value in (restore.get("with") or {}).items()}
+
+
+def cache_composite(action: str) -> dict | None:
+    if not action.startswith("./"):
+        return None
+    base = action.removeprefix("./")
+    for filename in ("action.yml", "action.yaml"):
+        composite = local_actions().get(f"{base}/{filename}")
+        if composite and (composite.get("runs") or {}).get("using") == "composite":
+            return composite
+    return None
+
+
+def restore_for_output(steps: list, step_id: str) -> dict | None:
+    """Resolve cache-primary-key of a restore or the same output forwarded by a composite."""
+    step = next((step for step in steps if step and str(step.get("id", "")) == step_id), None)
+    return cache_restore(step)
+
 
 def save_families(steps: list, where: str) -> tuple:
     """(The families the actions/cache/save steps among `steps` write, the saves among them whose
     family cannot be read), for one job or one composite action, `where` naming it. A save under
-    `steps.<id>.outputs.cache-primary-key` writes the family of the actions/cache/restore of those
-    steps with that id; one that names no such step (another job's output, or a step that is no
-    restore) cannot be read, nor can a key whose text starts with an expression. A key's
+    `steps.<id>.outputs.cache-primary-key` writes the family of the restore named by that id,
+    directly or through a composite that forwards the output. A save pointing anywhere else
+    cannot be read, nor can a key whose text starts with an expression. A key's
     hashFiles() is read like any other expression after the family's text."""
     families, unread = set(), []
     for step in steps:
@@ -309,12 +353,11 @@ def save_families(steps: list, where: str) -> tuple:
         key = str((step.get("with") or {}).get("key", "")).strip()
         named = COMPUTED_KEY.fullmatch(key)
         if named:
-            restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                            and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+            restore = restore_for_output(steps, named[1])
             if restore is None:
                 unread.append(f"the save of {where} under `{key}`, which names no actions/cache/restore of its steps")
                 continue
-            key = str((restore.get("with") or {}).get("key", "")).strip()
+            key = str(restore.get("key", "")).strip()
         family = cache_family(key)
         if family:
             families.add(family)
@@ -335,16 +378,16 @@ def restores_of(documents: dict) -> dict:
     each restore is taken once."""
     restores = defaultdict(list)
     for path, document in documents.items():
-        for job_id, family, given in cache_steps(document, "restore"):
+        for job_id, family, given in workflow_restores(document):
             restores[family].append((f"job {job_id} of {path}", given))
     return restores
 
 
 def saves_of(caches: dict, where: str, problems: list) -> list:
     """Every save of the fill workflow `where`, as (its job, its family, its key as its restores
-    write it, its with:). A save under COMPUTED_KEY of a restore step of its own job takes that step's key text,
-    the key the restore computed before the build; a save naming any other step is refused, and
-    so is a save whose own key holds hashFiles(): the save evaluates it after the build, and the
+    write it, its with:). A save under COMPUTED_KEY takes the key the restore computed before
+    the build, including when a composite forwards it. A save naming any other step is refused,
+    and so is a save whose own key holds hashFiles(): the save evaluates it after the build, and the
     build can change the files it hashes (a go command may add the checksums it fetched to go.sum
     or go.work.sum), so the key it saves under need not be the one the restores ask for. On the
     repository, go-envoy-infra's save hashed its module files again and every push missed its
@@ -365,14 +408,13 @@ def saves_of(caches: dict, where: str, problems: list) -> list:
                 continue
             named = COMPUTED_KEY.fullmatch(key.strip())
             if named:
-                restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
-                                and str((s or {}).get("uses", "")).split("@")[0] == "actions/cache/restore"), None)
+                restore = restore_for_output(steps, named[1])
                 if restore is None:
                     problems.append(error(where, f"job {job_id} saves under `{key}`, but no "
                                                  f"actions/cache/restore of that job has the id {named.group(1)}, "
                                                  f"so nothing says which key the entry lands under"))
                     continue
-                key = str((restore.get("with") or {}).get("key", "")).rstrip()
+                key = str(restore.get("key", "")).rstrip()
             saves.append((job_id, cache_family(key), key, given))
     return saves
 
@@ -444,7 +486,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
         saved_anywhere |= families
         unread += missed
     for path, document in {**directory_workflows(), **documents}.items():
-        for job_id, family, _ in cache_steps(document, "restore"):
+        for job_id, family, _ in workflow_restores(document):
             if not family or family in saved_anywhere:
                 continue
             if unread:
@@ -509,7 +551,7 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
     """The restores of one fill workflow, as check_cache_round_trip's second paragraph says: one of
     a family it saves under the commit (`refilled`) downloads the newest entry, and every other one
     is a lookup."""
-    for job_id, family, given in cache_steps(caches, "restore"):
+    for job_id, family, given in workflow_restores(caches):
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")

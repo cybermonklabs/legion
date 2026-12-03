@@ -723,14 +723,9 @@ BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
 BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
 BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
 BOUNDARY_PIN = "tools/quality/internal/tools/golangci.go"
+CUSTOM_GCL_ACTION = ".github/actions/custom-gcl/action.yml"
+DISPATCH_LINT_ADMISSION = ".github/scripts/dispatch-lint-admission.sh"
 BOUNDARY_SCRIPT = r'''
-version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go)
-[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::GolangciVersion must name the golangci-lint pin"; exit 1; }
-[ "$(sed -n 's/^version: //p' .custom-gcl.yml)" = "$version" ] || { echo "::error file=.custom-gcl.yml::version must match GolangciVersion ($version)"; exit 1; }
-if [ ! -x "$RUNNER_TEMP/custom-gcl" ]; then
-  GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
-  "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" custom -v --destination "$RUNNER_TEMP"
-fi
 cd packages/envoy
 # shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
 "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
@@ -739,14 +734,19 @@ cd packages/envoy
 BASELINE_STEP = "Check the Dispatch SQL and pgx baselines only shrink"
 BASELINE_SCRIPT = '''\
 base=$(.github/scripts/edited-migrations-base.sh)
+files="$RUNNER_TEMP/dispatch-lint-changed-files"
+pr=$(.github/scripts/dispatch-lint-admission.sh changed "$files")
+admission=()
+if [[ -n "$pr" ]]; then
+  admission=(-admit-pr "$pr" -admit-files "$files")
+fi
 cd packages/envoy
-go run ./sqlcheck/cmd/sqlbaseline -check -base "$base"'''
+go run ./sqlcheck/cmd/sqlbaseline -check -base "$base" "${admission[@]}"'''
 
 
 def boundary_steps():
     return [
         pinned_step("lint", BOUNDARY_STEP, ".", BOUNDARY_SCRIPT, [
-            (ENVOY, ["./sqlcheck"], "golangci-lint custom builds the sqlowner plugin", {"mode": "build"}),
             (ENVOY, BOUNDARY_PACKAGES, "custom-gcl loads and checks the packages without tests", {"mode": "build"}),
         ]),
         pinned_step("lint", BASELINE_STEP, ".", BASELINE_SCRIPT, [
@@ -2807,17 +2807,27 @@ def go_cpu_reads(job, workflow=""):
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
 # base and starts no go command.
-EDITED_MIGRATIONS_STEP = "Check the migrations a change edits and adds: replaces, owner and contract lines, and squawk"
+EDITED_MIGRATIONS_STEP = "Check the migrations a change edits and adds: replaces, owner and contract lines"
+SQUAWK_STEP = "Run Squawk on added Dispatch migrations"
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'files="$RUNNER_TEMP/dispatch-lint-added-files"',
+    f'pr=$(../../{DISPATCH_LINT_ADMISSION} added "$files")',
+    'admission=()',
+    'if [[ -n "$pr" ]]; then',
+    '  admission=(--admit-pr "$pr" --admit-files "$files")',
+    'fi',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     'added="$RUNNER_TEMP/added-dispatch-migrations"',
-    '"$RUNNER_TEMP/edited-migrations" --base "$base" --added "$added"',
-    'if [[ ! -s "$added" ]]; then',
+    '"$RUNNER_TEMP/edited-migrations" --base "$base" --added "$added" "${admission[@]}"',
+    'if [[ -s "$added" ]]; then',
+    '  echo "squawk=true" >> "$GITHUB_OUTPUT"',
+    'else',
     '  echo "No added Dispatch migration to lint."',
-    '  exit 0',
     'fi',
+])
+SQUAWK_SCRIPT = "\n".join([
     'config=internal/dispatch/store/.squawk.toml',
     'status=0',
     'while IFS= read -r migration; do',
@@ -2829,7 +2839,7 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
     '  fi',
     '  echo "Squawk: $migration"',
     '  squawk --config "$config" "${flags[@]}" "$file" || status=1',
-    'done < "$added"',
+    'done < "$RUNNER_TEMP/added-dispatch-migrations"',
     'exit "$status"',
 ])
 SMOKE_IMAGE_STEP = "Build the listener image the smoke test runs against"

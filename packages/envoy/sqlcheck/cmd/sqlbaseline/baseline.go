@@ -77,8 +77,8 @@ func refuseExistingRule(existing baselineFiles, rule string) error {
 	return nil
 }
 
-func updateFiles(dir string, existing, current baselineFiles, init string, all bool, out io.Writer) error {
-	if all && init == "" {
+func updateFiles(dir string, existing, current baselineFiles, init string, all, add bool, out io.Writer) error {
+	if all && init == "" && !add {
 		for name := range existing {
 			if _, scanned := current[name]; !scanned {
 				current[name] = nil // A package that left the lint scope has no sites.
@@ -91,7 +91,9 @@ func updateFiles(dir string, existing, current baselineFiles, init string, all b
 		if after == nil {
 			after = make(tables.Baseline)
 		}
-		if init != "" {
+		if add {
+			maps.Copy(after, current[name])
+		} else if init != "" {
 			for key, allowance := range current[name] {
 				if key.Rule == init {
 					after[key] = allowance
@@ -132,7 +134,7 @@ func updateFiles(dir string, existing, current baselineFiles, init string, all b
 	return nil
 }
 
-func checkBaseline(ctx context.Context, root, dir, rev string) error {
+func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdmission) error {
 	git := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)
 		cmd.Dir = root
@@ -193,7 +195,8 @@ func checkBaseline(ctx context.Context, root, dir, rev string) error {
 	if err != nil {
 		return err
 	}
-	if err := compareFiles(before, after, baseRules); err != nil {
+	repo := os.DirFS(root)
+	if err := compareFiles(before, after, baseRules, repo, admission); err != nil {
 		return err
 	}
 	var oldConfig []byte
@@ -203,10 +206,10 @@ func checkBaseline(ctx context.Context, root, dir, rev string) error {
 			return err
 		}
 	}
-	return checkPGXExceptions(os.DirFS(root), rev, oldConfig)
+	return checkPGXExceptions(repo, rev, oldConfig, admission)
 }
 
-func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte) error {
+func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission) error {
 	old, err := pgxExceptions(oldConfig)
 	if err != nil {
 		return fmt.Errorf("%s:%s: %w", rev, boundariesPath, err)
@@ -229,6 +232,19 @@ func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte) error {
 		for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline} {
 			for _, glob := range slices.Sorted(maps.Keys(new[section])) {
 				if new[section][glob] > old[section][glob] {
+					name, exact := anchoredPGXPath(glob)
+					if section == pgxBaseline && exact && isNonTestGo(name) && admission.files[name] && old[section][glob] == 0 && new[section][glob] == 1 {
+						imports, err := importsPGX(repo, name)
+						if err != nil {
+							return err
+						}
+						if imports {
+							if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: PR #%d admits %s\n", admission.pr, glob); err != nil {
+								return err
+							}
+							continue
+						}
+					}
 					return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q in %s", boundariesPath, glob, section)
 				}
 			}
@@ -269,7 +285,7 @@ func readRegistry(data []byte) (map[string]bool, error) {
 	return names, nil
 }
 
-func compareFiles(before, after baselineFiles, baseRules map[string]bool) error {
+func compareFiles(before, after baselineFiles, baseRules map[string]bool, repo fs.FS, admission fileAdmission) error {
 	type key struct {
 		tables.BaselineKey
 		writes string
@@ -297,25 +313,62 @@ func compareFiles(before, after baselineFiles, baseRules map[string]bool) error 
 		return counts
 	}
 	old, new := group(before), group(after)
-	var findings []string
+	holders := changedHolders{repo: repo, files: admission.files}
+	var findings, admitted []string
 	for k, head := range new {
 		if !baseRules[k.Rule] {
 			continue // A rule can add its first lines only on the change that registers it.
 		}
 		base := old[k]
-		for i, line := range head {
-			location := fmt.Sprintf("%s: %s %s %s writes=%s", line.file, k.Rule, k.Kind, k.Name, k.writes)
-			switch {
-			case i >= len(base):
-				findings = append(findings, location+": new baseline line")
-			case line.sites > base[i].sites:
-				findings = append(findings, fmt.Sprintf("%s: site count rose from %d to %d", location, base[i].sites, line.sites))
+		// Use existing allowances for entries that cannot use the PR exception first.
+		// Only a net new line can be admitted, never a higher count on an existing line.
+		extras := len(head) - len(base)
+		var candidates []entry
+		used := 0
+		check := func(line entry, canAdd bool) {
+			if used < len(base) && line.sites <= base[used].sites {
+				used++
+				return
 			}
+			if canAdd && extras > 0 {
+				extras--
+				admitted = append(admitted, fmt.Sprintf("%s: %s %s %s sites=%d writes=%s", line.file, k.Rule, k.Kind, k.Name, line.sites, k.writes))
+				return
+			}
+			location := fmt.Sprintf("%s: %s %s %s writes=%s", line.file, k.Rule, k.Kind, k.Name, k.writes)
+			if used >= len(base) {
+				findings = append(findings, location+": new baseline line")
+			} else {
+				findings = append(findings, fmt.Sprintf("%s: site count rose from %d to %d", location, base[used].sites, line.sites))
+				used++
+			}
+		}
+		for _, line := range head {
+			if extras > 0 && !slices.ContainsFunc(base, func(b entry) bool { return b.file == line.file }) {
+				ok, err := holders.contains(line.file, k.BaselineKey)
+				if err != nil {
+					return err
+				}
+				if ok {
+					candidates = append(candidates, line)
+					continue
+				}
+			}
+			check(line, false)
+		}
+		for _, line := range candidates {
+			check(line, true)
 		}
 	}
 	slices.Sort(findings)
 	if len(findings) != 0 {
 		return errors.New(strings.Join(findings, "\n"))
+	}
+	slices.Sort(admitted)
+	for _, line := range admitted {
+		if _, err := fmt.Fprintf(admission.out, "Dispatch SQL baseline: PR #%d admits %s\n", admission.pr, line); err != nil {
+			return err
+		}
 	}
 	return nil
 }

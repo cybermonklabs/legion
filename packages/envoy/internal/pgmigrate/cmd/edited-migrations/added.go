@@ -35,26 +35,45 @@ func migrationsAddedTo(base, head []pgmigrate.Migration) []pgmigrate.Migration {
 }
 
 type addedMigrations struct {
-	paths, tags []string
-	refusals    []error
+	paths, tags, admitted []string
+	refusals              []error
 }
 
-func checkAddedMigrations(dir string, migrations []pgmigrate.Migration, base map[string]tables.Record, head *tables.Set) addedMigrations {
+func checkAddedMigrations(dir string, migrations []pgmigrate.Migration, base map[string]tables.Record, head *tables.Set, admitted map[string]bool) addedMigrations {
 	var result addedMigrations
 	functions := head.FunctionWrites()
 	for _, migration := range migrations {
 		file := path.Join(dir, migration.Name)
-		tags, err := checkAddedMigration(migration, base, head, functions)
+		var tags []string
+		var err error
+		if admitted[file] {
+			tags, err = readContracts(migration.SQL)
+		} else {
+			tags, err = checkAddedMigration(migration, base, head, functions)
+		}
 		if err != nil {
 			result.refusals = append(result.refusals, fmt.Errorf("%s: %w", file, err))
 			continue
 		}
-		result.paths = append(result.paths, file)
+		if admitted[file] {
+			result.admitted = append(result.admitted, file)
+		} else {
+			result.paths = append(result.paths, file)
+		}
 		result.tags = append(result.tags, tags...)
 	}
 	slices.Sort(result.tags)
 	result.tags = slices.Compact(result.tags)
 	return result
+}
+
+func (a addedMigrations) report(out io.Writer, pr uint) {
+	for _, file := range a.admitted {
+		fmt.Fprintf(out, "edited-migrations: PR #%d admits %s without an owner line or Squawk\n", pr, file)
+	}
+	for _, err := range a.refusals {
+		fmt.Fprintf(out, "edited-migrations: %v\n", err)
+	}
 }
 
 func (a addedMigrations) write(addedFile string, printTags bool, stdout io.Writer) error {

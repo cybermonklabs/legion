@@ -8,8 +8,9 @@
 // the base's file is or names. A base file whose version the head has no file for is refused.
 // For added Dispatch migrations it also checks the owner, SQL write targets and Squawk contract
 // comments. Put the contract line immediately before the comment that ignores its rule.
-// --added writes repository-relative paths, one per line. --contract-tags writes only distinct
-// release tags to stdout, one per line, and moves the check report to stderr.
+// --added writes repository-relative paths for Squawk, excluding any migration admitted by
+// --admit-pr and --admit-files. --contract-tags writes only distinct release tags to stdout, one
+// per line, and moves the check report to stderr.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //
@@ -55,12 +56,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 	base := flags.String("base", "", "the commit the change is merged onto")
 	addedFile := flags.String("added", "", "write the added Dispatch migration paths to this file")
 	contractTags := flags.Bool("contract-tags", false, "print the distinct contract release tags")
+	admitPR := flags.Uint("admit-pr", 0, "number of a pull request CI found opened before the lint")
+	admitFiles := flags.String("admit-files", "", "file listing the migrations added by the qualifying pull request")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--added <file>] [--contract-tags]")
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--added <file>] [--contract-tags] [--admit-pr <number> --admit-files <file>]")
 		return 2
+	}
+	if (*admitPR != 0) != (*admitFiles != "") {
+		fmt.Fprintln(stderr, "edited-migrations: --admit-pr and --admit-files must be used together")
+		return 2
+	}
+	var admitted map[string]bool
+	if *admitFiles != "" {
+		data, err := os.ReadFile(*admitFiles)
+		if err != nil {
+			fmt.Fprintf(stderr, "edited-migrations: read PR #%d files: %v\n", *admitPR, err)
+			return 2
+		}
+		admitted = make(map[string]bool)
+		for file := range strings.SplitSeq(string(data), "\n") {
+			admitted[file] = true
+		}
 	}
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
@@ -100,10 +119,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
 				return 2
 			}
-			added = checkAddedMigrations(store.dir, newFiles, baseRecords, records)
-			for _, err := range added.refusals {
-				fmt.Fprintf(report, "edited-migrations: %v\n", err)
-			}
+			added = checkAddedMigrations(store.dir, newFiles, baseRecords, records, admitted)
+			added.report(report, *admitPR)
 			failed = failed || len(added.refusals) != 0
 		}
 	}

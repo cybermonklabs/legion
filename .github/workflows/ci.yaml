@@ -271,6 +271,7 @@ jobs:
     # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
     permissions:
       contents: read
+      pull-requests: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-lint.yaml
@@ -658,6 +659,7 @@ jobs:
     if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
+      pull-requests: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
@@ -808,6 +810,7 @@ jobs:
     if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
+      pull-requests: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml

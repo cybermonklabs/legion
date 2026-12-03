@@ -47,7 +47,7 @@ func checkTestMigration(t *testing.T, records *tables.Set, sql, wantRefusal stri
 func checkTestMigrationWithBase(t *testing.T, base map[string]tables.Record, head *tables.Set, sql, wantRefusal string) {
 	t.Helper()
 	migrations := loadTestMigrations(t, map[string]string{testFile: sql})
-	result := checkAddedMigrations(testDir, migrations, base, head)
+	result := checkAddedMigrations(testDir, migrations, base, head, nil)
 	if wantRefusal == "" {
 		if len(result.refusals) != 0 || len(result.paths) != 1 || result.paths[0] != testDir+"/"+testFile {
 			t.Fatalf("added migration = %+v, want %s accepted", result, testFile)
@@ -69,6 +69,33 @@ func TestAnAddedMigrationNamesAKnownOwner(t *testing.T) {
 		{"line 2 with no marker", "-- summary\n-- owner: issues\nselect 1;", "line 1 must be -- owner:"},
 	} {
 		t.Run(row.name, func(t *testing.T) { checkTestMigration(t, records, row.sql, row.refusal) })
+	}
+}
+
+func TestAnOlderPullRequestOwnMigrationNeedsNoOwnerOrSquawk(t *testing.T) {
+	t.Parallel()
+	records := loadTestRecords(t)
+	const normal = "20000000000002_new.up.sql"
+	migrations := loadTestMigrations(t, map[string]string{
+		testFile: "create table unrecorded_fixture (id int);",
+		normal:   "-- owner: issues\nselect 1;",
+	})
+	result := checkAddedMigrations(testDir, migrations, records.Records, records, map[string]bool{testDir + "/" + testFile: true})
+	if len(result.refusals) != 0 {
+		t.Fatalf("added migrations were refused: %v", result.refusals)
+	}
+	var log strings.Builder
+	result.report(&log, 42)
+	if want := "edited-migrations: PR #42 admits " + testDir + "/" + testFile + " without an owner line or Squawk\n"; log.String() != want {
+		t.Fatalf("admission log = %q, want %q", &log, want)
+	}
+	added := filepath.Join(t.TempDir(), "added.txt")
+	if err := result.write(added, false, &log); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := os.ReadFile(added)
+	if want := testDir + "/" + normal + "\n"; err != nil || string(paths) != want {
+		t.Fatalf("Squawk paths = %q, %v; want %q", paths, err, want)
 	}
 }
 
@@ -168,7 +195,7 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})
 	records := loadTestRecords(t)
-	result := checkAddedMigrations(testDir, migrationsAddedTo(base, head), records.Records, records)
+	result := checkAddedMigrations(testDir, migrationsAddedTo(base, head), records.Records, records, nil)
 	if len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v", result.refusals)
 	}

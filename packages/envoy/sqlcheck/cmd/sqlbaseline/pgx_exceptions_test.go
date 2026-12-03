@@ -48,6 +48,24 @@ func TestThePGXExceptionGroupsMatchModuleClaims(t *testing.T) {
 		if module, err := modules.ModuleOf(dir); err != nil || module != "platform" {
 			t.Errorf("platform exemption %q belongs to %q, want platform: %v", glob, module, err)
 		}
+		entries, err := fs.ReadDir(repo, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !isNonTestGo(entry.Name()) {
+				continue
+			}
+			imports, err := importsPGX(repo, dir+"/"+entry.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = found || imports
+		}
+		if !found {
+			t.Errorf("platform exemption %q covers no non-test Go file importing pgx", glob)
+		}
 	}
 }
 
@@ -84,7 +102,7 @@ func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
 				"packages/envoy/claimed/old.go":             {Data: []byte("package claimed\n")},
 				"packages/envoy/shared/new.go":              {Data: []byte("package shared\n")},
 			}
-			err := checkPGXExceptions(repo, "base", base)
+			err := checkPGXExceptions(repo, "base", base, fileAdmission{})
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("checkPGXExceptions: got %v, want %q", err, tc.want)
 			}

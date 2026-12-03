@@ -73,7 +73,7 @@ linters:
             - '!**/internal/dispatch/benchtime/**'
             - '!**/internal/tests3/**'
             - '!**/internal/dispatch/platform/**'
-            # The platform directories and baseline files can only shrink.
+            # Only files from a pull request opened before the lint can grow the baseline.
             # platform
             - '!${config-path}/internal/dispatch/dashboard/*.go'
             - '!${config-path}/internal/dispatch/duty/*.go'
@@ -82,7 +82,6 @@ linters:
             - '!${config-path}/internal/dispatch/outbox/*.go'
             - '!${config-path}/internal/dispatch/processes/*.go'
             - '!${config-path}/internal/dispatch/startup/*.go'
-            - '!${config-path}/sqlcheck/*.go'
             # baseline
             - '!${config-path}/cmd/dispatch-seed/embeddings.go'
             - '!${config-path}/cmd/dispatch-seed/main.go'

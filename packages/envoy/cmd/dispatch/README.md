@@ -2542,6 +2542,11 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
 
+**Upgrading a database that predates the retired fills' triggers.**
+If the database predates the triggers that maintain session titles, document search, embedding project keys or search coverage, first run `legion-envoy-v35.87.0`, the newest release at this change's merge base that still runs all four fills.
+Wait for all four fills to finish before upgrading to this build.
+This build does not run those fills, and search reads `document_search` without falling back to the original documents.
+
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
 nothing at boot refuses a schema newer than the binary knows, since the runner applies the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/store.go`, `migrate`).
@@ -2573,10 +2578,10 @@ The rule in brief is `internal/dispatch/store/README.md`, beside the migrations 
 In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
 Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
 One migration may write or alter only tables of its owner, or new tables it creates.
-For each new table, generate its record with `go run ./internal/dispatch/tables/cmd/tables -new -dsn <test database URL>` from `packages/envoy` after applying the migrations to that test database.
-Set the record's owner to the migration's owner, and fill in its class, lifecycle and past-time read treatment.
+Follow the [new table record procedure](../../internal/dispatch/store/README.md) for each table you add.
 
 CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.squawk.toml`, treating the migration as transactional unless it has the first-line marker.
+For pull requests opened before the SQL lint, the same guide describes which added migrations CI admits without an owner line or Squawk run.
 Put each `-- squawk-ignore` at the affected statement, not at file scope; CI rejects `-- squawk-ignore-file`.
 For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
 Choose a release that no longer needs the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.

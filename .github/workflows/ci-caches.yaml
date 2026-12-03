@@ -200,20 +200,11 @@ jobs:
           cache: false
 
       - id: custom-gcl
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        name: Prepare the custom Dispatch linter
+        uses: ./.github/actions/custom-gcl
         with:
-          path: ${{ runner.temp }}/custom-gcl
-          key: custom-gcl-${{ runner.arch }}-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('.custom-gcl.yml', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/sqlcheck/**', 'packages/envoy/internal/dispatch/tables/**', 'packages/envoy/internal/dispatch/architecture/notes/**', 'packages/envoy/internal/dispatch/text/**', 'packages/envoy/internal/fold/**', 'packages/envoy/internal/weborigin/**') }}
-          lookup-only: true
-
-      - name: Build the custom Dispatch linter
-        if: steps.custom-gcl.outputs.cache-hit != 'true'
-        run: |
-          version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' tools/quality/internal/tools/golangci.go)
-          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::GolangciVersion must name the golangci-lint pin"; exit 1; }
-          [ "$(sed -n 's/^version: //p' .custom-gcl.yml)" = "$version" ] || { echo "::error file=.custom-gcl.yml::version must match GolangciVersion ($version)"; exit 1; }
-          GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
-          "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" custom -v --destination "$RUNNER_TEMP"
+          go-version: ${{ steps.setup-go.outputs.go-version }}
+          lookup-only: 'true'
 
       - if: steps.custom-gcl.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

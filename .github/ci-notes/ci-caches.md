@@ -572,8 +572,11 @@ Two more went with the jobs that read them.
 ## The custom Dispatch linter
 
 The `custom-gcl` job builds the binary on main, on the lint job's `ubuntu-24.04-arm` runner.
-The key includes the runner platform, the Go version, `.custom-gcl.yml`, Envoy's module files, and the source and data of the SQL plugin and the Envoy packages it imports.
-An exact hit skips the build, but never the lint run; pull requests and merge groups restore the binary without saving it.
+The local `custom-gcl` action defines the key and build for both the cache fill and lint.
+The key includes the runner platform, Go version, `.custom-gcl.yml`, Envoy's module files, and the plugin's compiled Go source and embedded files.
+Test files, baseline files, module notes and `lint-packages.txt` do not enter the key.
+An exact hit skips the build, but never the version-pin check or the lint run.
+The `ci-caches.yaml` job saves the binary; pull requests and merge groups only restore it.
 
 ## The two entries that went with the jobs that read them
 
