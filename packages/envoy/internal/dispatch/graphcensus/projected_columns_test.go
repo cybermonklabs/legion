@@ -11,9 +11,23 @@ import (
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
-// tuple store: the tables censustest.ProjectedColumns lists, in order, so a table added there is
-// one this test reads the census's statements for.
-var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
+// tuple store (censustest.ProjectedColumns) and the tables holding parts of their rows
+// (censustest.ProjectedParts), in order, so a table added to either is one this test reads the
+// census's statements for.
+var projectedTables = func() []string {
+	tables := slices.Concat(slices.Collect(maps.Keys(censustest.ProjectedColumns)), slices.Collect(maps.Keys(censustest.ProjectedParts)))
+	slices.Sort(tables)
+	return tables
+}()
+
+// projectedColumnsOf answers the columns censustest lists for table, whether table is a projected
+// table or a part of one.
+func projectedColumnsOf(table string) map[string]string {
+	if columns, listed := censustest.ProjectedColumns[table]; listed {
+		return columns
+	}
+	return censustest.ProjectedParts[table].Columns
+}
 
 // censusTableRead matches where a statement reads a projected table (projectedTables), under the
 // schema it may be qualified by, with the word after it: the alias the statement gives the table,
@@ -82,9 +96,10 @@ func TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds(t *testing.T) {
 			continue
 		}
 		columns := slices.Sorted(maps.Keys(compared[table]))
+		listedColumns := projectedColumnsOf(table)
 		for _, column := range columns {
-			if _, listed := censustest.ProjectedColumns[table][column]; !listed {
-				t.Errorf("the census compares %s.%s (the row side of %s), which censustest.ProjectedColumns does not list for %s: a column the census holds against the store is one the store states, so an update of it outside the store writer's path must fail api's TestNoProjectionRowIsWrittenWithoutTheStore",
+			if _, listed := listedColumns[column]; !listed {
+				t.Errorf("the census compares %s.%s (the row side of %s), which censustest does not list for %s: a column the census holds against the store is one the store states, so an update of it outside the store writer's path must fail api's TestNoProjectionRowIsWrittenWithoutTheStore",
 					table, column, strings.Join(compared[table][column], ", "), table)
 			}
 		}

@@ -13,7 +13,7 @@ import (
 // requireWrittenNodeAnchor fails t unless comment, a comment written on a node's text, states as its
 // own write left it its anchored_in and its part_of to the node its anchor names, and the tree read
 // answers it under that node (R31). c-node-anchor reads it before any pass of the backfill runs: a
-// pass levels a node-anchored comment's pair from comments.node_anchor
+// pass levels a node-anchored comment's pair from comment_node_anchors
 // (graphstore.CommentAnchoredInSQL), so a read after one would hold the pass and not the write. It
 // prints the comment, its part_of, its anchored_in and the parent the read answered.
 func requireWrittenNodeAnchor(t *testing.T, database *store.Store, tree map[string]nodeAnchorTreeNode, comment nodeAnchored) {

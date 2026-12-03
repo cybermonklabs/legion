@@ -268,7 +268,7 @@ func TestEveryPointerAtAMovedNodeIsATupleAndItsProjection(t *testing.T) {
 			graphstore.KindAsk, askID, graphstore.TuplePartOf, "artifact", treeKey},
 		{pointersRow{"the ask's block", `select coalesce((select ref_key from artifacts where id = k.block_artifact_id) || '#' || k.block_id, '') from asks k where k.id = $1::uuid`, []any{askID}},
 			graphstore.KindAsk, askID, graphstore.TupleAskedOn, refs.BlockNodeKind, treeKey + "#k1"},
-		{pointersRow{"the comment's anchor", `select coalesce(` + graphstore.CommentAnchoredInSQL("c") + `, '') from comments c where c.id = $1::uuid`, []any{comment.ID}},
+		{pointersRow{"the comment's anchor", `select coalesce(` + graphstore.CommentAnchoredInSQL("c", "na.node_anchor") + `, '') from comments c left join comment_node_anchors na on na.comment_id = c.id where c.id = $1::uuid`, []any{comment.ID}},
 			graphstore.KindComment, comment.ID, graphstore.TupleAnchoredIn, "block", newAddress},
 		{pointersRow{"the check_results pair", `select coalesce((select ref_key from artifacts where id = r.check_artifact_id) || '#' || r.check_block_id, '') from check_results r where r.id = $1::uuid`, []any{resultID}},
 			graphstore.KindResult, resultID, graphstore.TupleResultOf, "block", checkAddress},

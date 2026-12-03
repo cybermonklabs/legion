@@ -24,9 +24,9 @@ const (
 // the issue-tree plan, its spec R31), beside anchored_to, which names the anchor's
 // document alone: for a document anchor, the block comments.anchor's block_id names in that
 // document, addressed as the block index addresses it (AnchorBlockAddressSQL); for a node anchor,
-// the lens, finding, risk, constraint or result comments.node_anchor names. Each column is its
-// projection while the anchor is not orphaned: an anchor whose mark the refresh found gone, or
-// whose quote a write of the node's text dropped, stands in no node. It is a kind refs.TupleKinds
+// the lens, finding, risk, constraint or result the comment's comment_node_anchors row names. Each
+// is its projection while the anchor is not orphaned: an anchor whose mark the refresh found gone,
+// or whose quote a write of the node's text dropped, stands in no node. It is a kind refs.TupleKinds
 // does not list, so graph_edges answers nothing under it.
 //
 // A comment that answers nothing - no answers, no reply_to and no ask_id - holds beside it a
@@ -99,25 +99,27 @@ func AnchorBlockAddressSQL(alias string) string {
 }
 
 // CommentAnchoredInSQL is the far end of the anchored_in the comments row aliased alias states,
-// as SQL text answering text: where the row holds a document anchor, its anchor's block
-// (AnchorBlockAddressSQL) while that anchor is not orphaned, and null for an orphaned anchor and an
-// anchor that names no block; else its node anchor's node (comments.node_anchor's node_id) while
-// that anchor is not orphaned; and null for a row with neither. Its kind is
-// CommentAnchoredInKindSQL. It is the one reading of what a row states that the census of the
-// tuple and its backfill read; an address past the store's bound is no node, which each of them
-// leaves out.
-func CommentAnchoredInSQL(alias string) string {
+// as SQL text answering text, nodeAnchor being SQL text answering that comment's node anchor (the
+// node_anchor of its comment_node_anchors row, null where it has none): where the row holds a
+// document anchor, its anchor's block (AnchorBlockAddressSQL) while that anchor is not orphaned,
+// and null for an orphaned anchor and an anchor that names no block; else its node anchor's node
+// (the node anchor's node_id) while that anchor is not orphaned; and null for a comment with
+// neither. Its kind is CommentAnchoredInKindSQL. It is the one reading of what a comment states
+// that the census of the tuple and its backfill read; an address past the store's bound is no
+// node, which each of them leaves out.
+func CommentAnchoredInSQL(alias, nodeAnchor string) string {
 	return `(case when ` + alias + `.anchor is not null then
 			case when not coalesce((` + alias + `.anchor->>'orphaned')::boolean, false) then ` + AnchorBlockAddressSQL(alias) + ` end
-		when not coalesce((` + alias + `.node_anchor->>'orphaned')::boolean, false) then ` + alias + `.node_anchor->>'node_id'
+		when not coalesce((` + nodeAnchor + `->>'orphaned')::boolean, false) then ` + nodeAnchor + `->>'node_id'
 		end)`
 }
 
 // CommentAnchoredInKindSQL is the kind of the far end CommentAnchoredInSQL answers for the
-// comments row aliased alias, as SQL text answering text: a block for a document anchor, the
-// node anchor's node_kind for a node anchor, and null for a row with neither.
-func CommentAnchoredInKindSQL(alias string) string {
-	return `(case when ` + alias + `.anchor is not null then '` + blockKind + `' else ` + alias + `.node_anchor->>'node_kind' end)`
+// comments row aliased alias and its node anchor nodeAnchor, as SQL text answering text: a block
+// for a document anchor, the node anchor's node_kind for a node anchor, and null for a comment
+// with neither.
+func CommentAnchoredInKindSQL(alias, nodeAnchor string) string {
+	return `(case when ` + alias + `.anchor is not null then '` + blockKind + `' else ` + nodeAnchor + `->>'node_kind' end)`
 }
 
 // CommentFacts is what this store holds of one comment beside who wrote it (AuthorFacts): its

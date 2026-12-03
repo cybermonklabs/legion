@@ -634,11 +634,11 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		comment.NodeAnchor.Node.State != graphstore.StateGone {
 		t.Errorf("alice's comment on L's text reads %s, want its node anchor on L orphaned, its quote kept, and L gone", anchorWords(comment))
 	}
-	// Its comments.node_anchor names L, and both reads answer that node.
+	// Its comment_node_anchors row names L, and both reads answer that node.
 	var anchorKind, anchorNode string
-	if err := database.Pool.QueryRow(ctx, `select coalesce(node_anchor->>'node_kind', ''), coalesce(node_anchor->>'node_id', '') from comments where id = $1::uuid`,
+	if err := database.Pool.QueryRow(ctx, `select coalesce(node_anchor->>'node_kind', ''), coalesce(node_anchor->>'node_id', '') from comment_node_anchors where comment_id = $1::uuid`,
 		onLens.ID).Scan(&anchorKind, &anchorNode); err != nil {
-		t.Fatalf("read the node_anchor of alice's comment on L's text: %v", err)
+		t.Fatalf("read the comment_node_anchors row of alice's comment on L's text: %v", err)
 	}
 	if comment := read[onLens.ID]; anchorKind != graphstore.KindLens || anchorNode != lens.ID || comment.NodeAnchor == nil ||
 		comment.NodeAnchor.Node.Kind != graphstore.KindLens || comment.NodeAnchor.Node.ID != lens.ID {
@@ -646,7 +646,7 @@ func TestADeleteTakesTheNodeAndItsSubtreeOutInOneWrite(t *testing.T) {
 		if comment.NodeAnchor != nil {
 			named = comment.NodeAnchor.Node
 		}
-		t.Errorf("alice's comment on L's text holds a comments.node_anchor naming %s %s, and the comments read answers its node anchor naming %+v, want both naming L, %s %s",
+		t.Errorf("alice's comment on L's text holds a comment_node_anchors row naming %s %s, and the comments read answers its node anchor naming %+v, want both naming L, %s %s",
 			anchorKind, anchorNode, named, graphstore.KindLens, lens.ID)
 	}
 	treeComment := treeNodes(t, handler, key, "")[onLens.ID]

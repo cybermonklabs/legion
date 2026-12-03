@@ -314,9 +314,10 @@ func (r *migrationSizeReading) decode(name string, statement sourceStatement, in
 //     and the census exempts it as create function and create trigger statements
 //     (catalogOnlyStatements).
 //   - On comments the set's statements are the two create trigger statements of the head
-//     migration, the alter table that adds node_anchor as nullable jsonb with no default, which the
-//     census exempts as an alter table (catalogOnlyAlterTable), and its marked concurrent indexes,
-//     each named; the set touches comments and changes its shape (TOUCHED: comments, SHAPE: comments).
+//     migration and its marked concurrent index comments_issue_unvoiced; no migration alters
+//     comments (a comment's node anchor stands in comment_node_anchors, created new by
+//     20261125140000_issue_tree_comment_node_anchors); the set touches comments and does not change
+//     its shape (TOUCHED: comments, no SHAPE: comments).
 //   - 20261124060000_issue_tree_issue_changes and 20261124060100_issue_tree_unvoiced_comments are
 //     marked pgmigrate:non-transactional, each holds one create index concurrently if not exists of
 //     the index named, and the census reads each a ConcurrentIndex; the set's one statement on
@@ -581,22 +582,16 @@ func (r *migrationSizeReading) requireHeadTrigger(trigger migrationSizeTriggerSt
 // migrationSizeCommentIndexes are the marked concurrent indexes the set builds on comments, each
 // by its migration.
 var migrationSizeCommentIndexes = map[string]string{
-	"comments_issue_unvoiced":    migrationSizeUnvoicedComments,
-	"comments_node_anchor_node":  "20261125140001_issue_tree_comments_node_anchor_node.up.sql",
-	"comments_issue_node_anchor": "20261125140002_issue_tree_comments_node_anchor_issue.up.sql",
+	"comments_issue_unvoiced": migrationSizeUnvoicedComments,
 }
 
-// migrationSizeNodeAnchor is the column the set adds to comments (R31): node_anchor, nullable jsonb
-// with no default.
-var migrationSizeNodeAnchor = columnAdd{what: "the nullable jsonb column node_anchor", columns: map[string][]string{"node_anchor": {"jsonb"}}}
-
 // requireComments holds the set's statements on comments to the two create trigger statements of
-// the head migration, the add of node_anchor, which the census exempts as an alter table, and the
-// marked concurrent indexes of migrationSizeCommentIndexes.
+// the head migration and the marked concurrent indexes of migrationSizeCommentIndexes: no migration
+// of this child alters comments, and comment_node_anchors is created new.
 func (r *migrationSizeReading) requireComments(ours []pgmigrate.Migration, reading issueTreeReading) {
-	const why = "the statements of this child on comments are the two create trigger statements of the head migration, " +
-		"the alter table that adds node_anchor as nullable jsonb with no default (R31) and its marked concurrent indexes"
-	alters, indexes := map[string]string{}, map[string]string{}
+	const why = "the statements of this child on comments are the two create trigger statements of the head migration " +
+		"and its marked concurrent index comments_issue_unvoiced; no migration alters comments"
+	indexes := map[string]string{}
 	triggers := map[string]int{}
 	for _, migration := range ours {
 		statements, ok := parsedStatements(migration.SQL)
@@ -609,12 +604,6 @@ func (r *migrationSizeReading) requireComments(ours []pgmigrate.Migration, readi
 			}
 			text := sourceText(statement.text)
 			switch statement.node {
-			case "AlterTableStmt":
-				if !addsColumns(statement.text, "comments", migrationSizeNodeAnchor) {
-					r.finding("%s alters comments in the statement %q, which is no add of node_anchor as nullable jsonb with no default: %s", migration.Name, text, why)
-					continue
-				}
-				alters[migration.Name] = text
 			case "CreateTrigStmt":
 				var trigger migrationSizeTriggerStatement
 				if !r.decode(migration.Name, statement, &trigger) {
@@ -646,28 +635,21 @@ func (r *migrationSizeReading) requireComments(ours []pgmigrate.Migration, readi
 		r.finding("the set creates comments_head_marks %d time(s) and comments_head_marks_update %d time(s), want each once: %s",
 			triggers["comments_head_marks"], triggers["comments_head_marks_update"], why)
 	}
-	if len(alters) != 1 {
-		r.finding("the set adds node_anchor to comments in %d migration(s) %v, want one alter table: %s", len(alters), slices.Sorted(maps.Keys(alters)), why)
-	}
-	for migration, text := range alters {
-		entry, held := r.census[migration]
-		if !held || !strings.Contains(entry.TableSizeExemption, "alter table") {
-			r.finding("%s: the census under a %d byte table limit does not exempt the statement %q as an alter table (catalogOnlyAlterTable): it exempts the migration as %q",
-				migration, issueTreeTableLimit, text, entry.TableSizeExemption)
-		}
-		r.t.Logf("comments: %s adds node_anchor, nullable jsonb with no default, exempt as %s (R31)", migration, entry.TableSizeExemption)
-	}
 	for index, migration := range migrationSizeCommentIndexes {
 		if indexes[index] != migration {
 			r.finding("%s builds no marked concurrent index %s on comments: %s", migration, index, why)
 		}
 	}
-	if !slices.Contains(reading.touched, "comments") || !slices.Contains(reading.shaped, "comments") {
-		r.finding("the set's TOUCHED lines hold comments %t and its SHAPE lines %t, want both: %s",
+	if !slices.Contains(reading.touched, "comments") || slices.Contains(reading.shaped, "comments") {
+		r.finding("the set's TOUCHED lines hold comments %t and its SHAPE lines %t, want touched and not shaped: %s",
 			slices.Contains(reading.touched, "comments"), slices.Contains(reading.shaped, "comments"), why)
 	}
-	r.t.Logf("comments: the triggers %v, the add of node_anchor by %v and the marked concurrent indexes %v",
-		slices.Sorted(maps.Keys(triggers)), slices.Sorted(maps.Keys(alters)), indexes)
+	if migration, created := reading.created["comment_node_anchors"]; !created {
+		r.finding("no migration of this child creates comment_node_anchors new, by a create table of its own that holds no row: %s", why)
+	} else {
+		r.t.Logf("comments: the triggers %v, the marked concurrent indexes %v, and comment_node_anchors created new by %s",
+			slices.Sorted(maps.Keys(triggers)), indexes, migration)
+	}
 }
 
 // migrationSizeConcurrentIndex is one of the two marked concurrent index migrations c-migration-size

@@ -28,7 +28,7 @@ import (
 // A comment on text is the first comment of a thread, one that answers nothing, whose current
 // anchored_in at the read's cut names a node: a block, through a document anchor
 // (comments.anchor), or a lens, a finding, a risk, a constraint or a result, through a node anchor
-// (R31's comments.node_anchor); its thread is it and every comment whose reply_to chain climbs to
+// (R31's comment_node_anchors); its thread is it and every comment whose reply_to chain climbs to
 // it. The walk takes the comments R2's test passes (docs.WalkIssueTree); the read adds the others
 // (placeTextComments), each under what it answers, the first under the node its anchored_in names,
 // which keep lifts to that node's nearest ancestor the answer holds where no read returns it, as a
@@ -72,13 +72,13 @@ var textCommentAnchoredIn = `
 // textCommentsStatement is every comment of the issue $1 of a thread on text at the cut: each
 // first comment written by $2, one that answers nothing, whose current anchored_in names a node
 // (textCommentAnchoredIn), found through its document anchor's document among the issue's
-// documents (comments_anchor_artifact) or through its node anchor among the issue's comments that
-// hold one (comments_issue_node_anchor), no comment holding both; and each comment written by $2
-// whose reply_to chain climbs to one, its climb bounded at $5 links, as R2's test climbs a thread.
-// Each row is the thread's first comment, the comment, when it was written, what it answers,
-// whether a person wrote in its thread by $2 (R2's test: a comment of kind user), the node the
-// first comment is on, and, of a thread no person wrote in, the comment's current blocks in their
-// position order.
+// documents (comments_anchor_artifact) or through its node anchor among the issue's node anchors
+// (comment_node_anchors_issue) and the comment by its id, no comment holding both; and each comment
+// written by $2 whose reply_to chain climbs to one, its climb bounded at $5 links, as R2's test
+// climbs a thread. Each row is the thread's first comment, the comment, when it was written, what
+// it answers, whether a person wrote in its thread by $2 (R2's test: a comment of kind user), the
+// node the first comment is on, and, of a thread no person wrote in, the comment's current blocks
+// in their position order.
 var textCommentsStatement = `
 	with recursive heads as (
 		select c.id, held.to_kind, held.to_id
@@ -90,10 +90,11 @@ var textCommentsStatement = `
 		  and c.reply_to is null and c.answers is null and c.ask_id is null
 		union all
 		select c.id, held.to_kind, held.to_id
-		from comments c
+		from comment_node_anchors na
+		join comments c on c.id = na.comment_id
 		cross join lateral (` + textCommentAnchoredIn + `
 		) held
-		where c.issue_key = $1 and c.node_anchor is not null and c.created_at <= $2
+		where na.issue_key = $1 and c.created_at <= $2
 		  and c.reply_to is null and c.answers is null and c.ask_id is null
 	),` + textThreadsSQL + `
 	select m.head::text, m.id::text, m.created_at, m.answers::text, m.voiced, h.to_kind, h.to_id,
@@ -133,7 +134,7 @@ const textThreadsSQL = `
 //
 // It reads the newest one of two ways, chosen by how many first comments of threads on text the
 // issue holds (heads), each as textThreadHeadSQL tests one, read through
-// comments_anchor_artifact and comments_issue_node_anchor as textCommentsStatement reads them and
+// comments_anchor_artifact and comment_node_anchors_issue as textCommentsStatement reads them and
 // counted up to $8 + 1 (few). Where they are at most $8, or $8 is null, it reads every comment of
 // their threads, down at most $5 links as textCommentsStatement reads a thread, and keeps the $8
 // newest (headed): on an issue of 9,252 comments, none of them on text, it reads no comment,
@@ -170,8 +171,9 @@ var viewTextCommentsStatement = `
 		  and c.reply_to is null and c.answers is null and c.ask_id is null
 		union all
 		select c.id, c.created_at
-		from comments c
-		where c.issue_key = $1 and c.node_anchor is not null and c.created_at <= $2
+		from comment_node_anchors na
+		join comments c on c.id = na.comment_id
+		where na.issue_key = $1 and c.created_at <= $2
 		  and c.reply_to is null and c.answers is null and c.ask_id is null
 		  and not exists (select 1 from documents where documents.id = (c.anchor->>'artifact_id')::uuid)
 	),
@@ -251,8 +253,8 @@ var viewTextCommentsStatement = `
 // textCommentsStatement finds threads, for a statement that names the issue's documents
 // (documents): the comment its reply_to chain climbs to in at most $5 links, each to a comment
 // written by $2, that replies to nothing, answers nothing and is no part of an ask, of the issue
-// $1, and holds a document anchor on one of the issue's documents or a node anchor; no row where
-// the chain reaches no such comment. The comment itself is not tested against $2.
+// $1, and holds a document anchor on one of the issue's documents or a node anchor, read by its
+// id; no row where the chain reaches no such comment. The comment itself is not tested against $2.
 func textThreadHeadSQL(comment string) string {
 	return `
 			with recursive up (id, reply_to, depth) as (
@@ -265,7 +267,8 @@ func textThreadHeadSQL(comment string) string {
 			select up.id
 			from up join comments h on h.id = up.id
 			where up.reply_to is null and h.answers is null and h.ask_id is null and h.issue_key = $1
-			  and (h.node_anchor is not null or (h.anchor->>'artifact_id')::uuid in (select documents.id from documents))`
+			  and ((h.anchor->>'artifact_id')::uuid in (select documents.id from documents)
+			       or exists (select 1 from comment_node_anchors na where na.comment_id = h.id))`
 }
 
 // olderCommentStatement is whether the issue $1 holds a comment written by $2 older than the
@@ -795,15 +798,16 @@ func (b *issueTreeBuilder) underPage(order []refs.Target) map[refs.Target]bool {
 
 // commentAnchorsStatement is the stored anchor of each comment $1 names that holds one: the
 // document anchor of comments.anchor, which the comments read answers as model.Anchor, or the node
-// anchor of comments.node_anchor (R31), beside the state of the node it names, read through the
-// stale test (anchoredNodeStateExpr) over its graph_nodes row by the store kind and id the anchor
-// holds. No comment holds both.
+// anchor of its comment_node_anchors row (R31), read by the comment's id, beside the state of the
+// node it names, read through the stale test (anchoredNodeStateExpr) over its graph_nodes row by
+// the store kind and id the anchor holds. No comment holds both.
 var commentAnchorsStatement = `
-	select c.id::text, c.anchor, c.node_anchor,
-	       case when c.node_anchor is not null then ` + anchoredNodeStateExpr(`n`, `c.node_anchor->>'node_kind'`, `c.node_anchor->>'node_id'`) + ` end
+	select c.id::text, c.anchor, na.node_anchor,
+	       case when na.node_anchor is not null then ` + anchoredNodeStateExpr(`n`, `na.node_anchor->>'node_kind'`, `na.node_anchor->>'node_id'`) + ` end
 	from comments c
-	left join graph_nodes n on c.node_anchor is not null and n.kind = c.node_anchor->>'node_kind' and n.id = c.node_anchor->>'node_id'
-	where c.id = any($1::uuid[]) and (c.anchor is not null or c.node_anchor is not null)`
+	left join comment_node_anchors na on na.comment_id = c.id
+	left join graph_nodes n on na.node_anchor is not null and n.kind = na.node_anchor->>'node_kind' and n.id = na.node_anchor->>'node_id'
+	where c.id = any($1::uuid[]) and (c.anchor is not null or na.node_anchor is not null)`
 
 // queueCommentAnchors queues into batch the read of the anchor of each of comments that holds one
 // (commentAnchorsStatement), each as commentAnchorOf answers it, into anchors; and after it the
@@ -911,7 +915,7 @@ func commentAnchorOf(document, node []byte, state string) (*model.IssueTreeAncho
 		return &model.IssueTreeAnchor{ArtifactID: anchor.ArtifactID, BlockID: anchor.BlockID, MarkID: anchor.MarkID, Version: anchor.Version,
 			Quote: anchor.Quote, Orphaned: anchor.Orphaned}, nil
 	}
-	// A node anchor is decoded as the comment writer encodes it into comments.node_anchor (R31).
+	// A node anchor is decoded as the comment writer encodes it into comment_node_anchors (R31).
 	var stored model.NodeAnchor
 	if err := json.Unmarshal(node, &stored); err != nil {
 		return nil, err

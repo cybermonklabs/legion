@@ -11,12 +11,12 @@ import (
 	"testing"
 )
 
-// itemRowTables are the rows an item's owner lock serialises: a comment, a message and an ask,
-// and the block-state row each of them owns, whose owed_at and windows_owed_at say what the
-// index still owes that item. They are the rows main's `select ... for no key update of t` held
-// and the advisory lock at refs.LockItemOwner does not (itemOwnerLockRule).
+// itemRowTables are the rows an item's owner lock serialises: a comment (and its node anchor row),
+// a message and an ask, and the block-state row each of them owns, whose owed_at and
+// windows_owed_at say what the index still owes that item. They are the rows main's `select ... for
+// no key update of t` held and the advisory lock at refs.LockItemOwner does not (itemOwnerLockRule).
 var itemRowTables = []string{
-	"comments", "messages", "asks",
+	"comments", "comment_node_anchors", "messages", "asks",
 	"comment_block_state", "message_block_state", "ask_block_state",
 }
 

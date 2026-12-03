@@ -30,7 +30,7 @@ const anchorProjectionKind = "comment_anchor_block"
 var anchorProjections = []projection{{
 	name:     anchorProjectionKind,
 	nodeKind: graphstore.KindComment,
-	table:    "comments.anchor, comments.node_anchor",
+	table:    "comments.anchor, comment_node_anchors.node_anchor",
 	note: "a comment's anchor: the row side is every marked comments row whose anchor names a block or a node and is not" +
 		" orphaned, as the triple of its node, anchored_in and that node (a block under the room its document is edited" +
 		" in) and, for a comment that answers nothing, the triple of its node, part_of and that node, against every" +
@@ -51,14 +51,16 @@ var anchorProjections = []projection{{
 	emptyAgrees: true,
 }}
 
-// wantedAnchor joins, to the comments row aliased c, what the row states of its anchor:
-// wanted.kind and wanted.node, the far end of its anchored_in (graphstore.CommentAnchoredInKindSQL,
+// wantedAnchor joins, to the comments row aliased c, its node anchor's row as na, by the comment's
+// id, where it has one, and what the comment states of its anchor: wanted.kind and wanted.node,
+// the far end of its anchored_in (graphstore.CommentAnchoredInKindSQL,
 // graphstore.CommentAnchoredInSQL), the node null where it states none; and wanted.placed, whether
 // the row answers nothing, so its anchor states a part_of to that same node
 // (graphstore.CommentAnswersNothingSQL, graphstore.AnchorTuples).
 var wantedAnchor = `
-		cross join lateral (select ` + graphstore.CommentAnchoredInKindSQL("c") + ` as kind, ` +
-	graphstore.CommentAnchoredInSQL("c") + ` as node, ` + graphstore.CommentAnswersNothingSQL("c") + ` as placed) wanted`
+		left join comment_node_anchors na on na.comment_id = c.id
+		cross join lateral (select ` + graphstore.CommentAnchoredInKindSQL("c", "na.node_anchor") + ` as kind, ` +
+	graphstore.CommentAnchoredInSQL("c", "na.node_anchor") + ` as node, ` + graphstore.CommentAnswersNothingSQL("c") + ` as placed) wanted`
 
 // wantedRelations joins, to the comments row aliased c joined to wanted (wantedAnchor),
 // relation.kind: each relation its anchor states, its anchored_in and, where the row answers

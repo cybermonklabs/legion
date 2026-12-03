@@ -79,52 +79,58 @@ func anchoredNodeStateExpr(row, kindExpr, idExpr string) string {
 }
 
 // commentAnchorNodeSQL joins to the comments row c, as the lateral `named`, the node its anchor
-// names - a node anchor's node (comments.node_anchor), and a document anchor's block, addressed as
-// the block index addresses it (graphstore.AnchorBlockAddressSQL), its id null where the anchor
-// names none - and that node's graph_nodes row as n, missing where the store holds none.
-// anchoredNodeStateSQL is the state such a node answers (anchoredNodeStateExpr).
-var (
-	commentAnchorNodeSQL = `
+// names - a node anchor's node (nodeAnchor, SQL text answering the comment's node anchor as its
+// comment_node_anchors row holds it, null where it has none), and a document anchor's block,
+// addressed as the block index addresses it (graphstore.AnchorBlockAddressSQL), its id null where
+// the anchor names none - and that node's graph_nodes row as n, missing where the store holds none.
+func commentAnchorNodeSQL(nodeAnchor string) string {
+	return `
 	cross join lateral (
-		select case when c.node_anchor is not null then c.node_anchor->>'node_kind' else '` + refs.BlockNodeKind + `' end as kind,
-		       case when c.node_anchor is not null then c.node_anchor->>'node_id' else ` + graphstore.AnchorBlockAddressSQL("c") + ` end as id
+		select case when ` + nodeAnchor + ` is not null then ` + nodeAnchor + `->>'node_kind' else '` + refs.BlockNodeKind + `' end as kind,
+		       case when ` + nodeAnchor + ` is not null then ` + nodeAnchor + `->>'node_id' else ` + graphstore.AnchorBlockAddressSQL("c") + ` end as id
 	) named
 	left join graph_nodes n on n.kind = named.kind and n.id = named.id`
-	anchoredNodeStateSQL = anchoredNodeStateExpr(`n`, `named.kind`, `named.id`)
-)
+}
+
+// anchoredNodeStateSQL is the state the node commentAnchorNodeSQL names answers
+// (anchoredNodeStateExpr).
+var anchoredNodeStateSQL = anchoredNodeStateExpr(`n`, `named.kind`, `named.id`)
 
 // nodeAnchorsStatement is the node each comment $1 names whose anchor names one
 // (commentAnchorNodeSQL), with the node's state (anchoredNodeStateSQL), the anchor's quote, its
-// occurrence, null for a document anchor, which stores none, and its orphaned mark as stored.
+// occurrence, null for a document anchor, which stores none, and its orphaned mark as stored. It
+// reads each comment's node anchor by the comment's id.
 var nodeAnchorsStatement = `
 	select c.id::text, named.kind, named.id, ` + anchoredNodeStateSQL + `,
-	       coalesce(case when c.node_anchor is not null then c.node_anchor->>'quote' else c.anchor->>'quote' end, ''),
-	       case when c.node_anchor is not null then (c.node_anchor->>'occurrence')::int end,
-	       coalesce(case when c.node_anchor is not null then (c.node_anchor->>'orphaned')::boolean
+	       coalesce(case when na.node_anchor is not null then na.node_anchor->>'quote' else c.anchor->>'quote' end, ''),
+	       case when na.node_anchor is not null then (na.node_anchor->>'occurrence')::int end,
+	       coalesce(case when na.node_anchor is not null then (na.node_anchor->>'orphaned')::boolean
 	                     else (c.anchor->>'orphaned')::boolean end, false)
-	from comments c` + commentAnchorNodeSQL + `
+	from comments c
+	left join comment_node_anchors na on na.comment_id = c.id` + commentAnchorNodeSQL(`na.node_anchor`) + `
 	where c.id = any($1::uuid[]) and named.id is not null`
 
 // issueAnchoredNodesSQL is SQL text answering text: the md5 of the node each comment of the issue
-// $1 names by its anchor and of that node's state, as nodeAnchorsStatement answers them, one line
-// per comment in the order of its id, and the empty text where no comment's anchor names a node.
-// These are the two parts of a node_anchor that no comment row holds (answerCommentList). It
-// reaches the comments as the tree read reaches the issue's comments on text
-// (textCommentsStatement): those anchored in a document of the issue through that document
-// (comments_anchor_artifact), since an issue's comment is anchored in a document of its own issue
-// alone (loadAnchorArtifact), and those on a node through the issue's comments that hold a node
-// anchor (comments_issue_node_anchor), rather than through every comment of the issue.
+// $1 names by its anchor, of that node's state, as nodeAnchorsStatement answers them, and of the
+// comment's node anchor as its comment_node_anchors row holds it, one line per comment in the
+// order of its id, and the empty text where no comment's anchor names a node. These are the parts
+// of a node_anchor that no comments row holds (answerCommentList). It reaches the comments as the
+// tree read reaches the issue's comments on text (textCommentsStatement): those anchored in a
+// document of the issue through that document (comments_anchor_artifact), since an issue's comment
+// is anchored in a document of its own issue alone (loadAnchorArtifact), and those on a node
+// through the issue's node anchors (comment_node_anchors_issue), rather than through every
+// comment of the issue. A comment anchored in a document holds no node anchor (resolveNodeAnchor).
 var issueAnchoredNodesSQL = `(
-	select coalesce(md5(string_agg(c.id::text || ' ' || named.kind || ' ' || named.id || ' ' || ` + anchoredNodeStateSQL + `,
-	                               E'\n' order by c.id)), '')
+	select coalesce(md5(string_agg(c.id::text || ' ' || named.kind || ' ' || named.id || ' ' || ` + anchoredNodeStateSQL + `
+	                               || ' ' || coalesce(c.node_anchor::text, ''), E'\n' order by c.id)), '')
 	from (
-		select c.id, c.anchor, c.node_anchor from artifacts a
+		select c.id, c.anchor, null::jsonb as node_anchor from artifacts a
 		join comments c on (c.anchor->>'artifact_id')::uuid = a.id
 		where a.issue_key = $1 and c.issue_key = $1
 		union all
-		select c.id, c.anchor, c.node_anchor from comments c
-		where c.issue_key = $1 and c.node_anchor is not null
-	) c` + commentAnchorNodeSQL + `
+		select na.comment_id, null::jsonb, na.node_anchor from comment_node_anchors na
+		where na.issue_key = $1
+	) c` + commentAnchorNodeSQL(`c.node_anchor`) + `
 	where named.id is not null)`
 
 // loadNodeAnchors is the node_anchor of each of comments whose anchor names a node or a block
@@ -196,14 +202,16 @@ func loadNodeAnchors(ctx context.Context, q queryer, comments []model.Comment) (
 //
 // Under ?node_anchor=true (nodeAnchors) each comment, of the list or of the page, carries its
 // node_anchor (loadNodeAnchors), and the validator hashes the parameter and, beside the rest, the
-// node each comment of the issue names by its anchor and that node's state (issueAnchoredNodesSQL),
-// the two parts of a node_anchor that no comment row holds. A write of a node's state appends no
-// event and writes no comment row (writeNodeState), so neither counter moves for it, and a
-// document anchor's block is spelled from its document's room. The rest of a node_anchor - its
-// quote, its occurrence and its orphaned mark - is the comment's own row, which the watermark
-// covers: the refresh that orphans a node anchor writes that row (docs.RefreshNodeAnchors). With
-// the parameter in the hash, a reader holding the validator of the answer without it is answered
-// this one whole, never 304, and the kept answer, whose key holds its ETag, is never the other's.
+// node each comment of the issue names by its anchor, that node's state and the comment's node
+// anchor as its comment_node_anchors row holds it (issueAnchoredNodesSQL), the parts of a
+// node_anchor that no comments row holds. A write of a node's state appends no event and writes no
+// comment row (writeNodeState), so neither counter moves for it, and a document anchor's block is
+// spelled from its document's room. The refresh and the node DELETE that orphan a node anchor
+// write its comment_node_anchors row and no comments row (docs.NodeAnchorOrphans), so the
+// watermark does not move for its orphaned mark either; a document anchor's quote and orphaned mark
+// are the comment's own row, which the watermark covers. With the parameter in the hash, a reader
+// holding the validator of the answer without it is answered this one whole, never 304, and the
+// kept answer, whose key holds its ETag, is never the other's.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
 // ETag, and the subject the display tree read is logged against.

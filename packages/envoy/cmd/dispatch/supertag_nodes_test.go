@@ -290,22 +290,21 @@ func runTheBackfill(t *testing.T, ctx context.Context, database *store.Store) {
 // this build's backfill reads or writes, by their file stems, in the order the runner applies them:
 // the source of a carried review, which the pass over carried reviews reads and writes
 // (20261125120000_issue_tree_review_carries); a comment's node anchor, which the anchor pass reads
-// (20261125140000_issue_tree_comment_node_anchor); the search row of a block node, which the
+// (20261125140000_issue_tree_comment_node_anchors); the search row of a block node, which the
 // search pass reads and the head write of a block writes (20261125160000_issue_tree_node_search);
 // the head projection's tables and their triggers, which the head write of each pass that writes
 // the store, and the head fill, write (20261127120803_issue_tree_head); and the comment a reply
 // answers, a column of the head rows every head write writes
 // (20261127120804_issue_tree_reply_parent).
-// Each creates new tables with their indexes, functions and triggers, adds a nullable column to
-// comments, or trades a column of a table this list creates for another, and writes no row of
-// graph_nodes or graph_tuples; its down file drops what its up file added. No other migration
-// above backfillVersion creates a table, a column or a function a pass this run runs reads: the
-// run is of the passes before the ask nodes alone (graphcensus.BackfillBeforeAskNodes), so no pass
-// of it reads the columns 20261125163550_asks_node adds to asks and ask_followers, which the
-// runner applies after it.
+// Each creates new tables with their indexes, functions and triggers, or trades a column of a
+// table this list creates for another, and writes no row of graph_nodes or graph_tuples; its down
+// file drops what its up file added. No other migration above backfillVersion creates a table, a
+// column or a function a pass this run runs reads: the run is of the passes before the ask nodes
+// alone (graphcensus.BackfillBeforeAskNodes), so no pass of it reads the columns
+// 20261125163550_asks_node adds to asks and ask_followers, which the runner applies after it.
 var backfillMigrations = []string{
 	"20261125120000_issue_tree_review_carries",
-	"20261125140000_issue_tree_comment_node_anchor",
+	"20261125140000_issue_tree_comment_node_anchors",
 	"20261125160000_issue_tree_node_search",
 	"20261127120803_issue_tree_head",
 	"20261127120804_issue_tree_reply_parent",

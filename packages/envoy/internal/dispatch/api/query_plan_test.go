@@ -131,6 +131,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	} {
 		t.Run(query.name, func(t *testing.T) {
 			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "comments", query.args...)
+			assertPlanAvoidsSequentialRelation(t, ctx, tx, query.sql, "comment_node_anchors", query.args...)
 		})
 	}
 }

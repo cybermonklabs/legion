@@ -1,5 +1,6 @@
 // Package censustest holds the columns of each table that projects the node and tuple store that
-// the store states (ProjectedColumns). Two tests read it: api's scan of the projected tables'
+// the store states (ProjectedColumns), and of each table that holds a part of such a table's row
+// (ProjectedParts). Two tests read it: api's scan of the projected tables'
 // writers (TestNoProjectionRowIsWrittenWithoutTheStore) holds every write that makes or unmakes a
 // row of one of those tables or sets one of those columns to the store writer's call path, and
 // graphcensus's own test (TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds) holds the
@@ -54,11 +55,6 @@ var ProjectedColumns = map[string]map[string]string{
 		// the backfill takes as the cause of every tuple it states for the comment
 		// (graphcensus's readCommentRows).
 		"issue_key": "the comment's tuples, as the event that is their cause",
-		// A comment's node anchor is its anchored_in tuple to the lens, finding, risk, constraint
-		// or result it names and, for a comment that answers nothing, its part_of to the same
-		// node, while the anchor is not orphaned (graphstore.CommentAnchoredInSQL, R31 of the
-		// issue-tree spec).
-		"node_anchor": "the comment's anchored_in and part_of tuples to the node its anchor quotes",
 		// Whether a comment answers something - a comment in answers or reply_to, an ask in
 		// ask_id - decides whether its anchor states a part_of beside its anchored_in
 		// (graphstore.CommentAnswersNothingSQL). The comment's insert is the one write of each.
@@ -113,5 +109,32 @@ var ProjectedColumns = map[string]map[string]string{
 		// backfillBlockRefs), and which a pass's own tuple takes from its cause where the row is
 		// stamped in the same transaction (graphstore.UncausedTuple's LegacyFromCause).
 		"source_seq": "the link's tuple, as its legacy_source_seq",
+	},
+}
+
+// ProjectedPart is a table each of whose rows holds a part of one row of a projected table
+// (ProjectedColumns), keyed by that row's key: the part is the row's own, as a column of the row
+// would be, in a table of its own. Of is the projected table, and Columns are the columns of the
+// part the store states, each with what states it. A part names no node of its own, so it has no
+// node column and no foreign key to graph_nodes, and api's scan holds each write of it to the store
+// writer's call path as it holds a write of its projected row (TestNoProjectionRowIsWrittenWithoutTheStore).
+type ProjectedPart struct {
+	Of      string
+	Columns map[string]string
+}
+
+// ProjectedParts are the parts of projected rows, by their table (ProjectedPart). graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds every column of a part the
+// census compares to its Columns, as it holds a projected table's to ProjectedColumns.
+var ProjectedParts = map[string]ProjectedPart{
+	// A comment's node anchor (R31 of the issue-tree spec) is its anchored_in tuple to the lens,
+	// finding, risk, constraint or result it names and, for a comment that answers nothing, its
+	// part_of to the same node, while the anchor is not orphaned (graphstore.CommentAnchoredInSQL).
+	"comment_node_anchors": {
+		Of: "comments",
+		Columns: map[string]string{
+			"comment_id":  "the comment's anchored_in and part_of tuples to the node its anchor quotes, as their near end",
+			"node_anchor": "the comment's anchored_in and part_of tuples to the node its anchor quotes",
+		},
 	},
 }

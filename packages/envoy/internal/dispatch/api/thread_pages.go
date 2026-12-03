@@ -229,19 +229,24 @@ type commentThreadPage struct {
 // Creation times decide activity, including deleted entries but not edits. The author filter
 // can match any entry, but artifact matches the root's anchor so replies stay in the thread.
 // The person filter admits a user entry, a root on text - anchored in a document (anchor) or on
-// a node (node_anchor), which stores a null anchor - or a stored reply quote. The stored quote
-// keeps the thread on text even when the reply's read hides the deleted parent's words.
+// a node (its comment_node_anchors row, read by the root's id, which is the thread's), which
+// stores a null anchor - or a stored reply quote. The stored quote keeps the thread on text even
+// when the reply's read hides the deleted parent's words.
 var commentThreadPageQuery = `
  with threads as (
-  select coalesce(reply_to, id) as id, max(created_at) as last_activity_at
-  from comments
-  where issue_key = $1 and ask_id is null
-  group by coalesce(reply_to, id)
-  having bool_or(reply_to is null)
-   and ($2 = '' or bool_or(` + threadAuthorMatches("author") + `))
-   and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
-   and ($7 = '' or bool_or(author->>'kind' = 'user' or
-    (reply_to is null and (anchor is not null or node_anchor is not null)) or replies_to_quote is not null))
+  select grouped.id, grouped.last_activity_at
+  from (
+   select coalesce(reply_to, id) as id, max(created_at) as last_activity_at,
+    bool_or(author->>'kind' = 'user' or (reply_to is null and anchor is not null) or replies_to_quote is not null) as person_in
+   from comments
+   where issue_key = $1 and ask_id is null
+   group by coalesce(reply_to, id)
+   having bool_or(reply_to is null)
+    and ($2 = '' or bool_or(` + threadAuthorMatches("author") + `))
+    and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
+  ) grouped
+  where $7 = '' or grouped.person_in
+   or exists (select 1 from comment_node_anchors na where na.comment_id = grouped.id)
  )` + selectThreadPage
 
 // readCommentThreadPage builds only the threads selected by commentThreadPageQuery. Like the

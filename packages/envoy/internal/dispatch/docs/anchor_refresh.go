@@ -495,7 +495,7 @@ func (s *Service) anchoredTree(ctx context.Context, artifactID string) (*pmdoc.N
 }
 
 // NodeAnchorOrphans is what one write orphans of the node anchors on the nodes it writes
-// (comments.node_anchor, this issue's spec R31): each comment whose node anchor names one of
+// (comment_node_anchors, R31 of the issue-tree spec): each comment whose node anchor names one of
 // those nodes and is not orphaned, whose anchor the write marks orphaned, with the retraction of
 // its anchored_in to that node and, for a comment that answers nothing, of its part_of to it
 // (graphstore.AnchorTuples), each dated and signed by the write, at the sentinel. It is read in
@@ -512,16 +512,15 @@ type NodeAnchorOrphans struct {
 func (o NodeAnchorOrphans) Issues() []string { return slices.Clone(o.issues) }
 
 // Queue queues on b what o orphans: the orphaned mark of each comment's node anchor, written as
-// the one key it decides, and the retractions, with the head rows they move
-// (graphstore.QueueHeads). The comments' update moves no value a head row reads, so it keeps the
-// issue's mark (graphstore.KeptHeadRows).
+// the one key it decides in the anchor's own row, and the retractions, with the head rows they
+// move (graphstore.QueueHeads). No head row reads the anchor's row, so no head mark moves for it.
 func (o NodeAnchorOrphans) Queue(b *store.WriteBatch) {
 	if len(o.ids) == 0 {
 		return
 	}
-	b.Queue("orphan comments node_anchor", `
-		update comments set node_anchor = jsonb_set(node_anchor, '{orphaned}', to_jsonb(true))
-		where id = any($1::uuid[]) and `+graphstore.KeptHeadRows, o.ids)
+	b.Queue("orphan comment_node_anchors node_anchor", `
+		update comment_node_anchors set node_anchor = jsonb_set(node_anchor, '{orphaned}', to_jsonb(true))
+		where comment_id = any($1::uuid[])`, o.ids)
 	if len(o.tuples) > 0 {
 		graphstore.QueueWrite(b, nil, o.tuples)
 		graphstore.QueueHeads(b, graphstore.HeadsOf(nil, o.tuples))
@@ -531,16 +530,16 @@ func (o NodeAnchorOrphans) Queue(b *store.WriteBatch) {
 // nodeAnchorsOnStatement is every comment whose node anchor names one of the nodes the kinds $1
 // and the ids $2 pair up, as graph_nodes keys them, and is not orphaned: its id, its issue, the
 // node, the quote and its occurrence, whether it answers nothing (graphstore.CommentAnswersNothingSQL),
-// and whether the store holds its node, in id order. It reads comments_node_anchor_node
-// (migration 20261125140001), whose expressions and predicate are its own.
+// and whether the store holds its node, in id order. It reads comment_node_anchors_node (migration
+// 20261125140000), whose expressions are its own, and each comment by its key.
 var nodeAnchorsOnStatement = `
-	select c.id::text, coalesce(c.issue_key, ''), c.node_anchor->>'node_kind', c.node_anchor->>'node_id',
-	       coalesce(c.node_anchor->>'quote', ''), coalesce((c.node_anchor->>'occurrence')::int, 0),
+	select c.id::text, coalesce(c.issue_key, ''), na.node_anchor->>'node_kind', na.node_anchor->>'node_id',
+	       coalesce(na.node_anchor->>'quote', ''), coalesce((na.node_anchor->>'occurrence')::int, 0),
 	       ` + graphstore.CommentAnswersNothingSQL("c") + `, c.node_kind is not null
 	from unnest($1::text[], $2::text[]) as named (kind, id)
-	join comments c on c.node_anchor is not null
-	  and (c.node_anchor->>'node_kind') = named.kind and (c.node_anchor->>'node_id') = named.id
-	where not coalesce((c.node_anchor->>'orphaned')::boolean, false)
+	join comment_node_anchors na on (na.node_anchor->>'node_kind') = named.kind and (na.node_anchor->>'node_id') = named.id
+	join comments c on c.id = na.comment_id
+	where not coalesce((na.node_anchor->>'orphaned')::boolean, false)
 	order by c.id`
 
 // nodeAnchored is one comment nodeAnchorsOnStatement reads.

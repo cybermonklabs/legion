@@ -16,8 +16,8 @@ import (
 // TestANodeAnchoredCommentPageMovesItsETagWithItsNodes is what the ETag of the comment page read
 // with node_anchor=true (R31 of the issue-tree spec) must stand behind. A node_anchor answers its
 // node's state, which a write of that state moves without writing a comment row or appending an
-// event (writeNodeState), and its orphaned mark, which the node-anchor refresh writes on the
-// comment's row. On a test server a person writes a finding of a pre-mortem lens and one comment
+// event (writeNodeState), and its orphaned mark, which the node-anchor refresh writes on its
+// comment_node_anchors row. On a test server a person writes a finding of a pre-mortem lens and one comment
 // on its text by a node anchor, and one comment anchored in the spec's opening paragraph by its
 // document. She reads GET /api/v1/issues/{key}/comments?order=activity&node_anchor=true, and a
 // second read is answered from the bytes the first kept, in the one statement its validator is

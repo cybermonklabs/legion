@@ -137,7 +137,7 @@ var otherTextCommentsStatement = `
 		cross join lateral (
 			select c.id, c.issue_key from comments c
 			where c.id = anchoring.from_id::uuid and c.issue_key <> $1 and c.created_at <= $2
-			  and (c.anchor is not null or c.node_anchor is not null)
+			  and (c.anchor is not null or exists (select 1 from comment_node_anchors na where na.comment_id = c.id))
 			  and c.reply_to is null and c.answers is null and c.ask_id is null
 			offset 0
 		) c

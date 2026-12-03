@@ -185,14 +185,15 @@ func appendText(t *testing.T, database *store.Store, kind, id, text string) int 
 	return len(orphans.Issues())
 }
 
-// readStoredNodeAnchor is comments.node_anchor of comment id as stored, and whether
-// comments.anchor is null beside it.
+// readStoredNodeAnchor is the node anchor comment_node_anchors stores for comment id, nil where it
+// stores none, and whether comments.anchor is null beside it, read by the comment's id.
 func readStoredNodeAnchor(t *testing.T, database *store.Store, id string) (*model.NodeAnchor, bool) {
 	t.Helper()
 	var encoded []byte
 	var documentless bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select node_anchor, anchor is null from comments where id = $1::uuid`, id).Scan(&encoded, &documentless); err != nil {
+		`select na.node_anchor, c.anchor is null from comments c
+		 left join comment_node_anchors na on na.comment_id = c.id where c.id = $1::uuid`, id).Scan(&encoded, &documentless); err != nil {
 		t.Fatalf("read the anchors of comment %s: %v", id, err)
 	}
 	if encoded == nil {
@@ -200,7 +201,7 @@ func readStoredNodeAnchor(t *testing.T, database *store.Store, id string) (*mode
 	}
 	var anchor model.NodeAnchor
 	if err := json.Unmarshal(encoded, &anchor); err != nil {
-		t.Fatalf("decode comments.node_anchor of %s: %v", id, err)
+		t.Fatalf("decode the comment_node_anchors row of %s: %v", id, err)
 	}
 	return &anchor, documentless
 }
@@ -288,7 +289,7 @@ func (page activityCommentPage) first(id string) (map[string]json.RawMessage, bo
 // part_of and anchored_in to that node in the store, and its anchor holding the node, bound,
 // occurrence 1 and orphaned false; the reply under the comment on the lens; the comment on the
 // prose block under that block; and the levelled row under r1, its part_of dated at its
-// created_at. comments.node_anchor holds each node anchor, comments.anchor is null on each. The
+// created_at. comment_node_anchors holds each node anchor, comments.anchor is null on each. The
 // test then appends a finding text that holds bound once through the store's writer, in a
 // transaction that runs the node-anchor refresh, reads the committed orphaned mark and the
 // retractions before any tree read, and then the comments read with node_anchor=true answers
@@ -434,7 +435,7 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 	}
 	crossedComment := decodeBody[model.Comment](t, across).ID
 	// The comment write's own pair, read before the backfill below runs: a pass of it levels every
-	// node-anchored comment's anchored_in and part_of from comments.node_anchor, so only a read
+	// node-anchored comment's anchored_in and part_of from comment_node_anchors, so only a read
 	// before it holds the write (R31). Each comment on a node's text states both to that node as
 	// written, and the tree read answers it there.
 	asWritten := nodeAnchorTree(t, handler, key)
@@ -543,7 +544,7 @@ func TestACommentOnANodesTextHangsUnderThatNode(t *testing.T) {
 	}
 	stored, _ := readStoredNodeAnchor(t, database, findingComment.id)
 	if stored == nil || !stored.Orphaned || stored.Quote != "bound" || stored.Occurrence != 1 {
-		t.Fatalf("node anchor %s is not orphaned after its quote changed: comments.node_anchor holds %+v", findingComment.id, stored)
+		t.Fatalf("node anchor %s is not orphaned after its quote changed: comment_node_anchors holds %+v", findingComment.id, stored)
 	}
 	requirePair(t, database, findingComment.name, findingComment.id, findingComment.kind, findingComment.node, false)
 	after := nodeAnchorTree(t, handler, key)

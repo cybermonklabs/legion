@@ -202,7 +202,7 @@ type rollBlock struct {
 // rollAnchorCensusLine is the line `envoy-dispatch census --store` prints of the kind
 // comment_anchor_block (graphcensus's StoreReport.Write): its tuples, its rows' triples, and the
 // differences in each direction. Its table is the list the projection names, `comments.anchor,
-// comments.node_anchor` (graphcensus/census_anchors.go), which holds a space, so it is read up to
+// comment_node_anchors.node_anchor` (graphcensus/census_anchors.go), which holds a space, so it is read up to
 // the next member rather than as one word.
 var rollAnchorCensusLine = regexp.MustCompile(`(?m)^census: store kind=comment_anchor_block (?:node|tuple)s=(\S+) rows=(\S+) table=[^=\n]* rows_without_a_(?:node|tuple)=(\S+) (?:node|tuple)s_without_a_row=(\S+) `)
 

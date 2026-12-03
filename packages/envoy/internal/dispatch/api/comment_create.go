@@ -1422,8 +1422,8 @@ type commentStoreWrite struct {
 }
 
 // commentAnchor is a comment's anchor as its store write reads it (commentStored): the document
-// anchor comments.anchor holds, or the node anchor comments.node_anchor holds (this issue's spec
-// R31), at most one of the two; a comment with neither has no commentAnchor.
+// anchor comments.anchor holds, or the node anchor its comment_node_anchors row holds (R31 of the
+// issue-tree spec), at most one of the two; a comment with neither has no commentAnchor.
 type commentAnchor struct {
 	document *model.Anchor
 	node     *model.NodeAnchor
@@ -1644,6 +1644,11 @@ func commentRowID(ctx context.Context, tx pgx.Tx) (string, error) {
 // before the insert is queued, and a comment that names no block, or quotes none of it, stores
 // neither.
 //
+// A comment on a node's text keeps its node anchor in a comment_node_anchors row of its own, which
+// the same statement inserts from the comments row it inserts, so the write's window holds no
+// statement for it and no anchor row goes in where the comment's row does not. A comment with no
+// node anchor has no row there.
+//
 // The row's created_at is the clock at the insert (migration 0065's default), which orders an
 // owner's comments as they commit because every comment insert holds the owner's lock. The insert
 // is queued, so the clock is read here, at the insert's place and under that lock. That still
@@ -1709,10 +1714,15 @@ func queueCommentRow(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, commen
 	nodeKind, nodeAddress := stored.rowNode()
 	quote, occurrence := replyQuote(comment.ReplyBlock)
 	if err := queueExec(ledger, `
-		insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
-		                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at, node_anchor)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
-		where `+graphstore.KeptHeadRows+`
+		with written as (
+			insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, ask_id, turn, suggestion, replies_to_block,
+			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
+			select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
+			where `+graphstore.KeptHeadRows+`
+			returning id, issue_key
+		)
+		insert into comment_node_anchors (comment_id, issue_key, node_anchor)
+		select written.id, written.issue_key, $18::jsonb from written where $18::jsonb is not null
 	`, comment.ID, comment.IssueKey, comment.ArtifactID, author, comment.Body, anchor, comment.ReplyTo, comment.AskID, comment.Turn,
 		suggestion, comment.RepliesToBlock, quote, occurrence, comment.Answers, nodeKind, nodeAddress, comment.CreatedAt, nodeAnchor); err != nil {
 		return commentStoreWrite{}, err

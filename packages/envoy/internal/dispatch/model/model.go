@@ -3879,7 +3879,7 @@ type Comment struct {
 	// RepliesToBlock is the node id comments.replies_to_block stores, null for a comment that
 	// names no block; ReplyBlock is read from it, and only for a comment that names one.
 	RepliesToBlock *string `json:"-"`
-	// NodeAnchor is the anchor comments.node_anchor stores for a comment on the text of a node
+	// NodeAnchor is the anchor comment_node_anchors stores for a comment on the text of a node
 	// (R31 of the issue-tree spec), nil for every other comment; Anchor is nil on such a comment. No
 	// read of a comment answers it under this name and no event carries it: a deployed client
 	// parses a comment with the strict CommentSchema, so only a read asked with
@@ -3888,7 +3888,7 @@ type Comment struct {
 }
 
 // NodeAnchor is a comment's anchor on the text of a node that is no block of a document - a lens,
-// a finding, a risk, a constraint or a result (R31 of the issue-tree spec) - as comments.node_anchor
+// a finding, a risk, a constraint or a result (R31 of the issue-tree spec) - as comment_node_anchors
 // stores it: the node as graph_nodes keys it (a finding is kind block, id lens/<uuid>#<block id>),
 // the words it quotes, the zero-based match of those words in the node's text it names, as a
 // quote beside block_id counts its matches in one block, and whether a write of the node's text

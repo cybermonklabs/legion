@@ -100,11 +100,22 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 
 // --- the source scan --------------------------------------------------------------------
 
-// projectionWriteHead matches the head of every statement that writes a projected table
-// (projectedTables): an insert or a delete, which makes or unmakes a row, and an update, which
-// changes columns of a row that is already there.
+// projectionWriteTables are the tables the source scan reads writes of: the projected tables
+// (projectedTables) and the tables holding parts of their rows (censustest.ProjectedParts).
+var projectionWriteTables = func() []string {
+	tables := slices.Clone(projectedTables)
+	for table := range censustest.ProjectedParts {
+		tables = append(tables, table)
+	}
+	slices.Sort(tables)
+	return tables
+}()
+
+// projectionWriteHead matches the head of every statement that writes a projected table or a part
+// of one (projectionWriteTables): an insert or a delete, which makes or unmakes a row, and an
+// update, which changes columns of a row that is already there.
 var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(projectedTables) + `)\b`)
+	literalAlternation(projectionWriteTables) + `)\b`)
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
 func literalAlternation(words []string) string {
@@ -115,11 +126,20 @@ func literalAlternation(words []string) string {
 	return strings.Join(quoted, "|")
 }
 
-// projectedColumns are the columns of each projected table that the store states, each with
-// what states it: censustest.ProjectedColumns, which says why each one stands there, and which
-// graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds to every
-// column of a projected table the census compares.
-var projectedColumns = censustest.ProjectedColumns
+// projectedColumns are the columns of each projected table and of each part of one
+// (censustest.ProjectedColumns, censustest.ProjectedParts) that the store states, each with what
+// states it, and which graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds
+// holds to every column of them the census compares.
+var projectedColumns = func() map[string]map[string]string {
+	columns := make(map[string]map[string]string, len(censustest.ProjectedColumns)+len(censustest.ProjectedParts))
+	for table, listed := range censustest.ProjectedColumns {
+		columns[table] = listed
+	}
+	for table, part := range censustest.ProjectedParts {
+		columns[table] = part.Columns
+	}
+	return columns
+}()
 
 // anchorKeysOutsideTheTuple are the keys of a comment's anchor that its anchored_to tuple does
 // not state: where in the artifact the anchor sits and whether it still finds its text. A
@@ -880,7 +900,7 @@ func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources)
 	commentWrites := map[string][]string{}
 	held, listed := 0, 0
 	for _, write := range writes {
-		if write.table == "comments" && write.held {
+		if (write.table == "comments" || censustest.ProjectedParts[write.table].Of == "comments") && write.held {
 			site := write.file + "#" + write.inside
 			commentWrites[site] = append(commentWrites[site], fmt.Sprintf("%s at line %d", write.clause, write.line))
 		}
@@ -1052,8 +1072,8 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 // migration: a migration before it that sets the column restated nothing the store held when it
 // ran. Whether a comment answers something - a comment in answers or reply_to, an ask in ask_id -
 // decides only whether its node anchor states a part_of beside its anchored_in
-// (censustest.ProjectedColumns), and a comment holds a node anchor from the migration that adds
-// comments.node_anchor on; migrations 0043 and 0044 moved replies from reply_to into ask_id long
+// (censustest.ProjectedColumns), and a comment holds a node anchor from the migration that creates
+// comment_node_anchors on; migrations 0043 and 0044 moved replies from reply_to into ask_id long
 // before it.
 var projectedFrom = map[string]map[string]int64{
 	"comments": {
@@ -1063,8 +1083,8 @@ var projectedFrom = map[string]map[string]int64{
 	},
 }
 
-// nodeAnchorMigration is the version of the migration that adds comments.node_anchor
-// (20261125140000_issue_tree_comment_node_anchor.up.sql).
+// nodeAnchorMigration is the version of the migration that creates comment_node_anchors
+// (20261125140000_issue_tree_comment_node_anchors.up.sql).
 const nodeAnchorMigration int64 = 20261125140000
 
 // projectedAt is projectedColumns as tuples projected them when the migration of version ran:
