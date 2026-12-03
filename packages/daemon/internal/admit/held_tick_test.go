@@ -201,7 +201,7 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 // that issue and run, as a children-first wait is told once. A second tick over the same record
 // writes nothing more.
 func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
-	const root, stranded = "LEGION-OPEN", "LEGION-STRANDED"
+	const root, stranded = "LEGION-4010", "LEGION-4011"
 	pool := migratedPool(t)
 	var lines strings.Builder
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&lines, nil)))

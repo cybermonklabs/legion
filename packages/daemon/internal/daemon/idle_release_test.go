@@ -178,11 +178,13 @@ func (r *releaseRuntime) teardownsAsked() []string {
 	return slices.Clone(r.teardowns)
 }
 
-// reads is the roles each workspace read of the issue was made through, in order, and how many pods
-// the runtime's teardown took down.
+// reads is the agents each workspace read of the issue was made through, in order, as each read's
+// claim token names its agent (a role's own token names its role), and how many pods the runtime's
+// teardown took down.
 func (r *releaseRuntime) reads() (read []claim.Role, suspended int) {
 	for _, call := range r.CallsOf("WorkspaceWork") {
-		read = append(read, call.Role)
+		agent, _ := call.Token.Slot()
+		read = append(read, claim.Role(agent))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

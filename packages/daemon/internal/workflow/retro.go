@@ -242,8 +242,12 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
-		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Agent: stepAgent(w, stood)})
+	agent, err := claimNamed(issue, plan.role, plan.agent)
+	if err != nil {
+		return fmt.Errorf("the retro's agent %s of %s: %w", plan.agent, issue.Key, err)
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Claim: agent,
+		Generation: issue.Generation, RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Agent: stepAgent(w, stood)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
@@ -322,9 +326,9 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 }
 
 // retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
-// role's step (Engine.workerClaim), is the agent of the issue's open retro after a close: the close
-// or end of another work of the same role, a production check under `production_check:
-// implementer`, then stops nothing of it, since the retro's end does (finishRetroAfterClose).
+// role's step (stepWorker), is the agent of the issue's open retro after a close. When both
+// name the same claim, the end of another work of the role stops no claim (finishRetroAfterClose).
+// A step with no worker holds no retro.
 func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
@@ -502,8 +506,9 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
 // issue, so its claim is closed (retired, its session kept), by a row naming its role, unless it
 // is the claim of the worker on the step of the role of the issue's open production check
-// (Engine.workerClaim), the claim the check's close stops (closeCheck). The pod goes with an
-// IssueSuspend, unless the check is still open: its close writes the suspension.
+// (stepWorker), the claim the check's close stops (closeCheck). A check with no worker spares
+// no claim. The pod goes with an IssueSuspend, unless the check is still open: its close
+// writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
@@ -512,11 +517,11 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 	checking := check != nil && check.Open()
 	checks := false
 	if checking {
-		worker, err := e.workerClaim(ctx, tx, issue, check.Role)
+		worker, err := e.stepWorker(ctx, tx, issue, check.Role, nil)
 		if err != nil {
 			return err
 		}
-		checks = worker == ended.Agent
+		checks = worker != "" && worker == ended.Agent
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)
 	if slot, ok := ended.Agent.Slot(); ok && !checks {

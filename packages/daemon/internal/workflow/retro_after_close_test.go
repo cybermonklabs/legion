@@ -1095,8 +1095,10 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 // The retro after a close is run by the claim of the worker on the implementer's step
 // (record.WorkerClaim), the claim the close spares and the run's record names (retroAtClose), as
 // retroHoldsRole reads it: here the implementer's phases row names the planner's claim on its
-// step, an agent that started as the planner, so that claim's is the retro's step start and the
-// run's record. The control is the implementer's row on no step, whose own claim runs the retro.
+// step, an agent that started as the planner, so that claim's is the retro's step start, the run's
+// record, and the claim the retro's start names (record.SuperviseRequest.Claim), since a start
+// naming none reads back as the implementer's own token. The control is the implementer's row on
+// no step, whose own claim runs the retro, and whose start names no claim.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1125,6 +1127,19 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 			}
 			if steps, _, _ := retroStepsSince(t, r.pool, "LEGION-209", mark); len(steps) != 1 || steps[0].Agent != agent {
 				t.Fatalf("the retro step starts = %+v, want one, by %s", steps, agent)
+			}
+			want := agent
+			if !tc.one {
+				want = ""
+			}
+			var retroStarts []record.SuperviseRequest
+			for _, start := range superviseRowsOf(t, r.pool, "LEGION-209", "start") {
+				if start.RetroRun == 3 {
+					retroStarts = append(retroStarts, start)
+				}
+			}
+			if len(retroStarts) != 1 || string(retroStarts[0].Claim) != want {
+				t.Fatalf("the retro's starts = %+v, want one naming %q", retroStarts, want)
 			}
 		})
 	}

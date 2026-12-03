@@ -77,6 +77,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds"}},
 	{file: "internal/workflow/catch_up.go", fn: "readyStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted"}},
+	// The worker at the phase a hold is from, whose step a retry naming a claim restarts, read past
+	// the refusal of a plan's own hold (record.Issue.WorkerAt).
+	{file: "internal/workflow/engine.go", fn: "Engine.retryOrEscalate"}: {calls: 1, tests: []string{
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}: {calls: 1, tests: []string{"TestArchitectUnchangedByABackwardMoveFromAdmitted"}},
 	{file: "internal/workflow/engine.go", fn: "Engine.transition"}: {calls: 2, tests: []string{
 		"TestADeploymentRoleOfAnyTypeStartsAndReports", "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"}},

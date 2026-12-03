@@ -898,7 +898,10 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // architect while its tree takes the wake of a retro's finding (RetroWakeOf: a retro after a close
 // of the tree open, or the last one ended within the hour). Such a wake's start is marked as the
 // retro's (record.SuperviseRequest.RetroRun for its agent, RetroWake for the architect), which the
-// outbox fences on the retro's record rather than on the issue's standing.
+// outbox fences on the retro's record rather than on the issue's standing. Every wake's start
+// names the released claim where it is not its role's own token (claimNamed), so the start brings
+// back the claim the release took, the retro's agent among them, whatever the step it worked holds
+// by the time the row runs.
 //
 // The start the outbox holds is read for every kind of wake: a listener's report, a CI settlement
 // and a backstop. A cancelled release queues a start for each claim it suspended, and the claim
@@ -1009,6 +1012,9 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	e.logOnCommit(ctx, "wake: a released pod is coming back", "issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail,
 		"pause", pause, "stopped_by_pause", stopping)
 	row := wakeRow(*issue, released.Role, kind, detail, pause, WakeTask(kind, detail, stop))
+	if row.Claim, err = claimNamed(*issue, released.Role, released.Token); err != nil {
+		return false, fmt.Errorf("the woken claim %s of %s: %w", released.Token, issue.Key, err)
+	}
 	row.RetroRun, row.RetroWake = retroRun, retroWake
 	return true, e.enqueue(ctx, tx, issue.Key, row)
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The workspace read is asked of the shim of the named role, over that claim's connection, and
+// The workspace read is asked of the shim of the named claim, over that claim's connection, and
 // only where the claim's recorded process runs in the issue's own running pod: a claim with no
 // process, one whose recorded pod is not the running one, and one with no connection are each a
 // refusal naming why, never an answer of no work, and no shim is asked. The answer the shim gives
@@ -49,7 +49,7 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 			if refusal.register {
 				g.conns.Register(workerToken, conn)
 			}
-			got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+			got, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken)
 			if err == nil || !strings.Contains(err.Error(), refusal.says) {
 				t.Fatalf("WorkspaceWork = %+v, %v; want a refusal saying %q", got, err, refusal.says)
 			}
@@ -61,7 +61,7 @@ func TestWorkspaceWorkAsksTheRoleOfTheRunningPod(t *testing.T) {
 
 	stored(&loc)
 	g.conns.Register(workerToken, conn)
-	got, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	got, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 	g.conns.Register(otherToken, clone)
 	g.conns.Register(workerToken, shared)
 
-	work, err := g.r.WorkspaceWork(g.ctx, testTree, claim.RoleReviewer)
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, otherToken)
 	if err != nil {
 		t.Fatalf("the read through the reviewer: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestAReadThroughTheReviewerIsItsPodLauncherReadOfTheIssueWorkspace(t *testi
 		t.Fatalf("the reviewer's shim, which reads only its own clone, was asked %+v", reads)
 	}
 
-	work, err = g.r.WorkspaceWork(g.ctx, testTree, claim.RoleTester)
+	work, err = g.r.WorkspaceWork(g.ctx, testTree, workerToken)
 	if err != nil || !work.Changed || work.Head != issueHead {
 		t.Fatalf("control: the read through the tester = %+v, %v; want its shim's reading of the change at %s", work, err, issueHead)
 	}

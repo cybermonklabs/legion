@@ -135,6 +135,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "endOfTransition"}:                        {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
+	// The role of the held phase a retry naming a claim restarts, read past the refusal of a
+	// plan's own hold.
+	{file: "internal/workflow/engine.go", fn: "Engine.retryOrEscalate"}: {calls: 1, test: "TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"},
 }
 
 // R2: the reader list is complete and nothing reads RoleFor that this test does not hold. The

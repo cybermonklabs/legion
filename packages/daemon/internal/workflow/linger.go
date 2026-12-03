@@ -205,11 +205,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	// The close spares the claims that still work the issue after it: the claim of the worker on
 	// the checking role's step of a merged child whose close opens a production check or records a
-	// wait for one (Engine.workerClaim, the claim the check's close reaches), the agent of the retro
-	// the close starts or keeps, and the agent of a retro after an earlier close that is still open.
+	// wait for one (stepWorker, which names no worker for a key with no claim), the agent of the
+	// retro the close starts or keeps, and the agent of a retro after an earlier close that is still open.
 	var spared []claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		checking, err := e.stepWorker(ctx, tx, issue, e.checkRole(), nil)
 		if err != nil {
 			return err
 		}
@@ -818,16 +818,15 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 // request of every claim of a member writes (claimTargets): one for each stored claim, which names
 // it only where it is not its role's own token, and one by the role alone for each role the member
 // can hold whose step's claim is none of those, so a claim that comes up after this read gets its
-// close when the row runs. The executor at this head reads each row's role alone and closes that
-// role's own token (everyClaim). Each row names the root generation whose linger it closes: a
-// member keeps its own generation across re-admission, so only that tells this linger's rows from
-// a later one's. The linger's expiry writes them for every member but one whose retro after its
-// close is open
-// (lingerExpired). The close the end of the tree's last open retro queued writes them for each
-// member whose retro after a close ended at the linger's deadline or later, and for the root where
-// a retro's wake brought its architect back or where the tree's cleanup is not reserved yet, so
-// that a tree_close of the tree reserves that cleanup even once each such member has left the tree
-// (closeAfterRetros, rootCloseOwed).
+// close when the row runs. The executor closes the claim each row reads back as
+// (record.SuperviseRequest.ClaimOf). Each row names the root generation
+// whose linger it closes: a member keeps its own generation across re-admission, so only that
+// tells this linger's rows from a later one's. The linger's expiry writes them for every member
+// but one whose retro after its close is open (lingerExpired). The close the end of the tree's
+// last open retro queued writes them for each member whose retro after a close ended at the
+// linger's deadline or later, and for the root where a retro's wake brought its architect back or
+// where the tree's cleanup is not reserved yet, so that a tree_close of the tree reserves that
+// cleanup even once each such member has left the tree (closeAfterRetros, rootCloseOwed).
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
 	for _, member := range members {
 		targets, err := e.claimTargets(ctx, tx, member)
