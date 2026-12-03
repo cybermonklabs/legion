@@ -72,7 +72,11 @@ func PlanReports(tree specgraph.Tree, job string, ran []specgraph.TestOutcome) [
 			case "skip":
 				p.Why = "the test skipped at this commit"
 			case "could_not_run":
-				p.Why = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
+				if check.Test.Runner == "models" {
+					p.Why = "the report gives the property no one end: the run did not decide it, or the report gives it two ends"
+				} else {
+					p.Why = "the report gives the test no one end: go test stopped it at its time limit, its process or the job ended inside it, or the report gives it two ends"
+				}
 			}
 		}
 		planned = append(planned, p)

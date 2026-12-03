@@ -7,9 +7,8 @@
 // each specgraph.IsFile entry, a *.yaml file directly in it, within the size bound, and passes
 // over every other entry. Package specgraph defines the rules for spec files and scenarios
 // (Parse, its schema, Validate, Compare, Layout.Place, ReadScenario, Derive, WaitCycle and
-// Citations). One rule is the command's: tree and print check models selectors against the
-// caller's tests/models/manifest.json. The rule of guard is also the command's (cifiles.go),
-// since it reads CI files and no spec file.
+// Citations). The rule of guard is the command's (cifiles.go), since it reads CI files and no spec
+// file.
 //
 // Usage:
 //

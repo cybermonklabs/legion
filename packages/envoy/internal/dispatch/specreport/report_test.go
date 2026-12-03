@@ -156,6 +156,30 @@ func TestPlanReportsUsesModelPropertyOutcomes(t *testing.T) {
 	}
 }
 
+func TestPlanReportsExplainsAnUndecidedModelProperty(t *testing.T) {
+	t.Parallel()
+	const job = "formal-models"
+	const report = `{"Package":"models:fixture","Action":"run","Test":"mutex"}
+{"Package":"models:fixture","Action":"output","Test":"mutex","OutputType":"frame","Output":"--- NOTRUN: mutex\n"}
+`
+	ran, err := specgraph.ReadGoTestJSON(strings.NewReader(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := specgraph.Tree{Checks: []specgraph.Check{{
+		ID: "the-lock-excludes", Procedure: specgraph.ProcedureProgram,
+		Test: &specgraph.Test{Runner: "models", Selector: "fixture mutex", Job: job},
+	}}}
+	want := []Planned{{
+		Check: "the-lock-excludes", Test: "fixture mutex", Outcome: "could_not_run",
+		Observed: "--- NOTRUN: mutex\n",
+		Why:      "the report gives the property no one end: the run did not decide it, or the report gives it two ends",
+	}}
+	if got := PlanReports(tree, job, ran); !slices.Equal(got, want) {
+		t.Errorf("PlanReports gives %+v\nwant %+v", got, want)
+	}
+}
+
 // TestATestTheJobsEndKilledCouldNotRun plans the sleeping test's check over the report that the
 // end of the job cut after the test started: the test could not run, and its result is written,
 // never as a failure.

@@ -88,7 +88,26 @@ func TestValidateRefusesAMalformedModelsSelector(t *testing.T) {
 		t.Fatalf("Validate with a models selector: %+v; want no problems", got)
 	}
 	tree.Checks[0].Test.Selector = "fixture  mutex"
-	if got := Validate(tree, Options{}); len(got) != 1 || got[0].Rule != "bad-selector" {
+	code := &ModelCode{Dir: t.TempDir()}
+	if got := Validate(tree, Options{ModelCode: code}); len(got) != 1 || got[0].Rule != "bad-selector" {
 		t.Errorf("Validate with a malformed models selector: %+v; want bad-selector", got)
+	}
+	if code.readErr != nil {
+		t.Errorf("Validate read the manifest for a malformed selector: %v", code.readErr)
+	}
+}
+
+func TestValidateDoesNotLookUpModelPropertiesForNonProgramChecks(t *testing.T) {
+	t.Parallel()
+	tree := parseDir(t, "testdata/trees/program-check-test-part")
+	// Parse can keep a test part while reporting that the schema refuses it.
+	tree.Checks[0].Procedure = ProcedureAgent
+	tree.Checks[0].Test = &Test{Runner: "models", Selector: "fixture absent", Job: "formal-models"}
+	code := &ModelCode{Dir: t.TempDir()}
+	if got := Validate(tree, Options{ModelCode: code}); len(got) != 0 {
+		t.Fatalf("Validate with a model selector on an agent check: %+v; want no lookup problem", got)
+	}
+	if code.readErr != nil {
+		t.Errorf("Validate read the manifest for an agent check: %v", code.readErr)
 	}
 }

@@ -3,10 +3,8 @@ package main
 import (
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -14,8 +12,9 @@ import (
 )
 
 // runTree is "spec-check tree --dir <dir> [--allow-empty] [--retired <file>]": it judges one
-// directory and answers 0 for a valid or empty tree, 1 for a refused one, and 2 for a directory or
-// a file it cannot read or arguments it does not take.
+// directory and answers 0 for a valid or empty tree, 1 for a refused one (including a required
+// model manifest that cannot be found or read), and 2 for unreadable spec files or retired ids,
+// a directory it cannot read or does not accept, or arguments it does not take.
 func runTree(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("tree", flag.ContinueOnError)
 	dirFlag := flags.String("dir", "", "the directory of spec files")
@@ -28,7 +27,7 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		return 2
 	}
-	var o specgraph.Options
+	o := specgraph.Options{ModelCode: &modelCode{dir: dir}}
 	if *retiredFlag != "" {
 		path, ok := absolute(stderr, *retiredFlag)
 		if !ok {
@@ -68,7 +67,6 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 		say(stdout, "%s: %s; the tree is refused", dir, j.counts())
 		return 1
 	}
-	j.problems = append(j.problems, modelPropertyProblems(j.dir, j.tree)...)
 	j.sayProblems(stderr)
 	switch {
 	case len(j.problems) > 0:
@@ -80,55 +78,6 @@ func runTree(args []string, stdout, stderr io.Writer) int {
 		say(stdout, "%s: %s; the tree is valid", dir, j.counts())
 	}
 	return 0
-}
-
-// modelPropertyProblems checks program checks against the caller's manifest. It reads no
-// manifest unless a check has a well-formed models selector.
-func modelPropertyProblems(dir string, tree specgraph.Tree) []specgraph.Problem {
-	var code *specgraph.ModelCode
-	var problems []specgraph.Problem
-	for _, c := range tree.Checks {
-		if c.Procedure != specgraph.ProcedureProgram || c.Test == nil || c.Test.Runner != "models" {
-			continue
-		}
-		if _, _, err := specgraph.ParseModelSelector(c.Test.Selector); err != nil {
-			continue // Judge already named the malformed selector.
-		}
-		if code == nil {
-			root, err := modelRepoRoot(dir)
-			if err != nil {
-				return []specgraph.Problem{modelProblem(c.Pos, c.ID, "model-manifest",
-					fmt.Sprintf("cannot locate a repository for models selector %q: %s",
-						specgraph.Cut(c.Test.Selector), specgraph.Cut(err.Error())))}
-			}
-			code = &specgraph.ModelCode{Dir: root}
-		}
-		n, err := code.Find(*c.Test)
-		switch {
-		case err != nil:
-			problems = append(problems, modelProblem(c.Pos, c.ID, "model-manifest",
-				fmt.Sprintf("cannot look up models selector %q: %s",
-					specgraph.Cut(c.Test.Selector), specgraph.Cut(err.Error()))))
-		case n == 0:
-			problems = append(problems, modelProblem(c.Pos, c.ID, "no-model-property",
-				fmt.Sprintf("models selector %q names no property in %s",
-					specgraph.Cut(c.Test.Selector), specgraph.ModelManifestPath)))
-		}
-	}
-	return problems
-}
-
-func modelProblem(pos specgraph.Position, id, rule, detail string) specgraph.Problem {
-	return specgraph.Problem{Pos: pos, Node: id, Rule: rule, Detail: rule + ": " + detail}
-}
-
-func modelRepoRoot(dir string) (string, error) {
-	// The standard layout identifies the caller's root, even inside another Git work tree.
-	parent := filepath.Dir(dir)
-	if filepath.Base(dir) == "spec" && filepath.Base(parent) == ".dispatch" {
-		return filepath.Dir(parent), nil
-	}
-	return (specgraph.GitHistory{Dir: dir}).Top()
 }
 
 // readRetired reads the ids of a --retired file: one id a line, white space around it trimmed,

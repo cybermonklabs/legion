@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,41 @@ func TestPrintRefusesAModelPropertyAbsentFromTheManifest(t *testing.T) {
 	}
 }
 
+func TestModelProblemsPrintInFileAndLineOrder(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	dir := modelsSpecDir(t, root)
+	writeModelManifest(t, root, "mutex")
+	const statement, check = "a-claim-survives-a-restart", "a-restart-keeps-the-claim"
+	docs := splitDocuments(modelsSpecFixture(t))
+	model := withModelSelector(docs[1], "fixture absent")
+	const term = "---\ntype: term\nid: %s\nname: A term\ndefinition:\n  - …\n"
+	writeFile(t, filepath.Join(dir, "a.yaml"), []byte(docs[0]+model+fmt.Sprintf(term, "first-term")))
+	writeFile(t, filepath.Join(dir, "z.yaml"), []byte(fmt.Sprintf(term, "last-term")))
+	approved := writeApproved(t, map[string]string{statement: docs[0], check: model})
+
+	for _, row := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"tree", "--dir", dir}, 1},
+		{[]string{"print", "--dir", dir, "--approved", approved, "--id", statement}, 2},
+	} {
+		t.Run(row.args[0], func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(row.args, &stdout, &stderr)
+			lines := stderr.String()
+			modelAt := strings.Index(lines, "a.yaml:7: "+check+": no-model-property:")
+			laterLine := strings.Index(lines, "a.yaml:23: first-term: bad-term:")
+			laterFile := strings.Index(lines, "z.yaml:1: last-term: bad-term:")
+			if code != row.code || modelAt < 0 || modelAt >= laterLine || laterLine >= laterFile {
+				t.Errorf("%s = %d, want %d with a.yaml:7 before a.yaml:23 before z.yaml:1; stderr:\n%s",
+					row.args[0], code, row.code, lines)
+			}
+		})
+	}
+}
+
 func TestTreeCutsLongModelSelectorAndCheckID(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -71,22 +107,6 @@ func TestTreeCutsLongModelSelectorAndCheckID(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr.String(), want) ||
 		strings.Contains(stderr.String(), id) || strings.Contains(stderr.String(), selector) {
 		t.Fatalf("tree = %d, stderr %q; want exit 1 and a problem containing %q without either whole value", code, &stderr, want)
-	}
-}
-
-func TestModelPropertyProblemsPassesOverNonProgramChecks(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	dir := modelsSpecDir(t, root)
-	writeModelManifest(t, root, "mutex")
-	check := specgraph.Check{
-		ID: "an-agent-check", Procedure: specgraph.ProcedureAgent,
-		Test: &specgraph.Test{Runner: "models", Selector: "fixture absent"},
-		Pos:  specgraph.Position{File: "spec.yaml", Line: 1},
-	}
-	// Parse can keep a test part while reporting that the schema refuses it.
-	if got := modelPropertyProblems(dir, specgraph.Tree{Checks: []specgraph.Check{check}}); len(got) != 0 {
-		t.Fatalf("modelPropertyProblems = %v; want no lookup problem for an agent check", got)
 	}
 }
 

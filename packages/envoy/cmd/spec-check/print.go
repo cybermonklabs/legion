@@ -155,8 +155,7 @@ func printApproved(stdout, stderr io.Writer, fsys fileSystem, path string, a spe
 // the name of an entry of another kind that set rejected), each node that the files held before
 // the run and that after does not hold as it was, apart from the nodes of the run, each node of
 // the run that after does not hold as the run writes it (keepsEachNode), and each problem that the
-// judgment of tree (judgeFiles) finds in after, and each models selector that the caller's
-// manifest does not hold (modelPropertyProblems).
+// judgment of tree (judgeFiles) finds in after.
 // planPrint changes no file: it places the nodes and judges the files in memory, and printApproved
 // writes after with writeDir only when refusals is empty.
 func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, limit int64) (after map[string][]byte, wrote, refusals []string) {
@@ -190,14 +189,13 @@ func planPrint(dir string, set notes.Set, a specgraph.Approved, named []string, 
 			refusals = append(refusals, fmt.Sprintf("print would write %s, where %s holds a %s, not a spec file: print replaces a spec file only", path, dir, kind))
 		}
 	}
-	j := judgeFiles(dir, after, specgraph.Options{})
+	j := judgeFiles(dir, after, specgraph.Options{ModelCode: &modelCode{dir: dir}})
 	for _, err := range j.oversize {
 		refusals = append(refusals, "print would leave "+err.Error())
 	}
 	if len(j.oversize) == 0 {
 		refusals = append(refusals, keepsEachNode(dir, before, run, j.tree)...)
 	}
-	j.problems = append(j.problems, modelPropertyProblems(dir, j.tree)...)
 	for _, p := range j.problems {
 		line := fmt.Sprintf("print would leave %s:%d: %s", filepath.Join(dir, p.Pos.File), p.Pos.Line, p.Text())
 		if p.Rule == "not-printed" {
