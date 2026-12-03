@@ -27,9 +27,7 @@ const taskCopiesRelease = "the release that gives each task of a plan its branch
 // back of 20261201223438_merged_new_work or of 20261201223437_done_by_checks runs after this one,
 // over the check as this one writes it again. The way back of 20261202072700_pull_requests_by_task,
 // one of those above it, touches only pull_requests and pull_request_settled_heads, and it reads
-// plan_tasks.branch, which this one drops. That of 20261203035000_task_held, another, touches only
-// plan_tasks, pending_task_deliveries and the queued supervise starts, so a caller whose store
-// holds that version and is compared with no store that lacks it leaves its way back out.
+// plan_tasks.branch, which this one drops.
 func runTheTaskCopiesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, migrations.TaskCopies, taskCopiesRelease), ""); err != nil {
