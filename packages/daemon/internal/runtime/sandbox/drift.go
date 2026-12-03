@@ -934,7 +934,10 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // names no App, which no build gives a slot, is no reason either: a round over it would build the
 // same pod again, and the next sweep would open another.
 func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod) runtime.DriftReasons {
-	slots := r.agentSlots(r.issueRoles, agents)
+	var slots []claim.Role
+	for _, agent := range r.agentSlots(r.issueRoles, agents) {
+		slots = append(slots, launcherOf(agent))
+	}
 	if len(slots) == 0 {
 		return nil
 	}

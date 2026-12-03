@@ -59,11 +59,12 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 }
 
 // withoutStartWaitTokens serves each waiting start as its role alone, each role once and in the order
-// of its first start, whatever claim it acts on: an issue whose starts are the tester's claim, the
-// implementer's own, then a second agent of the implementer (`implementer-2`) is served `tester`,
-// `implementer`, in that order — first-start order, not the roles' alphabetical order. The controls
-// are the band keeping an entry per claim, which serves `implementer` twice, and sorting the roles,
-// which `tester` before `implementer` catches.
+// of its first start, whatever claim it acts on: an issue whose starts are the tester's own claim, the
+// implementer's own, then a second agent of the tester (`tester-2`) is served `tester`, `implementer`,
+// in that order. The repeated role sits around the other, so first-start order (`tester`,
+// `implementer`) differs from both last-start order and alphabetical order (`implementer`, `tester`).
+// The controls are the band keeping an entry per claim, which serves `tester` twice, and a band that
+// orders by last start or by name, which serves `implementer` first.
 func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 	own, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
@@ -73,14 +74,14 @@ func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	secondTester, err := claim.AgentToken("legion", "LEGION-208", "tester-2")
 	if err != nil {
 		t.Fatal(err)
 	}
 	issue := Issue{StartWaitsForPod: []StartWaitView{
 		{Role: claim.RoleTester, Token: tester},
 		{Role: claim.RoleImplementer, Token: own},
-		{Role: claim.RoleImplementer, Token: second},
+		{Role: claim.RoleTester, Token: secondTester},
 	}}
 	served, moved := withoutStartWaitTokens(issue)
 	if !moved {

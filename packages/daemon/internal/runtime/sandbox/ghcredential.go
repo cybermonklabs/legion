@@ -157,24 +157,18 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if owner == nil {
 			continue
 		}
-		// Read the pod's own repository once, for its boot Secret's two tokens and for every
-		// slot's bundle (refreshGitHubCredential). It is the pod's repository, not the slot's. The
-		// slots are the ones the pod was built with (builtRoles), and of those a slot in which no
-		// stored claim runs is refreshed only where its role is still configured: a newly added
-		// role has no Secret in an old pod, and a dropped role's GitHub lease should expire without
-		// another mint. So the slot of an agent of the plan whose name is no role (`implementer-2`)
-		// is passed over while no stored claim runs in it: its name names no App, and nothing in it
-		// reads its files before a claim's launch writes them. A slot in which a stored claim runs
-		// is refreshed whatever its name, and only where the role it would be refreshed for names an
-		// App (refreshGitHubCredential).
+		// The pod's own repository, read once for its boot Secret's two tokens and every slot's
+		// bundle (refreshGitHubCredential), is the pod's, not the slot's.
 		repo, named := fetchRepository(pod)
 		configuredRoles := kind.roles(r.issueRoles)
 		for _, role := range builtRoles(pod.Spec) {
 			if holdersErr != nil && role != claim.RoleController {
 				continue
 			}
-			// The pod's launcher of each role serves the slot of that role's name.
-			slot := claim.Agent(role)
+			// A slot no stored claim runs in is refreshed only where its role is still configured:
+			// a newly added role has no Secret in an old pod, and a dropped role's or a plan agent's
+			// lease expires without another mint until a claim of it runs in the slot.
+			slot := slotOf(role)
 			if _, runs := holders[slotKey{sandbox: pod.Name, slot: slot}]; !runs && !slices.Contains(configuredRoles, role) {
 				continue
 			}
@@ -463,12 +457,12 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // bundle carried one, and its wrappers route by owner alone, so it is served the layout it was
 // launched with: each configured pair's `from` owner's directory holding the `to` owner's lease.
 // Its Secret records the repository's own owner, whose directory that layout holds, so it is
-// refreshed rather than refused, and neither loses nor gains what it reaches. A
-// pod projecting a `<owner>/<repo>` directory, which a daemon before INFRA-2543 cut one of for
-// each repository of an owner, has each of those keys filled at every refresh with the lease that
-// repository routes to (ghconfig.RouteDir): no bundle of this daemon holds such a directory, yet
-// that pod's wrappers still read it, and a key left as its launch wrote it would expire within
-// the hour while the pod lives.
+// refreshed rather than refused, and neither loses nor gains what it reaches. An older daemon
+// created a `<owner>/<repo>` directory for each repository of an owner. A pod projecting one
+// of those directories has its keys filled at every refresh with the lease that the repository
+// routes to (ghconfig.RouteDir). No bundle of this daemon holds such a directory, yet that pod's
+// wrappers still read it, and a key left as its launch wrote it would expire within the hour
+// while the pod lives.
 //
 // Beside the leases it rewrites the bundle's configured renames where they differ
 // (GitHubPairsKey, ghconfig.PairsFile): a pod the launch keeps projects the file of its
@@ -564,11 +558,11 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return err
 		})
 		if err == nil {
-			message := "sandbox runtime: github credential refreshed"
-			if write.launched != nil {
-				message = "sandbox runtime: launch wrote its slot's github credential"
-			}
-			if len(changed) > 0 || stalePairs || record {
+			if len(changed) > 0 || stalePairs {
+				message := "sandbox runtime: github credential refreshed"
+				if write.launched != nil {
+					message = "sandbox runtime: a launch wrote its slot's github credential"
+				}
 				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
 					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs)
 			}

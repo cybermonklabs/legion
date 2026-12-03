@@ -169,7 +169,7 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 	})
 }
 
-// StartsWaitingForPodSince names each waiting start by the claim its row acts on (record.StartClaim),
+// StartsWaitingForPodSince names each waiting start by the claim its row acts on (record.SuperviseRequest.ClaimOf),
 // not by the worker of the role's step, and merges the starts that resolve to one (role, claim): an
 // unnamed implementer start, a start naming the implementer's own token, and a start naming a second
 // agent (`implementer-2`) are two waiting starts — the implementer's own claim, from the unnamed and

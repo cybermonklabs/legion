@@ -258,8 +258,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		"BROKER_SERVICE_ACCOUNT_SECRETS=" + requesterDevAditya + "=" + requesterServiceAccount +
 			" " + requesterGCPAdmin + "=" + requesterGCPAdminAccount,
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount + " " + reviewCaller + "=" + reviewAccount,
-		// Nothing is left in flight when a row ends, so the broker exits at once.
-		"BROKER_DRAIN_SECONDS=0",
 	}, google.env()...)})
 	base := "http://" + broker.Addr
 	requireHealthy(t, broker.Addr)

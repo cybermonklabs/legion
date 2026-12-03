@@ -191,6 +191,7 @@ describe("tokenAgent", () => {
       ["legion-omp-legion-42-", undefined],
       ["legion-omp-legion-42", undefined],
       ["legion-omp-42-implementer", undefined],
+      ["legion-omp-1legion-42-implementer", undefined],
       [`legion-omp-legion-42-${"a".repeat(33)}`, undefined],
       ["not-a-token", undefined],
       ["", undefined],

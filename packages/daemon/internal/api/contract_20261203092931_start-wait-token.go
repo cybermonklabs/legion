@@ -6,7 +6,7 @@ import "slices"
 // `GET /legion/v1/state` and in `GET /legion/v1/issues/{key}/record`, is an object of its role and
 // the token of the claim it acts on, `{role, token}` (api.StartWaitView), one for each role and
 // claim, where the list held the role of each start, each role once. A start's claim is the one its
-// row names, else the role's own (record.StartClaim), the claim the outbox starts when the pod is
+// row names, else the role's own (record.SuperviseRequest.ClaimOf), the claim the outbox starts when the pod is
 // replaced; the role alone does not name it, since a second agent of the role, such as
 // `implementer-2`, names its own claim (api.ClaimNameInIssue says why). A caller whose contract is
 // below this entry's number is served the list as before, the role of each start, each role once

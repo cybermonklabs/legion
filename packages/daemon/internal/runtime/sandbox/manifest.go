@@ -105,11 +105,16 @@ const computeClassKey = "cloud.google.com/compute-class"
 // pod alone; a gVisor pod, the image probe's and a repository cache's carry none.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
-// Karpenter's own (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request
-// for extended-duration protection. podTemplate sets both against eviction, unconditionally;
-// probeManifest sets only the first; and cachePodTemplate sets the first and the second as "true",
-// so the cluster autoscaler may move a cache pod and remove the node it held.
+// doNotDisruptAnnotation and safeToEvictAnnotation are the two autoscaler annotation keys a pod
+// template can carry: Karpenter's own (AWS), which every pod carries, the image probe's included
+// (podTemplate, probeManifest), and the Cluster Autoscaler's, which GKE Autopilot honours as a
+// request for extended-duration protection. podTemplate sets the second against eviction only on
+// a pod asking for that run time (podKind.asksExtendedRunTime): the controller's pod always, an
+// issue pod only while its reservation is Guaranteed. An issue pod whose cpu or memory request is
+// below its limit carries the second not at all, so Autopilot stops giving it a node of its own
+// and it shares a node and bursts; evictedOverRequest states which of the cluster's ends of such a
+// pod the daemon charges. cachePodTemplate sets the first and the second as "true", so the
+// cluster autoscaler may move a cache pod and remove the node it held.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -347,13 +352,6 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 // directory where the pod enrolls with the secrets broker.
 var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
 
-// isSlotName reports whether name can be the name of a slot of a pod: a role's, the controller's,
-// or an agent's of an issue's plan, so any name of the agent grammar. It is the one rule that reads
-// a slot back out of the name of a Secret Legion gives a slot (launcherCredentials.forgetSandbox).
-func isSlotName(name claim.Role) bool {
-	return claim.IsRole(name) || name == claim.RoleController
-}
-
 // agentSlotVolumeForm is the prefix of slotVolumePrefixes whose form name has, `<prefix>-<agent>`
 // for the name of an agent an issue's plan can name beside its role's own: a numbered agent of one
 // of roles (claim.NumberedAgentRole), such as `implementer-2`. It answers that agent too, and ""
@@ -426,9 +424,8 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
 type launch struct {
-	spec         runtime.SpawnSpec
-	name         string
-	preparedSlot claim.Agent
+	spec runtime.SpawnSpec
+	name string
 
 	// kind is the pod's kind, decided once from the claim (prepare): every facet of the pod that an
 	// issue pod and the project controller's build differently is the kind's.
@@ -441,14 +438,12 @@ type launch struct {
 	// launch.shapeKey, and an issue pod's disk's class, diskSpec); a role started in a pod the
 	// launch keeps reads none of them.
 	microVM *MicroVM
-	// roles are the pod's launcher slots, all of them served by the pod's one container: the roles
-	// of the kind its labels name (podKindOf), and for an issue pod each agent name of its plan
-	// beside them (Runtime.issueSlots).
+	// roles are the pod's launcher slots, all of them served by the pod's one container: the kind's
+	// roles (podKindOf), and for an issue pod the slots issueSlots adds.
 	roles []claim.Role
-	// agentRoles are the role of the first step of each agent of the issue's plan whose name is no
-	// role of the kind (Runtime.issueSlots), by its slot: the App its slot holds where no claim of
-	// it has run yet (gitHubBundles).
-	agentRoles map[claim.Role]claim.Role
+	// agentRoles holds the role of each plan agent that gets a slot (Runtime.agentSlots), by its
+	// name: the App its slot holds until a claim of it runs there (gitHubBundles).
+	agentRoles map[claim.Agent]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
 	// the controller's own volume, TreeRoot.
@@ -940,9 +935,6 @@ func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime
 
 // slot is the agent's slot. Spawn validation admits only claims that have a slot.
 func (l launch) slot() claim.Agent {
-	if l.preparedSlot != "" {
-		return l.preparedSlot
-	}
 	slot, _ := l.spec.Claim.Slot()
 	return slot
 }
@@ -980,7 +972,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), preparedSlot: slot, kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
@@ -995,7 +987,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		slot := l.slot()
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
@@ -1253,21 +1244,29 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // asks nothing of its placement: an ephemeral disk is made where the pod is scheduled, so the
 // scheduler puts such a pod wherever a node has room. A claim that outlives its pods binds each
 // later pod to the zones of its volume. The controller applies a template only to the next pod
-// it creates, so the template is rebuilt for every relaunch. Its metadata
-// carries, beside the two stop-eviction annotations, the configuration the pod is built from
-// (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
+// it creates, so the template is rebuilt for every relaunch. Its metadata carries Karpenter's
+// stop-eviction annotation, which every pod of every kind carries; the Cluster Autoscaler's, only
+// where the pod's kind and its reservation ask GKE for extended run time
+// (podKind.asksExtendedRunTime), a microVM pod's as a gVisor pod's; and the configuration the pod
+// is built from (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
-// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
-// (floorDrift). It carries the PI_CONFIG_FILES entries the pod's launches are told as well
-// (settingsOverlaysAnnotation, settingsOverlaysRecord): for each role of the pod the operator's
-// entries and the role's own, and the files of every arm the project declares, as the
-// configuration reads when the pod is made. This is the one write of that record, so a launch that
-// later keeps the pod tells its role the entries the pod was made with that it can be shown to
-// hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
-// carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
-// carry exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks
-// Kata for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
+// without rebuilding the launch that built it (drift.go); and, under a configured leak check
+// setting, the checker digest the pod was built under (leakCheckerAnnotation). Neither
+// stop-eviction annotation is in that shape, and the conditional one is not either: the only thing
+// that moves it is a request, which the shape already holds, so a pod whose annotation would move
+// is drifted by its reservation alone, while putting the annotation in the shape would change the
+// shape string of every pod of every deployment at this release and open a fleet-wide update
+// round for a value that did not change. It carries the contract of the daemon that makes the pod
+// too (contractAnnotation), which a later daemon reads against its floor (floorDrift). It carries
+// the PI_CONFIG_FILES entries the pod's launches are told as well (settingsOverlaysAnnotation,
+// settingsOverlaysRecord): for each role of the pod the operator's entries and the role's own, and
+// the files of every arm the project declares, as the configuration reads when the pod is made.
+// This is the one write of that record, so a launch that later keeps the pod tells its role the
+// entries the pod was made with that it can be shown to hold (keptBy, keptOverlays), and no launch
+// that keeps a pod writes it. A microVM pod's labels carry labelSandbox beside its kind's, on the
+// template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do, and
+// its annotations carry the guest memory it asks Kata for (kataDefaultMemoryAnnotation), which no
+// gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1297,12 +1296,15 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	for i := range spec.Containers {
 		kubeletLiteral(&spec.Containers[i])
 	}
-	labels := r.labels(l)
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
-		podShapeAnnotation: r.podShapes[l.shapeKey()],
-		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation: "true",
+		podShapeAnnotation:     r.podShapes[l.shapeKey()],
+		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
 	}
+	if l.kind.asksExtendedRunTime(r) {
+		annotations[safeToEvictAnnotation] = "false"
+	}
+	labels := r.labels(l)
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
@@ -1925,7 +1927,7 @@ func roleStateHome(slot claim.Agent) string {
 // the slot's own directory of the issue's scratch (roleStateHome), so it is writable by the pod's
 // uid and gid 1000 and is no other agent's, and a generation of the agent on another role resumes
 // the transcripts its earlier ones left; like the rest of the pod's disk it lives and dies with
-// the pod (INFRA-80). Nothing in the image makes it: the generation's start script does, before the
+// the pod. Nothing in the image makes it: the generation's start script does, before the
 // agent execs (startScript).
 func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"
@@ -2024,20 +2026,10 @@ func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
 
-// LaunchBound satisfies runtime.Runtime: the longest one launch try may run once it holds its
-// pod's launch turn (relaunch), the sum of a replacing try's waits and of its bounded calls at
-// their full budgets (launchBound): the boot timeout three times — ensureSandbox's wait for a
-// Sandbox being deleted, awaitPodGone, awaitNewPod — then awaitRoleLauncher's backstop, the
-// longest start bound a pod of the runtime gets (startBound: the kept-volume bound where the
-// microvm block keeps an issue pod's volume and that bound is longer, the boot timeout otherwise)
-// plus the boot timeout, ProvisionBound and two recheck intervals (launcherBackstop), then the
-// termination grace the start frame has past the launcher deadline, then relaunchCalls times
-// apiTimeout for every client call, mint, store read and launcher frame between those waits. The
-// wait for the launch turn itself (lockPod) is outside it: that is another launch's time, bounded
-// by that launch's own try, and counting it here would end a try that had not yet begun. Generous
-// by design — a try that runs every call to its budget is still legitimate, and the one thing the
-// bound must never be is shorter than a provisioning pod's rightful wait; a hung try ends at the
-// bound either way, charged to the launch budget, and the next try runs. A test shortens it
+// LaunchBound satisfies runtime.Runtime: the runtime's launchBound, the bound of a try of a pod of
+// its roles alone once it holds its pod's launch turn (relaunch), whose formula launchBound states.
+// The wait for the launch turn itself (lockPod) is outside it, bounded by the launch whose turn it
+// is. A pod with more slots than its roles runs to tryBound instead. A test shortens it
 // (launchBound).
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
