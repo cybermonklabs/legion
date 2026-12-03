@@ -1090,7 +1090,7 @@ func roleSpec(t *testing.T, role claim.Role) runtime.SpawnSpec {
 // fill them at once: of the build cache `go help cache` says "The cache is safe for concurrent
 // invocations of the go command", and what reaches the module cache is a module zip or go.mod the
 // go command has verified against a known hash in a directory it then makes read-only. The state
-// home stays one per role, for the browser broker's lock.
+// home stays one per slot, for the browser broker's lock.
 func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3458,7 +3458,7 @@ func TestTextSurvivesTheKubeletsExpansion(t *testing.T) {
 // A session id is the only word of a Claude launch's agent command that is not fixed.
 var claudeSessionForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// Claude Code is the one this generation's start script installed under the role's state home: the
+// Claude Code is the one this generation's start script installed under the agent's state home: the
 // image carries none, only the pin it is installed from. The system prompt file's text is the Oh My
 // Pi launch's, since a pod cannot read the daemon's prompt files whichever harness it runs. The
 // binary's path is the generation's own, so a later generation names its own install, never the
@@ -3522,7 +3522,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	}
 }
 
-// The config directory is the role's own under its state home, so it is no sibling role's. Nothing
+// The config directory is the slot's own under its state home, so it is no other agent's. Nothing
 // in the pod turns Claude Code's background tasks off: a task that finishes wakes a turn of Claude
 // Code's own, which the bridge reports to the daemon as a turn, so the name is not the runtime's
 // and an operator's pod may carry it.
@@ -3613,7 +3613,7 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 			t.Errorf("prepare of a Claude claim resuming %s (%s) = %v, want a refusal naming it and the backend change", name, file, err)
 		}
 	}
-	named := claudeConfigDir(claim.RoleTester) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
+	named := claudeConfigDir(claim.Agent(claim.RoleTester)) + "/projects/--cwd--/2026-09-23T12-00-00-000Z_0198.jsonl"
 	if _, err := resuming(named); err == nil ||
 		!strings.Contains(err.Error(), "not named for a Claude Code session id") {
 		t.Errorf("prepare of a Claude claim resuming %s = %v, want it refused as no session id", named, err)

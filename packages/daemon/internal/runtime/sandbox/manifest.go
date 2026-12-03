@@ -289,8 +289,10 @@ type launch struct {
 	// is every agent's GH_CONFIG_DIR.
 	gitHubDirs    []string
 	gitHubDefault string
-	gh            string
-	claude        claudeInputs
+	// gitHubCredential tells a capable launcher in a kept pod what its gh projection must hold.
+	gitHubCredential *shimwire.LauncherGitHubCredential
+	gh               string
+	claude           claudeInputs
 	// Zero for Claude Code launches and any launch that trades nothing.
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
@@ -545,6 +547,12 @@ func sessionIDFault(id string) string {
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+// Spawn validation admits only claims that have a slot.
+func (l launch) slot() claim.Agent {
+	slot, _ := l.spec.Claim.Slot()
+	return slot
+}
+
 // A secret named for the provisioning token is refused here: it is the one key the runtime writes
 // whose pointer the worker container is never told, so the shared refusal does not cover it.
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
@@ -557,6 +565,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if _, ok := spec.Secrets[provisionTokenKey]; ok {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
+	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
@@ -572,13 +581,13 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(spec.Role))
+		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
 		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
 		if spec.ResumeSessionFile != "" {
-			session, err := claudelaunch.ResumeSession(claudeConfigDir(spec.Role), spec.ResumeSessionFile)
+			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
@@ -670,7 +679,8 @@ func (l launch) agentArgv(agent []string) []string {
 	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
-		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
+		slot := l.slot()
+		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
@@ -693,7 +703,8 @@ func (l launch) agentArgv(agent []string) []string {
 // passed. Options.Agent, the operator's Oh My Pi override, does not reach here: the Claude command
 // is the runtime's.
 func (l launch) claudeArgv() []string {
-	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
+	slot := l.slot()
+	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
 	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
 		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
@@ -1191,8 +1202,8 @@ const (
 	// jj keeps a repository's `--repo` configuration under $XDG_CONFIG_HOME/jj/repos/, so an issue
 	// pod's workspace-init writes Legion's settings of the issue's clone there, on the pod's shared
 	// in-memory volume. In a container that runs the roles-dir form that volume is under
-	// launcher.HomeMountsDir, which no role sees, and each role's role-init binds the role's own
-	// copy of it at the path, so what a role writes there never runs in another role's git or jj.
+	// launcher.HomeMountsDir, which no role sees, and each slot's role-init binds the slot's own
+	// copy of it at the path, so what an agent writes there never runs in another slot's git or jj.
 	// The shared volume starts empty in every pod, and no role of such a container writes it, so
 	// nothing an agent wrote reaches workspace-init's jj.
 	xdgConfigHome = podHome + "/" + launcher.ConfigHomeDir
@@ -1221,12 +1232,12 @@ const scratchRoot = TreeRoot + "/scratch"
 // does not have and cost a copy of every cache per role. Bun hardlinks out of its install cache
 // into whatever it installs for, so a file edited in place inside node_modules is already in the
 // packages every role runs from, whatever we do about caches.
-func roleEnvironment(role claim.Role) []corev1.EnvVar {
+func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		{Name: "XDG_CONFIG_HOME", Value: xdgConfigHome},
 		{Name: "XDG_CACHE_HOME", Value: scratchRoot + "/cache"},
 		{Name: "XDG_DATA_HOME", Value: scratchRoot + "/data"},
-		{Name: "XDG_STATE_HOME", Value: roleStateHome(role)},
+		{Name: "XDG_STATE_HOME", Value: roleStateHome(slot)},
 		{Name: "TMPDIR", Value: scratchRoot + "/tmp"},
 		{Name: "GOCACHE", Value: goBuildCache},
 		{Name: "GOMODCACHE", Value: goModCache},
@@ -1234,23 +1245,25 @@ func roleEnvironment(role claim.Role) []corev1.EnvVar {
 	}
 }
 
-// Oh My Pi keeps its browser broker's lock under its state root, taken as an abstract unix socket
-// named from the lock path, and an abstract socket name is one name across every role of the pod,
-// whose namespaces share the pod's network namespace; with one state root the first role's lock
-// would block every other role's broker. The per-role homes hang under one `state` directory so
-// that the shared and the per-role halves of the scratch stay visibly apart and no role's name can
-// collide with a shared directory's. The shim makes Oh My Pi's profile directory under the role's
-// state home before Oh My Pi starts, since Oh My Pi reads XDG_STATE_HOME only where that directory
-// exists.
-func roleStateHome(role claim.Role) string {
-	return scratchRoot + "/state/" + string(role)
+// The slot is the agent's name, whatever role its step is on, so each generation finds the state
+// its agent's earlier generations left. Oh My Pi keeps its browser broker's lock under its state
+// root, taken as an abstract unix socket named from the lock path, and an abstract socket name is
+// one name across every slot of the pod, whose namespaces share the pod's network namespace; with
+// one state root the first agent's lock would block every other agent's broker. The per-slot homes
+// hang under one `state` directory so that the shared and the per-slot halves of the scratch stay
+// visibly apart and no agent's name can collide with a shared directory's. The shim makes Oh My
+// Pi's profile directory under the slot's state home before Oh My Pi starts, since Oh My Pi reads
+// XDG_STATE_HOME only where that directory exists.
+func roleStateHome(slot claim.Agent) string {
+	return scratchRoot + "/state/" + string(slot)
 }
 
-// The role's own directory of the issue's scratch, so it is writable by the pod's uid and gid 1000
-// and is no other role's. Nothing in the image makes it: the generation's start script does, before
+// The slot's own directory of the issue's scratch, so it is writable by the pod's uid and gid 1000
+// and is no other agent's, and a generation of the agent on another role resumes the transcripts
+// its earlier ones left. Nothing in the image makes it: the generation's start script does, before
 // the agent execs.
-func claudeConfigDir(role claim.Role) string {
-	return roleStateHome(role) + "/claude"
+func claudeConfigDir(slot claim.Agent) string {
+	return roleStateHome(slot) + "/claude"
 }
 
 const (
@@ -1320,6 +1333,7 @@ func (r *Runtime) LaunchBound() time.Duration {
 // issue's disk leads PATH.
 func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	spec := l.spec
+	slot := l.slot()
 	env := l.kind.agentEnv(l)
 	add := func(name, value string) { env = append(env, corev1.EnvVar{Name: name, Value: value}) }
 	add("LEGION_ROLE", string(spec.Role))
@@ -1386,7 +1400,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// asked for. Background tasks stay on: a task that finishes wakes Claude Code into a turn of
 		// its own, which the bridge reports to the daemon as a turn, so the result is read in a turn
 		// the daemon sees rather than after one it thinks has ended.
-		for _, pair := range claudelaunch.Environment(claudeConfigDir(spec.Role)) {
+		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
@@ -1397,7 +1411,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		// that predates it runs this launch.
 		add(claudelaunch.SessionVariable, l.claude.session)
 	}
-	env = append(env, roleEnvironment(spec.Role)...)
+	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{
 		FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.uid"},
 	}})
@@ -1498,7 +1512,7 @@ type handedAddress struct{ name, value string }
 // The broker is set only where enrolled, so the record of a generation in a pod that carries no
 // enrollment says what it was handed, which is no broker at all. The stream is fixed for the pod's
 // life, so a pod a daemon created under another stream dials it until the pod is replaced; the
-// others are fixed for the generation's life, and the Sandbox records them per role so a daemon
+// others are fixed for the generation's life, and the Sandbox records them per slot so a daemon
 // restarted under other addresses can tell.
 func (r *Runtime) handedAddresses(enrolled bool) []handedAddress {
 	brokerURL := ""
