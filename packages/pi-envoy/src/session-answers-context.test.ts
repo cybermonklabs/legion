@@ -584,22 +584,40 @@ test("a read with no text and no words keeps the list sent where it went", async
   ).toEqual([skill, ask, list, readCall, readResult, grepCall, grepResult]);
 });
 
-// While a compaction may be converting the conversation, a list before its cut would push a
-// message out of what the compaction keeps, so a read with no text keeps no list there either.
-test("a read with no text while the session compacts, or right after a compaction's cut, carries no list", async () => {
+// While a compaction may be converting the conversation, a request rebuilds the list sent where it
+// went, as the compaction's own conversions do, so a read with no text appends nothing there either.
+test("a read with no text while the session compacts, or right after a compaction's cut, appends nothing and keeps the list sent where it went", async () => {
   const session = {};
   const read = readingEach(LIST, undefined);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   const turn = [skill, ask, readCall, readResult];
-  expect(
-    await withSessionAnswers([...turn], requestOf(read, noBranch, session, true))
-  ).toBeUndefined();
+  expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session, true))).toEqual([
+    skill,
+    ask,
+    list,
+    readCall,
+    readResult,
+  ]);
   // A remote compaction's cut, then its whole conversion, with the session not reading as
-  // compacting: the request right after the cut keeps no list either.
+  // compacting: the request right after the cut appends nothing either.
   const branch = branchOf(ask, readCall, readResult, grepCall, grepResult);
   const whole = [...turn, grepCall, grepResult];
-  expect(await withSessionAnswers([...turn], requestOf(read, branch, session))).toBeUndefined();
-  expect(await withSessionAnswers([...whole], requestOf(read, branch, session))).toBeUndefined();
+  expect(await withSessionAnswers([...turn], requestOf(read, branch, session))).toEqual([
+    skill,
+    ask,
+    list,
+    readCall,
+    readResult,
+  ]);
+  expect(await withSessionAnswers([...whole], requestOf(read, branch, session))).toEqual([
+    skill,
+    ask,
+    list,
+    readCall,
+    readResult,
+    grepCall,
+    grepResult,
+  ]);
   // After that, the list is back where it went first.
   expect(await withSessionAnswers([...whole], requestOf(read, branch, session))).toEqual([
     skill,
@@ -612,17 +630,21 @@ test("a read with no text while the session compacts, or right after a compactio
   ]);
 });
 
-// The same path with a read that gives text: the text goes after the last message, with no
-// message sent rebuilt before it, and is not recorded. The next request with no compaction
-// running rebuilds the messages sent and compares its read with the newest of them, so the change
-// this path showed is appended again.
+// The same path with a read that gives text: the list sent is rebuilt where it went, the text goes
+// after the last message, and it is not recorded. The next request with no compaction running
+// compares its read with the newest message sent, so the change this path showed is appended
+// again.
 test("a read with text while the session compacts goes after the last message and is not recorded", async () => {
   const session = {};
   const read = readingEach(LIST, LATER);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   const turn = [skill, ask, readCall, readResult];
   expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session, true))).toEqual([
-    ...turn,
+    skill,
+    ask,
+    list,
+    readCall,
+    readResult,
     later,
   ]);
   expect(recordedFor(session)).toStrictEqual([
@@ -819,22 +841,30 @@ test("a second copy of the extension finds the list where the first put it, and 
 });
 
 // A speculative compaction runs beside the main loop, so the main loop's request can come between
-// the compaction's cut and its whole conversion. While the session compacts, every list goes after
-// the last message, so the whole conversion's first messages are the cut's, as the compaction
-// keeps them.
+// the compaction's cut and its whole conversion. Every conversion rebuilds the list sent where it
+// went, the cut's own included, and a list a read appends goes after the last message, so the
+// whole conversion's first messages are the cut's conversion, as many as the compaction keeps.
 test("a main-loop request between a compaction's cut and its whole conversion leaves the compaction its messages", async () => {
   const session = {};
   const read = readingEach(LIST);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
   const branch = branchOf(ask, readCall, readResult, grepCall, grepResult);
-  const cut = [skill, ask, readCall, readResult];
-  expect(await withSessionAnswers([...cut], requestOf(read, branch, session, true))).toBe(
-    undefined
-  );
+  const cut = [skill, ask, list, readCall, readResult];
+  expect(
+    await withSessionAnswers(
+      [skill, ask, readCall, readResult],
+      requestOf(read, branch, session, true)
+    )
+  ).toEqual(cut);
   const whole = [skill, ask, readCall, readResult, grepCall, grepResult];
   expect(await withSessionAnswers([...whole], requestOf(read, branch, session, true))).toEqual([
-    ...whole,
+    skill,
+    ask,
     list,
+    readCall,
+    readResult,
+    grepCall,
+    grepResult,
   ]);
   const converted = await withSessionAnswers([...whole], requestOf(read, branch, session, true));
   expect(converted?.slice(0, cut.length)).toEqual(cut);

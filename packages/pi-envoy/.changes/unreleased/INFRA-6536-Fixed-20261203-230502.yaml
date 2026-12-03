@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A side turn (`/btw`, a Dispatch BTW, the stop-time self-check), the handoff, a request made
+  while a compaction runs, and a remote compaction's own request now carry each answers message
+  the session already sent, where it went (dispatch://INFRA-6536). Each left them out before, so
+  its request differed from the main request before it from the first answers message on, and
+  the provider wrote everything after that message to its cache again.
+time: 2026-12-03T23:05:02Z
+custom:
+  Issue: INFRA-6536

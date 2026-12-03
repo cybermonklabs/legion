@@ -5572,12 +5572,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // answers message an earlier request sent, which the session records and each request
     // rebuilds at its old place with its old bytes, and a new one after the last message when the
     // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
-    // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` leaves
-    // the answers off those and records nothing for them. Oh My Pi hands this handler no abort
-    // signal: it races the handler against the run's own and drops what an aborted handler
-    // returns, and the handler goes on to its read, which it shares and which goes on to fill the
-    // cache, and to its decision and its record, which come after those of every earlier request
-    // of the session, so the request after it rebuilds what it recorded (`withSessionAnswers`).
+    // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` rebuilds
+    // the answers messages sent on those where they went, so they repeat the bytes the main loop
+    // sent, and records nothing for them. A side turn and the handoff read nothing and add
+    // nothing, and what a compaction's whole conversion adds falls past its cut, which the
+    // compaction leaves out. Oh My Pi hands this handler no abort signal: it races the handler
+    // against the run's own and drops what an aborted handler returns, and the handler goes on to
+    // its read, which it shares and which goes on to fill the cache, and to its decision and its
+    // record, which come after those of every earlier request of the session, so the request after
+    // it rebuilds what it recorded (`withSessionAnswers`).
     pi.on("context", async (event, context) => {
       // The host's own live id, as `message_end` reads it: this one process serves one session at
       // a time and moves between them, and a session that followed the same topic reads the same
