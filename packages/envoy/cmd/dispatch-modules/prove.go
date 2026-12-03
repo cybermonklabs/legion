@@ -10,8 +10,10 @@ import (
 
 // prove plants an import for each row of the proof (the plan's W6) in two scratch trees, each a
 // copy of the module notes and of every tracked file of packages/envoy, makes each tree's rules with
-// write's own code, and gives each row its expected set from Refusals over its tree. This build
-// prints the rows (prove --rows); it does not run golangci-lint over the trees.
+// write's own code, and gives each row its expected set from Refusals over its tree. Then it checks
+// that each planted file loads, runs golangci-lint's depguard over each tree's fixture packages,
+// and holds the report to each row's expected set (prove_golangci.go). prove --rows stops before
+// the load check and prints the rows.
 
 // The kinds of row.
 const (
@@ -75,13 +77,16 @@ func (r *proofRow) Expected(imp string) []string {
 }
 
 // context names the row's build context, or "".
-func (r *proofRow) context() string {
+func (r *proofRow) context() string { return contextName(r.GOOS, r.GOARCH) }
+
+// contextName names the build context of a GOOS and a GOARCH, each "" for the default's, or "".
+func contextName(goos, goarch string) string {
 	var parts []string
-	if r.GOOS != "" {
-		parts = append(parts, "GOOS="+r.GOOS)
+	if goos != "" {
+		parts = append(parts, "GOOS="+goos)
 	}
-	if r.GOARCH != "" {
-		parts = append(parts, "GOARCH="+r.GOARCH)
+	if goarch != "" {
+		parts = append(parts, "GOARCH="+goarch)
 	}
 	return strings.Join(parts, " ")
 }
@@ -165,16 +170,26 @@ func (p *proof) rows() []*proofRow {
 // modules gives the ids of the checkout's module notes, in their order.
 func (p *proof) modules() []string { return p.moduleIDs }
 
-// runProve is prove. This build takes --rows only: it plants the proof in a temporary directory,
-// prints each row with its expected set, the targets it left out and the counts, and fails, after
-// the table, on each problem it found. It runs no golangci-lint.
+// runProve is prove. With no flag, or with --golangci-lint <path>, it finds golangci-lint at the
+// pinned release (step 1), plants the proof in a temporary directory, runs the load check and the
+// lint over each run's tree, prints each row with its expected set, the targets it left out and the
+// counts, and fails, after the table, on each problem it found. prove --rows runs neither the load
+// check nor golangci-lint.
 func runProve(dir string, args []string, stdout io.Writer) error {
-	if len(args) != 1 || args[0] != "--rows" {
-		return fmt.Errorf("%w: prove takes --rows, which prints the proof's rows, and got %q", errUsage, args)
+	rowsOnly, exeFlag, err := proveArgs(args)
+	if err != nil {
+		return err
 	}
 	repo, err := findRepository(dir)
 	if err != nil {
 		return err
+	}
+	var lint golangci
+	if !rowsOnly {
+		if lint, err = findGolangci(repo, exeFlag, os.Getenv("PATH")); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "golangci-lint: %s, version %s\n", lint.path, lint.version)
 	}
 	scratch, err := os.MkdirTemp("", "dispatch-modules-prove-")
 	if err != nil {
@@ -185,11 +200,36 @@ func runProve(dir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if !rowsOnly {
+		for _, run := range p.runs {
+			problems, err := p.lintProof(run, lint.path)
+			if err != nil {
+				return fmt.Errorf("run %d: %w", run.Number, err)
+			}
+			p.problems = append(p.problems, problems...)
+		}
+	}
 	p.print(stdout)
 	if len(p.problems) > 0 {
 		return fmt.Errorf("prove found %d problems:\n%s", len(p.problems), strings.Join(p.problems, "\n"))
 	}
 	return nil
+}
+
+// proveArgs reads prove's command line: --rows alone, or no argument, or --golangci-lint <path>
+// (also --golangci-lint=<path>).
+func proveArgs(args []string) (rowsOnly bool, exe string, err error) {
+	switch {
+	case len(args) == 0:
+		return false, "", nil
+	case len(args) == 1 && args[0] == "--rows":
+		return true, "", nil
+	case len(args) == 2 && args[0] == "--golangci-lint" && args[1] != "":
+		return false, args[1], nil
+	case len(args) == 1 && strings.HasPrefix(args[0], "--golangci-lint=") && args[0] != "--golangci-lint=":
+		return false, strings.TrimPrefix(args[0], "--golangci-lint="), nil
+	}
+	return false, "", fmt.Errorf("%w: prove takes no argument, --golangci-lint <path> or --rows, and got %q", errUsage, args)
 }
 
 // print writes the row table: one line for each import of each row, then the targets left out,

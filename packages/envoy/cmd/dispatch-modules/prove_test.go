@@ -734,6 +734,17 @@ func recheck(t *testing.T, p *proof, run int) []string {
 	return problems
 }
 
+// mustLoad runs the load check of a run's tree, as prove does before the lint, and returns its
+// problems.
+func mustLoad(t *testing.T, p *proof, run int) []string {
+	t.Helper()
+	problems, err := p.loadCheck(p.runs[run-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return problems
+}
+
 // holding gives the lines of lines that hold each of parts.
 func holding(lines []string, parts ...string) []string {
 	return slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
@@ -960,6 +971,9 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 			}
 			return string(data)
 		}
+		// The load check of each run, as prove runs it before the lint: go list over each build
+		// context of the run's rows in its tree.
+		load := [2][]string{mustLoad(t, p, 1), mustLoad(t, p, 2)}
 
 		t.Run("a glob claim whose every name matches", func(t *testing.T) {
 			claimed, control := fileClaimRows(t, p, envoyTree+"/internal/globpiece/zzclaimed.go")
@@ -988,6 +1002,9 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 			if text := treeText(2, file); strings.Contains(text, "go:build") || !strings.Contains(text, target) {
 				t.Errorf("run 2 writes %s as %q; want it anew with no build line and the planted import", file, text)
 			}
+			if got := holding(load[1], `"`+claimed.Name+`"`); len(got) > 0 {
+				t.Errorf("the load check of run 2 names the row of %s, which prove writes with no build line: %q", file, got)
+			}
 		})
 
 		t.Run("a claim of part_windows.go beside shared.go", func(t *testing.T) {
@@ -995,6 +1012,16 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 			imp := claimed.Imports[0]
 			if claimed.GOOS != "windows" || claimed.GOARCH != "" || !slices.Equal(claimed.Expected(imp), []string{orderPrefix + "deploys"}) {
 				t.Errorf("the row of part_windows.go has the context %q and expects %s; want GOOS=windows and %sdeploys", claimed.context(), verdict(claimed.Expected(imp)), orderPrefix)
+			}
+			if got := holding(load[1], `"`+claimed.Name+`"`); len(got) > 0 {
+				t.Errorf("the load check of run 2, which reads the row under GOOS=windows, names it: %q", got)
+			}
+			problems, err := p.loadContext(p.runs[1], "linux", "", []*proofRow{claimed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := holding(problems, `"`+claimed.Name+`"`, "the build under GOOS=linux leaves out "+claimed.File); len(got) != 1 || len(problems) != 1 {
+				t.Errorf("the load check of the row under GOOS=linux names %q; want %s named as a file the build leaves out", problems, claimed.File)
 			}
 		})
 
@@ -1004,11 +1031,35 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 			if !ok || w.Package != "child" || len(w.Imports) > 0 {
 				t.Fatalf("run 1 writes %+v at %s/zz_prove.go; want a file of package child with no import", w, child)
 			}
-			if !slices.ContainsFunc(p.runs[0].Rows, func(r *proofRow) bool { return slices.Contains(r.Imports, own(child)) }) {
-				t.Errorf("no row of run 1 imports %s", child)
+			var r *proofRow
+			for _, row := range p.runs[0].Rows {
+				if slices.Contains(row.Imports, own(child)) {
+					r = row
+				}
+			}
+			if r == nil {
+				t.Fatalf("no row of run 1 imports %s", child)
 			}
 			if text := treeText(1, child+"/zz_prove.go"); strings.Contains(text, "go:build") || !strings.HasPrefix(text, "package child\n") {
 				t.Errorf("run 1 writes %s/zz_prove.go as %q; want its package clause and no build line", child, text)
+			}
+			if got := holding(load[0], `"`+r.Name+`"`); len(got) > 0 {
+				t.Errorf("with zz_prove.go in %s, the load check of run 1 names the row that imports it: %q", child, got)
+			}
+			file := filepath.Join(p.runs[0].Root, filepath.FromSlash(child+"/zz_prove.go"))
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			problems := mustLoad(t, p, 1)
+			if err := os.WriteFile(file, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := holding(problems, `the row "`+r.Name+`": its import of `+own(child)+" does not load", "build constraints exclude all Go files"); len(got) != 1 {
+				t.Errorf("with no zz_prove.go in %s, the load check of run 1 names %q; want the row %q named by its import", child, problems, r.Name)
 			}
 		})
 
