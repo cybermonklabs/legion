@@ -236,6 +236,9 @@ var errRecoveryCopyEnded = errors.New("the recovery copy has ended")
 func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role, holder string) (bool, error) {
 	requestedRole := role
 	role = frameRole(frame, role)
+	if !frameStoredLate(frame, storedAt) {
+		return false, nil
+	}
 	deadline := time.Time{}
 	if cfg.takeoverRecovery {
 		recoveryCtx, cancelRecovery := clock.WithShownTimeout(cfg.clk(), context.WithoutCancel(ctx), roleHolderReadTimeout)
@@ -251,9 +254,6 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		if deadlineErr != nil {
 			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
 		}
-	}
-	if !frameStoredLate(frame, storedAt) {
-		return false, nil
 	}
 	if cfg.edge != nil {
 		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",

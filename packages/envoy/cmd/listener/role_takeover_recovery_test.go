@@ -151,6 +151,63 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 	}
 }
 
+// A record is prepared before every conditional claim write. One that loses its write has no
+// binding, but it must not keep a later, committed claim from resolving the relay or retry path.
+func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) {
+	for _, route := range []struct {
+		name string
+		run  func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string)
+	}{
+		{
+			name: "relay",
+			run: func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string) {
+				eventID := rig.lateForward(previous, role, "the relay copies through the committed claim")
+				rig.awaitStored(bus.KeptRoleSubject(role), eventID, "the relay's recovery copy")
+				frames := crashAwaitEvents(t, holder, []string{eventID}, crashKeptCopy, "the holder's relay recovery receipt")
+				if len(frames) != 1 || frames[0].item.EventID != eventID {
+					t.Fatalf("the relay recovery receipt is %+v; want %s once", frames, eventID)
+				}
+			},
+		},
+		{
+			name: "retry",
+			run: func(t *testing.T, rig *crashRig, _ *sessionStandIn, role, previous string) {
+				storedAt := time.Now()
+				frame := contracts.Envelope{
+					EventID:   "evt_recovery_retry_losing_preparation",
+					Topic:     contracts.RoleTopicPrefix + role,
+					DedupeKey: contracts.RoleForwardDedupePrefix + "retry-losing-preparation",
+					IssuedAt:  storedAt.UnixMilli(),
+					KeptAt:    &storedAt,
+				}
+				withdrawn, err := lateFrameWithdrawn(t.Context(), rig.cfg(), frame, 1, storedAt, role, previous)
+				if err != nil || withdrawn {
+					t.Fatalf("the retry beside a committed claim returned withdrawn=%t, err=%v; want the ordinary non-late duplicate result", withdrawn, err)
+				}
+			},
+		},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			rig := newRecoveryCrashRig(t)
+			const previous, loser, holder, role = "ses_recovery_losing_previous", "ses_recovery_losing_try", "ses_recovery_losing_holder", "recovery-losing-preparation"
+			rig.relayed(previous, answerDone)
+			rig.claim(rig.mux, previous, role)
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+				beforeClaimTry: func(_, _ string) error {
+					return errors.New("leave the preparation without a claim")
+				},
+			})
+			if got := rig.claimThrough(rig.mux, loser, role, ""); got.Code == http.StatusOK {
+				t.Fatalf("the losing claim returned %d: %s", got.Code, got.Body.String())
+			}
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+			receiver := rig.relayed(holder, answerDone)
+			rig.claim(rig.mux, holder, role)
+			route.run(t, rig, receiver, role, previous)
+		})
+	}
+}
+
 // A listener that wrote a takeover record with recovery off leaves no binding mark on that
 // record. A listener that turns recovery on while the record is still live copies its unread
 // frames as an ordinary takeover instead of treating the missing mark as proof the claim failed.

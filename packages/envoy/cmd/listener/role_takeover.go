@@ -443,6 +443,9 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	if err := cfg.client.WriteTakeoverRecord(writeCtx, subject, record); err != nil {
 		return "", 0, fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 	}
+	if !cfg.takeoverRecovery {
+		return attempt, record.ClaimedAt, nil
+	}
 	readCtx, cancelRead := context.WithTimeout(ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancelRead()
 	stored, err := cfg.client.NextStoredMessage(readCtx, subject, 0)
@@ -696,17 +699,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, true, nil)
 	}
-	recoveryDeadline, committed, err := takeoverRecoveryDeadline(ctx, cfg, stored)
-	if err != nil {
-		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
-	}
-	if !committed {
-		cfg.logger.Warn("listener takeover pass left its recovery binding unresolved",
-			slog.String("role", record.Role),
-			slog.String("record", stored.Subject))
-		result.done = true
-		return result, nil
-	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
 	var last uint64
@@ -762,6 +754,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			return settle(record, true, nil)
 		}
 		next = start
+	}
+	recoveryDeadline, committed, err := takeoverRecoveryDeadline(ctx, cfg, stored)
+	if err != nil {
+		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
+	}
+	if !committed {
+		cfg.logger.Warn("listener takeover pass left its recovery binding unresolved",
+			slog.String("role", record.Role),
+			slog.String("record", stored.Subject))
+		result.done = true
+		return result, nil
 	}
 	copied, handed, reachedEnd := 0, 0, false
 	// The other roles a pass copied a message of, whose kept lanes a drain hands to their live
@@ -1055,8 +1058,8 @@ func recoveryClaimContainsFrame(claimedAt, storedAt time.Time) (contains, ended 
 
 // currentRecoveryDeadline returns the deadline of the committed bound claim whose first-hour
 // window contains storedAt. A frame stored before the claim uses the first bound claim in the next
-// hour. It leaves old unbound claims on the ordinary path. A bound claim with missing evidence is
-// unresolved, and a frame after every matched window is terminal.
+// hour. It leaves old unbound claims on the ordinary path, skips preparations whose conditional
+// claim lost, and reports unresolved only when no committed claim identifies the frame.
 func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, live store.RoleClaim, storedAt time.Time) (time.Time, error) {
 	if !cfg.takeoverRecovery {
 		return time.Time{}, nil
@@ -1065,16 +1068,20 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 		return time.Time{}, nil
 	}
 	var (
-		deadline  time.Time
-		claimedAt int64
-		following time.Time
-		afterHour bool
+		deadline         time.Time
+		claimedAt        int64
+		following        time.Time
+		afterHour        bool
+		beforeEveryClaim bool
+		unproven         bool
 	)
 	consider := func(claim store.RoleClaim) {
 		start := time.UnixMilli(claim.ClaimedAt)
 		if storedAt.Before(start) {
 			if start.Sub(storedAt) <= roleKeepWindow && (following.IsZero() || start.Before(following)) {
 				following = start
+			} else if start.Sub(storedAt) > roleKeepWindow {
+				beforeEveryClaim = true
 			}
 			return
 		}
@@ -1105,7 +1112,8 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 			return time.Time{}, err
 		}
 		if !committed {
-			return time.Time{}, errRecoveryBindingUnproven
+			unproven = true
+			continue
 		}
 		consider(claim)
 	}
@@ -1115,8 +1123,11 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 	if !following.IsZero() {
 		return following.Add(takeoverRecoveryWindow), nil
 	}
-	if afterHour {
+	if afterHour || beforeEveryClaim {
 		return time.Time{}, errRecoveryCopyEnded
+	}
+	if unproven {
+		return time.Time{}, errRecoveryBindingUnproven
 	}
 	return time.Time{}, nil
 }
