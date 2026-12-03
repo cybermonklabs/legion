@@ -2125,7 +2125,6 @@ of its own, and gates nothing
 If an issue names browser checks in its `ci_check` blocks, use only one browser lane.
 For `@pr` rows, use `dispatch-browser-pr / <job>` unless another check of the issue already needs the full lane.
 In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispatch_browser` on.
-Selecting the full lane turns the subset off.
 
 ## Which lane a job runs in: the pull request or the merge queue
 

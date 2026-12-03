@@ -165,8 +165,7 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
-In a Legion issue pod, run each spec you add or change by name.
-The applicable [browser CI checks](../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
+For a spec you add or change, the applicable [browser CI checks](../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
