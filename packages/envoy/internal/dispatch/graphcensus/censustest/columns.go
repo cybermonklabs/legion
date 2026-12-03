@@ -131,4 +131,55 @@ var ProjectedColumns = map[string]map[string]string{
 		"node_kind":    "the row's node",
 		"node_address": "the row's node",
 	},
+	"comment_block_nodes": {
+		// Side table of each comment block's node address (migration 20261116140000).
+		"comment_id":   "the comment whose block's node this row names",
+		"block_id":     "the block whose node this row names",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
+	},
+	"message_block_nodes": {
+		// Side table of each message block's node address (migration 20261116140000).
+		"message_id":   "the message whose block's node this row names",
+		"block_id":     "the block whose node this row names",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
+	},
+	"ask_block_nodes": {
+		// Side table of each ask part's node address (migration 20261116140000).
+		"ask_id":       "the ask whose part's node this row names",
+		"block_id":     "the part whose node this row names",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
+	},
+	"comment_block_ref_nodes": {
+		// Side table of each comment block link's node address (migration 20261116140000).
+		"comment_id":   "the comment whose block link's node this row names",
+		"block_id":     "the block whose link's node this row names",
+		"to_kind":      "the link's far end",
+		"to_id":        "the link's far end",
+		"kind":         "the link's kind",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
+	},
+	"message_block_ref_nodes": {
+		// Side table of each message block link's node address (migration 20261116140000).
+		"message_id":   "the message whose block link's node this row names",
+		"block_id":     "the block whose link's node this row names",
+		"to_kind":      "the link's far end",
+		"to_id":        "the link's far end",
+		"kind":         "the link's kind",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
+	},
+	"ask_block_ref_nodes": {
+		// Side table of each ask part link's node address (migration 20261116140000).
+		"ask_id":       "the ask whose part link's node this row names",
+		"block_id":     "the part whose link's node this row names",
+		"to_kind":      "the link's far end",
+		"to_id":        "the link's far end",
+		"kind":         "the link's kind",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
+	},
 }

@@ -518,8 +518,9 @@ func countItemBlocks(t *testing.T, database *store.Store, comment string, naming
 	t.Helper()
 	var blocks int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from comment_blocks
-		where comment_id = $1::uuid and position is not null and (not $2 or node_kind is not null)
+		select count(*) from comment_blocks b
+		left join comment_block_nodes bn on bn.comment_id = b.comment_id and bn.block_id = b.block_id
+		where b.comment_id = $1::uuid and b.position is not null and (not $2 or bn.node_kind is not null)
 	`, comment, naming).Scan(&blocks); err != nil {
 		t.Fatalf("count the blocks of comment %s: %v", comment, err)
 	}

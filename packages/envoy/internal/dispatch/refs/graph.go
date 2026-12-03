@@ -219,9 +219,10 @@ func keyedBlockArm(blockKind, ids, source string) string {
 		keyedCitationArm(blockKind),
 	}
 	for _, item := range itemKinds {
+		tables, _ := item.tables()
 		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
 				from `+itemBlockLinks(item)+`
-				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id and `+itemBlockCurrent+` and `+rowNamesNoNode(`r.node_kind`),
+				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id and `+itemBlockCurrent+` and `+itemLinkHasNoNode(tables, "r"),
 			keyedItemBlockTupleArm(item, blockKind))
 	}
 	// A reply names a block of an item, never a document's block.
@@ -312,12 +313,15 @@ func keyedCitationArm(blockKind string) string {
 // relation asserts (newestTuple) and the node is not gone (storeNodeStands), at that tuple's time
 // and sequence.
 func keyedItemBlockTupleArm(item ItemKind, blockKind string) string {
-	return `select '` + item.BlockKind() + `', r.node_address, r.kind, r.to_kind, r.to_id, newest.at, newest.legacy_source_seq
+	tables, _ := item.tables()
+	return `select '` + item.BlockKind() + `', rn.node_address, r.kind, r.to_kind, r.to_id, newest.at, newest.legacy_source_seq
 				from ` + itemBlockLinks(item) + `
-				` + newestTuple(`r.node_kind`, `r.node_address`, `r.kind`, `r.to_kind`, `r.to_id`) + `
+				join ` + tables.refNodes + ` rn on rn.` + tables.item + ` = r.` + tables.item + ` and rn.block_id = r.block_id
+					and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
+				` + newestTuple(`rn.node_kind`, `rn.node_address`, `r.kind`, `r.to_kind`, `r.to_id`) + `
 				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and ` + itemBlockCurrent + `
-				and r.node_kind = '` + BlockNodeKind + `' and r.node_address like '` + string(item) + `/%' and newest.asserted
-				and ` + storeNodeStands(`r.node_kind`, `r.node_address`)
+				and rn.node_kind = '` + BlockNodeKind + `' and rn.node_address like '` + string(item) + `/%' and newest.asserted
+				and ` + storeNodeStands(`rn.node_kind`, `rn.node_address`)
 }
 
 // blockRepliesArm is the view's arm of the replies to a block of an item of kind owner, keyed

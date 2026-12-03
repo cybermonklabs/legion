@@ -235,7 +235,7 @@ func inboxTables() []string {
 		"refs", "ref_tuples_stored", "refs_item_tuples_owed", "user_threads", "graph_nodes", "graph_tuples", "events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
 		"document_block_versions", "document_blocks", "document_block_texts"}
 	for _, kind := range inboxItemKinds {
-		tables = append(tables, kind.blocks, kind.links, kind.state)
+		tables = append(tables, kind.blocks, kind.blockNodes, kind.links, kind.linkNodes, kind.state)
 	}
 	for _, table := range []attemptTable{commentAttempts, messageAttempts} {
 		tables = append(tables, table.table)
@@ -1374,20 +1374,20 @@ func writeCommentMentions(ctx context.Context, tx pgx.Tx, keys [][]string) (inbo
 // owner rows, the event that recorded it, and the column of a block row naming its own maker,
 // which only an ask's has (an ask's answer part is made by whoever answered).
 type inboxItemKind struct {
-	kind                         string
-	items, column                string
-	blocks, links, state, owners string
-	event                        func(alias string) string
-	maker                        string
+	kind                                                string
+	items, column                                       string
+	blocks, blockNodes, links, linkNodes, state, owners string
+	event                                               func(alias string) string
+	maker                                               string
 }
 
 var inboxItemKinds = []inboxItemKind{
-	{kind: graphstore.KindComment, items: "comments", column: "comment_id", blocks: "comment_blocks",
-		links: "comment_block_refs", state: "comment_block_state", owners: commentOwners, event: commentEventOf},
-	{kind: graphstore.KindMessage, items: "messages", column: "message_id", blocks: "message_blocks",
-		links: "message_block_refs", state: "message_block_state", owners: messageOwners, event: messageEventOf},
-	{kind: graphstore.KindAsk, items: "asks", column: "ask_id", blocks: "ask_blocks",
-		links: "ask_block_refs", state: "ask_block_state", owners: askOwners, event: askOpenedOf, maker: "made_by"},
+	{kind: graphstore.KindComment, items: "comments", column: "comment_id", blocks: "comment_blocks", blockNodes: "comment_block_nodes",
+		links: "comment_block_refs", linkNodes: "comment_block_ref_nodes", state: "comment_block_state", owners: commentOwners, event: commentEventOf},
+	{kind: graphstore.KindMessage, items: "messages", column: "message_id", blocks: "message_blocks", blockNodes: "message_block_nodes",
+		links: "message_block_refs", linkNodes: "message_block_ref_nodes", state: "message_block_state", owners: messageOwners, event: messageEventOf},
+	{kind: graphstore.KindAsk, items: "asks", column: "ask_id", blocks: "ask_blocks", blockNodes: "ask_block_nodes",
+		links: "ask_block_refs", linkNodes: "ask_block_ref_nodes", state: "ask_block_state", owners: askOwners, event: askOpenedOf, maker: "made_by"},
 }
 
 // eventOf is the event that recorded the item of this kind whose id the SQL itemID spells (a
@@ -1423,7 +1423,10 @@ func (kind inboxItemKind) blocksOwed() string {
 	return `
 	from ` + kind.blocks + ` b
 	join graph_nodes item on item.kind = '` + kind.kind + `' and item.id = b.` + kind.column + `::text
-	where b.node_kind is null and octet_length(b.node_id) <= ` + addressBound
+	where not exists (
+		select 1 from ` + kind.blockNodes + ` bn
+		where bn.` + kind.column + ` = b.` + kind.column + ` and bn.block_id = b.block_id)
+	  and octet_length(b.node_id) <= ` + addressBound
 }
 
 // itemBlocksPass states each block row of kind an older build wrote as refs' item index states a
@@ -1470,7 +1473,7 @@ func (kind inboxItemKind) writeBlocks(ctx context.Context, tx pgx.Tx, keys [][]s
 	}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
-	var items, blockIDs []string
+	var items, blockIDs, addresses []string
 	for rows.Next() {
 		var item, blockID, address, visibility, project string
 		var current, placed bool
@@ -1508,7 +1511,7 @@ func (kind inboxItemKind) writeBlocks(ctx context.Context, tx pgx.Tx, keys [][]s
 				At: createdAt, Who: who, SourceEvent: event, Asserted: true,
 			})
 		}
-		items, blockIDs = append(items, item), append(blockIDs, blockID)
+		items, blockIDs, addresses = append(items, item), append(blockIDs, blockID), append(addresses, address)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1521,10 +1524,11 @@ func (kind inboxItemKind) writeBlocks(ctx context.Context, tx pgx.Tx, keys [][]s
 		return inboxWrote{}, fmt.Errorf("state a batch of %s: %w", kind.blocks, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		update `+kind.blocks+` b set node_kind = $3, node_address = b.node_id
-		from unnest($1::uuid[], $2::text[]) as named (item, block)
-		where b.`+kind.column+` = named.item and b.block_id = named.block and b.node_kind is null
-	`, items, blockIDs, refs.BlockNodeKind); err != nil {
+		insert into `+kind.blockNodes+` (`+kind.column+`, block_id, node_kind, node_address)
+		select named.item, named.block, $4, named.address
+		from unnest($1::uuid[], $2::text[], $3::text[]) as named (item, block, address)
+		on conflict (`+kind.column+`, block_id) do nothing
+	`, items, blockIDs, addresses, refs.BlockNodeKind); err != nil {
 		return inboxWrote{}, fmt.Errorf("name the nodes of a batch of %s on their rows: %w", kind.blocks, err)
 	}
 	return inboxWrote{rows: int64(len(items)), nodes: int64(len(nodes)), tuples: int64(len(tuples)) + statedOf(nodes)}, nil
@@ -1537,7 +1541,11 @@ func (kind inboxItemKind) linksOwed() string {
 	return `
 	from ` + kind.links + ` r
 	join graph_nodes block on block.kind = '` + refs.BlockNodeKind + `' and block.id = r.from_node
-	where r.node_kind is null and octet_length(r.to_id) <= ` + addressBound
+	where not exists (
+		select 1 from ` + kind.linkNodes + ` rn
+		where rn.` + kind.column + ` = r.` + kind.column + ` and rn.block_id = r.block_id
+		  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
+	  and octet_length(r.to_id) <= ` + addressBound
 }
 
 // itemLinksPass states each link row of kind an older build wrote as refs' item index states a link
@@ -1573,7 +1581,7 @@ func (kind inboxItemKind) writeLinks(ctx context.Context, tx pgx.Tx, keys [][]st
 		return inboxWrote{}, fmt.Errorf("read the %s naming no node: %w", kind.links, err)
 	}
 	var tuples []graphstore.Tuple
-	var items, blockIDs, toKinds, toIDs, kinds []string
+	var items, blockIDs, toKinds, toIDs, kinds, fromNodes []string
 	for rows.Next() {
 		var item, blockID string
 		var tuple graphstore.Tuple
@@ -1591,6 +1599,7 @@ func (kind inboxItemKind) writeLinks(ctx context.Context, tx pgx.Tx, keys [][]st
 		tuples = append(tuples, tuple)
 		items, blockIDs = append(items, item), append(blockIDs, blockID)
 		toKinds, toIDs, kinds = append(toKinds, tuple.ToKind), append(toIDs, tuple.ToID), append(kinds, tuple.Kind)
+		fromNodes = append(fromNodes, tuple.FromID)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1610,11 +1619,11 @@ func (kind inboxItemKind) writeLinks(ctx context.Context, tx pgx.Tx, keys [][]st
 		return inboxWrote{}, fmt.Errorf("state a batch of %s naming a person: %w", kind.links, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		update `+kind.links+` r set node_kind = $6, node_address = r.from_node
-		from unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) as named (item, block, to_kind, to_id, kind)
-		where r.`+kind.column+` = named.item and r.block_id = named.block and r.to_kind = named.to_kind
-		  and r.to_id = named.to_id and r.kind = named.kind and r.node_kind is null
-	`, items, blockIDs, toKinds, toIDs, kinds, refs.BlockNodeKind); err != nil {
+		insert into `+kind.linkNodes+` (`+kind.column+`, block_id, to_kind, to_id, kind, node_kind, node_address)
+		select named.item, named.block, named.to_kind, named.to_id, named.kind, $7, named.from_node
+		from unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) as named (item, block, to_kind, to_id, kind, from_node)
+		on conflict (`+kind.column+`, block_id, to_kind, to_id, kind) do nothing
+	`, items, blockIDs, toKinds, toIDs, kinds, fromNodes, refs.BlockNodeKind); err != nil {
 		return inboxWrote{}, fmt.Errorf("name the nodes of a batch of %s on their rows: %w", kind.links, err)
 	}
 	return inboxWrote{rows: int64(len(tuples)), tuples: int64(len(tuples))}, nil

@@ -54,10 +54,10 @@ const poolSizeParam = "pool_max_conns"
 // StoreMarkerWriterSetting is the session setting every connection of this build's pool carries,
 // `on`, as a startup parameter of the connection (Open), so it holds for the connection's whole
 // life and a RESET or a DISCARD returns it to `on`. It names the writer generation that keeps the
-// markers this build sets on its projection rows: a row whose node pair says its writer stated
-// the row's facts in the node and tuple store (comment_deliveries, message_deliveries, the block
-// rows of a comment, a message and an ask, and their link rows; migrations 20261116102800 and
-// 20261116140000), user_threads' marked_version and marked_seq (migration 20261116160000), and
+// markers this build sets on its projection rows: a row whose node pair or side-table row says its
+// writer stated the row's facts in the node and tuple store (comment_deliveries, message_deliveries,
+// the block rows of a comment, a message and an ask, and their link rows; migrations 20261116102800
+// and 20261116140000), user_threads' marked_version and marked_seq (migration 20261116160000), and
 // the tuples_stored_at of user_agent_read, user_agent_state, user_agent_reply_read,
 // user_agent_thread_dismissed and user_ask_snooze (migration 20261116170000). An older build's
 // connections never carry it, and an update one of them makes to such a row is an update whose

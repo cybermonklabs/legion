@@ -24,17 +24,17 @@ const itemBlockServer = "https://dispatch.example"
 // kind and the prefix of its blocks' addresses, and the tables of its blocks and of their links,
 // keyed by the item's id in column.
 type itemBlockSort struct {
-	kind          refs.ItemKind
-	blocks, links string
-	column        string
+	kind                                 refs.ItemKind
+	blocks, blockNodes, links, linkNodes string
+	column                               string
 	// addressForm is how graph_edges renders the near end of an edge out of one of its blocks.
 	addressForm string
 }
 
 var (
-	commentBlocks = itemBlockSort{refs.ItemComment, "comment_blocks", "comment_block_refs", "comment_id", "comment_block"}
-	messageBlocks = itemBlockSort{refs.ItemMessage, "message_blocks", "message_block_refs", "message_id", "message_block"}
-	askBlocks     = itemBlockSort{refs.ItemAsk, "ask_blocks", "ask_block_refs", "ask_id", "ask_block"}
+	commentBlocks = itemBlockSort{refs.ItemComment, "comment_blocks", "comment_block_nodes", "comment_block_refs", "comment_block_ref_nodes", "comment_id", "comment_block"}
+	messageBlocks = itemBlockSort{refs.ItemMessage, "message_blocks", "message_block_nodes", "message_block_refs", "message_block_ref_nodes", "message_id", "message_block"}
+	askBlocks     = itemBlockSort{refs.ItemAsk, "ask_blocks", "ask_block_nodes", "ask_block_refs", "ask_block_ref_nodes", "ask_id", "ask_block"}
 )
 
 // A comment, an issue message and an ask, each written through its real handler, read back their
@@ -203,10 +203,11 @@ func requireItemBlockNodes(t *testing.T, database *store.Store, what string, sor
 	t.Helper()
 	ctx := context.Background()
 	addresses, err := readStrings(ctx, database.Pool, `
-		select node_id from `+sort.blocks+`
-		where `+sort.column+` = $1::uuid and position is not null
-		  and node_kind = $2 and node_address = node_id
-		order by position
+		select b.node_id from `+sort.blocks+` b
+		join `+sort.blockNodes+` bn on bn.`+sort.column+` = b.`+sort.column+` and bn.block_id = b.block_id
+		where b.`+sort.column+` = $1::uuid and b.position is not null
+		  and bn.node_kind = $2 and bn.node_address = b.node_id
+		order by b.position
 	`, id, refs.BlockNodeKind)
 	if err != nil {
 		t.Fatalf("read the blocks of %s: %v", what, err)
@@ -242,8 +243,10 @@ func requireItemLinkAndCitation(t *testing.T, database *store.Store, what string
 	block := blockHoldingLink(t, database, sort, id, issue)
 	var named bool
 	if err := database.Pool.QueryRow(ctx, `
-		select node_kind = $3 and node_address = from_node from `+sort.links+`
-		where `+sort.column+` = $1::uuid and from_node = $2 and to_kind = 'issue' and to_id = $4
+		select rn.node_kind = $3 and rn.node_address = r.from_node from `+sort.links+` r
+		left join `+sort.linkNodes+` rn on rn.`+sort.column+` = r.`+sort.column+` and rn.block_id = r.block_id
+		  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
+		where r.`+sort.column+` = $1::uuid and r.from_node = $2 and r.to_kind = 'issue' and r.to_id = $4
 	`, id, block, refs.BlockNodeKind, issue).Scan(&named); err != nil {
 		t.Fatalf("read the link row of %s: %v", what, err)
 	}

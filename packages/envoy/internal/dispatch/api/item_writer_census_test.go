@@ -186,10 +186,10 @@ var itemRowWriters = map[string]map[string]string{
 			"settle - take no owner lock either",
 		"writeBlocks": "the owner lock of each item of the batch, taken first in the transaction " +
 			"the pass opens, before the item rows and their block state rows (lockItems, lockOwnersOf, " +
-			"events.LockOwnerRows); it writes the item's block table, which this scan cannot read",
+			"events.LockOwnerRows); it writes the item's block-nodes side table, which this scan cannot read",
 		"writeLinks": "the owner lock of each item of the batch, taken first in the transaction " +
 			"the pass opens, before the item rows and their block state rows (lockItems, lockOwnersOf, " +
-			"events.LockOwnerRows); it writes the item's block-ref table, which this scan cannot read",
+			"events.LockOwnerRows); it writes the item's block-ref-nodes side table, which this scan cannot read",
 	},
 	"internal/dispatch/graphcensus/backfill_inbox_threads.go": {
 		"writeMarks": backfillNoItemTable + "user_agent_read, user_agent_state, user_agent_reply_read, " +

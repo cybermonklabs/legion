@@ -462,9 +462,12 @@ func TestTheBackfillStatesAnOlderBuildsItemBlocksLinksAndCitations(t *testing.T)
 
 	var unmarked int64
 	if err := writes.database.Pool.QueryRow(ctx, `
-		select (select count(*) from comment_blocks where node_kind is null) + (select count(*) from message_blocks where node_kind is null)
-		     + (select count(*) from ask_blocks where node_kind is null) + (select count(*) from comment_block_refs where node_kind is null)
-		     + (select count(*) from message_block_refs where node_kind is null) + (select count(*) from ask_block_refs where node_kind is null)
+		select (select count(*) from comment_blocks b where not exists (select 1 from comment_block_nodes bn where bn.comment_id = b.comment_id and bn.block_id = b.block_id))
+		     + (select count(*) from message_blocks b where not exists (select 1 from message_block_nodes bn where bn.message_id = b.message_id and bn.block_id = b.block_id))
+		     + (select count(*) from ask_blocks b where not exists (select 1 from ask_block_nodes bn where bn.ask_id = b.ask_id and bn.block_id = b.block_id))
+		     + (select count(*) from comment_block_refs r where not exists (select 1 from comment_block_ref_nodes rn where rn.comment_id = r.comment_id and rn.block_id = r.block_id and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind))
+		     + (select count(*) from message_block_refs r where not exists (select 1 from message_block_ref_nodes rn where rn.message_id = r.message_id and rn.block_id = r.block_id and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind))
+		     + (select count(*) from ask_block_refs r where not exists (select 1 from ask_block_ref_nodes rn where rn.ask_id = r.ask_id and rn.block_id = r.block_id and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind))
 		     + (select count(*) from refs r where r.from_kind in ('comment', 'message', 'ask')
 		        and not exists (select 1 from ref_tuples_stored rts
 		                        where rts.from_kind = r.from_kind and rts.from_id = r.from_id

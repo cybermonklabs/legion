@@ -530,10 +530,37 @@ func blockNodeVisibleAs(viewKind, address string) string {
 		and ` + VisibleKind(viewKind, address, backlinkSeen)
 }
 
-// currentBlockRow is what the store's reading of an item block's part_of requires of the block's
-// row beside its naming the block's node: that it stands at a position, the old arm's own filter,
-// so a removed block's part_of, which the store keeps, is counted by neither.
-var currentBlockRow = projectionTest{where: `projected.position is not null`}
+func mustItemTables(kind ItemKind) itemTables {
+	tables, err := kind.tables()
+	if err != nil {
+		panic(err)
+	}
+	return tables
+}
+
+// itemBlockHasNoNode is the arm's own test that an item block row at alias has no row in its
+// block-nodes side table (migration 20261116140000), so the table's arm answers it.
+func itemBlockHasNoNode(tables itemTables, alias string) string {
+	return `not exists (select 1 from ` + tables.blockNodes + ` bn where bn.` + tables.item + ` = ` + alias + `.` + tables.item + ` and bn.block_id = ` + alias + `.block_id)`
+}
+
+// itemLinkHasNoNode is the arm's own test that an item block link row at alias has no row in its
+// link-nodes side table (migration 20261116140000), so the table's arm answers it.
+func itemLinkHasNoNode(tables itemTables, alias string) string {
+	return `not exists (select 1 from ` + tables.refNodes + ` rn where rn.` + tables.item + ` = ` + alias + `.` + tables.item + ` and rn.block_id = ` + alias + `.block_id and rn.to_kind = ` + alias + `.to_kind and rn.to_id = ` + alias + `.to_id and rn.kind = ` + alias + `.kind)`
+}
+
+// currentItemBlock is what the store's reading of an item block's part_of requires beside its
+// side-table row naming the block's node: that the block's row in its blocks table stands at a
+// position, the old arm's own filter, so a removed block's part_of, which the store keeps, is
+// counted by neither.
+func currentItemBlock(kind ItemKind) projectionTest {
+	tables := mustItemTables(kind)
+	return projectionTest{
+		join:  ` join ` + tables.blocks + ` held on held.` + tables.item + ` = projected.` + tables.item + ` and held.block_id = projected.block_id`,
+		where: `held.position is not null`,
+	}
+}
 
 // backlinkArms is, for each node kind nodeRegistry resolves, every arm of graph_edges whose edge
 // kind is a literal and whose target is a node of that kind. BacklinkCounts refuses a kind that
@@ -602,8 +629,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// 20261126045005).
 		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`,
 			fromKind: "ask_block", fromID: `b.node_id`,
-			projected: rowNamesNoNode(`b.node_kind`), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
-			projectedIn: "ask_blocks", carried: currentBlockRow},
+			projected: itemBlockHasNoNode(mustItemTables(ItemAsk), "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
+			projectedIn: "ask_block_nodes", carried: currentItemBlock(ItemAsk)},
 	},
 	"comment": {
 		// comments_reply_to_text, and the reply's replies_to its thread's root in the store.
@@ -619,8 +646,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// one carries its position filter; the store's part_of is read as the ask's is.
 		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`,
-			projected: rowNamesNoNode(`b.node_kind`), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
-			projectedIn: "comment_blocks", carried: currentBlockRow},
+			projected: itemBlockHasNoNode(mustItemTables(ItemComment), "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
+			projectedIn: "comment_block_nodes", carried: currentItemBlock(ItemComment)},
 	},
 	"message": {
 		// messages_in_reply_to_text; the store states the same fact as the reply's replies_to,
@@ -632,8 +659,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// part_of read as the ask's is.
 		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
 			fromKind: "message_block", fromID: `b.node_id`,
-			projected: rowNamesNoNode(`b.node_kind`), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
-			projectedIn: "message_blocks", carried: currentBlockRow},
+			projected: itemBlockHasNoNode(mustItemTables(ItemMessage), "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
+			projectedIn: "message_block_nodes", carried: currentItemBlock(ItemMessage)},
 	},
 	"component": {
 		// components_parent_node, on the same expression the arm selects.
@@ -842,7 +869,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// for the join. The join keeps the view's position filter (itemBlockLinks,
 		// itemBlockCurrent): a link a block holds is listed while that block is one of the item's
 		// current ones, and the count copies the view's answer rather than correcting it.
-		arms = append(arms, arm(itemBlockLinks(item), ` and `+itemBlockCurrent+` and `+rowNamesNoNode(`r.node_kind`),
+		tables, _ := item.tables()
+		arms = append(arms, arm(itemBlockLinks(item), ` and `+itemBlockCurrent+` and `+itemLinkHasNoNode(tables, "r"),
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
@@ -884,11 +912,10 @@ func refNotStored(alias string) string {
 			and rts.to_kind = ` + alias + `.to_kind and rts.to_id = ` + alias + `.to_id)`
 }
 
-// itemLinkCarries is projectionCarries for a link of an item's block, whose projection row is the
-// link row of the pair in the kind's table, naming the block's node, with the block's own row
-// standing at a position.
+// itemLinkCarries is projectionCarries for a link of an item's block, whose side-table row in the
+// kind's link-nodes table names the block's node, with the block's own row standing at a position.
 func itemLinkCarries(tables itemTables, alias string) string {
-	return `exists (select 1 from ` + tables.refs + ` projected
+	return `exists (select 1 from ` + tables.refNodes + ` projected
 		join ` + tables.blocks + ` held on held.` + tables.item + ` = projected.` + tables.item + ` and held.block_id = projected.block_id
 		where projected.node_kind = '` + BlockNodeKind + `' and projected.node_address = ` + alias + `.from_id
 			and projected.kind = ` + alias + `.kind and projected.to_kind = ` + alias + `.to_kind

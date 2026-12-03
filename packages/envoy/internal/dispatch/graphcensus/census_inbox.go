@@ -299,44 +299,55 @@ var commentMentionProjection = func() projection {
 func itemProjections() []projection {
 	var kinds []projection
 	for _, item := range inboxItemKinds {
-		blocks, links := item.blocks, item.links
+		blocks, blockNodes := item.blocks, item.blockNodes
+		links, linkNodes := item.links, item.linkNodes
 		ofItem := `n.kind = '` + graphstore.KindBlock + `' and n.id like '` + item.kind + `/%'`
+		blockJoin := blockNodes + ` bn on bn.` + item.column + ` = b.` + item.column + ` and bn.block_id = b.block_id`
+		linkJoin := linkNodes + ` rn on rn.` + item.column + ` = r.` + item.column + ` and rn.block_id = r.block_id` +
+			` and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind`
 		kinds = append(kinds, projection{
 			name: item.kind + "_block", nodeKind: graphstore.KindBlock, table: blocks,
-			note: "the body blocks of each " + item.kind + ": the row side is every " + blocks + " row naming its node at a" +
+			note: "the body blocks of each " + item.kind + ": the row side is every " + blocks + " row naming its node in " + blockNodes + " at a" +
 				" position the item still holds, as the triple of that node, part_of and the " + item.kind + ", against the" +
 				" part_of every live block node of each " + item.kind + " states now; a block the item no longer holds is a" +
 				" node the store holds gone, counted apart",
 			rows: `
-		select '` + item.kind + `_block ' || b.node_id, b.node_kind, b.node_address,
+		select '` + item.kind + `_block ' || b.node_id, bn.node_kind, bn.node_address,
 		       '` + graphstore.TuplePartOf + `', '` + item.kind + `', b.` + item.column + `::text
 		from ` + blocks + ` b
-		where b.node_kind is not null and b.position is not null`,
-			tuples:      liveHeld(ofItem, `t.kind = '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
-			pastBound:   `select count(*) from ` + blocks + ` b where not ` + graphstore.AddressFitsSQL(`b.node_id`),
-			unmarked:    `select count(*) from ` + blocks + ` b where b.node_kind is null and ` + graphstore.AddressFitsSQL(`b.node_id`),
-			populations: createdPopulations(blocks+` b`, `b.created_at`, `b.node_kind is not null`),
+		join ` + blockJoin + `
+		where b.position is not null`,
+			tuples:    liveHeld(ofItem, `t.kind = '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
+			pastBound: `select count(*) from ` + blocks + ` b where not ` + graphstore.AddressFitsSQL(`b.node_id`),
+			unmarked: `
+		select count(*) from ` + blocks + ` b
+		where not exists (select 1 from ` + blockNodes + ` bn where bn.` + item.column + ` = b.` + item.column + ` and bn.block_id = b.block_id)
+		  and ` + graphstore.AddressFitsSQL(`b.node_id`),
+			populations: createdPopulations(blocks+` b join `+blockJoin, `b.created_at`, `true`),
 			narrowings: []narrowing{{
 				name:  "removed_blocks",
 				note:  "blocks the item no longer holds, whose rows name nodes the store holds gone and state no part_of a live node holds",
-				count: `select count(*) from ` + blocks + ` b where b.node_kind is not null and b.position is null`,
+				count: `select count(*) from ` + blocks + ` b join ` + blockJoin + ` where b.position is null`,
 			}},
 			emptyAgrees: true,
 		}, projection{
 			name: item.kind + "_block_ref", nodeKind: graphstore.KindBlock, table: links,
 			note: "the links out of the blocks of each " + item.kind + ": the row side is every " + links + " row naming its" +
-				" block's node, as the triple of that node, the row's kind and its far end, against every relation but" +
+				" block's node in " + linkNodes + ", as the triple of that node, the row's kind and its far end, against every relation but" +
 				" part_of a live block node of each " + item.kind + " states now",
 			rows: `
-		select '` + item.kind + `_block_ref ' || r.from_node, r.node_kind, r.node_address, r.kind, r.to_kind, r.to_id
+		select '` + item.kind + `_block_ref ' || r.from_node, rn.node_kind, rn.node_address, r.kind, r.to_kind, r.to_id
 		from ` + links + ` r
-		where r.node_kind is not null`,
+		join ` + linkJoin,
 			tuples: liveHeld(ofItem, `t.kind <> '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
 			pastBound: `
 		select count(*) from ` + links + ` r where not ` + graphstore.AddressFitsSQL(`r.from_node`) + ` or not ` + graphstore.AddressFitsSQL(`r.to_id`),
 			unmarked: `
-		select count(*) from ` + links + ` r where r.node_kind is null and ` + graphstore.AddressFitsSQL(`r.from_node`) + ` and ` + graphstore.AddressFitsSQL(`r.to_id`),
-			populations: createdPopulations(links+` r`, `r.created_at`, `r.node_kind is not null`),
+		select count(*) from ` + links + ` r
+		where not exists (select 1 from ` + linkNodes + ` rn where rn.` + item.column + ` = r.` + item.column + ` and rn.block_id = r.block_id
+		                  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
+		  and ` + graphstore.AddressFitsSQL(`r.from_node`) + ` and ` + graphstore.AddressFitsSQL(`r.to_id`),
+			populations: createdPopulations(links+` r join `+linkJoin, `r.created_at`, `true`),
 			emptyAgrees: true,
 		})
 	}

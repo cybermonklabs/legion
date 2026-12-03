@@ -196,7 +196,8 @@ func TestARestoredItemBlockIsAnsweredOnceThroughout(t *testing.T) {
 			var state string
 			var named bool
 			if err := database.Pool.QueryRow(context.Background(), `
-				select n.state, b.node_kind is not null from comment_blocks b
+				select n.state, bn.node_kind is not null from comment_blocks b
+				left join comment_block_nodes bn on bn.comment_id = b.comment_id and bn.block_id = b.block_id
 				join graph_nodes n on n.kind = 'block' and n.id = b.node_id
 				where b.comment_id = $1::uuid and b.block_id = 'b2'
 			`, comment.ID).Scan(&state, &named); err != nil {

@@ -845,14 +845,17 @@ readonly injected_failure='failure injected between the store write and the proj
 
 # snapshot_sql: what a write that failed must leave as it found it, read in one statement: how many
 # tuples, nodes, events, comments and messages there are, and a digest of every row, whole, of
-# asks, ask_tuples_stored, comment_tuples_stored, ref_tuples_stored, message_nodes and the nine
-# projected tables, one line each.
+# asks, ask_tuples_stored, comment_tuples_stored, ref_tuples_stored, message_nodes, the six item
+# block side tables and the nine projected tables, one line each.
 snapshot_sql="select 'graph_tuples ' || count(*) from graph_tuples
   union all select 'graph_nodes ' || count(*) from graph_nodes
   union all select 'events ' || count(*) from events
   union all select 'comments ' || count(*) from comments
   union all select 'messages ' || count(*) from messages"
-for table in asks ask_tuples_stored comment_tuples_stored ref_tuples_stored message_nodes "${capture_tables[@]}"; do
+for table in asks ask_tuples_stored comment_tuples_stored ref_tuples_stored message_nodes \
+  comment_block_nodes message_block_nodes ask_block_nodes \
+  comment_block_ref_nodes message_block_ref_nodes ask_block_ref_nodes \
+  "${capture_tables[@]}"; do
   snapshot_sql+="
   union all select '$table ' || md5(coalesce(string_agg(t::text, ' ' order by t::text), '')) from $table t"
 done

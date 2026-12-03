@@ -675,15 +675,15 @@ var edgesBlockArms = []edgesBlockArm{
 	},
 	{
 		arm:  graphViewArm{table: "comment_block_refs", fromKind: "comment_block"},
-		from: `FROM comment_block_refs r JOIN comment_blocks b ON b.comment_id = r.comment_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL AND r.node_kind IS NULL`,
+		from: `FROM comment_block_refs r JOIN comment_blocks b ON b.comment_id = r.comment_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL AND NOT (EXISTS ( SELECT 1 FROM comment_block_ref_nodes rn WHERE rn.comment_id = r.comment_id AND rn.block_id = r.block_id AND rn.to_kind = r.to_kind AND rn.to_id = r.to_id AND rn.kind = r.kind))`,
 	},
 	{
 		arm:  graphViewArm{table: "message_block_refs", fromKind: "message_block"},
-		from: `FROM message_block_refs r JOIN message_blocks b ON b.message_id = r.message_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL AND r.node_kind IS NULL`,
+		from: `FROM message_block_refs r JOIN message_blocks b ON b.message_id = r.message_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL AND NOT (EXISTS ( SELECT 1 FROM message_block_ref_nodes rn WHERE rn.message_id = r.message_id AND rn.block_id = r.block_id AND rn.to_kind = r.to_kind AND rn.to_id = r.to_id AND rn.kind = r.kind))`,
 	},
 	{
 		arm:  graphViewArm{table: "ask_block_refs", fromKind: "ask_block"},
-		from: `FROM ask_block_refs r JOIN ask_blocks b ON b.ask_id = r.ask_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL AND r.node_kind IS NULL`,
+		from: `FROM ask_block_refs r JOIN ask_blocks b ON b.ask_id = r.ask_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL AND NOT (EXISTS ( SELECT 1 FROM ask_block_ref_nodes rn WHERE rn.ask_id = r.ask_id AND rn.block_id = r.block_id AND rn.to_kind = r.to_kind AND rn.to_id = r.to_id AND rn.kind = r.kind))`,
 	},
 	{
 		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
@@ -779,28 +779,32 @@ var edgesBlockArms = []edgesBlockArm{
 			node ON node.kind = 'block'::text AND node.id = edge.from_id WHERE edge.asserted AND
 			node.state <> 'gone'::text AND CASE edge.from_kind WHEN 'comment_block'::text THEN CASE WHEN
 			edge.kind = 'part_of'::text THEN edge.to_kind = 'comment'::text AND (EXISTS ( SELECT 1 FROM
-			comment_blocks projected WHERE projected.node_kind = 'block'::text AND projected.node_address
-			= edge.from_id AND projected."position" IS NOT NULL OFFSET 0)) ELSE (EXISTS ( SELECT
-			1 FROM comment_block_refs projected JOIN comment_blocks held ON held.comment_id =
+			comment_block_nodes projected JOIN comment_blocks held ON held.comment_id =
 			projected.comment_id AND held.block_id = projected.block_id WHERE projected.node_kind =
+			'block'::text AND projected.node_address = edge.from_id AND held."position" IS NOT NULL
+			OFFSET 0)) ELSE (EXISTS ( SELECT 1 FROM comment_block_ref_nodes projected JOIN comment_blocks
+			held ON held.comment_id = projected.comment_id AND held.block_id = projected.block_id WHERE
+			projected.node_kind = 'block'::text AND projected.node_address = edge.from_id AND
+			projected.kind = edge.kind AND projected.to_kind = edge.to_kind AND projected.to_id =
+			edge.to_id AND held."position" IS NOT NULL OFFSET 0)) END WHEN 'message_block'::text THEN
+			CASE WHEN edge.kind = 'part_of'::text THEN edge.to_kind = 'message'::text AND (EXISTS (
+			SELECT 1 FROM message_block_nodes projected JOIN message_blocks held ON held.message_id =
+			projected.message_id AND held.block_id = projected.block_id WHERE projected.node_kind =
+			'block'::text AND projected.node_address = edge.from_id AND held."position" IS NOT NULL
+			OFFSET 0)) ELSE (EXISTS ( SELECT 1 FROM message_block_ref_nodes projected JOIN message_blocks
+			held ON held.message_id = projected.message_id AND held.block_id = projected.block_id WHERE
+			projected.node_kind = 'block'::text AND projected.node_address = edge.from_id AND
+			projected.kind = edge.kind AND projected.to_kind = edge.to_kind AND projected.to_id =
+			edge.to_id AND held."position" IS NOT NULL OFFSET 0)) END WHEN 'ask_block'::text THEN CASE
+			WHEN edge.kind = 'part_of'::text THEN edge.to_kind = 'ask'::text AND (EXISTS ( SELECT 1 FROM
+			ask_block_nodes projected JOIN ask_blocks held ON held.ask_id = projected.ask_id AND
+			held.block_id = projected.block_id WHERE projected.node_kind = 'block'::text AND
+			projected.node_address = edge.from_id AND held."position" IS NOT NULL OFFSET 0)) ELSE (EXISTS
+			( SELECT 1 FROM ask_block_ref_nodes projected JOIN ask_blocks held ON held.ask_id =
+			projected.ask_id AND held.block_id = projected.block_id WHERE projected.node_kind =
 			'block'::text AND projected.node_address = edge.from_id AND projected.kind = edge.kind AND
 			projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id AND held."position" IS NOT
-			NULL OFFSET 0)) END WHEN 'message_block'::text THEN CASE WHEN edge.kind = 'part_of'::text
-			THEN edge.to_kind = 'message'::text AND (EXISTS ( SELECT 1 FROM message_blocks projected
-			WHERE projected.node_kind = 'block'::text AND projected.node_address = edge.from_id AND
-			projected."position" IS NOT NULL OFFSET 0)) ELSE (EXISTS ( SELECT 1 FROM message_block_refs
-			projected JOIN message_blocks held ON held.message_id = projected.message_id AND held.block_id
-			= projected.block_id WHERE projected.node_kind = 'block'::text AND projected.node_address
-			= edge.from_id AND projected.kind = edge.kind AND projected.to_kind = edge.to_kind
-			AND projected.to_id = edge.to_id AND held."position" IS NOT NULL OFFSET 0)) END WHEN
-			'ask_block'::text THEN CASE WHEN edge.kind = 'part_of'::text THEN edge.to_kind = 'ask'::text
-			AND (EXISTS ( SELECT 1 FROM ask_blocks projected WHERE projected.node_kind = 'block'::text
-			AND projected.node_address = edge.from_id AND projected."position" IS NOT NULL OFFSET 0))
-			ELSE (EXISTS ( SELECT 1 FROM ask_block_refs projected JOIN ask_blocks held ON held.ask_id
-			= projected.ask_id AND held.block_id = projected.block_id WHERE projected.node_kind =
-			'block'::text AND projected.node_address = edge.from_id AND projected.kind = edge.kind
-			AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id AND held."position"
-			IS NOT NULL OFFSET 0)) END ELSE NULL::boolean END`,
+			NULL OFFSET 0)) END ELSE NULL::boolean END`,
 	},
 	{
 		arm: graphViewArm{table: "graph_tuples", kind: "replies_to", toKind: "ask_block"},
@@ -1569,9 +1573,12 @@ var edgesFixtureTables = []copyTable{
 	{name: "ref_tuples_stored", columns: []string{"from_kind", "from_id", "to_kind", "to_id"}},
 	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
 	{name: "graph_tuples", columns: []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "legacy_source_seq", "asserted"}},
-	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at", "node_kind", "node_address"}},
-	{name: "comment_block_refs", columns: []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at", "node_kind", "node_address"}},
-	{name: "message_block_refs", columns: []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at", "node_kind", "node_address"}},
+	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
+	{name: "ask_block_ref_nodes", columns: []string{"ask_id", "block_id", "to_kind", "to_id", "kind", "node_kind", "node_address"}},
+	{name: "comment_block_refs", columns: []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
+	{name: "comment_block_ref_nodes", columns: []string{"comment_id", "block_id", "to_kind", "to_id", "kind", "node_kind", "node_address"}},
+	{name: "message_block_refs", columns: []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
+	{name: "message_block_ref_nodes", columns: []string{"message_id", "block_id", "to_kind", "to_id", "kind", "node_kind", "node_address"}},
 }
 
 // newEdgesFixture writes the fixture in bulk (loadFixture), a COPY for each table.
@@ -1838,7 +1845,8 @@ func (w *edgesFixtureWriter) storedItemBlockLink(kind ItemKind, to Target, seed 
 	w.storeNode(BlockNodeKind, node, BlockSupertag, seed.state)
 	tables, _ := kind.tables()
 	at := w.at()
-	w.add(tables.refs, id, "b1", node, to.Kind, to.ID, "mentions", at, BlockNodeKind, node)
+	w.add(tables.refs, id, "b1", node, to.Kind, to.ID, "mentions", at)
+	w.add(tables.refNodes, id, "b1", to.Kind, to.ID, "mentions", BlockNodeKind, node)
 	w.storedTuple(BlockNodeKind, node, "mentions", to, at, seed)
 	return id, node, at
 }
@@ -1863,7 +1871,7 @@ func (w *edgesFixtureWriter) storedReply(owner ItemKind, block string, seed edge
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
 	tables, _ := kind.tables()
 	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
-	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at, nil, nil)
+	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at)
 	return node, at
 }
 

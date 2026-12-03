@@ -747,11 +747,14 @@ var (
 
 // armGatedPerRow matches one of the arms over a kind the node and tuple store writes: the test
 // that keeps it to the rows of its own table that name no node, a messages row with no node in
-// message_nodes, over what a comment answers to the comments with no row of comment_tuples_stored
-// holding tuples_stored, or, over refs, to the rows with no row of ref_tuples_stored.
+// message_nodes, an item block or link row with no row in its side table, over what a comment
+// answers to the comments with no row of comment_tuples_stored holding tuples_stored, or, over
+// refs, to the rows with no row of ref_tuples_stored.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL` +
-	`|NOT \(?EXISTS \(\s*SELECT 1 FROM message_nodes [a-z_]+ WHERE [a-z_]+\.message_id = [a-z_]+\.id AND [a-z_]+\.node_kind IS NOT NULL\)\)?` +
-	`|NOT \(?EXISTS \(\s*SELECT 1 FROM comment_tuples_stored [a-z_]+ WHERE [a-z_]+\.comment_id = [a-z_]+\.id AND [a-z_]+\.tuples_stored\)\)?` +
+	`|NOT \(?EXISTS \(\s*SELECT 1\s+FROM message_nodes [a-z_]+\s+WHERE [a-z_]+\.message_id = [a-z_]+\.id\s+AND [a-z_]+\.node_kind IS NOT NULL\)\)?` +
+	`|NOT \(?EXISTS \(\s*SELECT 1\s+FROM (?:comment|message|ask)_block_nodes [a-z_]+\s+WHERE [a-z_]+\.(?:comment|message|ask)_id = [a-z_]+\.(?:comment|message|ask)_id\s+AND [a-z_]+\.block_id = [a-z_]+\.block_id\)\)?` +
+	`|NOT \(?EXISTS \(\s*SELECT 1\s+FROM (?:comment|message|ask)_block_ref_nodes [a-z_]+\s+WHERE [a-z_]+\.(?:comment|message|ask)_id = [a-z_]+\.(?:comment|message|ask)_id\s+AND [a-z_]+\.block_id = [a-z_]+\.block_id\s+AND [a-z_]+\.to_kind = [a-z_]+\.to_kind\s+AND [a-z_]+\.to_id = [a-z_]+\.to_id\s+AND [a-z_]+\.kind = [a-z_]+\.kind\)\)?` +
+	`|NOT \(?EXISTS \(\s*SELECT 1\s+FROM comment_tuples_stored [a-z_]+\s+WHERE [a-z_]+\.comment_id = [a-z_]+\.id\s+AND [a-z_]+\.tuples_stored\)\)?` +
 	`|NOT \(?EXISTS \(\s*SELECT 1\s+FROM ref_tuples_stored [a-z_]+\s+WHERE [a-z_]+\.from_kind = [a-z_]+\.from_kind` +
 	`\s+AND [a-z_]+\.from_id = [a-z_]+\.from_id\s+AND [a-z_]+\.to_kind = [a-z_]+\.to_kind\s+AND [a-z_]+\.to_id = [a-z_]+\.to_id\)\)?`)
 

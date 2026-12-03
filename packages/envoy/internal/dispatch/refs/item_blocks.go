@@ -38,18 +38,30 @@ const (
 // whether a block of the kind records its own maker (made_by): an ask's answer part was made by
 // whoever answered, where every block of a comment or a message was made by its author.
 type itemTables struct {
-	items, blocks, item, state, refs, texts string
-	makers                                  bool
+	items, blocks, blockNodes, item, state, refs, refNodes, texts string
+	makers                                                        bool
 }
 
 func (kind ItemKind) tables() (itemTables, error) {
 	switch kind {
 	case ItemComment:
-		return itemTables{items: "comments", blocks: "comment_blocks", item: "comment_id", state: "comment_block_state", refs: "comment_block_refs", texts: "comment_block_texts"}, nil
+		return itemTables{
+			items: "comments", blocks: "comment_blocks", blockNodes: "comment_block_nodes",
+			item: "comment_id", state: "comment_block_state",
+			refs: "comment_block_refs", refNodes: "comment_block_ref_nodes", texts: "comment_block_texts",
+		}, nil
 	case ItemMessage:
-		return itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}, nil
+		return itemTables{
+			items: "messages", blocks: "message_blocks", blockNodes: "message_block_nodes",
+			item: "message_id", state: "message_block_state",
+			refs: "message_block_refs", refNodes: "message_block_ref_nodes",
+		}, nil
 	case ItemAsk:
-		return itemTables{items: "asks", blocks: "ask_blocks", item: "ask_id", state: "ask_block_state", refs: "ask_block_refs", texts: "ask_block_texts", makers: true}, nil
+		return itemTables{
+			items: "asks", blocks: "ask_blocks", blockNodes: "ask_block_nodes",
+			item: "ask_id", state: "ask_block_state",
+			refs: "ask_block_refs", refNodes: "ask_block_ref_nodes", texts: "ask_block_texts", makers: true,
+		}, nil
 	}
 	return itemTables{}, fmt.Errorf("index the blocks of a %q: not an item kind", string(kind))
 }
@@ -1255,7 +1267,11 @@ const (
 // column (heldRowBlock, heldRowOwn, heldRowMention, heldRowRoute), which files it.
 func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (heldItemLinks, error) {
 	query, args := `
-		select '`+heldRowBlock+`', block_id, kind, to_kind, to_id, node_kind is not null from `+tables.refs+` where `+tables.item+` = $1::uuid
+		select '`+heldRowBlock+`', r.block_id, r.kind, r.to_kind, r.to_id, rn.node_kind is not null
+		from `+tables.refs+` r
+		left join `+tables.refNodes+` rn on rn.`+tables.item+` = r.`+tables.item+` and rn.block_id = r.block_id
+		  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
+		where r.`+tables.item+` = $1::uuid
 		union all
 		select '`+heldRowMention+`', null, '`+graphstore.TupleMentions+`', mentioned.to_kind, mentioned.to_id, true from (
 			`+IdentityMentionsRead(`$2`, `$3`, `$4`)+`
@@ -1269,7 +1285,11 @@ func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables it
 		select '` + heldRowRoute + `', null, '` + graphstore.TupleMentions + `', route.to_kind, route.to_id, true from (` + CommentRoutesRead(`$1::uuid`) + `) route`
 	case ItemAsk:
 		query = `
-			select '` + heldRowBlock + `', block_id, kind, to_kind, to_id, node_kind is not null from ask_block_refs where ask_id = $1::uuid
+			select '` + heldRowBlock + `', r.block_id, r.kind, r.to_kind, r.to_id, rn.node_kind is not null
+			from ask_block_refs r
+			left join ask_block_ref_nodes rn on rn.ask_id = r.ask_id and rn.block_id = r.block_id
+			  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
+			where r.ask_id = $1::uuid
 			union all
 			select '` + heldRowOwn + `', null, r.kind, r.to_kind, r.to_id, rts.from_kind is not null
 			from refs r
@@ -1376,13 +1396,14 @@ func storedItemBlocks(ctx context.Context, q Queryer, kind ItemKind, tables item
 	// both ends of the relation and its kind bound, one probe of the block's address per row.
 	rows, err := q.Query(ctx, `
 		select b.block_id, b.type, b.text_sha256, coalesce(b.position, -1), b.excerpt, b.created_at,
-		       b.node_kind is not null and not (b.position is not null and n.state = $2), `+maker+`,
+		       bn.node_kind is not null and not (b.position is not null and n.state = $2), `+maker+`,
 		       $3::boolean and coalesce((
 		           `+graphstore.CurrentTupleRead(`t.from_id`, `t.asserted`,
 		`t.to_kind = $4 and t.to_id = $5 and t.kind = $6 and t.from_kind = $7 and t.from_id = $8 || b.block_id`)+`
 		       ), false)
 		from `+tables.blocks+` b
-		left join graph_nodes n on n.kind = b.node_kind and n.id = b.node_address
+		left join `+tables.blockNodes+` bn on bn.`+tables.item+` = b.`+tables.item+` and bn.block_id = b.block_id
+		left join graph_nodes n on n.kind = bn.node_kind and n.id = bn.node_address
 		where b.`+tables.item+` = $1::uuid
 		order by b.position nulls last, b.removed_at desc, length(b.block_id), b.block_id
 	`, itemID, graphstore.StateGone, scoped, string(kind), itemID, graphstore.TuplePartOf, BlockNodeKind,
@@ -1477,7 +1498,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 		`, itemID, i.at, i.removed)
 	}
 	if len(i.written) > 0 {
-		ids, positions, types, sums, excerpts, named := itemBlockColumns(i.written)
+		ids, positions, types, sums, excerpts, _ := itemBlockColumns(i.written)
 		what := fmt.Sprintf("record the blocks of %s %s", kind, itemID)
 		if tables.revisions() {
 			// Only a kind whose blocks record a maker has the column, so the three fragments are
@@ -1491,14 +1512,11 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 				return err
 			}
 			b.Queue(what, `
-				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, node_kind, node_address, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, created_at`+maker+`)
+				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, created_at`+maker+`)
 				select $1::uuid, b.id, '`+string(kind)+`/' || $1::uuid::text || '#' || b.id,
-				       case when b.named then $12 end, case when b.named then '`+string(kind)+`/' || $1::uuid::text || '#' || b.id end,
 				       b.position, b.type, b.sum, b.excerpt, $2, $3, $4, $4`+makerValue+`
-				from unnest($5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[], $11::boolean[]) as b (id, position, type, sum, excerpt, made_by, named)
+				from unnest($5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[]) as b (id, position, type, sum, excerpt, made_by)
 				on conflict (`+tables.item+`, block_id) do update set
-					node_kind = excluded.node_kind,
-					node_address = excluded.node_address,
 					position = excluded.position,
 					type = excluded.type,
 					text_sha256 = excluded.text_sha256,
@@ -1506,7 +1524,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 					changed_revision = excluded.changed_revision,
 					changed_at = excluded.changed_at,
 					removed_at = null`+makerUpdate+`
-			`, itemID, i.madeAt, revision, i.at, ids, positions, types, sums, excerpts, makers, named, BlockNodeKind)
+			`, itemID, i.madeAt, revision, i.at, ids, positions, types, sums, excerpts, makers)
 		} else {
 			// A message records no revisions, so a block it writes takes the time of the write
 			// as its made_at and its changed_at: the moment the message was sent, or the edit
@@ -1517,31 +1535,53 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 			// moment it was sent, so every block of that first index is made at the edit, the
 			// one time Dispatch holds for its text, where a comment's are made at none (null).
 			b.Queue(what, `
-				insert into message_blocks (message_id, block_id, node_id, node_kind, node_address, position, type, text_sha256, excerpt, made_at, changed_at, created_at)
+				insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, created_at)
 				select $1::uuid, b.id, 'message/' || $1::uuid::text || '#' || b.id,
-				       case when b.named then $9 end, case when b.named then 'message/' || $1::uuid::text || '#' || b.id end,
 				       b.position, b.type, b.sum, b.excerpt, $2, $2, $2
-				from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::boolean[]) as b (id, position, type, sum, excerpt, named)
+				from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[]) as b (id, position, type, sum, excerpt)
 				on conflict (message_id, block_id) do update set
-					node_kind = excluded.node_kind,
-					node_address = excluded.node_address,
 					position = excluded.position,
 					type = excluded.type,
 					text_sha256 = excluded.text_sha256,
 					excerpt = excluded.excerpt,
 					changed_at = excluded.changed_at,
 					removed_at = null
-			`, itemID, i.at, ids, positions, types, sums, excerpts, named, BlockNodeKind)
+			`, itemID, i.at, ids, positions, types, sums, excerpts)
 		}
 	}
 	if len(i.kept) > 0 {
-		ids, positions, types, _, excerpts, named := itemBlockColumns(i.kept)
+		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
 		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
-			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt,
-				node_kind = case when k.named then $7 end, node_address = case when k.named then b.node_id end
-			from unnest($2::text[], $3::int[], $4::text[], $5::text[], $6::boolean[]) as k (id, position, type, excerpt, named)
+			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
+			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
 			where b.`+tables.item+` = $1::uuid and b.block_id = k.id
-		`, itemID, ids, positions, types, excerpts, named, BlockNodeKind)
+		`, itemID, ids, positions, types, excerpts)
+	}
+	var namedIDs, unnamedIDs []string
+	for _, rows := range [][]itemBlockRow{i.written, i.kept} {
+		for _, row := range rows {
+			if row.named {
+				namedIDs = append(namedIDs, row.id)
+			} else {
+				unnamedIDs = append(unnamedIDs, row.id)
+			}
+		}
+	}
+	if len(namedIDs) > 0 {
+		b.Queue(fmt.Sprintf("name the block nodes of %s %s", kind, itemID), `
+			insert into `+tables.blockNodes+` (`+tables.item+`, block_id, node_kind, node_address)
+			select $1::uuid, id, $2, '`+string(kind)+`/' || $1::uuid::text || '#' || id
+			from unnest($3::text[]) as id
+			on conflict (`+tables.item+`, block_id) do update set
+				node_kind = excluded.node_kind,
+				node_address = excluded.node_address
+		`, itemID, BlockNodeKind, namedIDs)
+	}
+	if len(unnamedIDs) > 0 {
+		b.Queue(fmt.Sprintf("clear the unnamed block nodes of %s %s", kind, itemID), `
+			delete from `+tables.blockNodes+`
+			where `+tables.item+` = $1::uuid and block_id = any($2)
+		`, itemID, unnamedIDs)
 	}
 	if !tables.revisions() || len(i.written)+len(i.removed) == 0 {
 		return nil
@@ -1642,14 +1682,23 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		return
 	}
 	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
-		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_at, source_seq)
-		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id,
-		       case when p.stated then $10 end, case when p.stated then $6::text || '/' || $1::uuid::text || '#' || p.block_id end,
-		       p.to_kind, p.to_id, p.kind,
-		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
-		left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
-		                and r.to_kind = p.to_kind and r.to_id = p.to_id
+		with inserted as (
+			insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
+			select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id,
+			       p.to_kind, p.to_id, p.kind,
+			       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
+			left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text
+			                and r.to_kind = p.to_kind and r.to_id = p.to_id
+			on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
+			returning `+tables.item+`, block_id, from_node, to_kind, to_id, kind
+		)
+		insert into `+tables.refNodes+` (`+tables.item+`, block_id, to_kind, to_id, kind, node_kind, node_address)
+		select ins.`+tables.item+`, ins.block_id, ins.to_kind, ins.to_id, ins.kind, $10, ins.from_node
+		from inserted ins
+		join unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
+		  on p.block_id = ins.block_id and p.kind = ins.kind and p.to_kind = ins.to_kind and p.to_id = ins.to_id
+		where p.stated
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing, i.linkNamed, BlockNodeKind)
 }

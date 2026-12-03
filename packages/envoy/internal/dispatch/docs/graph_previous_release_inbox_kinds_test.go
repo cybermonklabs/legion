@@ -154,8 +154,8 @@ func seedInboxKinds(t *testing.T, database *store.Store) seededInboxKinds {
 // can then delete the block nodes the seed's ticks gave them.
 func takeTheItemBlocksOff(t *testing.T, database *store.Store) {
 	t.Helper()
-	for _, table := range []string{"comment_blocks", "message_blocks", "ask_blocks", "comment_block_refs", "message_block_refs", "ask_block_refs"} {
-		if _, err := database.Pool.Exec(context.Background(), `update `+table+` set node_kind = null, node_address = null`); err != nil {
+	for _, table := range []string{"comment_block_nodes", "message_block_nodes", "ask_block_nodes", "comment_block_ref_nodes", "message_block_ref_nodes", "ask_block_ref_nodes"} {
+		if _, err := database.Pool.Exec(context.Background(), `delete from `+table); err != nil {
 			t.Fatalf("take the store off the rows of %s: %v", table, err)
 		}
 	}
@@ -303,6 +303,15 @@ func writeInboxKindsAsThePreviousRelease(t *testing.T, conn *pgx.Conn, seeded se
 	unmarked := func(table, column, id string) string {
 		return `select count(*) from ` + table + ` where ` + column + ` = '` + id + `' and node_kind is null`
 	}
+	unmarkedBlock := func(blocks, blockNodes, column, id string) string {
+		return `select count(*) from ` + blocks + ` b where b.` + column + ` = '` + id + `'
+			and not exists (select 1 from ` + blockNodes + ` bn where bn.` + column + ` = b.` + column + ` and bn.block_id = b.block_id)`
+	}
+	unmarkedLink := func(links, linkNodes, column, id string) string {
+		return `select count(*) from ` + links + ` r where r.` + column + ` = '` + id + `'
+			and not exists (select 1 from ` + linkNodes + ` rn where rn.` + column + ` = r.` + column + ` and rn.block_id = r.block_id
+			                and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)`
+	}
 	unstated := func(kind, id string) string {
 		return `select count(*) from refs r where r.from_kind = '` + kind + `' and r.from_id = '` + id + `'
 			and not exists (select 1 from ref_tuples_stored rts where rts.from_kind = r.from_kind and rts.from_id = r.from_id
@@ -316,18 +325,18 @@ func writeInboxKindsAsThePreviousRelease(t *testing.T, conn *pgx.Conn, seeded se
 	}
 	return []inboxClass{
 		{name: "the message's row", owed: `select count(*) from messages m where m.id = '` + message + `' and not exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null)`},
-		{name: "the message's block", owed: unmarked("message_blocks", "message_id", message)},
-		{name: "the message's link", owed: unmarked("message_block_refs", "message_id", message)},
+		{name: "the message's block", owed: unmarkedBlock("message_blocks", "message_block_nodes", "message_id", message)},
+		{name: "the message's link", owed: unmarkedLink("message_block_refs", "message_block_ref_nodes", "message_id", message)},
 		{name: "the message's citation", owed: unstated("message", message)},
 		{name: "the message's attempt", owed: unmarked("message_deliveries", "message_id", message)},
 		sessionClass("the session the message's attempt reached", kindsMessageSession),
 		{name: "the message's thread row", owed: threadRow(message)},
 		{name: "the ask's tuples", owed: `select count(*) from asks a where a.id = '` + ask + `' and not exists (select 1 from ask_tuples_stored ats where ats.ask_id = a.id)`},
-		{name: "the ask's block", owed: unmarked("ask_blocks", "ask_id", ask)},
-		{name: "the ask's link", owed: unmarked("ask_block_refs", "ask_id", ask)},
+		{name: "the ask's block", owed: unmarkedBlock("ask_blocks", "ask_block_nodes", "ask_id", ask)},
+		{name: "the ask's link", owed: unmarkedLink("ask_block_refs", "ask_block_ref_nodes", "ask_id", ask)},
 		{name: "the ask's citation", owed: unstated("ask", ask)},
 		{name: "the ask's thread row", owed: threadRow(ask)},
-		{name: "the comment's new block", owed: unmarked("comment_blocks", "comment_id", seeded.comment)},
+		{name: "the comment's new block", owed: unmarkedBlock("comment_blocks", "comment_block_nodes", "comment_id", seeded.comment)},
 		{name: "bob's decline", owed: `select count(*) from events e where e.id = $1 and not exists (
 			select 1 from graph_tuples t where t.to_kind = 'ask' and t.to_id = e.payload->>'id'
 			  and t.kind = '` + graphstore.TupleParticipatesIn + `' and t.source_event = e.id)`, args: []any{declined}},

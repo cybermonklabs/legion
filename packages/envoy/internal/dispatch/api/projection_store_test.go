@@ -50,10 +50,18 @@ import (
 var projectedTables = slices.Sorted(maps.Keys(projectedColumns))
 
 // nodeProjectedTables are the projected tables that carry (node_kind, node_address) and the
-// foreign key to graph_nodes directly: every table in projectedTables except messages, whose node
-// pair and foreign key sit in message_nodes (migration 20261116114515).
+// foreign key to graph_nodes directly: every table in projectedTables except messages (whose node
+// pair and foreign key sit in message_nodes, migration 20261116114515) and the six item block and
+// block-ref tables (whose node pair and foreign key sit in the six side tables of migration
+// 20261116140000).
 var nodeProjectedTables = slices.DeleteFunc(slices.Clone(projectedTables), func(table string) bool {
-	return table == "messages"
+	switch table {
+	case "messages",
+		"comment_blocks", "message_blocks", "ask_blocks",
+		"comment_block_refs", "message_block_refs", "ask_block_refs":
+		return true
+	}
+	return false
 })
 
 // tablesThisRunWrites are the projected tables the fixture's own requests write, which the rule
@@ -175,11 +183,10 @@ var projectedColumns = func() map[string]map[string]string {
 // legacy_source_seq (graphstore.UncausedTuple's LegacyFromCause), as a block_refs row's is.
 var inboxProjectedColumns = func() map[string]map[string]string {
 	node := map[string]string{"node_kind": "the row's node", "node_address": "the row's node"}
-	link := maps.Clone(node)
-	link["source_seq"] = "the link's tuple, as its legacy_source_seq"
+	link := map[string]string{"source_seq": "the link's tuple, as its legacy_source_seq"}
 	return map[string]map[string]string{
 		"comment_deliveries": node, "message_deliveries": node,
-		"comment_blocks": node, "message_blocks": node, "ask_blocks": node,
+		"comment_blocks": {}, "message_blocks": {}, "ask_blocks": {},
 		"comment_block_refs": link, "message_block_refs": link, "ask_block_refs": link,
 	}
 }()
@@ -588,12 +595,21 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.blocks": {
 		tables: []string{"comment_blocks", "message_blocks", "ask_blocks"},
 	},
+	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.blockNodes": {
+		tables: []string{"comment_block_nodes", "message_block_nodes", "ask_block_nodes"},
+	},
+	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: delete from tables.blockNodes": {
+		tables: []string{"comment_block_nodes", "message_block_nodes", "ask_block_nodes"},
+	},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.texts": {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: delete from tables.refs": {
 		tables: []string{"comment_block_refs", "message_block_refs", "ask_block_refs"},
 	},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: insert into tables.refs": {
 		tables: []string{"comment_block_refs", "message_block_refs", "ask_block_refs"},
+	},
+	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: insert into tables.refNodes": {
+		tables: []string{"comment_block_ref_nodes", "message_block_ref_nodes", "ask_block_ref_nodes"},
 	},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.markItemBlocksOwed: update tables.state": {},
 	// The tombstone of a deleted comment or message (refs.TombstoneItem): each block's stored
@@ -619,13 +635,11 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// The backfill of the inbox's projections, each beside the node write that states what the row
 	// projects (graphcensus's inboxItemKind and attemptTable): the node columns of an older build's
 	// item blocks, their links and delivery attempts.
-	"packages/envoy/internal/dispatch/graphcensus/backfill_inbox.go#graphcensus.inboxItemKind.writeBlocks: update kind.blocks": {
-		tables: []string{"comment_blocks", "message_blocks", "ask_blocks"},
-		sets:   []string{"node_kind (the row's node)", "node_address (the row's node)"},
+	"packages/envoy/internal/dispatch/graphcensus/backfill_inbox.go#graphcensus.inboxItemKind.writeBlocks: insert into kind.blockNodes": {
+		tables: []string{"comment_block_nodes", "message_block_nodes", "ask_block_nodes"},
 	},
-	"packages/envoy/internal/dispatch/graphcensus/backfill_inbox.go#graphcensus.inboxItemKind.writeLinks: update kind.links": {
-		tables: []string{"comment_block_refs", "message_block_refs", "ask_block_refs"},
-		sets:   []string{"node_kind (the row's node)", "node_address (the row's node)"},
+	"packages/envoy/internal/dispatch/graphcensus/backfill_inbox.go#graphcensus.inboxItemKind.writeLinks: insert into kind.linkNodes": {
+		tables: []string{"comment_block_ref_nodes", "message_block_ref_nodes", "ask_block_ref_nodes"},
 	},
 	"packages/envoy/internal/dispatch/graphcensus/backfill_inbox.go#graphcensus.attemptTable.writeAttempts: update table.table": {
 		tables: []string{"comment_deliveries", "message_deliveries"},

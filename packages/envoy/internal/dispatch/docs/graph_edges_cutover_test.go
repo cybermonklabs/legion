@@ -407,16 +407,27 @@ var notCommentPointersStored = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 F
 // message_nodes, as the catalogue prints it.
 var notMessageNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM message_nodes [a-z_]+ WHERE [a-z_]+\.message_id = [a-z_]+\.id AND [a-z_]+\.node_kind IS NOT NULL\)\)?`)
 
+// notItemBlockNode matches the test that keeps an item block arm to the rows with no row in its
+// block-nodes side table (migration 20261116140000), as the catalogue prints it.
+var notItemBlockNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM (?:comment|message|ask)_block_nodes [a-z_]+ WHERE [a-z_]+\.(?:comment|message|ask)_id = [a-z_]+\.(?:comment|message|ask)_id AND [a-z_]+\.block_id = [a-z_]+\.block_id\)\)?`)
+
+// notItemBlockRefNode matches the test that keeps an item block-ref arm to the rows with no row
+// in its block-ref-nodes side table (migration 20261116140000), as the catalogue prints it.
+var notItemBlockRefNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM (?:comment|message|ask)_block_ref_nodes [a-z_]+ WHERE [a-z_]+\.(?:comment|message|ask)_id = [a-z_]+\.(?:comment|message|ask)_id AND [a-z_]+\.block_id = [a-z_]+\.block_id AND [a-z_]+\.to_kind = [a-z_]+\.to_kind AND [a-z_]+\.to_id = [a-z_]+\.to_id AND [a-z_]+\.kind = [a-z_]+\.kind\)\)?`)
+
 // statedRowTests are the per-row tests that differ from nodelessRowTest, by the projection an arm
 // over a moved kind is declared with (movedArms) or the projection a stated arm is declared
 // stated as (requireTheStatedArmsTestTheirRows): a comments row whose pointers are no tuples, a
 // comment naming its node whether its pointers are tuples or not (migration 20261116124447), a
-// messages row whose node sits in message_nodes (migration 20261116114515), and an item's refs row
-// whose citation is no tuple.
+// messages row whose node sits in message_nodes (migration 20261116114515), an item block or link
+// row whose node sits in its side table (migration 20261116140000), and an item's refs row whose
+// citation is no tuple.
 var statedRowTests = map[string]*regexp.Regexp{
 	"comment_pointer": notCommentPointersStored,
 	"citation":        notRefTuplesStored,
 	"message":         notMessageNode,
+	"item_block":      notItemBlockNode,
+	"item_link":       notItemBlockRefNode,
 }
 
 // requireTheStatedArmsTestTheirRows holds each arm the store has begun to answer (stated) to the
@@ -465,24 +476,25 @@ var tupleJoins = map[string]*regexp.Regexp{
 	"asks": regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"ask_followers": regexp.MustCompile(`FROM ask_followers (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
 		` AND (\w+)\.session_id = edge\.to_id`),
-	"comment_blocks":     itemBlockJoin("comment_blocks"),
-	"message_blocks":     itemBlockJoin("message_blocks"),
-	"ask_blocks":         itemBlockJoin("ask_blocks"),
-	"comment_block_refs": itemLinkJoin("comment_block_refs", "comment_blocks"),
-	"message_block_refs": itemLinkJoin("message_block_refs", "message_blocks"),
-	"ask_block_refs":     itemLinkJoin("ask_block_refs", "ask_blocks"),
+	"comment_blocks":     itemBlockJoin("comment_block_nodes", "comment_blocks"),
+	"message_blocks":     itemBlockJoin("message_block_nodes", "message_blocks"),
+	"ask_blocks":         itemBlockJoin("ask_block_nodes", "ask_blocks"),
+	"comment_block_refs": itemLinkJoin("comment_block_ref_nodes", "comment_blocks"),
+	"message_block_refs": itemLinkJoin("message_block_ref_nodes", "message_blocks"),
+	"ask_block_refs":     itemLinkJoin("ask_block_ref_nodes", "ask_blocks"),
 }
 
-// itemBlockJoin is the join an item block arm makes to the block row of the tuple's `block` node,
-// standing at a position, and itemLinkJoin the join it makes to the link row naming that node,
-// whose block stands at a position. The catalogue quotes `position`, a keyword.
-func itemBlockJoin(table string) *regexp.Regexp {
-	return regexp.MustCompile(`FROM ` + table + ` (\w+) WHERE (\w+)\.node_kind = 'block'::text AND (\w+)\.node_address = edge\.from_id` +
+// itemBlockJoin is the join an item block arm makes to the side-table row of the tuple's `block`
+// node joined to its block row standing at a position, and itemLinkJoin the join it makes to the
+// link's side-table row naming that node whose block stands at a position. The catalogue quotes
+// `position`, a keyword.
+func itemBlockJoin(nodes, blocks string) *regexp.Regexp {
+	return regexp.MustCompile(`FROM ` + nodes + ` (\w+) JOIN ` + blocks + ` (\w+) ON .*? WHERE (\w+)\.node_kind = 'block'::text AND (\w+)\.node_address = edge\.from_id` +
 		` AND (\w+)\."position" IS NOT NULL`)
 }
 
-func itemLinkJoin(table, blocks string) *regexp.Regexp {
-	return regexp.MustCompile(`FROM ` + table + ` (\w+) JOIN ` + blocks + ` (\w+) ON .*? WHERE (\w+)\.node_kind = 'block'::text AND (\w+)\.node_address = edge\.from_id` +
+func itemLinkJoin(nodes, blocks string) *regexp.Regexp {
+	return regexp.MustCompile(`FROM ` + nodes + ` (\w+) JOIN ` + blocks + ` (\w+) ON .*? WHERE (\w+)\.node_kind = 'block'::text AND (\w+)\.node_address = edge\.from_id` +
 		` AND (\w+)\.kind = edge\.kind AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id AND (\w+)\."position" IS NOT NULL`)
 }
 
@@ -728,9 +740,9 @@ func carriesItsNode(t *testing.T, database *store.Store, projection string, row 
 			where r.from_id = $1 and r.from_kind = $2 and r.to_kind = $3 and r.to_id = $4`
 		args = append(args, row.fromKind, row.toKind, row.toID)
 	case "item_block":
-		statement = `select node_kind is not null from ` + item + `_blocks where node_id = $1`
+		statement = `select exists (select 1 from ` + item + `_block_nodes bn join ` + item + `_blocks b on b.` + item + `_id = bn.` + item + `_id and b.block_id = bn.block_id where b.node_id = $1)`
 	case "item_link":
-		statement = `select node_kind is not null from ` + item + `_block_refs where from_node = $1 and kind = $2 and to_kind = $3 and to_id = $4`
+		statement = `select exists (select 1 from ` + item + `_block_ref_nodes rn join ` + item + `_block_refs r on r.` + item + `_id = rn.` + item + `_id and r.block_id = rn.block_id and r.to_kind = rn.to_kind and r.to_id = rn.to_id and r.kind = rn.kind where r.from_node = $1 and r.kind = $2 and r.to_kind = $3 and r.to_id = $4)`
 		args = append(args, row.kind, row.toKind, row.toID)
 	case "ask":
 		statement = `select node_kind is not null from asks where id = $1::uuid`
@@ -1511,15 +1523,15 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 	writeItemsAsAnOlderBuild(t, database, thread, reply, ask, root)
 	// Each item sort's marked blocks, links and citations, read table by table, so a sort that
 	// holds none of one fails here rather than passing on another sort's rows.
-	for _, sort := range []struct{ kind, blocks, links string }{
-		{"comment", "comment_blocks", "comment_block_refs"},
-		{"message", "message_blocks", "message_block_refs"},
-		{"ask", "ask_blocks", "ask_block_refs"},
+	for _, sort := range []struct{ kind, blockNodes, linkNodes string }{
+		{"comment", "comment_block_nodes", "comment_block_ref_nodes"},
+		{"message", "message_block_nodes", "message_block_ref_nodes"},
+		{"ask", "ask_block_nodes", "ask_block_ref_nodes"},
 	} {
 		var blocks, links, citations int
 		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from `+sort.blocks+` where node_kind is not null),
-			       (select count(*) from `+sort.links+` where node_kind is not null),
+			select (select count(*) from `+sort.blockNodes+`),
+			       (select count(*) from `+sort.linkNodes+`),
 			       (select count(*) from ref_tuples_stored where from_kind = $1)
 		`, sort.kind).Scan(&blocks, &links, &citations); err != nil {
 			t.Fatalf("count the %s items' marked blocks, links and citations: %v", sort.kind, err)

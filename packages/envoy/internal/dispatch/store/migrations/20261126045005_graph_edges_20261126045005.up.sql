@@ -97,7 +97,7 @@
 -- Every item's blocks, their links and an item's citations. The three arms over an item's blocks
 -- - a block's part_of its comment, message or ask (comment_blocks, message_blocks, ask_blocks) -
 -- and the three over the links those blocks hold (comment_block_refs, message_block_refs,
--- ask_block_refs) each answer only the rows whose node_kind is null (migration 20261116140000).
+-- ask_block_refs) each answer only the rows with no row in their side table (migration 20261116140000).
 -- The store answers a block's part_of while the block's row names the block's node and stands at a
 -- position, and a link while the link's row names that node and its block stands at a position,
 -- which is the old arms' own position filter carried over. The refs arm answers only the rows with
@@ -308,8 +308,8 @@
 -- be free to plan the correlated probe as a read of the whole of its table. Each probes its table's
 -- (node_kind, node_address) index once for each edge its arm would answer: message_nodes'
 -- (migration 20261116114515), comments' (20261111043200), which then reads tuples_stored off the
--- comment's row of comment_tuples_stored by its primary key, and the six item block tables'
--- (20261116140002 to 20261116140007), the two of the item kind an address's prefix names.
+-- comment's row of comment_tuples_stored by its primary key, and the six item block side tables'
+-- (20261116140000), the two of the item kind an address's prefix names.
 --
 -- It is numbered after the migrations of the asks' nodes (20261125163550 to 20261125163554), and
 -- not beside the migrations of the messages', the comments' and the item blocks' nodes it follows:
@@ -394,28 +394,43 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   where d.node_kind is null
   union all
   select 'comment_block', b.node_id, 'part_of', 'comment', b.comment_id::text, b.created_at, null
-  from comment_blocks b where b.position is not null and b.node_kind is null
+  from comment_blocks b
+  where b.position is not null
+    and not exists (select 1 from comment_block_nodes bn where bn.comment_id = b.comment_id and bn.block_id = b.block_id)
   union all
   select 'message_block', b.node_id, 'part_of', 'message', b.message_id::text, b.created_at, null
-  from message_blocks b where b.position is not null and b.node_kind is null
+  from message_blocks b
+  where b.position is not null
+    and not exists (select 1 from message_block_nodes bn where bn.message_id = b.message_id and bn.block_id = b.block_id)
   union all
   select 'ask_block', b.node_id, 'part_of', 'ask', b.ask_id::text, b.created_at, null
-  from ask_blocks b where b.position is not null and b.node_kind is null
+  from ask_blocks b
+  where b.position is not null
+    and not exists (select 1 from ask_block_nodes bn where bn.ask_id = b.ask_id and bn.block_id = b.block_id)
   union all
   select 'comment_block', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
   from comment_block_refs r
   join comment_blocks b on b.comment_id = r.comment_id and b.block_id = r.block_id
-  where b.position is not null and r.node_kind is null
+  where b.position is not null
+    and not exists (select 1 from comment_block_ref_nodes rn
+                    where rn.comment_id = r.comment_id and rn.block_id = r.block_id
+                      and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
   union all
   select 'message_block', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
   from message_block_refs r
   join message_blocks b on b.message_id = r.message_id and b.block_id = r.block_id
-  where b.position is not null and r.node_kind is null
+  where b.position is not null
+    and not exists (select 1 from message_block_ref_nodes rn
+                    where rn.message_id = r.message_id and rn.block_id = r.block_id
+                      and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
   union all
   select 'ask_block', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
   from ask_block_refs r
   join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
-  where b.position is not null and r.node_kind is null
+  where b.position is not null
+    and not exists (select 1 from ask_block_ref_nodes rn
+                    where rn.ask_id = r.ask_id and rn.block_id = r.block_id
+                      and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
   union all
   select 'comment', c.id::text, 'replies_to', 'comment_block', c.replies_to_block, c.created_at, null
   from comments c where c.replies_to_block is not null and c.replies_to_block not like 'ask/%'
@@ -652,46 +667,49 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   join graph_nodes node on node.kind = 'block' and node.id = edge.from_id
   where edge.asserted and node.state <> 'gone'
     and case edge.from_kind
-          when 'comment_block' then case
-            when edge.kind = 'part_of' then edge.to_kind = 'comment' and exists (
-              select 1 from comment_blocks projected
-              where projected.node_kind = 'block' and projected.node_address = edge.from_id
-                and projected.position is not null
-              offset 0)
-            else exists (
-              select 1 from comment_block_refs projected
-              join comment_blocks held on held.comment_id = projected.comment_id and held.block_id = projected.block_id
-              where projected.node_kind = 'block' and projected.node_address = edge.from_id
-                and projected.kind = edge.kind and projected.to_kind = edge.to_kind
-                and projected.to_id = edge.to_id and held.position is not null
-              offset 0)
-          end
-          when 'message_block' then case
-            when edge.kind = 'part_of' then edge.to_kind = 'message' and exists (
-              select 1 from message_blocks projected
-              where projected.node_kind = 'block' and projected.node_address = edge.from_id
-                and projected.position is not null
-              offset 0)
-            else exists (
-              select 1 from message_block_refs projected
-              join message_blocks held on held.message_id = projected.message_id and held.block_id = projected.block_id
-              where projected.node_kind = 'block' and projected.node_address = edge.from_id
-                and projected.kind = edge.kind and projected.to_kind = edge.to_kind
-                and projected.to_id = edge.to_id and held.position is not null
-              offset 0)
-          end
-          when 'ask_block' then case
-            when edge.kind = 'part_of' then edge.to_kind = 'ask' and exists (
-              select 1 from ask_blocks projected
-              where projected.node_kind = 'block' and projected.node_address = edge.from_id
-                and projected.position is not null
-              offset 0)
-            else exists (
-              select 1 from ask_block_refs projected
-              join ask_blocks held on held.ask_id = projected.ask_id and held.block_id = projected.block_id
-              where projected.node_kind = 'block' and projected.node_address = edge.from_id
-                and projected.kind = edge.kind and projected.to_kind = edge.to_kind
-                and projected.to_id = edge.to_id and held.position is not null
-              offset 0)
-          end
+         when 'comment_block' then case
+           when edge.kind = 'part_of' then edge.to_kind = 'comment' and exists (
+             select 1 from comment_block_nodes projected
+             join comment_blocks held on held.comment_id = projected.comment_id and held.block_id = projected.block_id
+             where projected.node_kind = 'block' and projected.node_address = edge.from_id
+               and held.position is not null
+             offset 0)
+           else exists (
+             select 1 from comment_block_ref_nodes projected
+             join comment_blocks held on held.comment_id = projected.comment_id and held.block_id = projected.block_id
+             where projected.node_kind = 'block' and projected.node_address = edge.from_id
+               and projected.kind = edge.kind and projected.to_kind = edge.to_kind
+               and projected.to_id = edge.to_id and held.position is not null
+             offset 0)
+         end
+         when 'message_block' then case
+           when edge.kind = 'part_of' then edge.to_kind = 'message' and exists (
+             select 1 from message_block_nodes projected
+             join message_blocks held on held.message_id = projected.message_id and held.block_id = projected.block_id
+             where projected.node_kind = 'block' and projected.node_address = edge.from_id
+               and held.position is not null
+             offset 0)
+           else exists (
+             select 1 from message_block_ref_nodes projected
+             join message_blocks held on held.message_id = projected.message_id and held.block_id = projected.block_id
+             where projected.node_kind = 'block' and projected.node_address = edge.from_id
+               and projected.kind = edge.kind and projected.to_kind = edge.to_kind
+               and projected.to_id = edge.to_id and held.position is not null
+             offset 0)
+         end
+         when 'ask_block' then case
+           when edge.kind = 'part_of' then edge.to_kind = 'ask' and exists (
+             select 1 from ask_block_nodes projected
+             join ask_blocks held on held.ask_id = projected.ask_id and held.block_id = projected.block_id
+             where projected.node_kind = 'block' and projected.node_address = edge.from_id
+               and held.position is not null
+             offset 0)
+           else exists (
+             select 1 from ask_block_ref_nodes projected
+             join ask_blocks held on held.ask_id = projected.ask_id and held.block_id = projected.block_id
+             where projected.node_kind = 'block' and projected.node_address = edge.from_id
+               and projected.kind = edge.kind and projected.to_kind = edge.to_kind
+               and projected.to_id = edge.to_id and held.position is not null
+             offset 0)
+         end
         end;
