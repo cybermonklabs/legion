@@ -374,6 +374,9 @@ jobs:
       - name: One-run-at-a-time test for loadtest/run-step.sh and run-series.sh (fakes go and uv; no stack)
         run: ../../.github/scripts/harness-pool.sh start loadtest/run-step.test.sh bash loadtest/run-step.test.sh
         working-directory: packages/envoy
+      - name: Test loadtest/answers-check.sh, the implement handoff's answer table against the findings, proposals and specs (a fake dispatch; no Dispatch)
+        run: ../../.github/scripts/harness-pool.sh start loadtest/answers-check.test.sh bash loadtest/answers-check.test.sh
+        working-directory: packages/envoy
       - name: Stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no stack)
         run: ../../.github/scripts/harness-pool.sh start scripts/judge-check.test.sh bash scripts/judge-check.test.sh
         working-directory: packages/envoy
