@@ -30,9 +30,9 @@ The webhook redelivery sweep's client calls with the App's JWT alone, which GitH
 A personal token's list of projects applies to what the token reads and writes.
 `personalTokenActor` (`api/agent_tokens.go`) reads `agent_tokens.projects` with the token's row into `Credential.Projects`, and a read-only token's row reads as an empty list.
 So the token's viewer (`access.Resolve`) holds its list as it holds a broker token's: a list names which private projects the token reaches, a limited member's token as a full member's, and the token reaches no project its person does not see.
+`personalTokenActor`'s lookup of the token and its record of the token's use run on the system store, before the request's viewer is resolved.
 A personal token can edit a token, including itself, only if it sees every project in the current list and every supplied project.
 Before the edit, `updateAgentTokenScopesFrom` locks the row and refuses `400 TOKEN_PROJECTS_INPUT` if the current list includes an unseen project.
 That refusal names no project from the current list.
 The request check gives an unseen supplied key the same refusal as a nonexistent key and can name only a key from the request.
 A browser skips the current-list check but can supply only keys its person sees.
-That lookup and the record of the token's use run on the system store, before the request's viewer is resolved.
