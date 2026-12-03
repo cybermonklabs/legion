@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -14,10 +15,10 @@ import (
 
 // A resident read whose build a commit overtakes answers its own reader the version it read and
 // leaves the room no entry of it: the next read answers the commit's version. The test holds the
-// build in its render, on the render recorder's lock, until the commit's note has run, so the
-// build ends after the commit in every run.
+// build after it has taken its snapshot inside the live document's read and before it installs its
+// entry, until the commit's note has run, so the build ends after the commit in every run.
 func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
-	// Not parallel: holds documentRenders, as countRenders does.
+	t.Parallel()
 	const lead = "# Café\n\nDelete this prefix from the target.\n\n"
 	const target = "Delete this prefix from the target."
 	const read = "The overtaken build reads this target."
@@ -26,29 +27,30 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	// The version the build reads: a browser edit, which offers a build no rendering with block
-	// offsets (the room's update observer splices it), so the build renders.
 	peer.editTree(replaceRun(target, read))
 	readVersion := residentReadOracle(t, strings.Replace(prose, target, read, 1), blockID)
 	overtakingVersion := residentReadOracle(t, strings.Replace(prose, target, overtaking, 1), blockID)
 
-	builds := residentReadBuildCounter(t, service)
-	record := &renderRecord{}
-	if !documentRenders.CompareAndSwap(nil, record) {
-		t.Fatal("another test is recording the document's renders already")
-	}
-	testcleanup.Add(t, func() { documentRenders.Store(nil) })
-	record.mu.Lock()
-	held := true
-	unhold := func() {
-		if held {
-			held = false
-			record.mu.Unlock()
-		}
-	}
+	entered := make(chan struct{}, 1)
+	proceed := make(chan struct{})
+	var enterOnce sync.Once
+	unhold := sync.OnceFunc(func() { close(proceed) })
 	testcleanup.Add(t, unhold)
+	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
+	service.OnResidentBuildForTest(func(room string) {
+		if room != id {
+			return
+		}
+		held := false
+		enterOnce.Do(func() {
+			entered <- struct{}{}
+			held = true
+		})
+		if held {
+			<-proceed
+		}
+	})
 
-	before := builds()
 	type answer struct {
 		blocks []model.ArtifactBlock
 		err    error
@@ -58,23 +60,18 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 		blocks, err := service.Blocks(context.Background(), id)
 		overtaken <- answer{blocks, err}
 	}()
-	// The build has taken its snapshot of the version once it counts itself (residentRead
-	// counts inside the live document's read, before it reads the fragment).
-	testwait.Until(t, "the resident build to start", func() (int64, bool) {
-		n := builds()
-		return n, n > before
-	})
+	if _, ok := testwait.Received(t, entered); !ok {
+		t.Fatal("the resident build never reached its publish hold")
+	}
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(read, overtaking))
 	defer release()
 	// holdPeerEdit returned once the commit's update observer reached its hook: the commit's note
 	// ran under the live document's write lock before that.
+	service.OnResidentBuildForTest(nil)
 	unhold()
 	got, ok := testwait.Received(t, overtaken)
 	if !ok {
 		t.Fatal("the overtaken read did not answer")
-	}
-	if rendered := len(record.rendered()); rendered == 0 {
-		t.Fatal("the overtaken build rendered nothing: it took a rendering, so it ended before the commit and nothing overtook it")
 	}
 	if got.err != nil {
 		t.Fatalf("the overtaken read: %v", got.err)
@@ -86,6 +83,14 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	if block := got.blocks[index]; block.From != readVersion.offset.From || block.To != readVersion.offset.To || block.Token != readVersion.blockToken {
 		t.Errorf("the overtaken read answered the target as [%d:%d] %q, want the version it read: [%d:%d] %q",
 			block.From, block.To, block.Token, readVersion.offset.From, readVersion.offset.To, readVersion.blockToken)
+	}
+	if rendering := service.renderingOf(peer.room()); rendering != nil {
+		rendering.resident.mu.Lock()
+		left := rendering.resident.entry
+		rendering.resident.mu.Unlock()
+		if left != nil {
+			t.Error("the overtaken build left a resident entry in the room")
+		}
 	}
 	// Every later read answers the overtaking commit's version, though its observer is still held.
 	overtakingVersion.check(t, service, id)

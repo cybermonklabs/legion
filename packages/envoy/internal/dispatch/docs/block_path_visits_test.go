@@ -44,8 +44,14 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	dir := t.TempDir()
 	module := filepath.Join("..", "..", "..")
 	binary := filepath.Join(dir, "counted.test")
+	// The inner build takes -race only from GOFLAGS, never from this binary's own build flags,
+	// and Go refuses -covermode=count beside -race.
+	mode := "count"
+	if strings.Contains(os.Getenv("GOFLAGS"), "-race") {
+		mode = "atomic"
+	}
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
-		"-covermode=count", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
+		"-covermode="+mode, "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build counted docs tests: %v\n%s", err, out)
@@ -434,8 +440,8 @@ func (sites blockPathVisitSites) profileVisits(t *testing.T, profile string) int
 	}
 	defer func() { _ = file.Close() }() // Read only: a close error loses nothing.
 	lines := bufio.NewScanner(file)
-	if !lines.Scan() || lines.Text() != "mode: count" {
-		t.Fatalf("%s: want count-mode coverage profile, got %q (%v)", profile, lines.Text(), lines.Err())
+	if !lines.Scan() || (lines.Text() != "mode: count" && lines.Text() != "mode: atomic") {
+		t.Fatalf("%s: want count- or atomic-mode coverage profile, got %q (%v)", profile, lines.Text(), lines.Err())
 	}
 	var total int64
 	for lines.Scan() {

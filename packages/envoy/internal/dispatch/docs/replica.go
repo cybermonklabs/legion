@@ -204,6 +204,9 @@ type renderPathCounts struct {
 	// residentReadBuilds counts builds started by resident reads, one per cache miss shared
 	// by all readers of that generation while the build is in progress.
 	residentReadBuilds atomic.Uint64
+	// residentReadJoins counts resident reads that found a build of their generation in
+	// flight and waited for it instead of starting one.
+	residentReadJoins atomic.Uint64
 }
 
 // maxTouchedBlocks is the most top-level blocks one commit may change, insert or delete and still
@@ -453,6 +456,9 @@ type commitHooks struct {
 	// beforeReadPointDrain runs in atPoint after its live-document read has returned and before
 	// its drain under deliver.
 	beforeReadPointDrain atomic.Pointer[func(room string)]
+	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
+	// returned (with the snapshot taken) and before it installs its entry.
+	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 }
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write

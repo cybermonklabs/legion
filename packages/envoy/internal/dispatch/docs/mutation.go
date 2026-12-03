@@ -1478,10 +1478,10 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 	if err != nil {
 		return renderedDocument{}, documentSchemaError(err)
 	}
-	return renderedBlocks(valid, rows)
+	return assembleRenderedBlocks(valid, rows, nil)
 }
 
-// renderedDocument is a tree rendered (renderedBlocks): its canonical markdown, its blocks, and
+// renderedDocument holds a tree's canonical markdown, its blocks, and
 // its document token beside the error that refused that token. A tree holding a value no token can
 // encode outside every block still renders, so the document token's error is the caller's to
 // weigh rather than the rendering's.
@@ -1490,11 +1490,6 @@ type renderedDocument struct {
 	blocks   []model.ArtifactBlock
 	token    string
 	tokenErr error
-}
-
-// renderedBlocks renders tree and assembles its blocks with the rows already read from tree.
-func renderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow) (renderedDocument, error) {
-	return assembleRenderedBlocks(tree, rows, nil)
 }
 
 // assembleRenderedBlocks assembles the document's blocks and token. It takes exact markdown and offsets

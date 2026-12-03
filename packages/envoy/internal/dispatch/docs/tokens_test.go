@@ -58,7 +58,7 @@ func setBlockID(node *pmdoc.Node, id string) {
 }
 
 // validTokenTree is tree validated as the read cache validates it, for the reads that take a
-// validated tree (documentTokens, renderedBlocks, buildDocumentRead).
+// validated tree (documentTokens, assembleRenderedBlocks, buildDocumentRead).
 func validTokenTree(t *testing.T, tree *pmdoc.Node) pmdoc.ValidDocument {
 	t.Helper()
 	valid, err := pmdoc.ValidateDocument(tree, "BlockPathsAndTableRows")
@@ -167,13 +167,13 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = renderedBlocks(validTokenTree(t, tree), rows)
+	_, err = assembleRenderedBlocks(validTokenTree(t, tree), rows, nil)
 	if !sameError(err, want) {
-		t.Fatalf("renderedBlocks error = %v, want %v", err, want)
+		t.Fatalf("assembleRenderedBlocks error = %v, want %v", err, want)
 	}
 	var unsupported *json.UnsupportedValueError
 	if !errors.As(err, &unsupported) {
-		t.Fatalf("renderedBlocks error %v is not a *json.UnsupportedValueError", err)
+		t.Fatalf("assembleRenderedBlocks error %v is not a *json.UnsupportedValueError", err)
 	}
 	_, err = buildDocumentRead("artifact", DocumentStamp{Version: 1}, validTokenTree(t, tree))
 	if !sameError(err, want) {
