@@ -822,7 +822,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -904,7 +904,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
-            - '**/packages/envoy/internal/dispatch/aamove/**.go'
+            - '**/packages/envoy/internal/dispatch/zzmove/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
@@ -1032,7 +1032,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1195,7 +1195,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1347,7 +1347,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1528,7 +1528,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1678,7 +1678,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1816,7 +1816,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prioritystore$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/workflowstore$
-            - pkg: github.com/sjawhar/envoy/internal/dispatch/aamove$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/zzmove$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs$
@@ -1996,7 +1996,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
-            - '**/packages/envoy/internal/dispatch/aamove/**.go'
+            - '**/packages/envoy/internal/dispatch/zzmove/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
@@ -2134,7 +2134,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/graphcensus/**.go'
             - '**/packages/envoy/internal/dispatch/prioritystore/**.go'
             - '**/packages/envoy/internal/dispatch/workflowstore/**.go'
-            - '**/packages/envoy/internal/dispatch/aamove/**.go'
+            - '**/packages/envoy/internal/dispatch/zzmove/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/schemanodes/**.go'
             - '**/packages/envoy/dispatchwire/graph/**.go'
             - '**/packages/envoy/dispatchwire/events/graph.go'
@@ -2461,7 +2461,7 @@ linters:
         path: ^cmd/dispatch/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/ciphertoken' is not allowed from list 'dispatch-cipher-published-only'
       - linters: [depguard]
-        path: ^internal/dispatch/aamove/[^/]+\.go$
+        path: ^internal/dispatch/zzmove/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]
         path: ^internal/dispatch/access/[^/]+\.go$
