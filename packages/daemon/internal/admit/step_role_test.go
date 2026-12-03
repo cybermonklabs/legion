@@ -126,6 +126,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 	})
 
 	t.Run("the roles a promotion brings back", func(t *testing.T) {
+		before := slices.Clone(claim.Roles)
 		withChecker := append(slices.Clone(claim.Roles), checker)
 		for _, c := range []struct {
 			name   string
@@ -134,16 +135,16 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		}{
 			{"at step", standing(record.Issue{Phase: phase.Step}, true), withChecker},
 			{"held from step", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Step}}, true), withChecker},
-			{"at testing", standing(record.Issue{Phase: phase.Testing}, false), claim.Roles},
-			{"held from testing", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}}, false), claim.Roles},
-			{"at step with no plan rows", standing(record.Issue{Phase: phase.Step}, false), claim.Roles},
+			{"at testing", standing(record.Issue{Phase: phase.Testing}, false), before},
+			{"held from testing", standing(record.Issue{Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}}, false), before},
+			{"at step with no plan rows", standing(record.Issue{Phase: phase.Step}, false), before},
 		} {
 			if got := promotedRoles(c.member); !slices.Equal(got, c.want) {
 				t.Errorf("%s: the roles a promotion brings back = %v, want %v", c.name, got, c.want)
 			}
 		}
-		if len(claim.Roles) != 6 {
-			t.Errorf("claim.Roles = %v after promotedRoles, want Legion's six: promotedRoles must not append to it", claim.Roles)
+		if !slices.Equal(claim.Roles, before) {
+			t.Errorf("claim.Roles = %v after promotedRoles, want %v unchanged: promotedRoles must not mutate claim.Roles", claim.Roles, before)
 		}
 	})
 
