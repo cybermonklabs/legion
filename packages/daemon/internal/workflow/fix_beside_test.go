@@ -119,8 +119,8 @@ func TestAnApprovalAfterTheFixEndedStartsNoRetroBeforeTheWay(t *testing.T) {
 	assertPhase(t, r.pool, phase.Testing)
 }
 
-// A step that passes beside the fix moves the task on as it does today: the tester's pass starts
-// the review, and the fix runs on.
+// A step that passes beside the fix moves the task on as a pass with no fix running does: the
+// tester's pass starts the review, and the fix runs on.
 func TestAnApprovalBesideTheFixStartsTheNextStep(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
