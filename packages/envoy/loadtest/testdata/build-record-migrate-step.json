@@ -1,9 +1,9 @@
 {
-  "build_dirty": true,
-  "dispatch_binary_sha256": "d10eaea6eeadc543897606a62d8fdf915f07adc011f66cbdf055e5270717cab6",
-  "dispatch_commit": "7c7cadd8b0ae2132e66cebaab378317fbd9ed8de",
+  "build_dirty": false,
+  "dispatch_binary_sha256": "10fd3cfa0cdf37d8938f28a907ed33b561051f3344d575c85baf4af79cd7b65c",
+  "dispatch_commit": "c742217fef040dd2ca6f2b66f141abfff9f38436",
   "dispatch_pprof_overlay": false,
-  "dispatch_tree": null,
+  "dispatch_tree": "b7b7e18e75bb311c4515e63a9c665d720cfdca95",
   "go_version": "go1.27.3",
   "migrate_step": true,
   "migrations": [
