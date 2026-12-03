@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -93,9 +94,11 @@ func (f roleForward) forwarded() contracts.Envelope {
 // envelope carries it in holder_epoch: nil, the field left out, for 0, which is no epoch. Each
 // forward onto a holder's own agent subject writes it, and each copy written onto a role's kept
 // lane leaves it out: a kept copy is no forward, and the walk that forwards it writes the epoch of
-// the claim that walk reads.
+// the claim that walk reads. An epoch past math.MaxInt64, which no clock reading in microseconds
+// reaches before the year 292,277 and only a record written by hand can hold, is left out as no
+// epoch rather than wrapped to a negative number.
 func envelopeHolderEpoch(epoch uint64) *int64 {
-	if epoch == 0 {
+	if epoch == 0 || epoch > math.MaxInt64 {
 		return nil
 	}
 	value := int64(epoch)
