@@ -30,7 +30,7 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 		want     any // the exact `startWaitsForPod` served, or nil where the key is absent
 	}{
 		{name: "a caller in no pod stating no contract, served this daemon's own body", remote: "192.0.2.1:41000", want: object},
-		{name: "a caller at startWaitTokenContract, the newest entry", remote: "192.0.2.1:41000", contract: entryNumber(startWaitTokenContract), want: object},
+		{name: "a caller at startWaitTokenContract", remote: "192.0.2.1:41000", contract: entryNumber(startWaitTokenContract), want: object},
 		{name: "a caller just below startWaitTokenContract", remote: "192.0.2.1:41000", contract: entryNumber(startWaitTokenContract) - 1, want: roleOnly},
 		{name: "a pod at startWaitsForPodContract, below the start-wait token entry", remote: statePodAddr + ":41000", contract: entryNumber(startWaitsForPodContract), want: roleOnly},
 		{name: "a pod below startWaitsForPodContract", remote: statePodAddr + ":41000", contract: entryNumber(startWaitsForPodContract) - 1, want: nil},
@@ -59,10 +59,11 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 }
 
 // withoutStartWaitTokens serves each waiting start as its role alone, each role once and in the order
-// of its first start, whatever claim it acts on: an issue whose starts are the implementer's own claim,
-// the tester's, then a second agent of the implementer (`implementer-2`) is served `implementer`,
-// `tester`, in that order. The controls are the band keeping an entry per claim, which serves
-// `implementer` twice, and reordering the roles, which this case's second role catches.
+// of its first start, whatever claim it acts on: an issue whose starts are the tester's claim, the
+// implementer's own, then a second agent of the implementer (`implementer-2`) is served `tester`,
+// `implementer`, in that order — first-start order, not the roles' alphabetical order. The controls
+// are the band keeping an entry per claim, which serves `implementer` twice, and sorting the roles,
+// which `tester` before `implementer` catches.
 func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 	own, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
@@ -77,8 +78,8 @@ func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	issue := Issue{StartWaitsForPod: []StartWaitView{
-		{Role: claim.RoleImplementer, Token: own},
 		{Role: claim.RoleTester, Token: tester},
+		{Role: claim.RoleImplementer, Token: own},
 		{Role: claim.RoleImplementer, Token: second},
 	}}
 	served, moved := withoutStartWaitTokens(issue)
@@ -89,8 +90,8 @@ func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(body) != `["implementer","tester"]` {
-		t.Errorf("withoutStartWaitTokens serves %s, want [\"implementer\",\"tester\"]: each role once, in the order of its first start", body)
+	if string(body) != `["tester","implementer"]` {
+		t.Errorf("withoutStartWaitTokens serves %s, want [\"tester\",\"implementer\"]: each role once, in first-start order, not alphabetical", body)
 	}
 }
 

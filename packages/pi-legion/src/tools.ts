@@ -239,8 +239,8 @@ function pausedClaimName(issue: string, role: string, token: string): string {
  * same agent-vs-role rule (`pausedClaimName`), its token beside its issue and role where the token's
  * agent is not the role. The times are not the same text: `legion state` prints each at whole seconds,
  * and this line prints the daemon's own string. While the project is paused: the pause, since when, by
- * whom and why, the claims whose stop it still waits on, each by its issue and role and, for a second
- * agent of a role, its token, and how many rows it holds, which `legion state` leaves to its JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
+ * whom and why, the claims whose stop it still waits on, each by its issue and role and,
+ * where the token's agent is not the role, its token, and how many rows it holds, which `legion state` leaves to its JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
  * ended. The state carries one of the two at most, and neither before the project's first pause,
  * when the summary has no such line.
  *

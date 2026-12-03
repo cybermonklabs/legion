@@ -5130,9 +5130,8 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), min(awaits_pod_since) from outbox
-		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
-		group by issue, payload->>'role', coalesce(payload->>'claim', '') order by min(id)`, project)
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
+		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -5152,9 +5151,10 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: the claim %s a start of %s acts on names no slot", project, start.Token, issue)
 		}
 		start.Slot = slot
-		// An unnamed start and a start naming the role's own token resolve to one (role, claim); the SQL
-		// groups by the raw claim, so merge the two here, at the oldest row's place (ordered by min(id))
-		// and the earlier date.
+		// The rows come ordered by id; the starts that resolve to one (role, claim) — an unnamed start
+		// and one naming the role's own token among them — are merged here, at the oldest row's place
+		// and the earliest wait, so this loop is the one statement of the grouping, order and earliest
+		// Since.
 		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool { return w.Role == start.Role && w.Token == start.Token }); at >= 0 {
 			if start.Since.Before(waiting[issue][at].Since) {
 				waiting[issue][at].Since = start.Since

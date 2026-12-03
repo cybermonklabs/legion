@@ -130,7 +130,7 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 // row is queued first and began to wait at second. The checker's, queued after it at the store's
 // now(), began to wait at first, and its second try, which waits too, keeps that moment. The
 // tester's, whose last error reads as the same wait but whose try did not end in one, is listed
-// nowhere, as StartsWaitingForPodSince lists it nowhere. So the critic comes before the checker, which
+// nowhere. So the critic comes before the checker, which
 // is the order of their rows alone: by name and by date the checker is first. The controls are the
 // read dating each wait by its row's created_at in place of its awaits_pod_since, and the read
 // listing the roles from the newest row to the oldest.
@@ -173,10 +173,13 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 // not by the worker of the role's step, and merges the starts that resolve to one (role, claim): an
 // unnamed implementer start, a start naming the implementer's own token, and a start naming a second
 // agent (`implementer-2`) are two waiting starts — the implementer's own claim, from the unnamed and
-// the own-named rows merged at the oldest row's place and earliest date, and the second agent's — even
-// where a phases row names another agent on the step. The controls are the merge, without which the
-// own-named row is a third entry, and the resolution rule: WorkerClaimOf, which the completion handler
-// can write from `implementer-2`, would name the unnamed start by that agent's claim.
+// the own-named rows merged at the oldest row's place (the unnamed row, enqueued first) with the
+// earliest wait, and the second agent's — even where a phases row names another agent on the step. The
+// unnamed row's wait is the later of the two, so the merge takes the earlier date from the newer
+// own-named row. The controls are the merge, without which the own-named row is a third entry; the
+// earlier-date update, without which the merged start keeps the unnamed row's later wait; and the
+// resolution rule: WorkerClaimOf, which the completion handler can write from `implementer-2`, would
+// name the unnamed start by that agent's claim.
 func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -208,9 +211,9 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		must(t, err)
 		ownNamed, err := records.EnqueueID(ctx, tx, ownRow)
 		must(t, err)
-		triedOnce(t, records, tx, unnamed, at, podWaitText, &at)
+		triedOnce(t, records, tx, unnamed, later, podWaitText, &later)
 		triedOnce(t, records, tx, named, at, podWaitText, &at)
-		triedOnce(t, records, tx, ownNamed, later, podWaitText, &later)
+		triedOnce(t, records, tx, ownNamed, at, podWaitText, &at)
 
 		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
 		must(t, err)
