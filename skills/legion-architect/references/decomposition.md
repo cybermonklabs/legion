@@ -47,7 +47,7 @@ Read the child again (`dispatch read --issue <KEY>`) and call `release_children`
 
 3. Review the version you filed ("Reviewing a child's spec") before `release_children`.
 
-- `--project` is the key's prefix (`LEGSMOKE-3` → `LEGSMOKE`).
+- `--project` is the key's prefix (`ACME-3` → `ACME`).
   `--parent` is `$LEGION_ISSUE`, never a child of yours: that child's own architect files its children.
 
 - Pass no `--assignee` unless a person names one: the default keeps the tree's questions in one Inbox.

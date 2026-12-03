@@ -35,7 +35,7 @@ envoy_subscribe(["notifications.slack.T01234567.C01234567.thread.1_000.>"])
   A JID holds dots, which become extra tokens, so match a chat with `>`, never `*`.
 
 - To test routing, subscribe to `notifications.whatsapp.<phone>.<jid>.>` and publish a synthetic message to its `.message` topic: your session receives its own publish.
-  Real WhatsApp delivery also needs the listener's MCP bridge configured with a `whatsapp` server (`packages/envoy/internal/mcpbridge`).
+  Real WhatsApp delivery also needs the listener's MCP bridge configured with a `whatsapp` server (`packages/envoy/internal/mcpbridge` in cybermonklabs/legion).
 
 ```text
 envoy_subscribe(["notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.>"])

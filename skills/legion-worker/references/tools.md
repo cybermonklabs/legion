@@ -1,6 +1,6 @@
 # Getting the tool your work needs
 
-Read it before you run a build or tests in your pod, reach for a tool the image may not carry, or measure Oh My Pi's binary, and when a test fails in your pod.
+Read it before you run a build or tests in your pod or reach for a tool the image may not carry, and when a test fails in your pod.
 
 ## What runs in your pod, and what runs on the pull request
 
@@ -8,7 +8,7 @@ Read it before you run a build or tests in your pod, reach for a tool the image 
   In a gVisor pod, where the deployment runs the launcher's memory guard (it is on by default), the guard SIGKILLs near that limit the largest process that is not Legion's or an agent's, usually your command, and tells your role why; a faster fill ends every role's turn.
   In a microVM pod the pod's own kernel stops such a command instead (an agent too, where the pod requests less than its limit), and your role is told the same way.
 
-- In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and `go vet -tags e2e ./...`.
+- In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), and build the program a check drives.
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
 - A whole module's test run (`go test ./...`), a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
@@ -32,11 +32,8 @@ Read it before you run a build or tests in your pod, reach for a tool the image 
 
 - Never give a test, a migration or anything that creates or drops a database the URL in `OMP_SESSION_SQL_DSN_FILE`: it is the live sessions database every pod shares.
 
-- Give `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value of `$LEGION_TEST_PG_DSN`, your pod's own server.
-  Most suites make their own database per test.
-  These migrate the database the URL names, so give each a database of your own:
-  `packages/envoy/internal/cipher/store` and `packages/envoy/internal/dispatch/{store,delivery,redeliver}`, the Dispatch browser suite's `DATABASE_URL` and the stage scripts' `LEGION_E2E_PG_DSN`.
-  Make one with `createdb -h 127.0.0.1 -p 5433 -U legion_test "e2e_$(date +%s)"`.
+- Give a test's database URL the value of `$LEGION_TEST_PG_DSN`, your pod's own server.
+  Give a test that migrates the database its URL names a database of your own: make one with `createdb -h 127.0.0.1 -p 5433 -U legion_test "e2e_$(date +%s)"`.
 
 - Empty a database by dropping your own schemas and objects, never `public`, which takes `vector` with it.
 
@@ -64,14 +61,6 @@ Read it before you run a build or tests in your pod, reach for a tool the image 
 3. Never vendor a binary, write a substitute or put an extraction on your own `PATH`.
    A tool no runner reaches is an image change: tell the architect the tool, why you need it and the runner forms you ruled out.
 
-4. An image change carries the new name to every site an existing client's two names appear at (`git grep -n -e redis-cli -e redis-tools`), the smoke step of `packages/daemon/docker/worker.Dockerfile` included.
-   Add it to the `toolchain` row of `packages/daemon/internal/capabilities/image.go` only when every deployment's image must carry it: the probe refuses an image without it.
-
-## Before you measure Oh My Pi's binary
-
-Read the source at the fork tag `.omp-pin` names (`git ls-remote --tags https://github.com/cybermonklabs/oh-my-pi.git 'v<version>'`), and compare `"$LEGION_OMP_PATH" --version` with the pin: the pod's binary can be another build.
-Say which build each figure came from.
-
 ## The tests your pod cannot run
 
 Cite CI's run at the head for these and name each package the pod could not run.
@@ -82,20 +71,9 @@ A failure not listed is yours to explain.
   A Job's harness detects the failure in the text its tool prints and exits non-zero itself, rather than passing a wrapper's exit code on, and writes a verdict that matters to durable storage as it is produced, not at the end:
   a node can vanish soon after its pod ends.
 
-- gVisor lacks `SO_PEERPIDFD` and some terminal ioctls, so `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` of `packages/envoy` fail; `internal/dispatch/pmdoc`'s timing tests read `+Inf times`.
+- gVisor lacks `SO_PEERPIDFD` and some terminal ioctls, so a test that uses them fails in a gVisor pod.
 
 - Before you walk a path with `openat`, trust a tool's binary, set a stack limit, or report a duration measured in the pod: read `skill://legion-worker/references/gvisor.md`.
 
 - No Docker: testcontainers panic.
-  `DISPATCH_TEST_NO_CONTAINERS=1` skips `internal/dispatch/files`.
-  For the daemon's NATS tests run one server per test binary and set both variables:
-
-  ```sh
-  go run github.com/nats-io/nats-server/v2@v2.15.1 -js -p 14222 -m 18222 -sd "$TMPDIR/nats" &
-  export LEGION_TEST_NATS_URL=nats://127.0.0.1:14222 LEGION_TEST_NATS_MONITOR_URL=http://127.0.0.1:18222
-  ```
-
-  Each test's reset and leak check read the monitor port, so a test that leaves a client connected fails.
-  Pick ports no other role holds.
-
-- Never export `GOWORK=off` in `$LEGION_WORKSPACE`: the daemon's module resolves `../envoy` through `go.work`.
+  Start a server a test needs on ports no other role of the issue holds.

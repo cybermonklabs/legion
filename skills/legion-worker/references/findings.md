@@ -10,11 +10,11 @@ A finding outside your issue never becomes a `dispatch issue` you file.
 Take the first step that fits:
 
 1. **Fix it yourself.**
-   A defect that stops your work, and a defect with a clear fix, are your tree's to fix, in any repository your credentials reach, in a separate pull request of your tree, from `main`.
+   A defect that stops your work, and a defect with a clear fix, are your tree's to fix, in any repository your credentials reach, in a separate pull request of your tree, from the default branch.
    The implementer makes the fix, and a tester or a reviewer sends it to the implementer with its evidence (a tester with its red test, the reviewer in its review).
    Say so in the PR body.
    A phase worker whose issue cannot carry the fix sends it to the architect that owns its issue with `envoy_publish`;
-   that architect puts it in its own pull request from `main` or files a child.
+   that architect puts it in its own pull request from the default branch or files a child.
    If your fix touches files that another tree's open pull request changes, tell that tree's architect in a comment on the issue of that pull request, which mentions its role (`--mention 'role:legion-<its project>-<its root's key, lower case>-architect'`), names your pull request and says that you make the fix, and go on: do not wait for an answer.
 
 2. **Write to the controller.**

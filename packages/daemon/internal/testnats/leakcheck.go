@@ -19,8 +19,8 @@
 // the client's own test fail for leaving it, either way. A
 // pooled server's check depends as well on the pool's rule of one test on a server at a time and
 // on this fixture's rule of one test binary at a time on an external server, which the package
-// comment and skills/legion-worker/references/tools.md both state: every connection the server
-// holds is the holding test's binary's, so one that appeared while a test held the server is that
+// comment and the root README.md ("Development") both state: every connection the server holds
+// is the holding test's binary's, so one that appeared while a test held the server is that
 // test's own.
 
 package testnats

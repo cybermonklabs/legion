@@ -13,8 +13,7 @@ Its reader is the skill librarian, who turns a point into a rule in a skill, a r
   Never a line number: the next edit above it moves it.
   Where the head no longer shows what your sentence says, quote the text and name the commit you read it at.
 
-- **Where it belongs**: the file a reader would look in, for example
-  `skills/legion-worker/references/tools.md`; the librarian decides.
+- **Where it belongs**: the file a reader would look in; the librarian decides.
 
 - **What it replaces**, when an instruction the repository carries is wrong: quote it and its path.
 
@@ -28,7 +27,7 @@ that only restates what a skill already says.
 2. The `grep` tool, case-insensitive, over `docs/solutions/`: an older rule may say it already, or
    say the opposite, which is itself the point to report.
 
-3. The skills and role prompts the point would change (`skills/`, `packages/daemon/internal/prompts/`).
+3. The skills and role prompts the point would change (`skills/` and `packages/daemon/internal/prompts/` of cybermonklabs/legion).
    A rule one of them states is no learning.
 
 ## The comment
