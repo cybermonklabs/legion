@@ -80,9 +80,6 @@ func (n *Node) toDisplayJSON() *jsonNode {
 	return j
 }
 
-// withoutDefaults is attrs with every attribute standing at its declared default left out, or
-// nil where that leaves nothing. attrs itself is never written to, and is handed straight back
-// where it holds no default at all, which is what a block the markdown gave no attribute to has.
 func withoutDefaults(attrs, defaults Attrs) Attrs {
 	if len(attrs) == 0 {
 		return nil

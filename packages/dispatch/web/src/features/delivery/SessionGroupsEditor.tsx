@@ -129,8 +129,9 @@ const SESSION_GROUPS_NOT_LOADED = "Couldn't load the session groups.";
  *  Sessions (its members as chips, each with its ✕: the first ten, then "+N" for the rest) and
  *  Actions (Add selected, Delete group), then the line that says why an update is not drawn,
  *  while there is one. A chip shrinks to the list's width and its name wraps inside it
- *  (`AgentName`'s own `[overflow-wrap:anywhere]`): below the wide layout a link is `inline-flex`
- *  (the 44 px touch rule in styles.css), and a cut line there would end in no ellipsis. */
+ *  (`AgentName`'s own `[overflow-wrap:anywhere]`). Below 1280 px, where a pointer of the device
+ *  is coarse, the 44 px touch rule in `styles.css` makes the link `inline-flex`, and a cut line
+ *  there would end in no ellipsis. */
 function GroupCard({
   group,
   storedTitle,
@@ -472,7 +473,6 @@ export function SessionGroupsEditor({
               .join(" · ");
             return (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" key={session}>
-                {/* The checkbox's label keeps the name; the agent's live link sits beside it. */}
                 <AgentName
                   className="flex min-w-0 flex-1 basis-40 items-center"
                   control={(agentName) => (

@@ -679,7 +679,7 @@ func TestStoppingTheClientStopsItsKeeper(t *testing.T) {
 }
 
 // The keeper of an owning client that connects in the background runs no pass before that
-// client's first reconcile has succeeded (ensureStreamOnce). The deployed stream holds
+// client's first reconcile has succeeded (startKeeperOnce). The deployed stream holds
 // notifications.github.*, which the reconcile replaces with this binary's notifications.github.>
 // (reconcileSubjects), and no byte limit, which the keeper restores. A pass that read the stream
 // before the reconcile's write and wrote after it would put the replaced subject back, and as the
@@ -816,7 +816,7 @@ func TestRestoredFieldsNamesTheConsumerCapTheKeeperRaised(t *testing.T) {
 		want     string
 	}{
 		{"a cap an operator lowered", 1000, "2.10.29", fmt.Sprintf("max_consumers 1000 -> %d", streamMaxConsumers)},
-		{"a stream with no cap on the hub's 2.15.1, which caps it at 1000", -1, "2.15.1", fmt.Sprintf("max_consumers -1 -> %d", streamMaxConsumers)},
+		{"a stream with no cap on the VM hub's 2.15.1, which caps it at 1000", -1, "2.15.1", fmt.Sprintf("max_consumers -1 -> %d", streamMaxConsumers)},
 		{"a stream with no cap on 2.10.29, which leaves it unlimited", -1, "2.10.29", ""},
 		{"a stream already at the cap", streamMaxConsumers, "2.15.1", ""},
 	} {

@@ -47,7 +47,6 @@ func MatchTests(t Test, ran []TestOutcome) ([]TestOutcome, error) {
 	return matched, nil
 }
 
-// importPathForm reports whether path has the form of a Go import path.
 func importPathForm(path string) bool {
 	if path == "" || strings.ContainsFunc(path, unicode.IsSpace) {
 		return false
