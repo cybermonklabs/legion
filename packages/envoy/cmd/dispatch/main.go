@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -52,14 +53,18 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -160,12 +165,19 @@ type bootConfig struct {
 	GitHubAPIBase string
 	// VerdictAppID is DISPATCH_VERDICT_APP_ID or, when it is blank, DISPATCH_REVIEWER_APP_ID.
 	// Configure the same App as the listener's ENVOY_VERDICT_APP_ID to keep its suites out of CI.
+	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
+	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
+	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
+	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
-	// the intake records and the merge window reconcile reads (mergeWindowRepos); empty turns
-	// the window off.
+	// the intake records, the merge window reconcile reads and the window's evaluator judges
+	// (mergeWindowRepos); empty turns the window off.
 	MergeWindowRepos []string
-	IdentityHeader   string
+	// MergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL, the conflict worker the window's
+	// evaluator asks (mergeWindowWorkerURL); set whenever MergeWindowRepos names a repository.
+	MergeWindowWorkerURL string
+	IdentityHeader       string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -222,6 +234,9 @@ type bootConfig struct {
 	// five minutes; only DISPATCH_TEST_CI_RECONCILE_INTERVAL, under the test hooks, sets it, since
 	// no process-level test can wait five minutes for a pass.
 	CIReconcileInterval time.Duration
+	// CIReconcileAtStart makes the CI reconcile loop tick at startup instead of waiting one
+	// interval. Only DISPATCH_TEST_CI_RECONCILE_AT_START=1, under the test hooks, sets it.
+	CIReconcileAtStart bool
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -253,6 +268,10 @@ type bootConfig struct {
 	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test
 	// hooks, sets it, so a test sees a fill reach its timeout without waiting a deployment's out.
 	CoverageFillTimeout time.Duration
+	// CoverageFillBackoff replaces embedqueue's initial 10 s retry bound so a test can see a
+	// failed fill retried promptly. Zero keeps the default. Only DISPATCH_TEST_COVERAGE_FILL_BACKOFF,
+	// under the test hooks, sets it.
+	CoverageFillBackoff time.Duration
 	// CoverageStatementTimeout bounds the search coverage route's statement in place of
 	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, under the
 	// test hooks, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
@@ -268,12 +287,24 @@ type bootConfig struct {
 	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
 	// searchFillTableLockTimeoutFloor.
 	SearchFillLockTimeout time.Duration
+	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
+	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
+	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
+	SearchFillStandbyRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
 	// whose request holds the drain waits all of it out; resolveBootConfig refuses one longer than
 	// httpDrainBeforeDocuments (outboxStopBudget).
 	HTTPDrain time.Duration
+	// RateReadingBeforeReset sets how early the GitHub rate reading aims before a reset.
+	// Zero keeps githubrate.BeforeReset; only DISPATCH_TEST_RATE_READING_BEFORE_RESET, under the
+	// test hooks, sets it.
+	RateReadingBeforeReset time.Duration
+	// OIDCDiscoveryRetry replaces the first background wait and the spacing between failed
+	// discovery attempts for both issuers. Zero keeps the production defaults. Only
+	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, under the test hooks, sets it.
+	OIDCDiscoveryRetry time.Duration
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener
 	// rather than share the process's five-second copy; only DISPATCH_TEST_ROSTER_UNCACHED=1, under
 	// the test hooks, sets it.
@@ -601,7 +632,16 @@ func main() {
 		slog.Error("dispatch: read the renamed repositories' pairs; serving with none", "error", renamesErr)
 	}
 	renames := refs.NewRenames(renamePairs)
-	attributor := delivery.NewAttributor(renames)
+	// The repositories the merge window runs for: DISPATCH_MERGE_WINDOW_REPOS, and none where the
+	// App's key is missing, since the window then does not run (githubapp.New answers no client, and
+	// the same list starts the window below). Both Attributors take this one list,
+	// this process's and the API's (built.MergeWindowRepos), so every writer that marks a link owes
+	// the window the same reads, and a window that does not run is owed none.
+	mergeWindow := boot.MergeWindowRepos
+	if appCfg == nil || appCfg.PEM == "" {
+		mergeWindow = nil
+	}
+	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow)
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -813,6 +853,8 @@ func main() {
 		Lifetime:       ctx,
 		AnswersLatency: answersLatency,
 	}
+	// The API's Attributor owes the merge window the reads this process's does (mergeWindow).
+	built.MergeWindowRepos = mergeWindow
 	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
@@ -1000,6 +1042,9 @@ func main() {
 	redeliverLeases := reserve("webhook redelivery")
 	ciReconcileLeases := reserve("CI reconcile")
 	windowReconcileLeases := reserve("merge window reconcile")
+	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
+	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.
+	mergeWindowLeases := reserve("merge window")
 	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
 	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
 	// requests to answer holds another under its own lease.
@@ -1216,8 +1261,12 @@ func main() {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
 	}
 	var windowRefreshWake <-chan struct{}
-	if len(boot.MergeWindowRepos) != 0 && appCtx.GitHub() != nil {
+	var mergeWindowWakes []<-chan struct{}
+	if len(mergeWindow) > 0 {
 		windowRefreshWake = listenerHub.Wake(delivery.MergeWindowRefreshChannel)
+		// The evaluator wakes on writes of window facts and on events, which carry priority,
+		// board rank or issue link changes.
+		mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 	}
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1446,13 +1495,18 @@ func main() {
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {
-			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and keeps every completed suite: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID")
+			slog.Info("dispatch: CI reconcile trusts no tester or architect runs and leaves out no verdict App's check suites: both verdict App settings are unset; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID. It still records only the suites of GitHub Actions or of no App")
 		}
 		reconciler.GitHubReads = recordGitHubRead
+		// ciReconcileFirstTick selects when the loop first tries to run a leased pass.
+		ciReconcileFirstTick := duty.TickAfterInterval
+		if boot.CIReconcileAtStart {
+			ciReconcileFirstTick = duty.TickAtStart
+		}
 		// The period argument is what makes one process serve each period (duty_passes): the
 		// lease alone only keeps two passes from overlapping, and the App's budget pays for every
 		// pass that runs.
-		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, duty.TickAfterInterval, reconciler.Pass)
+		go duty.RunLeased(ctx, ciReconcileLeases, cireconcile.Lease, ciReconcileInterval, ciReconcileFirstTick, reconciler.Pass)
 		// A listener with ENVOY_CI_VERIFY on publishes a head's settlement only after this loop has
 		// read the head from GitHub after it asked, and every listener asks it to read a head it
 		// holds on a run whose end may be lost (cistore's read requests). It lists both kinds of
@@ -1468,13 +1522,29 @@ func main() {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
 	switch {
-	case len(boot.MergeWindowRepos) == 0:
-	case appCtx.GitHub() == nil:
-		slog.Info("dispatch: merge window reconcile off: it needs the GitHub App private key", "repositories", boot.MergeWindowRepos)
-	default:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
+	case len(mergeWindow) > 0:
+		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker)
+		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
+		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
+		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
+		// The window's evaluator posts the merge-window check run to each head whose verdict
+		// changed, through the App, asking the conflict worker for the answers it lacks.
+		evaluator := &mergewindow.Evaluator{
+			Pool:   database.Pool,
+			GitHub: appCtx.GitHub(),
+			Worker: conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+			Repos:  mergeWindow,
+			Log:    slog.Default(),
+			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+			},
+		}
+		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "worker", redact.URL(boot.MergeWindowWorkerURL))
+		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
+	case len(boot.MergeWindowRepos) > 0:
+		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
@@ -1487,7 +1557,8 @@ func main() {
 	// App's private key.
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
 	}
@@ -1497,6 +1568,8 @@ func main() {
 	// a client, exactly like the outbox above. Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
 	}
@@ -1618,12 +1691,13 @@ func main() {
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
-				Leases:   textVersionsLeases,
-				Horizon:  background.EventHorizon(),
-				Latency:  answersLatency,
-				Serving:  serving,
-				Events:   textVersionsEventsWake,
-				Released: textVersionsReleasedWake,
+				Leases:       textVersionsLeases,
+				Horizon:      background.EventHorizon(),
+				Latency:      answersLatency,
+				Serving:      serving,
+				Events:       textVersionsEventsWake,
+				Released:     textVersionsReleasedWake,
+				StandbyRetry: boot.SearchFillStandbyRetry,
 			}); err != nil {
 				slog.Error("dispatch: start the keyword fill", "error", err)
 			}
@@ -1641,11 +1715,14 @@ func main() {
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The three
+	// returns at once, rolling back the fill, fold or recount in flight. The four
 	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout and the route's bound and make fills fail, for a test of each.
+	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each.
 	if boot.CoverageFillTimeout > 0 {
 		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
+	}
+	if boot.CoverageFillBackoff > 0 {
+		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageFillBackoff)
 	}
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
@@ -1788,15 +1865,20 @@ func main() {
 		waitFill()
 		waitCounts()
 	}
-	httpDrain := httpDrainBeforeDocuments
-	if boot.HTTPDrain > 0 {
-		httpDrain = boot.HTTPDrain
-	}
+	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain); err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// pullRequestCloser uses the same GitHub and Envoy clients as the API.
+func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
+	if !boot.ClosePullRequests {
+		return nil
+	}
+	return prclose.New(pool, github, broker, attributor, envoyClient)
 }
 
 func defaultDataDir() (string, error) {
@@ -1973,6 +2055,11 @@ func gitHubAPIBaseRefusal(raw string) error {
 	return nil
 }
 
+// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
+// background wait after a failed discovery (1 s), the shorter of the two waits the setting
+// replaces, so a test shortens both and lengthens neither.
+const oidcDiscoveryRetryBound = time.Second
+
 // resolveBootConfig is the server's configuration from what the settings table read (env),
 // checked before anything connects. It holds the settings main hands on as values; three groups
 // reach their readers from env instead, through the table's lookup: the GitHub App credentials
@@ -2091,14 +2178,22 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
 		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
+		{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", &boot.CoverageFillBackoff},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
+		{"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", &boot.SearchFillStandbyRetry},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
+		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
+		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
 	} {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
+	}
+	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed fill, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)
 	}
 	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
 		return bootConfig{}, err
@@ -2111,15 +2206,36 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement)
 	}
+	if boot.SearchFillStandbyRetry > textversions.StandbyRetryBound {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY")), textversions.StandbyRetryBound)
+	}
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
+	}
+	if boot.RateReadingBeforeReset > githubrate.LastMinute {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_RATE_READING_BEFORE_RESET=%q (expected at most %s, the last-minute reading window)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
+	}
+	if boot.OIDCDiscoveryRetry > oidcDiscoveryRetryBound {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_OIDC_DISCOVERY_RETRY=%q (expected at most %s, the default first discovery retry wait)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_OIDC_DISCOVERY_RETRY")), oidcDiscoveryRetryBound)
 	}
 	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
+	}
+	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
+		return bootConfig{}, err
+	}
+	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
+		if value != "on" {
+			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
+		}
+		boot.ClosePullRequests = true
 	}
 	for _, setting := range []struct {
 		name   string
@@ -2132,6 +2248,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
+		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
@@ -2200,14 +2317,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
 	}
-	if err := credentialURLRefusal("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
+	if boot.EnvoyURL, err = httpURLSetting("ENVOY_URL", "the Envoy listener's URL", envoyURL); err != nil {
 		return bootConfig{}, err
 	}
-	parsed, err := url.Parse(envoyURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return bootConfig{}, fmt.Errorf("ENVOY_URL=%q (expected an absolute http(s) URL)", redact.URL(envoyURL))
-	}
-	boot.EnvoyURL = strings.TrimSuffix(envoyURL, "/")
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener
 	// applies the same one; oidc.New stays out of this function, which reads
@@ -3025,7 +3137,18 @@ func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
 	if boot.OIDCIssuer == "" {
 		return nil
 	}
-	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience)
+	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
+	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+}
+
+// oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
+// DISPATCH_TEST_OIDC_DISCOVERY_RETRY sets, as the spacing between failed attempts and as the
+// background loop's first wait, where it is set, and none of their own otherwise.
+func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
+	return []oidc.LazyOption{
+		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
+		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
+	}
 }
 
 // brokerTokenVerifier decides callers presenting an access token the secrets broker issued, under

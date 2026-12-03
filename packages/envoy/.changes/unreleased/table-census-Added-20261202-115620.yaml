@@ -11,10 +11,12 @@ body: |-
   resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"
   AND jsonPayload.msg=("dispatch_table_size" OR "dispatch_database_size") AND
   jsonPayload.day="<YYYY-MM-DD>"`. The census takes one more lease connection
-  (`store.LeasePoolSize` 33), so a server opens up to 124 connections to Postgres rather than
-  123. envoy-infra's `dispatchConnectionsPerPod` is 124 to match, the worker image's test
-  Postgres allows 1015 connections rather than 1007, and each CI lane's Postgres service allows
-  1100 rather than 1010.
+  (`store.LeasePoolSize` 34), so a server opens up to 125 connections to Postgres rather than
+  124. envoy-infra's `dispatchConnectionsPerPod` is 125 to match, the worker image's test
+  Postgres allows 1023 connections rather than 1015, and each CI lane's Postgres service allows
+  1100 rather than 1015. On the default database tier, whose 500 connections less 3 reserved
+  admitted four app pods at 124 connections each, four pods no longer fit (500 of 497): a
+  deployment on that tier with four pods holding connections at once sets a larger tier.
 time: 2026-12-02T11:56:20Z
 custom:
     Issue: INFRA-7320
