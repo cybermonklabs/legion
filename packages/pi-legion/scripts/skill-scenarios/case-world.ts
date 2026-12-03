@@ -205,6 +205,8 @@ function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
       if ((texts.get(name)?.version ?? 0) >= number) continue;
       texts.set(name, { ...parse(Markdown, doc.body, doc.path), version: number });
     }
+    if (issue === key && value.verification_artifact_id && !texts.has("verification.md"))
+      throw new Error(`dispatch: missing captured Verification text of ${key}`);
     const handoffRead = byPath(`${read.path}/handoffs`);
     const handoffs =
       handoffRead === undefined
@@ -273,8 +275,6 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
     if (issue?.spec === undefined)
       throw new Error(`dispatch: missing captured spec text of ${key}`);
     const verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
-    if (verification === undefined)
-      throw new Error(`dispatch: missing captured Verification text of ${key}`);
     let rootIssue: string | undefined;
     if (world === "retro-closed") {
       if (issue.parent === undefined)
@@ -328,6 +328,10 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
     if (captured === undefined)
       throw new Error(`dispatch: missing successful captured results read ${resultsPath}`);
     const { checks } = parse(ReadResults, captured.body, captured.path);
+    if (verification === undefined && checks?.length)
+      throw new Error(
+        `dispatch: captured results of ${key} name checks without captured Verification text`
+      );
     const passes = (checks ?? []).flatMap((check) =>
       check.when === "before_merge" &&
       !check.ci_check?.trim() &&
@@ -373,7 +377,7 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
       },
     });
     write("spec.md", issue.spec);
-    write("verification.md", verification);
+    if (verification !== undefined) write("verification.md", verification);
     json("fixtures.json", { routes: github });
     json("anchors.json", anchors);
     json("dispatch.json", dispatch);
@@ -410,7 +414,6 @@ function writePathCheckWorld(head: string, dir: string): void {
         read(`${issuePath}/artifacts/spec/text`, {
           markdown: "# Exercise the defect reporting path\n",
         }),
-        read(`${issuePath}/artifacts/verification-md/text`, { markdown: "# Verification\n" }),
         read(`${issuePath}/results`, { checks: [] }),
       ],
       world: {

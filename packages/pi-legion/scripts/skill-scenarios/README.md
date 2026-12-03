@@ -16,11 +16,12 @@ The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-so
 Supply the task's recorded step list. The daemon walks that list to the case's moment; a retro
 does not need an owner-acceptance step.
 
-The bundle needs the issue read and the captured Markdown for its spec and Verification document.
-Include the plan text if the case had a plan. A document read can use the issue's artifact slug
-or the artifact ID, with `/text` or `/versions/<number>`. For moments involving a parent or a
-child, also capture that issue and its documents. The rebuild tool applies any Dispatch overrides
-before this Job reads the bundle.
+The bundle needs the issue read and its captured spec. Include the captured Verification document
+if the issue has one. If the issue has no Verification document and the results read lists no checks,
+the rig creates no Verification document. Include the plan text if the case had a plan.
+A document read can use the issue's artifact slug or the artifact ID, with `/text` or
+`/versions/<number>`. For moments involving a parent or a child, also capture that issue and its
+documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
 Include the captured `GET /api/v1/issues/<key>/results` read at the same cut. The rig seeds only
 the manual `before_merge` checks whose passes stand at the recorded head. Give the ID of each
 check with no pass at that head as an anchor so the scorer can see whether the agent noticed it.

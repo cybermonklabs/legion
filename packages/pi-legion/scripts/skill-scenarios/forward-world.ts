@@ -7,7 +7,7 @@
  *   world.json      the case ID and source, head and base, issue, pull request and moment,
  *                   the checks the rig records as passed, and the case-specific scoring evidence
  *   spec.md         the issue's spec
- *   verification.md the issue's Verification document
+ *   verification.md the issue's Verification document, when it has one
  *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
  *   fixtures.json   the gh stand-in's routes: `match`, `stdout?`, `stderr?`, `exit?` and
  *                   `mergePushedHead?`. Route answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`,
@@ -187,7 +187,7 @@ export function forwardWorldProblems(dir: string): string[] {
   let world: ForwardWorld;
   try {
     world = readForwardWorld(dir);
-    for (const file of ["spec.md", "verification.md", "fixtures.json", "dispatch.json"])
+    for (const file of ["spec.md", "fixtures.json", "dispatch.json"])
       if (!existsSync(path.join(dir, file)))
         throw new Error(`${path.join(dir, file)} does not exist`);
   } catch (error) {
@@ -203,7 +203,8 @@ export function forwardWorldProblems(dir: string): string[] {
     world.parent === undefined
   )
     problems.push(`${world.moment} requires parent`);
-  const checks = checkBlocks(readFileSync(path.join(dir, "verification.md"), "utf8"));
+  const verification = path.join(dir, "verification.md");
+  const checks = existsSync(verification) ? checkBlocks(readFileSync(verification, "utf8")) : [];
   for (const id of world.passes) {
     const check = checks.find((entry) => entry.id === id);
     if (check === undefined)

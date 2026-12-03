@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { readForwardWorld } from "./forward-world";
+import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
 
 const issue = "/api/v1/issues/DEMO-7";
 const project = "/api/v1/projects/DEMO";
@@ -184,6 +184,61 @@ test("a staged case carries the recorded commits, documents, routes and anchors 
     ],
   });
 });
+
+test("a case without a Verification document stages no document or checks", () => {
+  const { result, output } = build({
+    ...bundle,
+    dispatch: bundle.dispatch.map((entry) => {
+      if (entry.path === issue)
+        return read(issue, { ...JSON.parse(entry.body), verification_artifact_id: "" });
+      if (entry.path === `${issue}/artifacts/verification-md/text`)
+        return {
+          ...read(`${issue}/artifacts/verification-md`, { error: "not found" }),
+          status: 404,
+        };
+      if (entry.path.startsWith(resultsPath)) return read(entry.path, { checks: [] });
+      return entry;
+    }),
+  });
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(output).passes).toEqual([]);
+  expect(forwardWorldProblems(output)).toEqual([]);
+  expect(existsSync(path.join(output, "verification.md"))).toBe(false);
+  // The seeder creates documents from this list only.
+  const captured = CaseDispatch.parse(
+    JSON.parse(readFileSync(path.join(output, "dispatch.json"), "utf8"))
+  );
+  expect(
+    captured.issues.find(({ key }) => key === bundle.issue.key)?.documents.map(({ name }) => name)
+  ).toEqual(["plan.md"]);
+});
+
+test.each(["the issue's artifact ID", "the results read"])(
+  "a case does not omit Verification when %s shows it exists",
+  (evidence) => {
+    const { result, output } = build({
+      ...bundle,
+      dispatch: bundle.dispatch
+        .filter(({ path }) => path !== `${issue}/artifacts/verification-md/text`)
+        .map((entry) => {
+          if (evidence !== "the issue's artifact ID") return entry;
+          if (entry.path === issue)
+            return read(issue, {
+              ...JSON.parse(entry.body),
+              verification_artifact_id: "verify-id",
+            });
+          if (entry.path.startsWith(resultsPath)) return read(entry.path, { checks: [] });
+          return entry;
+        }),
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("captured Verification text");
+    expect(existsSync(output)).toBe(false);
+  }
+);
 
 test("a declared task phase that contradicts the case moment is refused", () => {
   const { result, output } = build({ ...bundle, task: "Issue: DEMO-7. Phase: merging." });
