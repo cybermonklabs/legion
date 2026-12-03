@@ -2,7 +2,6 @@ package replay
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,8 +54,8 @@ func (a *Answers) Validate() error {
 	if err := conflicts.CheckRepo(a.Repo); err != nil {
 		return fmt.Errorf("answers Repo %q: %w", a.Repo, err)
 	}
-	if !shaPattern.MatchString(a.Commit) {
-		return fmt.Errorf("answers Commit %q is not a full commit SHA (40 lowercase hex digits)", a.Commit)
+	if err := sha("answers", "Commit", a.Commit); err != nil {
+		return err
 	}
 	if a.Method <= 0 {
 		return fmt.Errorf("answers Method is %d, must be positive", a.Method)
@@ -67,7 +66,7 @@ func (a *Answers) Validate() error {
 	bases := map[string]int{}
 	for i, b := range a.Bases {
 		field := fmt.Sprintf("Bases[%d]", i)
-		if err := sha(field+".Base", b.Base); err != nil {
+		if err := sha("answers", field+".Base", b.Base); err != nil {
 			return err
 		}
 		if earlier, seen := bases[b.Base]; seen {
@@ -76,15 +75,7 @@ func (a *Answers) Validate() error {
 		bases[b.Base] = i
 		for k, ans := range b.Answers {
 			aField := fmt.Sprintf("%s.Answers[%d]", field, k)
-			if ans.Question.Below != "" {
-				if err := sha(aField+".Question.Below", ans.Question.Below); err != nil {
-					return err
-				}
-			}
-			if err := sha(aField+".Question.Head", ans.Question.Head); err != nil {
-				return err
-			}
-			if err := sha(aField+".Question.Protected", ans.Question.Protected); err != nil {
+			if err := checkQuestion("answers", aField+".Question", ans.Question); err != nil {
 				return err
 			}
 			switch ans.Verdict {
@@ -94,11 +85,7 @@ func (a *Answers) Validate() error {
 			}
 		}
 		for k, p := range b.Pairs {
-			pField := fmt.Sprintf("%s.Pairs[%d]", field, k)
-			if err := sha(pField+".Pair.From", p.Pair.From); err != nil {
-				return err
-			}
-			if err := sha(pField+".Pair.To", p.Pair.To); err != nil {
+			if err := checkPair("answers", fmt.Sprintf("%s.Pairs[%d].Pair", field, k), p.Pair); err != nil {
 				return err
 			}
 		}
@@ -107,63 +94,16 @@ func (a *Answers) Validate() error {
 }
 
 // ReadAnswers reads the Answers at path, gunzipping it where the name ends in .gz, and validates it.
-func ReadAnswers(path string) (*Answers, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	var reader io.Reader = file
-	if strings.HasSuffix(path, ".gz") {
-		unzipped, err := gzip.NewReader(file)
-		if err != nil {
-			return nil, fmt.Errorf("read answers %s: %w", path, err)
-		}
-		defer unzipped.Close()
-		reader = unzipped
-	}
-	a, err := DecodeAnswers(reader)
-	if err != nil {
-		return nil, fmt.Errorf("read answers %s: %w", path, err)
-	}
-	return a, nil
-}
+func ReadAnswers(path string) (*Answers, error) { return readDocument[Answers](path, "answers") }
 
 // DecodeAnswers decodes one Answers from r and validates it.
-func DecodeAnswers(r io.Reader) (*Answers, error) {
-	a := &Answers{}
-	decoder := json.NewDecoder(r)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(a); err != nil {
-		return nil, err
-	}
-	if err := a.Validate(); err != nil {
-		return nil, err
-	}
-	return a, nil
-}
+func DecodeAnswers(r io.Reader) (*Answers, error) { return decodeDocument[Answers](r) }
 
 // WriteAnswers writes a to path as JSON, gzipped where the name ends in .gz.
-func WriteAnswers(path string, a *Answers) (err error) {
-	file, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, file.Close()) }()
-	if !strings.HasSuffix(path, ".gz") {
-		return EncodeAnswers(file, a)
-	}
-	zipped := gzip.NewWriter(file)
-	if err := EncodeAnswers(zipped, a); err != nil {
-		return err
-	}
-	return zipped.Close()
-}
+func WriteAnswers(path string, a *Answers) error { return writeDocument(path, a) }
 
 // EncodeAnswers encodes a to w as JSON.
-func EncodeAnswers(w io.Writer, a *Answers) error {
-	return json.NewEncoder(w).Encode(a)
-}
+func EncodeAnswers(w io.Writer, a *Answers) error { return json.NewEncoder(w).Encode(a) }
 
 // Shard selects a slice of a Needed's bases: the zero Shard (Total == 0, Index == 0) or Total == 1
 // takes every base; otherwise it takes the bases whose index modulo Total is Index.
@@ -199,7 +139,8 @@ func (s Shard) String() string {
 	return fmt.Sprintf("%d/%d", s.Index, s.Total)
 }
 
-// ParseShard parses "i/n" (or "" for the zero Shard).
+// ParseShard parses "i/n" (or "" for the zero Shard); "0/0" parses as the zero Shard too, which
+// String prints as "".
 func ParseShard(raw string) (Shard, error) {
 	if raw == "" {
 		return Shard{}, nil
@@ -259,14 +200,16 @@ type AnswerOptions struct {
 // opt.Shard in the returned Answers. It asks 64 questions per /v1/conflicts request with up to
 // opt.Requests requests in flight at once, and asks forward-merge pairs through
 // Client.ForwardMerges. Error answers returned by the worker (including for commits the clone
-// lacks) are kept as given. Logs record counts and elapsed times only, never a commit, path or
-// question.
+// lacks) are kept as given. Its own logs (opt.Log) record counts and elapsed times only, never a
+// commit, path or question; the conflict worker it runs logs as it does in Dispatch, through
+// slog.Default(), which names the base and the commits of each question or pair it could not
+// answer.
 func AnswerNeeded(ctx context.Context, needed *Needed, opt AnswerOptions) (*Answers, error) {
 	if err := needed.Validate(); err != nil {
 		return nil, err
 	}
-	if !shaPattern.MatchString(opt.Commit) {
-		return nil, fmt.Errorf("answer options Commit %q is not a full commit SHA (40 lowercase hex digits)", opt.Commit)
+	if err := sha("answer options", "Commit", opt.Commit); err != nil {
+		return nil, err
 	}
 	if err := opt.Shard.Validate(); err != nil {
 		return nil, err

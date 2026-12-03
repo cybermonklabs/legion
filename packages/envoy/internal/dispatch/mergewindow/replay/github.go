@@ -43,10 +43,12 @@ const gitHubFailure = "Something went wrong while executing your query."
 // fakeGitHub is the replay's GitHub: an http.Handler answering every request the window
 // reconcile (delivery.WindowReconcile's Pass and Refresh), Dispatch's attribution
 // (delivery.Attributor.RefreshPullRequestHead) and the merge window's evaluator make, from the
-// record's state at the replay's clock: the routes mergewindowtest.GitHub answers. It keeps the
-// check runs the evaluator posts and logs every request it serves. A request it does not know is
-// answered 404 and logged as unexpected. An Unread of the record makes the read it names fail as
-// GitHub's failure would, within its span alone:
+// record's state at the replay's clock: the App, its installation, the installation's
+// repositories and token mints, the repository, the default branch's rules, the reconcile's
+// GraphQL queries, the check runs' creates, patches and reads, and a pull request and its commits.
+// It keeps the check runs the evaluator posts and logs every request it serves. A request it does
+// not know is answered 404 and logged as unexpected. An Unread of the record makes the read it
+// names fail as GitHub's failure would, within its span alone:
 //
 //   - the reviews of #n: #n's reviews answer a further page, and the read of that page answers no
 //     pull request, so the reconcile marks #n's reviews alone unread;
@@ -188,7 +190,7 @@ func (g *fakeGitHub) graphQL(now time.Time, body []byte, request *Request) (int,
 	if err := json.Unmarshal(body, &q); err != nil {
 		return http.StatusBadRequest, map[string]any{"message": "Problems parsing JSON"}, false
 	}
-	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
+	data := map[string]any{"rateLimit": map[string]any{"cost": 1}}
 	var errs []any
 	switch {
 	case strings.Contains(q.Query, "mergeQueue"):
@@ -199,7 +201,7 @@ func (g *fakeGitHub) graphQL(now time.Time, body []byte, request *Request) (int,
 		data["repository"] = g.queue(now)
 	case strings.Contains(q.Query, "search("):
 		request.Query = querySearch
-		var nodes []any
+		nodes := []any{}
 		for i := range g.rec.Pulls {
 			p := &g.rec.Pulls[i]
 			// A pull request not opened by now, closed then, or with no review by then is none the
@@ -220,7 +222,7 @@ func (g *fakeGitHub) graphQL(now time.Time, body []byte, request *Request) (int,
 			}
 			nodes = append(nodes, node)
 		}
-		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}, "nodes": orEmpty(nodes)}
+		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": nil}, "nodes": nodes}
 	case strings.Contains(q.Query, "$number:Int!"):
 		request.Query = queryReviews
 		// The fake answers every pull request's reviews on one page, so the only further page it
@@ -334,7 +336,7 @@ func (g *fakeGitHub) node(p *Pull, s PullState, now time.Time) (map[string]any, 
 	}
 	return map[string]any{"number": p.Number, "state": strings.ToUpper(s.State), "updatedAt": s.UpdatedAt.UTC().Format(time.RFC3339),
 		"headRefOid": s.Head, "headRefName": p.HeadRef, "baseRefName": s.Base, "isCrossRepository": cross(g.rec.Repo, p.HeadRepo),
-		"isDraft": s.Draft, "stack": stack, "title": s.Title,
+		"isDraft": s.Draft, "stack": stack,
 		"latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": reviews}}, stackRefused
 }
 
@@ -355,14 +357,6 @@ func approved(s PullState) bool {
 // cross is whether a head repository is another than repo: a fork's, or one GitHub no longer names.
 func cross(repo, headRepo string) bool {
 	return headRepo == "" || !strings.EqualFold(headRepo, repo)
-}
-
-// orEmpty is nodes, an empty list where it is nil.
-func orEmpty(nodes []any) []any {
-	if nodes == nil {
-		return []any{}
-	}
-	return nodes
 }
 
 // createRun keeps a check run the evaluator creates, with the replay's time.

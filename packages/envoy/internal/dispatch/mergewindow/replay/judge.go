@@ -1,6 +1,7 @@
 package replay
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -276,7 +277,7 @@ func (j *judging) top(k int, post *Post, m *moment, p *pullFacts, line mergewind
 			return
 		}
 		if (onMain || trunkUnread != "") && (q.ready || q.readyUnread != "") && (above || rankUnread != "") {
-			c.open = append(c.open, fmt.Sprintf("whether #%d outranks #%d: %s", q.n, p.n, firstOf(trunkUnread, q.readyUnread, rankUnread)))
+			c.open = append(c.open, fmt.Sprintf("whether #%d outranks #%d: %s", q.n, p.n, cmp.Or(trunkUnread, q.readyUnread, rankUnread)))
 		}
 	}
 	if len(c.open) == 0 {
@@ -334,7 +335,7 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
 		above, rankUnread := aboveAny(q, []*pullFacts{r})
 		if q.stack != "" {
 			// A layer of a stack may count at the rank of a ready layer above it (R7).
-			above, rankUnread = false, firstOf(rankUnread, q.stack+": the judge follows no stack's ranks")
+			above, rankUnread = false, cmp.Or(rankUnread, q.stack+": the judge follows no stack's ranks")
 		}
 		if !above && rankUnread == "" {
 			continue
@@ -343,7 +344,7 @@ func (m *moment) holderOf(p, r *pullFacts) (string, []string) {
 		if !conflict && answerUnread == "" {
 			continue
 		}
-		if why := firstOf(trunkUnread, q.readyUnread, rankUnread, answerUnread); why != "" {
+		if why := cmp.Or(trunkUnread, q.readyUnread, rankUnread, answerUnread); why != "" {
 			open = append(open, fmt.Sprintf("whether #%d holds #%d: %s", q.n, p.n, why))
 			continue
 		}
@@ -748,7 +749,7 @@ func aboveAny(q *pullFacts, ranks []*pullFacts) (bool, string) {
 	for _, r := range ranks {
 		switch {
 		case !r.rank.Known:
-			unread = firstOf(unread, r.rank.Unread)
+			unread = cmp.Or(unread, r.rank.Unread)
 		case q.rank.Known && mergewindow.CompareRank(q.rank, r.rank) == mergewindow.Above:
 			return true, ""
 		}
@@ -810,16 +811,6 @@ func factOf(u Unread) string {
 		return fmt.Sprintf("the %s at %s", u.Kind, short(u.Head))
 	}
 	return "the " + u.Kind
-}
-
-// firstOf is the first of facts that is set, "" for none.
-func firstOf(facts ...string) string {
-	for _, f := range facts {
-		if f != "" {
-			return f
-		}
-	}
-	return ""
 }
 
 // short is a commit's first seven digits, as a verdict names it.

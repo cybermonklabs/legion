@@ -92,7 +92,6 @@ func Fold(rec *Record, answers ...*Answers) error {
 	baseOrder := make([]string, 0, len(rec.Answers))
 	byBase := make(map[string]map[conflicts.Question]foldedAnswer, len(rec.Answers))
 	answerCommits := map[string]map[conflicts.Question][]string{}
-	prevDecoded := map[[3]int]bool{}
 	decodeQuestion := func(q [3]int) conflicts.Question {
 		below := ""
 		if q[0] > 0 {
@@ -100,21 +99,13 @@ func Fold(rec *Record, answers ...*Answers) error {
 		}
 		return conflicts.Question{Below: below, Head: rec.Commits[q[1]], Protected: rec.Commits[q[2]]}
 	}
-	for _, b := range rec.Answers {
+	for bi, set := range rec.baseSets() {
+		b := &rec.Answers[bi]
 		base := rec.Commits[b.Base]
-		for _, q := range b.Added {
-			prevDecoded[q] = true
-		}
-		for _, q := range b.Removed {
-			delete(prevDecoded, q)
-		}
-		m := make(map[conflicts.Question]foldedAnswer, len(prevDecoded))
-		for q := range prevDecoded {
+		m := make(map[conflicts.Question]foldedAnswer, len(set))
+		for q := range set {
 			dq := decodeQuestion(q)
-			m[dq] = foldedAnswer{
-				answer: conflicts.Answer{Question: dq, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion},
-				source: -1,
-			}
+			m[dq] = foldedAnswer{answer: cleanAnswer(dq), source: -1}
 		}
 		for _, a := range b.Other {
 			dq := decodeQuestion(a.Question)
@@ -125,7 +116,7 @@ func Fold(rec *Record, answers ...*Answers) error {
 			m[dq] = foldedAnswer{
 				answer: conflicts.Answer{
 					Question:  dq,
-					Verdict:   conflicts.Verdict(a.Verdict),
+					Verdict:   a.Verdict,
 					Files:     files,
 					FileCount: a.FileCount,
 					Error:     a.Error,
@@ -154,18 +145,17 @@ func Fold(rec *Record, answers ...*Answers) error {
 	for ai, ans := range answers {
 		for bi, b := range ans.Bases {
 			for qi, a := range b.Answers {
-				norm := normalizeConflictAnswer(a)
 				m := byBase[b.Base]
 				if m == nil {
 					m = map[conflicts.Question]foldedAnswer{}
 					byBase[b.Base] = m
 					baseOrder = append(baseOrder, b.Base)
 				}
-				if prev, exists := m[norm.Question]; exists {
-					cs := commitsFor(b.Base, prev.source, answerCommits[b.Base][norm.Question])
-					if !sameConflictAnswer(prev.answer, norm) {
+				if prev, exists := m[a.Question]; exists {
+					cs := commitsFor(b.Base, prev.source, answerCommits[b.Base][a.Question])
+					if !sameConflictAnswer(prev.answer, a) {
 						return fmt.Errorf("answers[%d].Bases[%d].Answers[%d]: a second, different answer at base %s for question %s: had %s (commit %s), got %s (commit %s)",
-							ai, bi, qi, b.Base, formatQuestion(norm.Question), formatAnswer(prev.answer), formatCommits(cs), formatAnswer(norm), ans.Commit)
+							ai, bi, qi, b.Base, formatQuestion(a.Question), formatAnswer(prev.answer), formatCommits(cs), formatAnswer(a), ans.Commit)
 					}
 					if !slices.Contains(cs, ans.Commit) {
 						cm := answerCommits[b.Base]
@@ -173,11 +163,11 @@ func Fold(rec *Record, answers ...*Answers) error {
 							cm = map[conflicts.Question][]string{}
 							answerCommits[b.Base] = cm
 						}
-						cm[norm.Question] = append(slices.Clone(cs), ans.Commit)
+						cm[a.Question] = append(slices.Clone(cs), ans.Commit)
 					}
 					continue
 				}
-				m[norm.Question] = foldedAnswer{answer: norm, source: ai}
+				m[a.Question] = foldedAnswer{answer: a, source: ai}
 			}
 			for pi, p := range b.Pairs {
 				key := [3]string{b.Base, p.Pair.From, p.Pair.To}
@@ -247,7 +237,7 @@ func Fold(rec *Record, answers ...*Answers) error {
 		slices.SortFunc(questions, compareQuestions)
 
 		curSet := make(map[[3]int]bool, len(questions))
-		otherByQ := map[[3]int]Answer{}
+		var other []Answer
 		for _, q := range questions {
 			below := 0
 			if q.Below != "" {
@@ -266,13 +256,13 @@ func Fold(rec *Record, answers ...*Answers) error {
 					files[i] = addPath(f)
 				}
 			}
-			otherByQ[enc] = Answer{
+			other = append(other, Answer{
 				Question:  enc,
-				Verdict:   string(a.Verdict),
+				Verdict:   a.Verdict,
 				Files:     files,
 				FileCount: a.FileCount,
 				Error:     a.Error,
-			}
+			})
 		}
 
 		var added, removed [][3]int
@@ -289,14 +279,7 @@ func Fold(rec *Record, answers ...*Answers) error {
 		slices.SortFunc(added, compareEncodedQuestions)
 		slices.SortFunc(removed, compareEncodedQuestions)
 
-		var other []Answer
-		if len(otherByQ) > 0 {
-			other = make([]Answer, 0, len(otherByQ))
-			for _, a := range otherByQ {
-				other = append(other, a)
-			}
-			slices.SortFunc(other, func(a, b Answer) int { return compareEncodedQuestions(a.Question, b.Question) })
-		}
+		slices.SortFunc(other, func(a, b Answer) int { return compareEncodedQuestions(a.Question, b.Question) })
 
 		encodedBases = append(encodedBases, BaseAnswers{
 			Base:    baseIdx,
@@ -326,7 +309,6 @@ func Fold(rec *Record, answers ...*Answers) error {
 			setBases = append(setBases, addCommit(b.Base))
 		}
 		slices.Sort(setBases)
-		setBases = slices.Compact(setBases)
 		answerSets = append(answerSets, AnswerSet{
 			Commit: ans.Commit,
 			Method: ans.Method,
@@ -341,8 +323,6 @@ func Fold(rec *Record, answers ...*Answers) error {
 	rec.Answers = encodedBases
 	rec.ForwardMerges = encodedForwards
 	rec.AnswerSets = answerSets
-	rec.indexOnce = sync.Once{}
-	rec.index = nil
 
 	if err := rec.Validate(); err != nil {
 		rec.Commits = oldCommits
@@ -350,26 +330,11 @@ func Fold(rec *Record, answers ...*Answers) error {
 		rec.Answers = oldAnswers
 		rec.ForwardMerges = oldForwards
 		rec.AnswerSets = oldSets
-		rec.indexOnce = sync.Once{}
-		rec.index = nil
 		return err
 	}
+	rec.indexOnce = sync.Once{}
+	rec.index = nil
 	return nil
-}
-
-func normalizeConflictAnswer(a conflicts.Answer) conflicts.Answer {
-	files := slices.Clone(a.Files)
-	if files == nil {
-		files = []string{}
-	}
-	return conflicts.Answer{
-		Question:  a.Question,
-		Verdict:   a.Verdict,
-		Files:     files,
-		FileCount: a.FileCount,
-		Error:     a.Error,
-		Method:    conflicts.MethodVersion,
-	}
 }
 
 func sameConflictAnswer(a, b conflicts.Answer) bool {

@@ -2,6 +2,7 @@ package replay
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -38,13 +39,14 @@ func stripAnswers(t *testing.T, rec *Record) *Record {
 	return copyRec
 }
 
-// TestCollectThenAnswerAnswersEveryQuestion verifies the full slice 3 pipeline on the shared
-// fixture record with its answers stripped: Collect lists the needed questions across bases,
-// Needed and Answers round-trip through JSON (.gz), Answer answers them over a clone of the
-// fixture origin (sharded by base, without modifying the clone's config and without logging
-// commits, paths, or questions), Fold folds them into delta form, a second Collect needs nothing,
-// the final Run counts no unanswered question and posts the exact same check runs as the fixture
-// record with its own answers, and Fold refuses a second different answer and another method.
+// TestCollectThenAnswerAnswersEveryQuestion verifies the whole collect, answer and fold pipeline
+// on the shared fixture record with its answers stripped: Collect lists the needed questions
+// across bases, Needed and Answers round-trip through JSON (.gz), Answer answers them over a clone
+// of the fixture origin (sharded by base, without modifying the clone's config and without
+// logging commits, paths, or questions), Fold folds them into delta form, a second Collect needs
+// nothing, the final Run counts no unanswered question and posts the exact same check runs as the
+// fixture record with its own answers, and Fold refuses a second different answer and another
+// method.
 func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	requireDatabaseInCI(t)
 
@@ -233,8 +235,8 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	}
 	reportText := report.String()
 	for _, wantLine := range []string{
-		"answers: " + commit0 + " method 1 shard 0/2 at ",
-		"answers: " + commit1 + " method 1 shard 1/2 at ",
+		fmt.Sprintf("answers: %s method %d shard 0/2 at ", commit0, conflicts.MethodVersion),
+		fmt.Sprintf("answers: %s method %d shard 1/2 at ", commit1, conflicts.MethodVersion),
 	} {
 		if !strings.Contains(reportText, wantLine) {
 			t.Errorf("report missing %q:\n%s", wantLine, reportText)
@@ -255,7 +257,7 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	}
 
 	// 7. Fold refuses a second, different answer to one question, naming the base, the question's
-	// place, and both sets' commits, and leaves stripped unchanged.
+	// place, and both sets' commits, and leaves that question's answer in stripped as it was.
 	firstBase := ans0Back.Bases[0]
 	firstAns := firstBase.Answers[0]
 	differentVerdict := conflicts.VerdictConflict
@@ -440,14 +442,13 @@ func TestCollectAnswerFoldForwardMergeAndR4Pairs(t *testing.T) {
 // adding a new base with overlapping/removed questions, and rejecting mismatched repos and
 // per-answer method versions.
 func TestFoldDeltaEncodingAndErrors(t *testing.T) {
-	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
-	base0, base1 := sha('a'), sha('b')
-	h1, h2, h3 := sha('1'), sha('2'), sha('3')
+	base0, base1 := recSHA('a'), recSHA('b')
+	h1, h2, h3 := recSHA('1'), recSHA('2'), recSHA('3')
 	q12 := conflicts.Question{Head: h1, Protected: h2}
 	q21 := conflicts.Question{Head: h2, Protected: h1}
 	q13 := conflicts.Question{Head: h1, Protected: h3}
 
-	commitA, commitB, commitC := sha('c'), sha('d'), sha('e')
+	commitA, commitB, commitC := recSHA('c'), recSHA('d'), recSHA('e')
 	rec := smallRecord()
 	rec.Commits = nil
 	rec.Paths = nil
@@ -520,8 +521,8 @@ func TestFoldDeltaEncodingAndErrors(t *testing.T) {
 	// Report header names both AnswerSets (shard 0/2 and shard all).
 	rep := NewReport(rec, &Result{}, Judgement{}, nil).String()
 	for _, want := range []string{
-		"answers: " + commitA + " method 1 shard 0/2 at 2 bases\n",
-		"answers: " + commitB + " method 1 shard all at 1 bases\n",
+		fmt.Sprintf("answers: %s method %d shard 0/2 at 2 bases\n", commitA, conflicts.MethodVersion),
+		fmt.Sprintf("answers: %s method %d shard all at 1 bases\n", commitB, conflicts.MethodVersion),
 	} {
 		if !strings.Contains(rep, want) {
 			t.Errorf("report missing %q:\n%s", want, rep)
@@ -538,7 +539,7 @@ func TestFoldDeltaEncodingAndErrors(t *testing.T) {
 	}
 
 	// Folding a set with only forward-merge pairs at a new base adds that base to Commits and AnswerSets.
-	base2 := sha('9')
+	base2 := recSHA('9')
 	aFMOnly := &Answers{
 		Repo:   rec.Repo,
 		Commit: commitC,

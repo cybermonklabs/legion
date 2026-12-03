@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -152,10 +153,11 @@ func buildSmallFixture(t *testing.T) (*replay.Record, string, []string, []string
 }
 
 // TestTheCommandReplaysARecord exercises the full merge-window-replay command pipeline against the
-// pod's PostgreSQL server and a real git origin: collect on a stripped record, sharded answer --git
-// without modifying the clone's config, fold, collect on the complete record (needs nothing),
-// replay (exit 0, prints counts and writes --report), replay with one answer removed (exit 1 naming
-// the unanswered question), and replay --window over an uncovered span (exit 1 naming the span).
+// PostgreSQL server storetest.DatabaseURLEnv names and a real git origin: collect on a stripped
+// record, sharded answer --git without modifying the clone's config, fold, collect on the complete
+// record (needs nothing), replay (exit 0, prints counts and writes --report), replay with one
+// answer removed (exit 1 naming the unanswered question), and replay --window over an uncovered
+// span (exit 1 naming the span).
 func TestTheCommandReplaysARecord(t *testing.T) {
 	dbURL := requireDatabaseInCI(t)
 	ctx := t.Context()
@@ -254,6 +256,8 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 	if !bytes.Equal(configBefore, configAfter) {
 		t.Fatalf("answer modified clone's .git/config")
 	}
+
+	// 3. fold both shards into the stripped record.
 	completePath := filepath.Join(tmp, "complete.json.gz")
 	code, out, errOut = invoke("fold", "--record", strippedPath, "--answers", ans0Path, ans1Path, "--out", completePath)
 	if code != 0 {
@@ -287,8 +291,8 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 	for _, want := range []string{
 		"Merge window replay of " + rec.Repo,
 		": OK\n",
-		"answers: " + testBuildCommit + " method 1 shard 0/2 at ",
-		"answers: " + testBuildCommit + " method 1 shard 1/2 at ",
+		fmt.Sprintf("answers: %s method %d shard 0/2 at ", testBuildCommit, conflicts.MethodVersion),
+		fmt.Sprintf("answers: %s method %d shard 1/2 at ", testBuildCommit, conflicts.MethodVersion),
 		"Posts:",
 		"Verdict lines by kind:",
 		"Rule checks the record decided:",
@@ -306,29 +310,44 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 		t.Errorf("--report file content differs from stdout")
 	}
 
-	// 6. replay with one conflict answer removed exits 1 and names the unanswered question.
-	missingRec, err := replay.ReadRecord(completePath)
+	// 6. replay with one conflict answer removed exits 1 and names the unanswered question. The
+	// answers also hold questions only the judge looks up, whose removal leaves the replay OK, so
+	// the removed answer is one the fixture makes the evaluator ask: from #2's approval at 4m until
+	// #1 enters the queue at 20m, #1 (P1) is ready on main and outranks #2 (P2), so the evaluator
+	// asks whether #2's head lands against #1's at the first main. The record is the stripped one
+	// with both shards folded in but for that answer.
+	removedBase := rec.Main[0].SHA
+	removedHead := rec.Pulls[1].Heads[0].SHA
+	removedProtected := rec.Pulls[0].Heads[0].SHA
+	removedQ := conflicts.Question{Head: removedHead, Protected: removedProtected}
+	var shards []*replay.Answers
+	removed := 0
+	for _, ansPath := range []string{ans0Path, ans1Path} {
+		ans, err := replay.ReadAnswers(ansPath)
+		if err != nil {
+			t.Fatalf("ReadAnswers(%s): %v", ansPath, err)
+		}
+		for i := range ans.Bases {
+			if ans.Bases[i].Base != removedBase {
+				continue
+			}
+			before := len(ans.Bases[i].Answers)
+			ans.Bases[i].Answers = slices.DeleteFunc(ans.Bases[i].Answers, func(a conflicts.Answer) bool {
+				return a.Question == removedQ
+			})
+			removed += before - len(ans.Bases[i].Answers)
+		}
+		shards = append(shards, ans)
+	}
+	if removed != 1 {
+		t.Fatalf("the shards hold %d answers at %s whether %s lands against %s, want 1", removed, removedBase, removedHead, removedProtected)
+	}
+	missingRec, err := replay.ReadRecord(strippedPath)
 	if err != nil {
-		t.Fatalf("ReadRecord(complete): %v", err)
+		t.Fatalf("ReadRecord(stripped): %v", err)
 	}
-	if len(missingRec.Answers) == 0 || len(missingRec.Answers[0].Added) == 0 {
-		t.Fatalf("complete record has no recorded conflict answers to remove")
-	}
-	removedQ := missingRec.Answers[0].Added[0]
-	removedBase := missingRec.Commits[missingRec.Answers[0].Base]
-	removedHead := missingRec.Commits[removedQ[1]]
-	removedProtected := missingRec.Commits[removedQ[2]]
-	missingRec.Answers[0].Added = missingRec.Answers[0].Added[1:]
-	missingRec.Answers[0].Other = slices.DeleteFunc(missingRec.Answers[0].Other, func(a replay.Answer) bool {
-		return a.Question == removedQ
-	})
-	for i := 1; i < len(missingRec.Answers); i++ {
-		missingRec.Answers[i].Removed = slices.DeleteFunc(missingRec.Answers[i].Removed, func(q [3]int) bool {
-			return q == removedQ
-		})
-	}
-	if err := missingRec.Validate(); err != nil {
-		t.Fatalf("missingRec invalid after removing one answer: %v", err)
+	if err := replay.Fold(missingRec, shards...); err != nil {
+		t.Fatalf("Fold the shards without one answer: %v", err)
 	}
 	missingPath := filepath.Join(tmp, "missing.json.gz")
 	if err := replay.WriteRecord(missingPath, missingRec); err != nil {
@@ -532,10 +551,6 @@ if [ "$1" = "api" ] && [ "$2" = "--path" ]; then
       printf '[{"key":"RPL"}]'
       exit 0
       ;;
-    /api/v1/issues/RPL-1?as_of=*)
-      printf 'Left out at 2026-06-01T09:00:00Z: links\n{"key":"RPL-1"}'
-      exit 0
-      ;;
     /api/v1/issues/NONE-1)
       echo 'NOT_FOUND: not found' >&2
       exit 1
@@ -560,14 +575,6 @@ exit 2
 	}
 	if string(body) != `[{"key":"RPL"}]` {
 		t.Fatalf("projects body = %s", body)
-	}
-
-	body, err = reader.Get(t.Context(), "/api/v1/issues/RPL-1?as_of=2026-06-01T09:00:00Z")
-	if err != nil {
-		t.Fatalf("Get(as_of): %v", err)
-	}
-	if string(body) != `{"key":"RPL-1"}` {
-		t.Fatalf("as_of body = %s, want Left out line dropped", body)
 	}
 
 	_, err = reader.Get(t.Context(), "/api/v1/issues/NONE-1")

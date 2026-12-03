@@ -289,7 +289,7 @@ func recordAnswers(t *testing.T, origin *mergewindowtest.Origin, rec *Record, ba
 				case conflicts.VerdictError:
 					t.Fatalf("the conflict worker could not judge %+v at %s: %s", a.Question, base, a.Error)
 				}
-				answer := Answer{Question: q, Verdict: string(a.Verdict), FileCount: a.FileCount}
+				answer := Answer{Question: q, Verdict: a.Verdict, FileCount: a.FileCount}
 				for _, file := range a.Files {
 					if _, ok := paths[file]; !ok {
 						paths[file] = len(rec.Paths)

@@ -15,9 +15,9 @@ import (
 // fakeWorker is the replay's conflict worker: an http.Handler answering POST /v1/conflicts and
 // POST /v1/forward-merges as conflicts.NewHandler does, by method conflicts.MethodVersion, from the
 // record's answers at the request's base (Record.AnswerAt, Record.ForwardMergeAt). A question or
-// a pair the record holds no answer for is answered as the worker answers one it could not judge,
-// with the error noAnswer, and counted, unless miss supplies another answer (Collect). It logs
-// every request it serves; another route is answered 404.
+// a pair the record holds no answer for is counted, and answered as miss answers it where miss is
+// set (Collect), else as the worker answers one it could not judge, with the error noAnswer. It
+// logs every request it serves; another route is answered 404.
 type fakeWorker struct {
 	rec   *Record
 	clock clock.Clock
@@ -125,7 +125,7 @@ func (w *fakeWorker) answerAt(base string, q conflicts.Question) (conflicts.Answ
 	if a, ok := w.rec.AnswerAt(base, q); ok {
 		return a, true
 	}
-	if w.miss != nil && w.miss.judgeConflict != nil {
+	if w.miss != nil {
 		return w.miss.judgeConflict(base, q)
 	}
 	return conflicts.Answer{}, false
@@ -136,16 +136,17 @@ func (w *fakeWorker) forwardMergeAt(base string, pair conflicts.ForwardMergePair
 	if a, ok := w.rec.ForwardMergeAt(base, pair); ok {
 		return a, true
 	}
-	if w.miss != nil && w.miss.judgeForward != nil {
+	if w.miss != nil {
 		return w.miss.judgeForward(base, pair)
 	}
 	return conflicts.ForwardMergeAnswer{}, false
 }
 
-// describeConflictQuestion names a conflict question at base using short SHAs.
+// describeConflictQuestion names a conflict question at base using short SHAs: Head lands on
+// Below, where it is set, against Protected.
 func describeConflictQuestion(base string, q conflicts.Question) string {
 	if q.Below != "" {
-		return fmt.Sprintf("at %s: landing %s below %s against %s", short(base), short(q.Head), short(q.Below), short(q.Protected))
+		return fmt.Sprintf("at %s: landing %s on %s against %s", short(base), short(q.Head), short(q.Below), short(q.Protected))
 	}
 	return fmt.Sprintf("at %s: landing %s against %s", short(base), short(q.Head), short(q.Protected))
 }

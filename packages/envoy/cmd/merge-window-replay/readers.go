@@ -48,7 +48,7 @@ func newGHGitHubReader(repo, ownersDir string) *ghGitHubReader {
 	r := &ghGitHubReader{repo: repo}
 	if ownersDir != "" {
 		owner, _, ok := strings.Cut(repo, "/")
-		if ok && owner != "" && owner != "." && owner != ".." && !strings.ContainsAny(owner, `/\`) {
+		if ok && owner != "" && owner != "." && owner != ".." && !strings.Contains(owner, `\`) {
 			candidate := filepath.Join(ownersDir, owner)
 			if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 				r.configDir = candidate
@@ -71,7 +71,7 @@ func (r *ghGitHubReader) command(ctx context.Context, args ...string) *exec.Cmd 
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	if r.configDir != "" {
-		cmd.Env = withEnvVar(cmd.Environ(), "GH_CONFIG_DIR", r.configDir)
+		cmd.Env = append(cmd.Environ(), "GH_CONFIG_DIR="+r.configDir)
 	}
 	return cmd
 }
@@ -163,7 +163,7 @@ func (r *ghGitHubReader) GraphQL(ctx context.Context, query string, variables ma
 		return nil, fmt.Errorf("gh api graphql: %w", runErr)
 	}
 
-	data := bytes.TrimSpace(resp.Data)
+	data := resp.Data
 	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
 		return nil, errors.New("gh api graphql: response holds no data")
 	}
@@ -176,7 +176,7 @@ func (r *ghGitHubReader) GraphQL(ctx context.Context, query string, variables ma
 	if json.Unmarshal(data, &rl) == nil && rl.RateLimit != nil && rl.RateLimit.Cost > 0 {
 		r.points.Add(int64(rl.RateLimit.Cost))
 	}
-	return json.RawMessage(data), nil
+	return data, nil
 }
 
 // REST runs `gh api -i <path>`, parses the HTTP status line and headers, and returns the JSON body
@@ -252,8 +252,8 @@ type dispatchCLIReader struct {
 	readTimeout time.Duration
 }
 
-// Get runs `dispatch api --path <path>`, drops a leading "Left out at ..." line if present, and
-// wraps replay.ErrNotFound when Dispatch answers NOT_FOUND.
+// Get runs `dispatch api --path <path>`, which writes a read's "Left out at" line to stderr and
+// none to stdout, and wraps replay.ErrNotFound when Dispatch answers NOT_FOUND.
 func (r *dispatchCLIReader) Get(ctx context.Context, path string) (json.RawMessage, error) {
 	if path == "" || strings.HasPrefix(path, "-") {
 		return nil, fmt.Errorf("dispatch api: invalid path %q", path)
@@ -283,7 +283,7 @@ func (r *dispatchCLIReader) Get(ctx context.Context, path string) (json.RawMessa
 		return nil, fmt.Errorf("dispatch api %s: %w", path, runErr)
 	}
 
-	body := bytes.TrimSpace(stripLeftOutLine(stdout.Bytes()))
+	body := bytes.TrimSpace(stdout.Bytes())
 	if !json.Valid(body) {
 		return nil, fmt.Errorf("dispatch api %s: response is not valid JSON", path)
 	}
@@ -392,9 +392,7 @@ func (c *readCache) store(path string, entry cacheEntry) error {
 }
 
 func (c *readCache) warnStore(err error) {
-	if c.log != nil {
-		c.log.Warn("failed to store read cache entry", "error", err)
-	}
+	c.log.Warn("failed to store read cache entry", "error", err)
 }
 
 // cachedGitHubReader wraps a replay.GitHubReader with a disk readCache. Only successful answers
@@ -455,7 +453,7 @@ func (r *cachedDispatchReader) Get(ctx context.Context, path string) (json.RawMe
 		if entry, ok := r.cache.load(keyPath); ok {
 			if entry.NotFound {
 				if entry.NotFoundMessage != "" {
-					return nil, fmt.Errorf("%s: %w", entry.NotFoundMessage, replay.ErrNotFound)
+					return nil, cachedNotFound(entry.NotFoundMessage)
 				}
 				return nil, fmt.Errorf("dispatch api %s: %w", path, replay.ErrNotFound)
 			}
@@ -479,6 +477,13 @@ func (r *cachedDispatchReader) Get(ctx context.Context, path string) (json.RawMe
 	return body, nil
 }
 
+// cachedNotFound is a not-found answer the read cache kept: its text is the error the reader
+// answered, which already names replay.ErrNotFound, and it wraps replay.ErrNotFound.
+type cachedNotFound string
+
+func (e cachedNotFound) Error() string { return string(e) }
+func (e cachedNotFound) Unwrap() error { return replay.ErrNotFound }
+
 // parseHTTPResponse parses the status line, headers, and body emitted by `gh api -i`, skipping any
 // interim 1xx header blocks.
 func parseHTTPResponse(raw []byte) (int, http.Header, []byte, error) {
@@ -489,22 +494,16 @@ func parseHTTPResponse(raw []byte) (int, http.Header, []byte, error) {
 			return 0, nil, nil, errors.New("missing HTTP header separator")
 		}
 		lines := splitLines(head)
-		if len(lines) == 0 {
-			return 0, nil, nil, errors.New("empty HTTP status line")
-		}
 		status, err := parseStatusLine(lines[0])
 		if err != nil {
 			return 0, nil, nil, err
 		}
-		if status >= 100 && status < 200 {
+		if status < 200 {
 			rem = body
 			continue
 		}
 		headers := make(http.Header, len(lines)-1)
 		for _, line := range lines[1:] {
-			if line == "" {
-				continue
-			}
 			k, v, ok := strings.Cut(line, ":")
 			if !ok {
 				continue
@@ -609,19 +608,6 @@ func linkHasRelNext(params string) bool {
 	return false
 }
 
-// stripLeftOutLine drops a leading line starting with "Left out at " that historical `dispatch`
-// reads emit before their JSON body.
-func stripLeftOutLine(raw []byte) []byte {
-	const prefix = "Left out at "
-	if !bytes.HasPrefix(raw, []byte(prefix)) {
-		return raw
-	}
-	if idx := bytes.IndexByte(raw, '\n'); idx >= 0 {
-		return raw[idx+1:]
-	}
-	return nil
-}
-
 func isNotFoundError(msg string) bool {
 	for line := range strings.SplitSeq(msg, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "NOT_FOUND:") {
@@ -637,17 +623,4 @@ func firstLine(s string) string {
 		return strings.TrimSpace(line)
 	}
 	return s
-}
-
-// withEnvVar returns a copy of env with key=value set, replacing any existing entry for key.
-func withEnvVar(env []string, key, value string) []string {
-	prefix := key + "="
-	out := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if strings.HasPrefix(entry, prefix) {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return append(out, prefix+value)
 }

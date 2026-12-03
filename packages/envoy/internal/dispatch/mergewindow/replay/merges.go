@@ -19,17 +19,18 @@ const (
 
 // BrokenMerge is one merge R4 of dispatch://INFRA-7584/spec lists: pull request Merged moved the
 // default branch from Base at At (BaseFrom says how R4 found that moment: BaseFromMergeCommit
-// where the default branch moved to Merged's merge commit, or BaseFromDefaultBranchPush where the
-// merge commit was never a head of the default branch, as for an earlier member of a merge group,
-// and R4 took the newest default-branch push at or before the merged event), and its head
-// MergedHead adds a conflict to the head BrokenHead of the ready pull request Broken, which ranked
-// above it (MergedRank, BrokenRank) and was ready from ReadySince through the merge, at or before
-// Merged's last entry to the merge queue (Entered; At itself where Queued is false, for a merge
-// with no queue stay). Files are the files the record's answer names. Post is the place in
-// Result.Posts of the newest post with a structured verdict at MergedHead before that entry, the
-// window's verdict when it entered, and Verdict Merged's line of it; -1 and nil where none was
-// posted. Unchecked says what the record lacks where it cannot decide whether the pair belongs on
-// the list ("" where it decides it does).
+// where the default branch moved to Merged's merge commit by mergeCommitSlack after the merged
+// event, or BaseFromDefaultBranchPush where it did not, as for an earlier member of a merge group
+// or a merge commit pushed later than that, and R4 took the newest default-branch push at or
+// before the merged event, or the merged event itself where the record holds no push by then),
+// and its head MergedHead adds a conflict to the head BrokenHead of the ready pull request Broken,
+// which ranked above it (MergedRank, BrokenRank) and was ready from ReadySince through the merge,
+// at or before Merged's last entry to the merge queue (Entered; At itself where Queued is false,
+// for a merge with no queue stay). Files are the files the record's answer names. Post is the
+// place in Result.Posts of the newest post with a structured verdict at MergedHead before that
+// entry, the window's verdict when it entered, and Verdict Merged's line of it; -1 and nil where
+// none was posted. Unchecked says what the record lacks where it cannot decide whether the pair
+// belongs on the list ("" where it decides it does).
 type BrokenMerge struct {
 	Merged, Broken         int
 	At                     time.Time
@@ -47,7 +48,7 @@ type BrokenMerge struct {
 }
 
 // VerdictText is the window's verdict on Merged when it entered, in words: Held with its holders,
-// Not judged with its unread facts, Free, Queued, or no verdict posted.
+// Not judged with its unread facts, another kind by its name (kindName), or no verdict posted.
 func (b BrokenMerge) VerdictText() string {
 	v := b.Verdict
 	if v == nil {
@@ -72,13 +73,14 @@ func (b BrokenMerge) VerdictText() string {
 // request at that entry. For a pull request m merged into the default branch, the merge's moment
 // tm is when the default branch moved to carry it: the earliest Main entry whose SHA is m's merge
 // commit at or before m's merged event plus 10 minutes (GitHub marks merged after pushing), or,
-// where the merge commit is never a head of the default branch (a merge group whose head is a
-// later commit), the newest default-branch push at or before m's merged event. The facts are those
-// just before tm, when the default branch's head was B: each other pull request r based on the
-// default branch, open and ready then, whose delivery rank is above m's, ready from a time at or
-// before m's last queue entry before tm through tm, and to whose head the record answers that
-// landing m's head on B adds a conflict. A pair whose facts the record leaves open, and none
-// decided against it, is listed with Unchecked set.
+// where Main holds no such entry (a merge group whose head is a later commit, or a merge commit
+// pushed later than that), the newest default-branch push at or before m's merged event, or the
+// merged event itself where the record holds no push by then. The facts are those just before tm,
+// when the default branch's head was B: each other pull request r based on the default branch,
+// open and ready then, whose delivery rank is above m's, ready from a time at or before m's last
+// queue entry before tm through tm, and to whose head the record answers that landing m's head on
+// B adds a conflict. A pair whose facts the record leaves open, and none decided against it, is
+// listed with Unchecked set.
 func Merges(rec *Record, res *Result) []BrokenMerge { return merges(rec, res, nil) }
 
 // merges is Merges, telling needed, where set (Collect), each conflict question and forward-merge
@@ -115,12 +117,10 @@ func mergeMoment(rec *Record, p *Pull, mergedAt time.Time) (time.Time, string) {
 			if m.At.After(limit) {
 				break
 			}
-			if m.SHA == p.MergeCommit {
-				if m.At.After(mergedAt) {
-					return mergedAt, BaseFromMergeCommit
-				}
-				return m.At, BaseFromMergeCommit
+			if m.SHA != p.MergeCommit {
+				continue
 			}
+			return earliest(mergedAt, m.At), BaseFromMergeCommit
 		}
 	}
 	if len(rec.Main) > 1 {
@@ -162,7 +162,7 @@ func brokenBy(rec *Record, res *Result, p *Pull, mergedAt time.Time, needed *nee
 		if len(c.failed) > 0 {
 			continue
 		}
-		since, sinceUnread := readySince(rec, r.n, before, entered, needed)
+		since, sinceUnread := m.readySince(r.n, entered)
 		c.need(!since.IsZero() && !since.After(entered), sinceUnread, "")
 		if len(c.failed) > 0 {
 			continue
@@ -179,14 +179,14 @@ func brokenBy(rec *Record, res *Result, p *Pull, mergedAt time.Time, needed *nee
 	return list
 }
 
-// readySince is the start of pull request n's last span of readiness up to before, walking back
-// from before over the times its readiness can change; the zero time where it is not ready at
-// before. Where the walk meets a readiness the record leaves unread while the span still starts
-// after entered, it answers what the record lacks. Its moments' lookups are told to needed.
-func readySince(rec *Record, n int, before, entered time.Time, needed *neededBuilder) (time.Time, string) {
+// readySince is the start of pull request n's last span of readiness up to m, walking back from m
+// over the times its readiness can change; the zero time where it is not ready at m. Where the
+// walk meets a readiness the record leaves unread while the span still starts after entered, it
+// answers what the record lacks. Its moments' lookups are told to m.needed.
+func (m *moment) readySince(n int, entered time.Time) (time.Time, string) {
 	var since time.Time
-	for _, at := range readinessChanges(rec, n, before) {
-		f := newMoment(rec, at, needed).pull(n)
+	for _, at := range readinessChanges(m.rec, n, m.at) {
+		f := newMoment(m.rec, at, m.needed).pull(n)
 		switch {
 		case f == nil || !f.open || !f.ready && f.readyUnread == "":
 			return since, ""

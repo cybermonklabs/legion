@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -34,7 +36,7 @@ type Report struct {
 
 // UnreadNamed is one Unread of the record and the number of posts that named its fact: a line of
 // the post's structured verdict names it as unread, or, for a post with none, its title or
-// summary holds it.
+// summary names it whole (namesFact).
 type UnreadNamed struct {
 	Unread
 	Posts int
@@ -77,7 +79,7 @@ func NewReport(rec *Record, res *Result, judgement Judgement, merges []BrokenMer
 		fact := factOf(u)
 		named := unreadCounts[fact]
 		for _, post := range unmatched {
-			if strings.Contains(post.Title, fact) || strings.Contains(post.Summary, fact) {
+			if namesFact(post.Title, fact) || namesFact(post.Summary, fact) {
 				named++
 			}
 		}
@@ -85,6 +87,30 @@ func NewReport(rec *Record, res *Result, judgement Judgement, merges []BrokenMer
 	}
 	return r
 }
+
+// namesFact is whether text names fact whole: at an occurrence of fact that no letter, digit or
+// "_" runs on into, before it or after it, where fact itself begins or ends with one. So "the
+// state of #12" does not name "the state of #1".
+func namesFact(text, fact string) bool {
+	first, _ := utf8.DecodeRuneInString(fact)
+	last, _ := utf8.DecodeLastRuneInString(fact)
+	for from := 0; ; {
+		k := strings.Index(text[from:], fact)
+		if k < 0 {
+			return false
+		}
+		start, end := from+k, from+k+len(fact)
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, _ := utf8.DecodeRuneInString(text[end:])
+		if !(wordRune(first) && wordRune(before) || wordRune(last) && wordRune(after)) {
+			return true
+		}
+		from = start + 1
+	}
+}
+
+// wordRune is whether c is a letter, a digit or "_".
+func wordRune(c rune) bool { return c == '_' || unicode.IsLetter(c) || unicode.IsDigit(c) }
 
 // Unchecked is the number of unchecked items: the judge's checks the record could not decide,
 // and the pairs of the merge list whose place on it the record could not decide.
@@ -98,12 +124,32 @@ func (r Report) Unchecked() int {
 	return n
 }
 
+// Reasons is why r is not Ok, one reason for each kind of failure it holds, in words; none where
+// it is Ok.
+func (r Report) Reasons() []string {
+	var reasons []string
+	if len(r.Judgement.Breaks) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d rule breaks", len(r.Judgement.Breaks)))
+	}
+	if n := r.Unchecked(); n > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d unchecked items", n))
+	}
+	if r.Unanswered > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d unanswered questions", r.Unanswered))
+	}
+	if len(r.Foreign) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d requests to hosts outside the fakes", len(r.Foreign)))
+	}
+	if len(r.Unexpected) > 0 {
+		reasons = append(reasons, fmt.Sprintf("%d unexpected requests to fake GitHub", len(r.Unexpected)))
+	}
+	return reasons
+}
+
 // Ok is whether the replay proved the window on its record: no verdict broke a rule, every check
 // was decided, the record answered every question, and no client asked a host but the fakes or
-// asked the fake GitHub what it does not know.
-func (r Report) Ok() bool {
-	return len(r.Judgement.Breaks) == 0 && r.Unchecked() == 0 && r.Unanswered == 0 && len(r.Foreign) == 0 && len(r.Unexpected) == 0
-}
+// asked the fake GitHub what it does not know; that is, Reasons holds none.
+func (r Report) Ok() bool { return len(r.Reasons()) == 0 }
 
 // ExitCode is the exit status of the command that printed r: 0 where r is Ok, else 1.
 func ExitCode(r Report) int {
@@ -202,10 +248,7 @@ func (r Report) String() string {
 		if m.Unchecked != "" {
 			undecided = " (unchecked: " + m.Unchecked + ")"
 		}
-		baseFrom := ""
-		if m.BaseFrom != "" {
-			baseFrom = " (base from " + m.BaseFrom + ")"
-		}
+		baseFrom := " (base from " + m.BaseFrom + ")"
 		line("- #%d (%s) merged at %s onto %s%s and %s; it adds a conflict in %s to #%d at %s (%s), ready from %s; the window's verdict on #%d then: %s%s",
 			m.Merged, m.MergedRank, stamp(m.At), short(m.Base), baseFrom, entry, strings.Join(m.Files, ", "), m.Broken, short(m.BrokenHead), m.BrokenRank,
 			stamp(m.ReadySince), m.Merged, m.VerdictText(), undecided)

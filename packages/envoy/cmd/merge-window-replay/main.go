@@ -16,8 +16,7 @@
 // each question clean, so it lists only the questions the evaluator and the judge reach on clean
 // answers; once the real answers are folded in, they reach further questions. Repeat collect,
 // answer and fold until collect lists no conflict question and no forward-merge pair, then
-// replay. Measured on cybermonklabs/legion's day 2026-11-28: round 1 listed 437,184 conflict
-// questions, round 2 listed 20,640.
+// replay. replay.Collect gives the rounds measured on one day of a repository.
 //
 // The answer subcommand records the 40-hex cybermonklabs/legion commit of its own build
 // (buildversion.ConnectionBuild with its "legion@" prefix removed) in the answers file, and
@@ -36,6 +35,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -88,9 +88,6 @@ func main() {
 
 // run executes one CLI invocation and returns the process exit status (0 or 1).
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) int {
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
 	if len(args) == 0 {
 		_, _ = io.WriteString(stderr, usageText)
 		return 1
@@ -261,13 +258,9 @@ func runRecord(ctx context.Context, args []string, stdout io.Writer, log *slog.L
 		Concurrency:         concurrency,
 		DispatchConcurrency: dispatchConcurrency,
 		DispatchPace:        dispatchPace,
+		Log:                 log,
 	}
-	return executeRecord(ctx, gh, d, rawGH.Points, repo, from, to, outPath, opt, stdout, log)
-}
-
-func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.DispatchReader, points func() int64, repo string, from, to time.Time, outPath string, opt replay.RecordOptions, stdout io.Writer, log *slog.Logger) error {
 	started := time.Now()
-	opt.Log = log
 	rec, err := replay.RecordWindow(ctx, gh, d, repo, from, to, opt)
 	if err != nil {
 		return err
@@ -288,11 +281,7 @@ func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.Dispatc
 	for _, u := range rec.Unread {
 		unreadByKind[u.Kind]++
 	}
-	kinds := make([]string, 0, len(unreadByKind))
-	for k := range unreadByKind {
-		kinds = append(kinds, k)
-	}
-	slices.Sort(kinds)
+	kinds := slices.Sorted(maps.Keys(unreadByKind))
 	unreadSummary := "none"
 	if len(kinds) > 0 {
 		parts := make([]string, len(kinds))
@@ -309,9 +298,7 @@ func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.Dispatc
 		len(rec.Pulls), heads, reviews, len(rec.Issues))
 	_, _ = fmt.Fprintf(stdout, "Unread facts: %d (%s)\n", len(rec.Unread), unreadSummary)
 	_, _ = fmt.Fprintf(stdout, "Notes: %d\n", len(rec.Notes))
-	if points != nil {
-		_, _ = fmt.Fprintf(stdout, "GraphQL points spent: %d\n", points())
-	}
+	_, _ = fmt.Fprintf(stdout, "GraphQL points spent: %d\n", rawGH.Points())
 	return nil
 }
 
@@ -522,15 +509,12 @@ func runFold(ctx context.Context, args []string, stdout io.Writer) error {
 	for _, p := range answerPaths {
 		a, err := replay.ReadAnswers(p)
 		if err != nil {
-			return fmt.Errorf("read answers %s: %w", p, err)
+			return err
 		}
 		allAnswers = append(allAnswers, a)
 	}
 	if err := replay.Fold(rec, allAnswers...); err != nil {
 		return err
-	}
-	if err := rec.Validate(); err != nil {
-		return fmt.Errorf("folded record fails validation: %w", err)
 	}
 	if err := ensureParentDir(outPath); err != nil {
 		return err
@@ -604,8 +588,7 @@ func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, log
 
 	code := replay.ExitCode(report)
 	if code != 0 {
-		reason := notOkReason(report)
-		_, _ = fmt.Fprintf(stderr, "merge-window-replay replay: NOT OK (%s)\n", reason)
+		_, _ = fmt.Fprintf(stderr, "merge-window-replay replay: NOT OK (%s)\n", strings.Join(report.Reasons(), ", "))
 	}
 	return code, nil
 }
@@ -628,29 +611,6 @@ func parseWindowSpan(raw string) (time.Time, time.Time, error) {
 			from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
 	return from.UTC(), to.UTC(), nil
-}
-
-func notOkReason(r replay.Report) string {
-	var reasons []string
-	if len(r.Judgement.Breaks) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d rule breaks", len(r.Judgement.Breaks)))
-	}
-	if n := r.Unchecked(); n > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d unchecked items", n))
-	}
-	if r.Unanswered > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d unanswered questions", r.Unanswered))
-	}
-	if len(r.Foreign) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d requests to hosts outside the fakes", len(r.Foreign)))
-	}
-	if len(r.Unexpected) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d unexpected requests to fake GitHub", len(r.Unexpected)))
-	}
-	if len(reasons) == 0 {
-		return "report is not OK"
-	}
-	return strings.Join(reasons, ", ")
 }
 
 func ensureParentDir(path string) error {
@@ -714,9 +674,7 @@ func withTempDatabase(ctx context.Context, rawURL string, log *slog.Logger, fn f
 	defer func() {
 		dropErr := dropTempDatabase(adminURL, rawURL, dbName)
 		if dropErr != nil {
-			if log != nil {
-				log.Warn("failed to drop temporary replay database", "database", dbName, "error", dropErr)
-			}
+			log.Warn("failed to drop temporary replay database", "database", dbName, "error", dropErr)
 			if retErr == nil {
 				retErr = dropErr
 			}

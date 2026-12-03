@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // This file holds RecordWindow, the recorder of one past window: the two readers it reads GitHub
@@ -19,15 +22,15 @@ import (
 // history of the window's pull requests and of the default branch, recorder_dispatch.go reads
 // Dispatch's attribution of them and its issues' fields over time from Dispatch's cheap routes
 // alone: the event logs, the resolve and the projects. The recorder fills every field of the
-// record but Commits, Paths, Answers and ForwardMerges: Collect finds the questions the replay
-// asks, and Fold adds the worker's answers to them.
+// record but Commits, Paths, Answers, ForwardMerges and AnswerSets: Collect finds the questions
+// the replay asks, and Fold adds the worker's answers to them with the set each came in.
 
 // GitHubReader sends one GraphQL query, or one REST GET, to GitHub and answers its JSON. The
 // command's reader runs `gh api graphql --input -` and `gh api -i <path>`, so no token passes
 // through it.
 type GitHubReader interface {
 	// GraphQL answers the "data" member of query's answer; an answer that carries GraphQL errors
-	// is an error naming their messages.
+	// is an error naming the first of their messages.
 	GraphQL(ctx context.Context, query string, variables map[string]any) (json.RawMessage, error)
 	// REST answers the body of a GET of path (below the API's root, with its query string) and
 	// the path of its Link rel="next" in the same form, "" for none.
@@ -50,18 +53,19 @@ var ErrNotFound = errors.New("not found")
 type RecordOptions struct {
 	// Reserve is the GraphQL rate-limit points the recorder leaves to the token's other readers:
 	// where an answer's rateLimit.remaining is below it, the recorder waits until the answer's
-	// rateLimit.resetAt before it reads on. 0 is 40% of the answer's limit.
+	// rateLimit.resetAt before it reads on. 0 or less leaves the reserve to ReserveFraction.
 	Reserve int
 	// ReserveFraction, when Reserve <= 0 and ReserveFraction > 0, is the fraction of
 	// rateLimit.limit left to the token's other readers (0 < ReserveFraction < 1).
-	// When both Reserve and ReserveFraction are 0, 40% of the limit is reserved.
+	// When Reserve <= 0 and ReserveFraction is 0, 40% of the limit is reserved.
 	ReserveFraction float64
 	// Wait waits until a time: a rate limit's reset, or the backoff of a failed read. Nil waits on
 	// the wall clock.
 	Wait func(ctx context.Context, until time.Time) error
 	// Now is the recorder's clock, which gives ReadAt and each backoff's start. Nil is time.Now.
 	Now func() time.Time
-	// Log logs each phase and wait; nil logs nothing.
+	// Log logs the start and end of each phase, the progress of the pull requests' reads and each
+	// wait for a rate limit's reset; nil logs nothing.
 	Log *slog.Logger
 	// Concurrency is how many independent GitHub reads may run at once: per-pull-request queries
 	// and their pages, and batched check runs. Population and activity walks, and the reads of a
@@ -116,11 +120,11 @@ type recorder struct {
 	moves  map[int][]attributionMove
 	notes  []string
 	unread []Unread
-	// phaseCounts holds counts reported by phases at their end (for progress logging only).
-	activityItems   int
-	checkHeads      int
-	checkBatches    int
-	resolveAttempts int
+	// activityItems, checkHeads and checkBatches are counts their phases report at their end,
+	// for the progress logs alone.
+	activityItems int
+	checkHeads    int
+	checkBatches  int
 }
 
 // dispatchPacer keeps the least time between the starts of the Dispatch reads, shared by every
@@ -146,7 +150,7 @@ type dispatchPacer struct {
 // span it covers. An answer no retry mends (a stalled cursor, an activity page out of order, a
 // search over its cap) is refused, and so is a failed read of the population or the default
 // branch's activity, which no record can stand without. The record it answers passes Validate;
-// its Commits, Paths, Answers and ForwardMerges are empty (Fold fills them).
+// its Commits, Paths, Answers, ForwardMerges and AnswerSets are empty (Fold fills them).
 func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo string, from, to time.Time, opt RecordOptions) (*Record, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
@@ -156,7 +160,7 @@ func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo s
 		opt.Now = time.Now
 	}
 	if opt.Wait == nil {
-		opt.Wait = waitUntil
+		opt.Wait = func(ctx context.Context, until time.Time) error { return clock.Real().Sleep(ctx, time.Until(until)) }
 	}
 	from, to = from.UTC(), to.UTC()
 	readAt := opt.Now().UTC()
@@ -196,7 +200,7 @@ func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo s
 			return []any{"heads", r.checkHeads, "batches", r.checkBatches}
 		}},
 		{"attribution", "Dispatch's attribution", r.readAttribution, func() []any {
-			return []any{"pulls", len(r.pulls), "resolves", r.resolveAttempts, "issues_wanted", len(r.wanted)}
+			return []any{"pulls", len(r.pulls), "resolves", len(r.pulls), "issues_wanted", len(r.wanted)}
 		}},
 		{"issues", "the Dispatch issues", r.readIssues, func() []any {
 			return []any{"issues", len(r.issues), "unread", len(r.unread)}
@@ -261,27 +265,15 @@ func (r *recorder) wait(ctx context.Context, until time.Time) error {
 	return r.opt.Wait(ctx, until)
 }
 
-// waitUntil is the wall clock's wait.
-func waitUntil(ctx context.Context, until time.Time) error {
-	timer := time.NewTimer(time.Until(until))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
 // rateLimit is the rateLimit member every query of the recorder selects.
 type rateLimit struct {
-	Cost      int       `json:"cost"`
 	Limit     int       `json:"limit"`
 	Remaining int       `json:"remaining"`
 	ResetAt   time.Time `json:"resetAt"`
 }
 
-// rateLimitSelection is the selection of rateLimit each query begins with.
+// rateLimitSelection is the selection of rateLimit each query begins with. The recorder reads no
+// cost: the command's reader counts the points spent from it.
 const rateLimitSelection = `rateLimit{cost limit remaining resetAt} `
 
 // graphQL sends query with variables (try) and decodes its data into out, then keeps the reserve:
@@ -325,10 +317,8 @@ func (r *recorder) reserve(ctx context.Context, limit rateLimit) error {
 	if limit.Remaining >= keep {
 		return nil
 	}
-	if r.opt.Log != nil {
-		r.opt.Log.Info("GitHub's rate limit is below the recorder's reserve: waiting for its reset",
-			"remaining", limit.Remaining, "reserve", keep, "reset", limit.ResetAt)
-	}
+	r.logInfo("GitHub's rate limit is below the recorder's reserve: waiting for its reset",
+		"remaining", limit.Remaining, "reserve", keep, "reset", limit.ResetAt)
 	return r.wait(ctx, limit.ResetAt)
 }
 
@@ -393,22 +383,6 @@ func (r *recorder) logInfo(msg string, args ...any) {
 
 func roundSeconds(d time.Duration) float64 {
 	return math.Round(d.Seconds()*100) / 100
-}
-
-// concurrency returns the bounded worker count for GitHub read phases, at least 1.
-func (r *recorder) concurrency() int {
-	if r.opt.Concurrency <= 1 {
-		return 1
-	}
-	return r.opt.Concurrency
-}
-
-// dispatchConcurrency returns the bounded worker count for Dispatch read phases, at least 1.
-func (r *recorder) dispatchConcurrency() int {
-	if r.opt.DispatchConcurrency <= 1 {
-		return 1
-	}
-	return r.opt.DispatchConcurrency
 }
 
 // task returns a shallow copy of r with empty notes and unread buffers so an independent read job
@@ -495,9 +469,7 @@ func (r *recorder) runParallel(ctx context.Context, workers, n int, fn func(ctx 
 		return err
 	}
 	for _, sub := range subs {
-		if sub != nil {
-			r.join(sub)
-		}
+		r.join(sub)
 	}
 	return nil
 }
@@ -524,7 +496,7 @@ func (r *recorder) finish() {
 		p.pull.clip(rec.To)
 		rec.Pulls = append(rec.Pulls, p.pull)
 	}
-	for _, key := range sortedKeys(r.issues) {
+	for _, key := range slices.Sorted(maps.Keys(r.issues)) {
 		rec.Issues = append(rec.Issues, r.issues[key].issue)
 	}
 	slices.SortFunc(r.unread, func(a, b Unread) int {
@@ -596,14 +568,4 @@ func earliest(a, b time.Time) time.Time {
 		return a
 	}
 	return b
-}
-
-// sortedKeys is m's keys in order.
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
 }

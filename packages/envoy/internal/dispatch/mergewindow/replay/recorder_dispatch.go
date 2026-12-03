@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // The recorder reads Dispatch by three routes and no other, and by none of them as of a time:
@@ -21,27 +23,27 @@ import (
 //   - GET /api/v1/issues/resolve?ref=<repo>#<n>, once for each pull request, which names the
 //     issue Dispatch attributes it to now;
 //   - GET /api/v1/issues/<KEY>/events, paged by seq (indexed on the issue and its seq), of each
-//     candidate issue of a pull request and of each ancestor of an issue read; the whole log of
-//     an issue gives its creation time, its fields over time and the attribution moves of the
-//     pull requests;
+//     candidate issue of a pull request, of each issue an attribution move names and of each
+//     ancestor of an issue read; the whole log of an issue gives its creation time, its fields
+//     over time and the attribution moves of the pull requests;
 //   - GET /api/v1/projects, once.
 //
 // It never reads GET /api/v1/issues/<KEY>, which builds the issue's asks, documents, children,
 // progress and blocks, nor sends as_of, which builds a shadow of the whole event log.
 
-// The event types of an issue's log the recorder reads: the whole-issue events, whose payload is
-// the issue as the write left it, and the attribution moves.
-const (
-	attributionEventType = "issue.pull_request_attribution_changed"
-	eventPage            = 200
-)
+// eventPage is how many events one read of an issue's log asks for.
+const eventPage = 200
 
+// issueStateEvents are the event types of an issue's log the recorder reads besides the
+// attribution moves (delivery.AttributionEventType): the whole-issue events, whose payload is the
+// issue as the write left it.
 var issueStateEvents = []string{"issue.created", "issue.updated", "issue.closed"}
 
-// excludedEventTypes is the exclude_types of an issue's event reads: the comment, document, ask,
-// result, message, handoff, block, child, thread and suggestion events and the claim and role
-// holder events, which carry no field the record holds. Dispatch takes at most 50 and refuses a
-// type it does not write, so the list is cut from contracts.DispatchEventTypes.
+// excludedEventTypes is the exclude_types of an issue's event reads: the comment, artifact, ask,
+// result, message, handoff, block, child, thread and suggestion events, the claim, release, role
+// holder and deploy events of an issue, decision.kept and role.undelivered, which carry no field
+// the record holds. Dispatch takes at most 50 and refuses a type it does not write, so the list
+// is cut from contracts.DispatchEventTypes.
 var excludedEventTypes = func() string {
 	prefixes := []string{"comment.", "artifact.", "ask.", "result.", "message.", "handoff.", "block.", "child.", "thread.", "suggestion."}
 	others := []string{"issue.role_holders_changed", "issue.claimed", "issue.released", "issue.deployed", "decision.kept", "role.undelivered"}
@@ -99,8 +101,8 @@ type dispatchEvent struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
-// attributionMove is an issue.pull_request_attribution_changed event: pull request Number of Repo
-// moved from the issue From to the issue To ("" for none) at At.
+// attributionMove is one issue.pull_request_attribution_changed event of a pull request: at At,
+// the event's Seq, it moved from the issue From to the issue To ("" for none).
 type attributionMove struct {
 	At       time.Time
 	Seq      int
@@ -134,9 +136,8 @@ type resolution struct {
 // attribution: that issue, and each Dispatch key its head branch, its body's `Dispatch:` trailer
 // and its titles name. readIssues reads their logs and folds the attribution out of them.
 func (r *recorder) readAttribution(ctx context.Context) error {
-	r.resolveAttempts = len(r.pulls)
 	resolved := make([]resolution, len(r.pulls))
-	err := r.runParallel(ctx, r.dispatchConcurrency(), len(r.pulls), func(ctx context.Context, sub *recorder, i int) error {
+	err := r.runParallel(ctx, max(r.opt.DispatchConcurrency, 1), len(r.pulls), func(ctx context.Context, sub *recorder, i int) error {
 		res := sub.resolve(ctx, r.pulls[i])
 		if res.err != nil && fatal(ctx, res.err) {
 			return res.err
@@ -242,7 +243,7 @@ func (r *recorder) readIssues(ctx context.Context) error {
 			r.issues[key] = &issueRead{}
 		}
 		reads := make([]*issueRead, len(wave))
-		err := r.runParallel(ctx, r.dispatchConcurrency(), len(wave), func(ctx context.Context, sub *recorder, i int) error {
+		err := r.runParallel(ctx, max(r.opt.DispatchConcurrency, 1), len(wave), func(ctx context.Context, sub *recorder, i int) error {
 			key := wave[i]
 			read, err := sub.readIssue(ctx, key, population)
 			if err != nil {
@@ -292,11 +293,11 @@ func (r *recorder) readIssues(ctx context.Context) error {
 // it) it is unread, else it is dropped, as is an issue created at or after To.
 func (r *recorder) settleIssues() {
 	var unheld, late []string
-	for _, key := range sortedKeys(r.issues) {
+	for _, key := range slices.Sorted(maps.Keys(r.issues)) {
 		read := r.issues[key]
 		switch {
 		case read.empty && r.named[key]:
-			read.empty, read.failed = false, fmt.Errorf("Dispatch's event log of %s holds no event", key)
+			read.failed = fmt.Errorf("Dispatch's event log of %s holds no event", key)
 			r.note("the issue %s: unread: %v", key, read.failed)
 		case read.empty:
 			unheld = append(unheld, key)
@@ -310,7 +311,7 @@ func (r *recorder) settleIssues() {
 		r.note("%s, which a pull request's head branch, title or body names, hold no event in Dispatch's event logs: they are no Dispatch issue and the record holds none of them", strings.Join(unheld, ", "))
 	}
 	if len(late) > 0 {
-		r.note("%s, which a pull request's head branch, title, body or resolve names, were created at or after %s: the record holds none of them", strings.Join(late, ", "), stamp(r.rec.To))
+		r.note("%s, which a pull request's head branch, title, body or resolve, or an attribution move, names, were created at or after %s: the record holds none of them", strings.Join(late, ", "), stamp(r.rec.To))
 	}
 }
 
@@ -320,7 +321,7 @@ func (r *recorder) settleIssues() {
 func (r *recorder) readIssue(ctx context.Context, key string, population map[int]bool) (*issueRead, error) {
 	issue := Issue{Key: key}
 	var moves []issueMove
-	events, after := 0, 0
+	after := 0
 	for {
 		query := url.Values{"order": {"asc"}, "after": {strconv.Itoa(after)}, "limit": {strconv.Itoa(eventPage)}, "exclude_types": {excludedEventTypes}}
 		var page []dispatchEvent
@@ -330,7 +331,6 @@ func (r *recorder) readIssue(ctx context.Context, key string, population map[int
 			}
 			return nil, err
 		}
-		events += len(page)
 		for _, e := range page {
 			if e.Seq <= after {
 				return nil, refuse("Dispatch's event log of %s answers seq %d on the page after seq %d", key, e.Seq, after)
@@ -348,7 +348,7 @@ func (r *recorder) readIssue(ctx context.Context, key string, population map[int
 				}
 				issue.States = append(issue.States, payload.state(at))
 				issue.Project, issue.Number = cmp.Or(issue.Project, payload.Project), cmp.Or(issue.Number, payload.Number)
-			case e.Type == attributionEventType:
+			case e.Type == delivery.AttributionEventType:
 				var payload struct {
 					Repo   string  `json:"repo"`
 					Number int     `json:"number"`
@@ -371,7 +371,7 @@ func (r *recorder) readIssue(ctx context.Context, key string, population map[int
 		}
 	}
 	switch {
-	case events == 0:
+	case after == 0:
 		return &issueRead{empty: true}, nil
 	case len(issue.States) == 0:
 		return nil, fmt.Errorf("Dispatch's event log of %s holds no event that carries its fields", key)
@@ -585,7 +585,7 @@ func (r *recorder) unreadIssues() {
 			r.addUnread(Unread{Fact: fmt.Sprintf("the Dispatch issue of #%d", p.Number), Pull: p.Number, Kind: UnreadAttribution, From: a.At, To: to})
 		}
 	}
-	for _, key := range sortedKeys(r.issues) {
+	for _, key := range slices.Sorted(maps.Keys(r.issues)) {
 		if read := r.issues[key]; read.failed == nil && failed[key] {
 			r.note("%s: an issue above it on its parent chain is unread, so the attribution to it is unread", key)
 		}

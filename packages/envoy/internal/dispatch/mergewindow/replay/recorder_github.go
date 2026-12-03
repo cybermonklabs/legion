@@ -56,7 +56,7 @@ const timelineItemTypes = `ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_E
 const timelineNodes = `__typename ` +
 	`...on AddedToMergeQueueEvent{createdAt} ` +
 	`...on RemovedFromMergeQueueEvent{createdAt reason} ` +
-	`...on HeadRefForcePushedEvent{createdAt beforeCommit{oid} afterCommit{oid}} ` +
+	`...on HeadRefForcePushedEvent{createdAt afterCommit{oid}} ` +
 	`...on PullRequestCommit{commit{oid committedDate}} ` +
 	`...on BaseRefChangedEvent{createdAt previousRefName currentRefName} ` +
 	`...on ReadyForReviewEvent{createdAt} ` +
@@ -205,7 +205,6 @@ type ghItem struct {
 	Typename            string     `json:"__typename"`
 	CreatedAt           *time.Time `json:"createdAt"`
 	Reason              string     `json:"reason"`
-	BeforeCommit        *ghObject  `json:"beforeCommit"`
 	AfterCommit         *ghObject  `json:"afterCommit"`
 	PreviousRefName     string     `json:"previousRefName"`
 	CurrentRefName      string     `json:"currentRefName"`
@@ -491,7 +490,7 @@ func (r *recorder) readPulls(ctx context.Context) error {
 	total := len(r.pulls)
 	started := time.Now()
 	var done atomic.Int64
-	err := r.runParallel(ctx, r.concurrency(), total, func(ctx context.Context, sub *recorder, i int) error {
+	err := r.runParallel(ctx, max(r.opt.Concurrency, 1), total, func(ctx context.Context, sub *recorder, i int) error {
 		p := r.pulls[i]
 		if err := sub.readPull(ctx, p); err != nil {
 			return err
@@ -1456,15 +1455,15 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 			fact, stamp(start), p.HeadRefName, short(head))
 	}
 	heads := []HeadAt{{At: p.CreatedAt, SHA: head}}
-	// commits is what readPushBounds read of p's commits, at the first break, and any commit read
-	// alone by oid because p's commits did not list it.
+	// commits is what readPushBounds read of p's commits, at the first break, and each commit read
+	// alone by oid because p's commits did not list it, with the error of that read (nil where it
+	// answered).
 	var commits struct {
 		read      bool
 		listed    map[string]bool
 		unbounded []string
 		err       error
-		byOID     map[string]bool
-		oidErr    map[string]error
+		byOID     map[string]error
 	}
 	gap := func(previous, item activityItem) error {
 		y := item.Before
@@ -1479,21 +1478,19 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 				return commits.err
 			}
 		}
-		if commits.err == nil && !commits.listed[y] && !commits.byOID[y] {
-			if commits.byOID == nil {
-				commits.byOID = map[string]bool{}
-			}
-			commits.byOID[y] = true
+		_, readByOID := commits.byOID[y]
+		if commits.err == nil && !commits.listed[y] && !readByOID {
 			b, ok, tooMany, err := r.readCommitPushBound(ctx, y)
 			if err != nil && fatal(ctx, err) {
 				return err
 			}
+			if commits.byOID == nil {
+				commits.byOID = map[string]error{}
+			}
+			commits.byOID[y], readByOID = err, true
 			switch {
 			case err != nil:
-				if commits.oidErr == nil {
-					commits.oidErr = map[string]error{}
-				}
-				commits.oidErr[y] = err
+				// The read's error stands in byOID.
 			case tooMany:
 				commits.unbounded = append(commits.unbounded, y)
 			case ok:
@@ -1505,12 +1502,12 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 		switch {
 		case commits.err != nil:
 			why = fmt.Sprintf("the check suites of its commits are unread (%v)", commits.err)
-		case commits.oidErr[y] != nil:
-			why = commits.oidErr[y].Error()
+		case commits.byOID[y] != nil:
+			why = commits.byOID[y].Error()
 		case slices.Contains(commits.unbounded, y):
 			why = "it holds more check suites than the ten read, so its first pull_request check suite is not known"
 		case !bound:
-			if commits.byOID[y] {
+			if readByOID {
 				why = "GitHub answers it by oid with no check suite of a pull_request or pull_request_target workflow run among the ten read"
 			} else {
 				why = fmt.Sprintf("it is no commit of #%d that GitHub answers with a check suite of a pull_request or pull_request_target workflow run among the ten read", n)
@@ -1525,7 +1522,7 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 		from := latest(previous.Timestamp, b.committed)
 		r.addUnread(Unread{Fact: fact, Pull: n, Kind: UnreadState, From: from, To: b.suite})
 		how := ""
-		if commits.byOID[y] {
+		if readByOID {
 			how = " (read by oid)"
 		}
 		r.note("%s: %s from %s, unread from %s to then: %s; the first check suite of a pull_request or pull_request_target workflow run at %s%s was created at %s, "+
@@ -1814,7 +1811,7 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		}
 		return out, nil
 	}
-	err := r.runParallel(ctx, r.concurrency(), len(batches), func(ctx context.Context, sub *recorder, i int) error {
+	err := r.runParallel(ctx, max(r.opt.Concurrency, 1), len(batches), func(ctx context.Context, sub *recorder, i int) error {
 		got, err := readHeads(ctx, sub, batches[i])
 		if err == nil {
 			answers[i] = got

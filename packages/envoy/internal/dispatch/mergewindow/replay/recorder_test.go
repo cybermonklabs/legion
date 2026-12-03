@@ -2,6 +2,7 @@ package replay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // recSHA is a commit SHA of one repeated digit.
@@ -51,7 +53,8 @@ type restAnswer struct {
 }
 
 // recorderFake is GitHub and Dispatch as the recorder fixture holds them: each answer by its key
-// (fakeReads.key), each key failing fail[key] times before it answers, and every read counted.
+// (the operation or route and its variables, as GraphQL, REST and Get spell it), each key failing
+// fail[key] times before it answers, and every read counted.
 type recorderFake struct {
 	t        *testing.T
 	graphQL  map[string]any
@@ -246,7 +249,7 @@ func (f *recorderFake) Get(_ context.Context, path string) (json.RawMessage, err
 			f.t.Errorf("an event read %s is not ordered asc by 200 with at most 50 excluded types", path)
 		}
 		for _, kind := range excluded {
-			if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known || slices.Contains(issueStateEvents, kind) || kind == attributionEventType {
+			if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known || slices.Contains(issueStateEvents, kind) || kind == delivery.AttributionEventType {
 				f.t.Errorf("an event read excludes %q, which Dispatch refuses or the recorder reads", kind)
 			}
 		}
@@ -298,14 +301,7 @@ func detail(node map[string]any, body string, writers []string, reviews, timelin
 
 // page is one page of a connection.
 func page(next string, nodes ...any) map[string]any {
-	return map[string]any{"pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": cmpOr(next, "end")}, "nodes": append([]any{}, nodes...)}
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+	return map[string]any{"pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": cmp.Or(next, "end")}, "nodes": append([]any{}, nodes...)}
 }
 
 // commitsPage is a page of a pull request's commits as the commits query answers it.
@@ -516,19 +512,19 @@ func recorderFixture(t *testing.T) *recorderFake {
 		"events|RPL-1|0": []any{
 			logEvent(1, "issue.created", -3*time.Hour, issuePayload("RPL-1", 2, "a", "", "todo", -3*time.Hour)),
 			logEvent(2, "issue.updated", -time.Hour, issuePayload("RPL-1", 1, "b", "RPL-9", "in_progress", -3*time.Hour, url1)),
-			logEvent(3, attributionEventType, min(-29), move("o/r", 1, "", "RPL-1")),
+			logEvent(3, delivery.AttributionEventType, min(-29), move("o/r", 1, "", "RPL-1")),
 			logEvent(4, "deploy.recorded", min(1), map[string]any{"priority": 3}),
 			logEvent(5, "issue.updated", min(20), issuePayload("RPL-1", 0, "c", "RPL-9", "in_progress", -3*time.Hour, url1)),
 			logEvent(6, "issue.updated", min(45), issuePayload("RPL-1", 0, "c", "RPL-8", "in_progress", -3*time.Hour, url1)),
 		},
 		"events|RPL-2|0": []any{
 			logEvent(1, "issue.created", -2*time.Hour, issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour)),
-			logEvent(2, attributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
-			logEvent(3, attributionEventType, min(31), move("o/other", 2, "", "RPL-2")),
+			logEvent(2, delivery.AttributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
+			logEvent(3, delivery.AttributionEventType, min(31), move("o/other", 2, "", "RPL-2")),
 		},
 		"events|RPL-3|0": []any{
 			logEvent(1, "issue.created", -4*time.Hour, issuePayload("RPL-3", 1, "e", "", "todo", -4*time.Hour)),
-			logEvent(7, attributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
+			logEvent(7, delivery.AttributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
 		},
 		"events|RPL-6|0": []any{},
 		"events|RPL-7|0": fakeNotFound{},
@@ -744,7 +740,8 @@ func TestRecorderReadsThePullRequestsHistory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the record does not read back: %v", err)
 	}
-	if s, ok := back.PullAt(1, at(min(13))); !ok || s.Head != h2 || s.Draft || len(s.Reviews) != 2 || s.Reviews[1].State != "DISMISSED" || s.Stack == nil || s.Stack.Number == nil {
+	if s, ok := back.PullAt(1, at(min(13))); !ok || s.Head != h2 || s.Draft || len(s.Reviews) != 2 || s.Reviews[0].Author != "alice" || s.Reviews[0].State != "APPROVED" ||
+		s.Reviews[1].State != "DISMISSED" || s.Stack == nil || s.Stack.Number == nil || *s.Stack.Number != 7 {
 		t.Errorf("#1 at 13m is %+v (%v), want h2, ready, alice's approval standing and bob's dismissed, in stack 7", s, ok)
 	}
 	if s, ok := back.PullAt(1, at(min(35))); !ok || !s.Queued || s.State != "open" {
@@ -769,7 +766,7 @@ func TestRecorderReadsThePullRequestsHistory(t *testing.T) {
 		t.Errorf("main at 39m and 45m is %s and %s, want m0 and m1", back.MainAt(at(min(39))), back.MainAt(at(min(45))))
 	}
 
-	// A reserve of 50 points is above what the first page left: the recorder does not wait.
+	// A reserve of 50 points is below the 100 the first page left: the recorder does not wait.
 	_, waits, err = recordFixture(recorderFixture(t), RecordOptions{Reserve: 50})
 	if err != nil {
 		t.Fatal(err)
@@ -860,20 +857,13 @@ func TestRecorderConcurrencyProducesIdenticalRecord(t *testing.T) {
 		fake := &lockedFake{inner: recorderFixture(t)}
 		var logBuf bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		var waitMu sync.Mutex
-		var waits []time.Time
 		opt := RecordOptions{
 			Concurrency:         concurrency,
 			DispatchConcurrency: dispatchConcurrency,
 			DispatchPace:        pace,
 			Now:                 func() time.Time { return recorderReadAt },
-			Wait: func(_ context.Context, until time.Time) error {
-				waitMu.Lock()
-				waits = append(waits, until)
-				waitMu.Unlock()
-				return nil
-			},
-			Log: log,
+			Wait:                func(context.Context, time.Time) error { return nil },
+			Log:                 log,
 		}
 		rec, err := RecordWindow(context.Background(), fake, fake, "o/r", at(0), at(time.Hour), opt)
 		if err != nil {
@@ -1054,8 +1044,8 @@ func TestRecorderPacesAndBoundsItsDispatchReads(t *testing.T) {
 		t.Errorf("%d Dispatch reads were in flight at once, want at most DispatchConcurrency 2", probe.peak)
 	}
 	// The clock stands at ReadAt, so the k-th Dispatch read waits until ReadAt + k * pace. The
-	// other waits (the rate limit's reset, and the backoffs of failed reads: 1s, 2s and 4s) are
-	// no multiple of the pace.
+	// backoffs of failed reads (1s, 2s and 4s) are no multiple of the pace; the rate limit's reset,
+	// an hour after ReadAt, is one, so it is left out by its time.
 	var want, got []time.Time
 	for k := 1; k < len(probe.inner.dispatchReads); k++ {
 		want = append(want, recorderReadAt.Add(time.Duration(k)*pace))

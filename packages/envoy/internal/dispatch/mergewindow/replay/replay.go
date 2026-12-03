@@ -171,8 +171,9 @@ type replay struct {
 	worker    *fakeWorker
 	reconcile *delivery.WindowReconcile
 	evaluator *mergewindow.Evaluator
-	// attributed is the issue the replay last wrote each pull request's head row with ("" for
-	// none), nil until Dispatch attributed it; issues is each issue whose row it wrote.
+	// attributed is the issue Dispatch attributed each pull request to, as of the last change of
+	// its attribution the replay applied ("" for none), nil until Dispatch attributed it; issues
+	// is each issue whose row the replay wrote.
 	attributed map[int]*string
 	issues     map[string]bool
 	// loaded is the snapshot the evaluator's current pass loaded, as Load handed it over.
@@ -214,9 +215,9 @@ func (rp *replay) run(ctx context.Context) error {
 	nextPass := func() (time.Time, bool) {
 		switch {
 		case owed:
-			return later(owedAt, notBefore), true
+			return latest(notBefore, owedAt), true
 		case !due.IsZero():
-			return later(due, notBefore), true
+			return latest(notBefore, due), true
 		}
 		return time.Time{}, false
 	}
@@ -261,14 +262,6 @@ func (rp *replay) run(ctx context.Context) error {
 			rp.judge()
 		}
 	}
-}
-
-// later is the later of a and b.
-func later(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
 }
 
 // The window reconcile stamps two values on the database's clock, which in a replay is the
@@ -611,7 +604,16 @@ func (rp *replay) deliver(ctx context.Context, payload map[string]any) (bool, er
 	}
 	wrote, err := delivery.RecordWindowEnvelope(ctx, rp.pool, []string{rp.rec.Repo}, string(encoded))
 	if err != nil {
-		return false, fmt.Errorf("record the %s %s event of #%v at %s: %w", payload["kind"], payload["action"], payload["number"], stamp(rp.clock.Now()), err)
+		// A push names no action and no pull request, and a settlement of checks no action.
+		what := fmt.Sprint(payload["kind"])
+		if action, ok := payload["action"]; ok {
+			what += " " + fmt.Sprint(action)
+		}
+		what += " event"
+		if number, ok := payload["number"]; ok {
+			what += fmt.Sprintf(" of #%v", number)
+		}
+		return false, fmt.Errorf("record the %s at %s: %w", what, stamp(rp.clock.Now()), err)
 	}
 	return wrote, nil
 }

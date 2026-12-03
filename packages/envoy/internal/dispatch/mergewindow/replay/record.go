@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"os"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -45,7 +47,6 @@ const (
 	UnreadStack       = "stack"
 	UnreadIssue       = "issue"
 	UnreadAttribution = "attribution"
-	UnreadConflicts   = "conflicts"
 )
 
 // Record is one past window [From, To) of one repository: its pull requests as GitHub held them
@@ -220,11 +221,11 @@ type BaseAnswers struct {
 	Other          []Answer
 }
 
-// Answer is a question's answer other than clean: Verdict is a conflicts.Verdict ("conflict",
-// "change_conflicts_base" or "error"), Files indexes Paths.
+// Answer is a question's answer other than clean: Verdict is conflict, change_conflicts_base or
+// error, Files indexes Paths.
 type Answer struct {
 	Question  [3]int
-	Verdict   string
+	Verdict   conflicts.Verdict
 	Files     []int
 	FileCount int
 	Error     string
@@ -259,7 +260,27 @@ type Unread struct {
 }
 
 // ReadRecord reads the record at path, gunzipping it where the name ends in .gz, and validates it.
-func ReadRecord(path string) (*Record, error) {
+func ReadRecord(path string) (*Record, error) { return readDocument[Record](path, "the record") }
+
+// DecodeRecord decodes one record from r and validates it.
+func DecodeRecord(r io.Reader) (*Record, error) { return decodeDocument[Record](r) }
+
+// WriteRecord writes rec to path as JSON, gzipped where the name ends in .gz.
+func WriteRecord(path string, rec *Record) error { return writeDocument(path, rec) }
+
+// EncodeRecord encodes rec to w as JSON.
+func EncodeRecord(w io.Writer, rec *Record) error { return json.NewEncoder(w).Encode(rec) }
+
+// document is a file of this package's that validates itself: a Record, a Needed or an Answers.
+type document[T any] interface {
+	*T
+	Validate() error
+}
+
+// readDocument reads the document at path, gunzipping it where the name ends in .gz, and validates
+// it. An error after the file opens names the document by noun ("the record", "needed",
+// "answers") and path.
+func readDocument[T any, P document[T]](path, noun string) (*T, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -269,58 +290,53 @@ func ReadRecord(path string) (*Record, error) {
 	if strings.HasSuffix(path, ".gz") {
 		unzipped, err := gzip.NewReader(file)
 		if err != nil {
-			return nil, fmt.Errorf("read the record %s: %w", path, err)
+			return nil, fmt.Errorf("read %s %s: %w", noun, path, err)
 		}
 		defer unzipped.Close()
 		reader = unzipped
 	}
-	rec, err := DecodeRecord(reader)
+	v, err := decodeDocument[T, P](reader)
 	if err != nil {
-		return nil, fmt.Errorf("read the record %s: %w", path, err)
+		return nil, fmt.Errorf("read %s %s: %w", noun, path, err)
 	}
-	return rec, nil
+	return v, nil
 }
 
-// DecodeRecord decodes one record from r and validates it.
-func DecodeRecord(r io.Reader) (*Record, error) {
-	rec := &Record{}
+// decodeDocument decodes one document from r, refusing a field it does not know, and validates it.
+func decodeDocument[T any, P document[T]](r io.Reader) (*T, error) {
+	v := new(T)
 	decoder := json.NewDecoder(r)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(rec); err != nil {
+	if err := decoder.Decode(v); err != nil {
 		return nil, err
 	}
-	if err := rec.Validate(); err != nil {
+	if err := P(v).Validate(); err != nil {
 		return nil, err
 	}
-	return rec, nil
+	return v, nil
 }
 
-// WriteRecord writes rec to path as JSON, gzipped where the name ends in .gz.
-func WriteRecord(path string, rec *Record) (err error) {
+// writeDocument writes v to path as JSON, gzipped where the name ends in .gz.
+func writeDocument(path string, v any) (err error) {
 	file, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 	if !strings.HasSuffix(path, ".gz") {
-		return EncodeRecord(file, rec)
+		return json.NewEncoder(file).Encode(v)
 	}
 	zipped := gzip.NewWriter(file)
-	if err := EncodeRecord(zipped, rec); err != nil {
+	if err := json.NewEncoder(zipped).Encode(v); err != nil {
 		return err
 	}
 	return zipped.Close()
 }
 
-// EncodeRecord encodes rec to w as JSON.
-func EncodeRecord(w io.Writer, rec *Record) error {
-	return json.NewEncoder(w).Encode(rec)
-}
-
 var (
 	shaPattern     = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	projectPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
-	unreadKinds    = []string{UnreadReviews, UnreadChecks, UnreadState, UnreadQueue, UnreadStack, UnreadIssue, UnreadAttribution, UnreadConflicts}
+	projectPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
+	unreadKinds    = []string{UnreadReviews, UnreadChecks, UnreadState, UnreadQueue, UnreadStack, UnreadIssue, UnreadAttribution}
 )
 
 // Validate refuses a malformed record with a sentence naming the field at fault.
@@ -347,7 +363,7 @@ func (r *Record) Validate() error {
 		return err
 	}
 	for i, m := range r.Main {
-		if err := sha(fmt.Sprintf("Main[%d].SHA", i), m.SHA); err != nil {
+		if err := sha("the record's", fmt.Sprintf("Main[%d].SHA", i), m.SHA); err != nil {
 			return err
 		}
 	}
@@ -390,7 +406,7 @@ func (r *Record) Validate() error {
 		}
 	}
 	for i, c := range r.Commits {
-		if err := sha(fmt.Sprintf("Commits[%d]", i), c); err != nil {
+		if err := sha("the record's", fmt.Sprintf("Commits[%d]", i), c); err != nil {
 			return err
 		}
 	}
@@ -446,13 +462,13 @@ func (r *Record) validatePull(i int, issues map[string]*Issue) error {
 			return fmt.Errorf("the record's %s.States[%d].State %q is none of open, closed and merged", field, k, s.State)
 		}
 		if s.State == "merged" {
-			if err := sha(field+".MergeCommit", p.MergeCommit); err != nil {
+			if err := sha("the record's", field+".MergeCommit", p.MergeCommit); err != nil {
 				return err
 			}
 		}
 	}
 	for k, h := range p.Heads {
-		if err := sha(fmt.Sprintf("%s.Heads[%d].SHA", field, k), h.SHA); err != nil {
+		if err := sha("the record's", fmt.Sprintf("%s.Heads[%d].SHA", field, k), h.SHA); err != nil {
 			return err
 		}
 	}
@@ -465,7 +481,7 @@ func (r *Record) validatePull(i int, issues map[string]*Issue) error {
 		case v.DismissedAt != nil && v.DismissedAt.Before(v.SubmittedAt):
 			return fmt.Errorf("the record's %s.Reviews[%d].DismissedAt is before its SubmittedAt", field, k)
 		}
-		if err := sha(fmt.Sprintf("%s.Reviews[%d].Commit", field, k), v.Commit); err != nil {
+		if err := sha("the record's", fmt.Sprintf("%s.Reviews[%d].Commit", field, k), v.Commit); err != nil {
 			return err
 		}
 	}
@@ -484,7 +500,7 @@ func (r *Record) validatePull(i int, issues map[string]*Issue) error {
 		case c.CompletedAt != nil && c.CompletedAt.Before(c.StartedAt):
 			return fmt.Errorf("the record's %s.Checks[%d].CompletedAt is before its StartedAt", field, k)
 		}
-		if err := sha(fmt.Sprintf("%s.Checks[%d].Head", field, k), c.Head); err != nil {
+		if err := sha("the record's", fmt.Sprintf("%s.Checks[%d].Head", field, k), c.Head); err != nil {
 			return err
 		}
 	}
@@ -547,7 +563,7 @@ func (r *Record) validateAnswers() error {
 			if !set[a.Question] {
 				return fmt.Errorf("the record's %s.Question is no question of its base's set", other)
 			}
-			switch conflicts.Verdict(a.Verdict) {
+			switch a.Verdict {
 			case conflicts.VerdictConflict, conflicts.VerdictChangeConflictsBase, conflicts.VerdictError:
 			default:
 				return fmt.Errorf("the record's %s.Verdict %q is none of conflict, change_conflicts_base and error", other, a.Verdict)
@@ -561,7 +577,7 @@ func (r *Record) validateAnswers() error {
 	}
 	for i, f := range r.ForwardMerges {
 		for _, part := range []struct{ name, value string }{{"Base", f.Base}, {"From", f.From}, {"To", f.To}} {
-			if err := sha(fmt.Sprintf("ForwardMerges[%d].%s", i, part.name), part.value); err != nil {
+			if err := sha("the record's", fmt.Sprintf("ForwardMerges[%d].%s", i, part.name), part.value); err != nil {
 				return err
 			}
 		}
@@ -570,7 +586,7 @@ func (r *Record) validateAnswers() error {
 	coveredSHA := map[string]bool{}
 	for i, s := range r.AnswerSets {
 		field := fmt.Sprintf("AnswerSets[%d]", i)
-		if err := sha(field+".Commit", s.Commit); err != nil {
+		if err := sha("the record's", field+".Commit", s.Commit); err != nil {
 			return err
 		}
 		if s.Method <= 0 {
@@ -615,12 +631,35 @@ func sorted[T any](field string, items []T, at func(T) time.Time) error {
 	return nil
 }
 
-// sha refuses a value that is no full commit SHA.
-func sha(field, value string) error {
+// sha refuses a value that is no full commit SHA, naming the field and the document it is in:
+// doc is "the record's", "needed", "answers" or "answer options".
+func sha(doc, field, value string) error {
 	if !shaPattern.MatchString(value) {
-		return fmt.Errorf("the record's %s %q is not a full commit SHA (40 lowercase hex digits)", field, value)
+		return fmt.Errorf("%s %s %q is not a full commit SHA (40 lowercase hex digits)", doc, field, value)
 	}
 	return nil
+}
+
+// checkQuestion refuses a conflict question of doc (sha) whose commits are no full SHAs; Below
+// may be empty.
+func checkQuestion(doc, field string, q conflicts.Question) error {
+	if q.Below != "" {
+		if err := sha(doc, field+".Below", q.Below); err != nil {
+			return err
+		}
+	}
+	if err := sha(doc, field+".Head", q.Head); err != nil {
+		return err
+	}
+	return sha(doc, field+".Protected", q.Protected)
+}
+
+// checkPair refuses a forward-merge pair of doc (sha) whose commits are no full SHAs.
+func checkPair(doc, field string, p conflicts.ForwardMergePair) error {
+	if err := sha(doc, field+".From", p.From); err != nil {
+		return err
+	}
+	return sha(doc, field+".To", p.To)
 }
 
 // stamp is t as the record writes it.
@@ -861,19 +900,8 @@ func (r *Record) answers() *answerIndex {
 			conflicts: make(map[string]baseAnswerIndex, len(r.Answers)),
 			forward:   make(map[[3]string]int, len(r.ForwardMerges)),
 		}
-		set := map[[3]int]bool{}
-		for bi := range r.Answers {
+		for bi, set := range r.baseSets() {
 			b := &r.Answers[bi]
-			if b.Base < 0 || b.Base >= len(r.Commits) {
-				continue
-			}
-			base := r.Commits[b.Base]
-			for _, q := range b.Added {
-				set[q] = true
-			}
-			for _, q := range b.Removed {
-				delete(set, q)
-			}
 			questions := make(map[[3]int32]int32, len(set))
 			for q := range set {
 				if key, ok := encode(q); ok {
@@ -885,7 +913,7 @@ func (r *Record) answers() *answerIndex {
 					questions[key] = int32(oi)
 				}
 			}
-			index.conflicts[base] = baseAnswerIndex{base: bi, questions: questions}
+			index.conflicts[r.Commits[b.Base]] = baseAnswerIndex{base: bi, questions: questions}
 		}
 		for i := range r.ForwardMerges {
 			f := &r.ForwardMerges[i]
@@ -894,6 +922,36 @@ func (r *Record) answers() *answerIndex {
 		r.index = index
 	})
 	return r.index
+}
+
+// baseSets yields, uncached, each entry of Answers whose Base indexes Commits, by its place in
+// Answers, with the set of questions answered at its base: the running set over the entries
+// before it, plus its Added, minus its Removed. The set is one map that each entry changes, so a
+// caller reads it before the next entry and keeps none of it.
+func (r *Record) baseSets() iter.Seq2[int, map[[3]int]bool] {
+	return func(yield func(int, map[[3]int]bool) bool) {
+		set := map[[3]int]bool{}
+		for i := range r.Answers {
+			b := &r.Answers[i]
+			if b.Base < 0 || b.Base >= len(r.Commits) {
+				continue
+			}
+			for _, q := range b.Added {
+				set[q] = true
+			}
+			for _, q := range b.Removed {
+				delete(set, q)
+			}
+			if !yield(i, set) {
+				return
+			}
+		}
+	}
+}
+
+// cleanAnswer is the worker's clean answer to q, by method conflicts.MethodVersion.
+func cleanAnswer(q conflicts.Question) conflicts.Answer {
+	return conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
 }
 
 // AnswerAt is the conflict worker's recorded answer to q at base, and false where the record
@@ -922,7 +980,7 @@ func (r *Record) AnswerAt(base string, q conflicts.Question) (conflicts.Answer, 
 		return conflicts.Answer{}, false
 	}
 	if otherIdx < 0 {
-		return conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}, true
+		return cleanAnswer(q), true
 	}
 	a := &r.Answers[ba.base].Other[otherIdx]
 	files := make([]string, 0, len(a.Files))
@@ -931,7 +989,7 @@ func (r *Record) AnswerAt(base string, q conflicts.Question) (conflicts.Answer, 
 			files = append(files, r.Paths[f])
 		}
 	}
-	return conflicts.Answer{Question: q, Verdict: conflicts.Verdict(a.Verdict), Files: files,
+	return conflicts.Answer{Question: q, Verdict: a.Verdict, Files: files,
 		FileCount: a.FileCount, Error: a.Error, Method: conflicts.MethodVersion}, true
 }
 

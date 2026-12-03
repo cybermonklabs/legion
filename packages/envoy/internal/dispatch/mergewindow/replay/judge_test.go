@@ -16,7 +16,6 @@ import (
 // approved at its head and each conflicting with the other at the base where answered, and #3
 // (no Dispatch issue) based on another branch.
 func judgeRecord(answered bool) *Record {
-	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
 	p1, p2 := 1, 2
 	pull := func(n int, head, base, issue string) Pull {
 		opened := at(-time.Hour)
@@ -26,19 +25,19 @@ func judgeRecord(answered bool) *Record {
 			Attribution: []AttributionAt{{At: opened, Issue: issue}}}
 	}
 	rec := &Record{Version: RecordVersion, Repo: "o/r", From: at(0), To: at(time.Hour), DefaultBranch: "main",
-		Main: []MainAt{{At: at(-2 * time.Hour), SHA: sha('a')}},
+		Main: []MainAt{{At: at(-2 * time.Hour), SHA: recSHA('a')}},
 		Issues: []Issue{
 			{Key: "KK-1", Project: "KK", Number: 1, States: []IssueAt{{At: at(-2 * time.Hour), Priority: &p1, Rank: "a"}}},
 			{Key: "KK-2", Project: "KK", Number: 2, States: []IssueAt{{At: at(-2 * time.Hour), Priority: &p2, Rank: "b"}}},
 		},
-		Pulls:   []Pull{pull(1, sha('b'), "main", "KK-1"), pull(2, sha('c'), "main", "KK-2"), pull(3, sha('d'), "other", "")},
-		Commits: []string{sha('a'), sha('b'), sha('c'), sha('d')},
+		Pulls:   []Pull{pull(1, recSHA('b'), "main", "KK-1"), pull(2, recSHA('c'), "main", "KK-2"), pull(3, recSHA('d'), "other", "")},
+		Commits: []string{recSHA('a'), recSHA('b'), recSHA('c'), recSHA('d')},
 	}
 	if answered {
-		conflict := string(conflicts.VerdictConflict)
+		conflict := conflicts.VerdictConflict
 		rec.Answers = []BaseAnswers{{Base: 0, Added: [][3]int{{0, 1, 2}, {0, 2, 1}},
 			Other: []Answer{{Question: [3]int{0, 1, 2}, Verdict: conflict}, {Question: [3]int{0, 2, 1}, Verdict: conflict}}}}
-		rec.AnswerSets = []AnswerSet{{Commit: sha('f'), Method: conflicts.MethodVersion, Bases: []int{0}}}
+		rec.AnswerSets = []AnswerSet{{Commit: recSHA('f'), Method: conflicts.MethodVersion, Bases: []int{0}}}
 	}
 	return rec
 }
@@ -49,11 +48,10 @@ func judgeRecord(answered bool) *Record {
 // that matched no structured verdict, are unchecked; and an answer the record lacks leaves (b)
 // unchecked where (a) still breaks on the holder's rank.
 func TestJudgeDecidesEachRuleFromTheRecordAlone(t *testing.T) {
-	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
 	post := func(head byte, conclusion string, lines ...mergewindow.PullRequestVerdict) Post {
-		p := Post{At: at(time.Minute), Head: sha(head), Method: http.MethodPost, Conclusion: conclusion}
+		p := Post{At: at(time.Minute), Head: recSHA(head), Method: http.MethodPost, Conclusion: conclusion}
 		if lines != nil {
-			p.Verdict = &mergewindow.HeadVerdict{Head: sha(head), Conclusion: conclusion, PullRequests: lines}
+			p.Verdict = &mergewindow.HeadVerdict{Head: recSHA(head), Conclusion: conclusion, PullRequests: lines}
 		}
 		return p
 	}
@@ -94,7 +92,7 @@ func TestJudgeDecidesEachRuleFromTheRecordAlone(t *testing.T) {
 			if report.Ok() || ExitCode(report) != 1 {
 				t.Errorf("the report is Ok (exit code %d):\n%s", ExitCode(report), report)
 			}
-			wantAnswersLine := fmt.Sprintf("answers: %s method %d shard all at 1 bases", sha('f'), conflicts.MethodVersion)
+			wantAnswersLine := fmt.Sprintf("answers: %s method %d shard all at 1 bases", recSHA('f'), conflicts.MethodVersion)
 			if gotLine := strings.Contains(report.String(), wantAnswersLine); gotLine != row.answered {
 				t.Errorf("report contains %q = %v, want %v:\n%s", wantAnswersLine, gotLine, row.answered, report)
 			}
@@ -239,16 +237,15 @@ func TestReplayNamesAnUnreadFact(t *testing.T) {
 
 // R4 judges each merge at the default branch's head just before the push that carried it, not
 // just before GitHub's later MergedEvent (when the default branch already holds the merge commit
-// and landing the merged head there adds no conflict). Where the merge commit is never a head of
-// the default branch (a merge group whose head is a later commit), R4 falls back to the head
-// before the newest default-branch push at or before the merged event and marks BaseFrom
-// accordingly.
+// and landing the merged head there adds no conflict). Where the default branch holds no merge
+// commit by mergeCommitSlack after the merged event (a merge group whose head is a later commit,
+// or a merge commit pushed later than that), R4 falls back to the head before the newest
+// default-branch push at or before the merged event and marks BaseFrom accordingly.
 func TestMergesJudgesAtTheBaseBeforeThePush(t *testing.T) {
 	t.Parallel()
-	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
-	base0, base1 := sha('a'), sha('b')
-	head1, head2 := sha('1'), sha('2')
-	mergeCommit, groupHead := sha('c'), sha('d')
+	base0, base1 := recSHA('a'), recSHA('b')
+	head1, head2 := recSHA('1'), recSHA('2')
+	mergeCommit, groupHead := recSHA('c'), recSHA('d')
 	p1, p2 := 1, 2
 	mergedAt := at(30 * time.Minute)
 	pushAt := at(29*time.Minute + 55*time.Second)
@@ -294,11 +291,11 @@ func TestMergesJudgesAtTheBaseBeforeThePush(t *testing.T) {
 				{
 					Base:  conflictBaseIdx,
 					Added: [][3]int{{0, 3, 2}},
-					Other: []Answer{{Question: [3]int{0, 3, 2}, Verdict: string(conflicts.VerdictConflict), Files: []int{0}, FileCount: 1}},
+					Other: []Answer{{Question: [3]int{0, 3, 2}, Verdict: conflicts.VerdictConflict, Files: []int{0}, FileCount: 1}},
 				},
 				{Base: cleanBaseIdx},
 			}
-			rec.AnswerSets = []AnswerSet{{Commit: sha('f'), Method: conflicts.MethodVersion, Bases: bases}}
+			rec.AnswerSets = []AnswerSet{{Commit: recSHA('f'), Method: conflicts.MethodVersion, Bases: bases}}
 		}
 		if err := rec.Validate(); err != nil {
 			t.Fatalf("record validate: %v", err)
@@ -379,7 +376,7 @@ func TestMergesJudgesAtTheBaseBeforeThePush(t *testing.T) {
 				t.Errorf("report does not contain %q:\n%s", wantFragment, report)
 			}
 
-			// Confirm Collect's neededBuilder receives the R4 conflict question at the corrected base.
+			// Confirm Collect's neededBuilder receives the R4 conflict question at the base before the push.
 			unanswered := makeRecord(t, tc.main, tc.conflictIdx, tc.cleanIdx, false)
 			nb := newNeededBuilder()
 			merges(unanswered, res, nb)

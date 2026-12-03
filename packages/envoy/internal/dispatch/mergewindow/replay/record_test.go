@@ -12,26 +12,24 @@ import (
 // smallRecord is a record of one pull request with no git behind it: SHAs of its own, one base
 // and one recorded conflict.
 func smallRecord() *Record {
-	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
 	return &Record{
 		Version: RecordVersion, Repo: "o/r", From: at(0), To: at(time.Hour), DefaultBranch: "main",
-		Main: []MainAt{{At: at(0), SHA: sha('a')}},
+		Main: []MainAt{{At: at(0), SHA: recSHA('a')}},
 		Pulls: []Pull{{Number: 1, HeadRef: "one", Opened: at(-time.Minute),
 			States: []StateAt{{At: at(-time.Minute), State: "open"}},
-			Heads:  []HeadAt{{At: at(-time.Minute), SHA: sha('b')}, {At: at(time.Minute), SHA: sha('c')}},
+			Heads:  []HeadAt{{At: at(-time.Minute), SHA: recSHA('b')}, {At: at(time.Minute), SHA: recSHA('c')}},
 			Bases:  []BaseAt{{At: at(-time.Minute), Ref: "main"}}}},
-		Commits: []string{sha('a'), sha('b'), sha('c')},
+		Commits: []string{recSHA('a'), recSHA('b'), recSHA('c')},
 		Paths:   []string{"a.txt"},
 		Answers: []BaseAnswers{{Base: 0, Added: [][3]int{{0, 1, 2}, {0, 2, 1}},
-			Other: []Answer{{Question: [3]int{0, 1, 2}, Verdict: string(conflicts.VerdictConflict), Files: []int{0}, FileCount: 1}}}},
-		AnswerSets: []AnswerSet{{Commit: sha('f'), Method: conflicts.MethodVersion, Bases: []int{0}}},
+			Other: []Answer{{Question: [3]int{0, 1, 2}, Verdict: conflicts.VerdictConflict, Files: []int{0}, FileCount: 1}}}},
+		AnswerSets: []AnswerSet{{Commit: recSHA('f'), Method: conflicts.MethodVersion, Bases: []int{0}}},
 	}
 }
 
 // A record refuses each malformation with a sentence naming the field at fault, and reads back
 // what it wrote, gzipped by its name.
 func TestRecordRefusesAMalformedRecord(t *testing.T) {
-	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
 	for _, row := range []struct {
 		name, field string
 		spoil       func(*Record)
@@ -47,7 +45,7 @@ func TestRecordRefusesAMalformedRecord(t *testing.T) {
 		{"an answer set with descending Bases", "AnswerSets[0].Bases is not strictly ascending", func(r *Record) { r.AnswerSets[0].Bases = []int{1, 0} }},
 		{"answers at a base no AnswerSet lists", "Answers[0].Base", func(r *Record) { r.AnswerSets = nil }},
 		{"forward merges at a base no AnswerSet lists", "ForwardMerges[0].Base", func(r *Record) {
-			r.ForwardMerges = []ForwardMerge{{Base: sha('b'), From: sha('b'), To: sha('c'), Only: true}}
+			r.ForwardMerges = []ForwardMerge{{Base: recSHA('b'), From: recSHA('b'), To: recSHA('c'), Only: true}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
