@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The merge window's conflict worker lands each `(base, below, head)` once per base and keeps that landing and each step-2 `(parent, protected)` base-merge result in memory (cleared when maintenance deletes loose objects), reuses bare comparison directories per concurrency slot, and batches step-1 clean checks through `git merge-tree --stdin`. Adds `packages/envoy/cmd/merge-window-replay` with `sample` and `bound` modes.
+  The merge window's conflict worker lands each `(base, below, head)` once per base and keeps that landing and each step-2 `(parent, protected)` base-merge result in memory (cleared when maintenance deletes loose objects), reuses bare comparison directories per concurrency slot, batches step-1 clean checks through `git merge-tree --stdin`, reads step 3's tree difference and blobs in one `git diff-tree` and one `git cat-file --batch` call, and checks the commits a request names in one `git cat-file --batch-check` call. `envoy-infra:gcp:Dispatch` runs the worker at 8 CPU and 16Gi, up from 2 CPU and 4Gi: at 2 CPU it did not answer one base of cybermonklabs/legion within the evaluator's 5-minute ask bound. Adds `packages/envoy/cmd/merge-window-replay` with `sample` and `bound` modes.
 time: 2026-12-03T17:55:44Z
 custom:
     Issue: INFRA-7590

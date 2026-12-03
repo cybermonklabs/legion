@@ -54,6 +54,13 @@ func refuseDispatchMergeWindowRepos(repos []string, image string) error {
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
 // ephemeral storage, an emptyDir's included, is over 10 GiB (autopilotPodMaxEphemeralStorage).
+//
+// Its size is set from dispatch://INFRA-7590's c-bound runs of the worker on the 14,960 questions
+// mergewindow.Needed asked of cybermonklabs/legion at 08:00Z on 2026-12-03, asked 64 to a request
+// and 4 requests at once, as the evaluator asks them, in a gVisor pod: at 2 CPU the base took 561 s
+// on a worker that held the base one merge before, past the evaluator's 5-minute askTimeout; at 6
+// CPU a new worker took 299 s, with no margin; at 8 CPU a worker took 257 s holding the base before
+// and 249 s holding nothing. Memory stays 2 GiB for each CPU.
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 	probe := &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String("/livez"), Port: pulumi.Int(dispatchMergeWindowPort)}}
 	podSecurity := restrictedPodSecurity(dispatchMergeWindowUID)
@@ -65,7 +72,7 @@ func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {
 		EnableServiceLinks:           pulumi.Bool(false),
 		SecurityContext:              podSecurity,
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
-			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("2", "4Gi", "1Gi"),
+			Name: pulumi.String("merge-window"), Image: pulumi.String(image), Resources: sizedResources("8", "16Gi", "1Gi"),
 			Ports:         corev1.ContainerPortArray{corev1.ContainerPortArgs{ContainerPort: pulumi.Int(dispatchMergeWindowPort)}},
 			LivenessProbe: probe, ReadinessProbe: probe,
 			VolumeMounts:    corev1.VolumeMountArray{corev1.VolumeMountArgs{Name: pulumi.String("git"), MountPath: pulumi.String(dispatchMergeWindowGitDir)}},
