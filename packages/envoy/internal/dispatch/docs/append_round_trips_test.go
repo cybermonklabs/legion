@@ -149,21 +149,22 @@ func (r *roundTripRecorder) recorded() []roundTrip {
 	return slices.Clone(r.trips)
 }
 
-// roomLockRuns are the runs of round trips the holders of room's session-level advisory lock made
-// on their own connections: each from the pg_advisory_lock that took it to the pg_advisory_unlock
-// that released it (holdRoom, lockRoom). Nothing else runs on that connection meanwhile - the
-// holder marks its context as holding the connection (store.HoldsConnection) and does all its
-// work through it - so a run is the whole cost of one such store. A room's own batch takes the
-// lock in the first statement of a pipeline (appendRoomTx) and releases it in the last of
-// another, so a run begins at the trip whose first statement takes the lock, pipeline or
-// statement, and ends at the trip that holds the unlock. The prepare pgx sends just before a
+// roomLockRuns are the runs of round trips the writers of room made on their own connections,
+// each the whole of one transaction that holds the document's lock: from the pipeline that begins
+// it and takes that lock (lockRoomTxStatement) to the trip that ends it, its commit or its
+// rollback (holdRoom, withRoomTx, appendRoomTx). Nothing else runs on that connection meanwhile -
+// the holder marks its context as holding the connection (store.HoldsConnection) and does all its
+// work through it - so a run is the whole cost of one such store. A room's own batch sends
+// `begin` and the lock as the first two statements of one pipeline and the commit in the last of
+// another, so a run begins at the pipeline whose first statement is that `begin` and ends at the
+// trip that holds the commit. The prepare pgx sends just before a
 // pipeline it has uncached statements for belongs to the store that owes it, so a prepare
 // recorded on this connection right before the run's first trip is part of the run.
 func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	var runs [][]roundTrip
 	trips := r.recorded()
 	for index, trip := range trips {
-		if trip.prepare || !trip.names(room) || !strings.Contains(trip.sql[0], "pg_advisory_lock(hashtext") {
+		if trip.prepare || !trip.batch || !trip.names(room) || oneLineSQL(trip.sql[0]) != "begin" {
 			continue
 		}
 		run := []roundTrip{trip}
@@ -178,7 +179,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 			}
 			run = append(run, later)
 			if slices.ContainsFunc(later.sql, func(sql string) bool {
-				return strings.Contains(sql, "pg_advisory_unlock(hashtext")
+				return oneLineSQL(sql) == "commit" || oneLineSQL(sql) == "rollback"
 			}) {
 				break
 			}
@@ -279,18 +280,19 @@ func statementLabel(sql string) string {
 // it sits (isAppendInsert), since a transaction whose writes are queued puts the append's
 // statements among its own, in the order the transaction made them (appendWrites,
 // store.WriteBatch). Any other pipeline is named by the label of its first statement: the ones a
-// room's batch sends under the document's lock, the one a standing prune checkpoint costs it and
-// the rollback a path that returns before its commit sends before its unlock (appendRoomTx), and
+// room's batch sends, which open with the `begin` that its transaction lock follows, the one a
+// standing prune checkpoint costs it and
+// the rollback a path that returns before its commit sends in its commit's place (appendRoomTx),
+// and
 // the batches a transaction's read phase sends - the owner's lock and the read that lock guards,
 // sent as one (store.LockOwnerAndRead, lockArtifactOwner) - which are no trip of an append and
-// must not read as one. The unlock is no pipeline of its own: it is one statement, sent through
-// duty.FreeSessionLock, and statementLabel names it.
+// must not read as one.
 func pipelineLabel(trip roundTrip, first string) string {
 	if slices.ContainsFunc(trip.sql, isAppendInsert) {
 		return "the append's writes (one batch)"
 	}
 	switch first {
-	case "pg_advisory_lock":
+	case "begin":
 		return "the append's opening (one batch)"
 	case "rollback":
 		return "the append's rollback (one batch)"
@@ -319,20 +321,20 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	return service, artifactID, recorder
 }
 
-// A warm browser keystroke's store is three round trips, all of them under the document's
-// advisory lock the room's batch holds on a connection of the room-appends pool: the opening
-// pipeline, which takes the lock, begins the transaction and reads the gate; the writes
-// pipeline, the insert of the batch's rows with the writes they owe and the commit; and the end,
-// the unlock alone, a statement of its own rather than a pipeline, since nothing is left open to
-// roll back before it (appendRoomTx, duty.FreeSessionLock). The transaction-level lock is not
-// among them: the session already holds the document's lock on this very connection, so taking
-// it again would grant what the session has - and a prune's recovery is not, since no checkpoint
-// stands, which is the one case that costs a fourth trip. A prepare is one of the trips the list
+// A warm browser keystroke's store is two round trips, both of them under the document's
+// advisory lock the room's batch holds for its transaction on a connection of the room-appends
+// pool: the opening pipeline, which begins the transaction, takes the lock for it and reads the
+// gate; and the writes
+// pipeline, the insert of the batch's rows with the writes they owe and the commit. No unlock
+// follows: Postgres gives a transaction's lock back at the commit, so the trip the session-level
+// lock cost is one the store no longer makes (appendRoomTx). A prune's recovery is not among
+// them either, since no checkpoint
+// stands, which is the one case that costs a third trip. A prepare is one of the trips the list
 // below names, a statement's own and a pipeline's alike, and the measured keystroke runs on a
 // connection the warm-up keystroke has already prepared every statement of, so it makes none: a
 // statement new to that connection, in a pipeline or beside it, adds a trip the list does not
-// hold and fails this test, as a fourth pipeline does.
-func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
+// hold and fails this test, as a third pipeline does.
+func TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	// The first keystroke warms the room, the pool and the store's prepared statements; the
@@ -351,7 +353,6 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	want := []string{
 		"the append's opening (one batch)",
 		"the append's writes (one batch)",
-		"pg_advisory_unlock",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("a warm keystroke's store made %d round trips:\n\t%s\nwant %d:\n\t%s",
@@ -362,8 +363,8 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 // What the saving above must not cost: the room's two durable writers of one document, a live
 // write and the room's own persistence worker, are serialised by the room's advisory lock. The
 // write takes it in its own transaction at its one read of the document (readFork,
-// headUnderDocumentLock) and holds it until the transaction ends; the worker's batch holds the
-// session-level form on its own connection for the whole of its store (appendRoomTx). That lock
+// headUnderDocumentLock) and holds it until the transaction ends; the worker's batch takes it in
+// its own transaction, in the pipeline that begins it (appendRoomTx). That lock
 // is also what lets every append of a flush skip a lock of its own (Service.flushThrough's
 // rule): a flush runs inside the transaction its caller already locked the room in. The write's
 // own appends are queued on its write phase and go out with the rest of that batch
@@ -564,11 +565,10 @@ func appendXidWindowFailure(trips []roundTrip) string {
 // to red on the one fault this transaction's shape exists to keep out, and on what each red says.
 func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 	t.Parallel()
-	lock := `select pg_advisory_lock(hashtext($1))`
-	unlock := roundTrip{sql: []string{`select pg_advisory_unlock(hashtext($1))`}}
+	lock := lockRoomTxStatement
 	insert := `insert into doc_updates (artifact_id, version, update) values ($1, $2, $3)`
 	prune := `delete from doc_updates where artifact_id = $1 and version <= $2`
-	opening := roundTrip{batch: true, sql: []string{lock, `begin`, appendGateStatement}}
+	opening := roundTrip{batch: true, sql: []string{`begin`, lock, appendGateStatement}}
 	writes := roundTrip{batch: true, sql: []string{insert}}
 	writesAndCommit := roundTrip{batch: true, sql: []string{insert, `commit`}}
 	read := roundTrip{sql: []string{appendGateStatement}}
@@ -581,12 +581,12 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 		// without naming where the window ran says nothing the next reader can act on.
 		says string
 	}{
-		{"the shape the append sends", []roundTrip{opening, writesAndCommit, unlock}, false, ""},
-		{"a commit sent a round trip after the writes", []roundTrip{opening, writes, commit, unlock}, true, "holds a transaction id across"},
-		{"a read between the writes and the commit", []roundTrip{opening, writes, read, commit, unlock}, true, "holds a transaction id across"},
-		{"a prune's delete in the opening pipeline", []roundTrip{{batch: true, sql: []string{lock, `begin`, prune, appendGateStatement}}, writesAndCommit, unlock}, true, "holds a transaction id across"},
-		{"a window that is no pipeline of writes", []roundTrip{{batch: true, sql: []string{lock, `begin`, prune, `commit`}}, unlock}, true, "want the writes pipeline"},
-		{"an append that neither wrote nor committed", []roundTrip{opening, read, unlock}, true, "sent no write and no commit"},
+		{"the shape the append sends", []roundTrip{opening, writesAndCommit}, false, ""},
+		{"a commit sent a round trip after the writes", []roundTrip{opening, writes, commit}, true, "holds a transaction id across"},
+		{"a read between the writes and the commit", []roundTrip{opening, writes, read, commit}, true, "holds a transaction id across"},
+		{"a prune's delete in the opening pipeline", []roundTrip{{batch: true, sql: []string{`begin`, lock, prune, appendGateStatement}}, writesAndCommit}, true, "holds a transaction id across"},
+		{"a window that is no pipeline of writes", []roundTrip{{batch: true, sql: []string{`begin`, lock, prune, `commit`}}}, true, "want the writes pipeline"},
+		{"an append that neither wrote nor committed", []roundTrip{opening, read}, true, "sent no write and no commit"},
 	} {
 		t.Run(fed.what, func(t *testing.T) {
 			failure := appendXidWindowFailure(fed.trips)
@@ -613,7 +613,9 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 // event's write phase takes its id with (events.lockEventOwner) and a trailing row lock: neither
 // writes a row, and each opens the window all the same, so a pipeline that queued one before the
 // commit would be a gap this guard must see. The call that asks whether an id was assigned
-// without assigning one is the near miss they must not drag in.
+// without assigning one is the near miss they must not drag in. The two forms of the room's
+// transaction lock, which the append's opening pipeline sends before the gate, assign none
+// either: an advisory lock is no row, whatever its scope (INFRA-636).
 func TestXidAssigningSQLKnowsWhatTakesATransactionId(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string]bool{
@@ -628,6 +630,8 @@ func TestXidAssigningSQLKnowsWhatTakesATransactionId(t *testing.T) {
 		`select pg_current_xact_id_if_assigned()`:                     false,
 		`select status, closed_at is null from issues where key = $1`: false,
 		`select pg_advisory_lock(hashtext($1))`:                       false,
+		`select pg_advisory_xact_lock(hashtext($1))`:                   false,
+		`select pg_try_advisory_xact_lock(hashtext($1))`:               false,
 		`begin`:                                                       false,
 		`commit`:                                                      false,
 	} {

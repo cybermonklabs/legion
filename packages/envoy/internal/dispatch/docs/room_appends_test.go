@@ -41,8 +41,9 @@ import (
 // those of the rooms pool and of any pool of the rooms' own alike.
 //
 // A test asks it two things. How many round trips a browser append makes holding its document's
-// lock (lockedAppends): the span, on one connection, from the session pg_advisory_lock of the
-// document to its pg_advisory_unlock, both included, for each span that wrote a row of doc_updates
+// lock (lockedAppends): the span, on one connection, from the pipeline that begins its
+// transaction and takes that lock to the commit or rollback that ends it, both included, for
+// each span that wrote a row of doc_updates
 // - one span per append transaction, which is how the store takes a room's updates. And how many
 // statements of some text the store sent for one document (statements), such as a lock statement.
 //
@@ -105,10 +106,10 @@ func (t *statementTracer) mark() int {
 	return len(t.trips)
 }
 
-// lockedAppends is, for each append transaction of room's document since mark, how many round trips
-// its connection made from its session lock of the document to that lock's release, both included:
-// each span between a pg_advisory_lock and a pg_advisory_unlock of the document, on one connection,
-// that wrote a row of doc_updates.
+// lockedAppends is, for each append transaction of room's document since mark, how many round
+// trips its connection made from the pipeline that began the transaction and took the document's
+// lock in it (lockRoomTxStatement) to the commit or rollback that ended it, both included: one
+// span per such transaction, on one connection, that wrote a row of doc_updates.
 func (t *statementTracer) lockedAppends(room string, since int) []int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -122,7 +123,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 		current := open[trip.conn]
 		if current == nil {
 			for _, statement := range trip.statements {
-				if strings.Contains(statement.sql, "pg_advisory_lock(hashtext(") && statement.names(room) {
+				if strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext(") && statement.names(room) {
 					current = &span{}
 					open[trip.conn] = current
 					break
@@ -139,7 +140,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 			}
 		}
 		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, "pg_advisory_unlock(hashtext(") && statement.names(room) {
+			if one := strings.TrimSpace(statement.sql); one == "commit" || one == "rollback" {
 				if current.appends {
 					appends = append(appends, current.trips)
 				}
@@ -251,7 +252,7 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	transactions := tracer.lockedAppends(artifactID, since)
 	switch {
 	case len(transactions) == 0:
-		t.Errorf("no append transaction of the document was seen under its session lock, so nothing here counts what it says")
+		t.Errorf("no append transaction of the document was seen under its own lock, so nothing here counts what it says")
 	case len(transactions) >= queued:
 		t.Errorf("the %d queued updates committed in %d transactions, want fewer than %d", queued, len(transactions), queued)
 	}
@@ -1106,62 +1107,6 @@ func TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves(t *testing.T) 
 			}
 		})
 	}
-}
-
-// Every holder of a document's session-level advisory lock gives it back through
-// duty.FreeSessionLock - the writers that take it on a connection of a shared pool (lockRoom)
-// and a room's batch on one of the room-appends pool (appendRoomTx's finish): the unlock is
-// bounded, its answer is read, and a connection whose lock did not free is closed rather than
-// returned to its pool, where the next batch could take a lock the session already holds and
-// unlock it twice over.
-//
-// Here the room's lock is given back on the append's own connection just before the append's own
-// unlock (beforeAppendUnlock), so that unlock answers false on a connection that is otherwise
-// healthy: nothing failed, nothing is closed, and the only sign that what the session holds is
-// unknown is the answer the append used to throw away. The append still returns, and its
-// connection must leave the room-appends pool destroyed, its backend ending with it.
-func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
-	artifactID := createDocument(t, database, "one")
-	appends, err := database.Pool.RoomAppends()
-	if err != nil {
-		t.Fatalf("open the room-appends pool: %v", err)
-	}
-	var backend atomic.Int32
-	var took atomic.Bool
-	versioned.beforeAppendUnlock = func(room string, conn *pgxpool.Conn) {
-		if room != artifactID || !took.CompareAndSwap(false, true) {
-			return
-		}
-		var pid int32
-		if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Errorf("read the backend of the append's connection: %v", err)
-			return
-		}
-		backend.Store(pid)
-		var freed bool
-		if err := conn.QueryRow(ctx, `select pg_advisory_unlock(hashtext($1))`, room).Scan(&freed); err != nil || !freed {
-			t.Errorf("take the room's lock off the append's connection: freed %v, %v", freed, err)
-		}
-	}
-	appendUpdates(t, versioned, artifactID, newProofHistory(t, 404).write("one\n"))
-
-	if !took.Load() {
-		t.Fatal("the append never reached the unlock of the room's lock")
-	}
-	if held := appends.Stat().TotalConns(); held != 0 {
-		t.Fatalf("the room-appends pool holds %d connections after an unlock that answered false, want none: a connection whose locks are unknown went back to the pool", held)
-	}
-	waitFor(t, roomWait(t), "the backend of the append's connection to end with it", func() bool {
-		var running bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1)`, backend.Load()).Scan(&running); err != nil {
-			t.Fatalf("read the state of the append backend: %v", err)
-		}
-		return !running
-	})
 }
 
 // blockingProxy forwards one Postgres connection's bytes between the client and the server, and

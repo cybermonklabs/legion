@@ -1766,7 +1766,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
-| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
+| Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock for one transaction of this pool (`withRoomTx`: snapshots, deletions). |
 | Leases (`store.LeasePoolSize`) | 31 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
@@ -1777,6 +1777,9 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
+
+A document's prune (`PruneAfter`) holds one connection outside every pool and outside that count, `application_name=dispatch-prune <process id>`: its two transactions share one session-level advisory lock on the document, which a pooled connection may not carry past them, and it closes the connection when it ends.
+No production path prunes, and one prune of a process holds one such connection at a time, which is why it is not counted, as the test hooks' fan-out connection is not.
 
 Two processes at their ceiling hold 244, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
 

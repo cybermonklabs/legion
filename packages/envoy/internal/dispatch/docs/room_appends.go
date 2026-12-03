@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync/atomic"
@@ -117,14 +118,21 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 //
 // It takes the room's in-process lock and then a connection of the room-appends pool
 // (store.Pool.RoomAppends), through holdRoom, and sends on that connection, in order: a pipeline
-// that takes the document's session-level advisory lock, begins and reads the gate
+// that begins the transaction, takes the document's advisory lock for it
+// (lockRoomTxStatement) and reads the gate
 // (queueAppendGate); the gate read again under a prune checkpoint's ceiling when the first read
 // finds one; the reads gateAppend makes of a replaced history (storedHistoryHolds); and, once
 // gateAppend has passed the run where a room cursor gates it, a pipeline of the writes
-// (appendWrites) and the commit. It takes no pg_advisory_xact_lock: the session holds the
-// document's lock already.
+// (appendWrites) and the commit. Neither of the opening pipeline's first two statements takes a
+// transaction id, so the transaction holds none across the gate's decode (INFRA-636).
 //
-// Once the writes pipeline and its commit have returned without error, before the unlock, it
+// The commit is the last trip it makes: the lock it holds is the transaction's, which Postgres
+// gives back as that transaction ends, so no unlock follows and the connection goes back to its
+// pool holding nothing. A transaction still open when the append returns is rolled back instead,
+// bounded (duty.LeaseCall), and a connection whose rollback did not answer is closed rather than
+// given back, since what its session still holds is unknown.
+//
+// Once the writes pipeline and its commit have returned without error, it
 // records what it stored: for a flush, the run and its cut on flush (RoomFlush.appendedRun,
 // RoomFlush.cut), the versions on the instance's cursor, the stored classes marked stored with
 // each credit held and landed (RoomFlush.markStored), the room's shadow dropped if drained
@@ -166,7 +174,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	open := false
 	// land lands credit and the credits of given (UpdateCredit.landed, which lands a credit once).
-	// finish calls it before freeRoomLock. Deferred here, it also lands them where a context error
+	// finish calls it first. Deferred here, it also lands them where a context error
 	// of the opening pipeline skips finish. A holdRoom failure returns before this defer and lands
 	// nothing here.
 	land := func() {
@@ -176,9 +184,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 	defer land()
-	// finish ends the append once the opening pipeline may have taken the session lock, in this
-	// order: it lands the credits, attempts a rollback of a transaction still open, calls
-	// freeRoomLock, and for a flush adds the round trips counted in trips to the room's figures.
+	// finish ends the append once the opening pipeline may have begun its transaction, in this
+	// order: it lands the credits, attempts a rollback of a transaction still open, closes the
+	// connection where that rollback did not answer, and for a flush adds the round trips counted
+	// in trips to the room's figures.
 	//
 	// The rollback runs under duty.LeaseCall rather than ctx, which may have ended, or an unbounded
 	// context, under which a rollback on a half-open connection would hold this call's locks until
@@ -192,29 +201,26 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
-			_ = send(rollbackCtx, rollback)
+			err := send(rollbackCtx, rollback)
 			cancel()
+			if err != nil {
+				closeRoomConnection(p.logger, conn, room, err)
+			}
 		}
-		if p.beforeAppendUnlock != nil {
-			p.beforeAppendUnlock(room, conn)
-		}
-		// The unlock counts as a trip whether or not freeRoomLock sends it.
-		trips++
-		freeRoomLock(p.logger, conn, room)
 		if flush != nil {
 			flush.service.appendFigures.roundTrips.Add(uint64(trips))
 		}
 	}
 
 	opening := &pgx.Batch{}
-	opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
 	opening.Queue(`begin`)
+	opening.Queue(lockRoomTxStatement, room)
 	gate := queueAppendGate(opening, room, nil)
-	// finish is deferred only once the opening pipeline, which takes the session lock, has
-	// answered. On a context error pgx sends nothing or closes the connection, so the session holds
-	// no lock to give back and finish is skipped. On another error the lock may be held, since a
-	// session-level lock outlives the implicit transaction a later statement's error rolls back,
-	// so finish runs.
+	// finish is deferred only once the opening pipeline, which begins the transaction, has
+	// answered. On a context error pgx sends nothing or closes the connection, so there is no
+	// transaction to roll back and finish is skipped; the lock, had the pipeline taken it, goes
+	// with the transaction Postgres ends. On another error the transaction may be open, aborted
+	// by that error, so finish runs and rolls it back.
 	open = true
 	if err := send(ctx, opening); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
@@ -300,8 +306,8 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		for index, update := range updates {
 			update.Credit.held(first + persistence.Version(index))
 		}
-		// The versions this commit stored are recorded on this instance's cursor before the
-		// unlock (advanceRoomCursor).
+		// The versions this commit stored are recorded on this instance's cursor
+		// (advanceRoomCursor).
 		cursor := roomCursorFrom(ctx)
 		for version := head + 1; version <= int64(last); version++ {
 			advanceRoomCursor(cursor, persistence.Version(version))
@@ -321,6 +327,24 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	dropped.release()
 	flush.service.appendFigures.committed(len(updates))
 	return first, nil
+}
+
+// closeRoomConnection destroys conn rather than giving it back to its pool: it is hijacked out of
+// the pool and closed under a bound of its own (duty.LeaseCall), as duty.FreeSessionLock destroys
+// a connection whose unlock did not answer. A rollback that did not answer, cause, leaves what
+// that connection's session holds unknown - its transaction may still be open, and the document's
+// lock with it - and the pool's next caller would inherit it. Closing ends the session, and
+// Postgres ends the transaction and drops its locks with it. A failure to close goes to logger,
+// the store's (logTo); the caller gives the connection back as usual afterwards, which a
+// hijacked connection ignores.
+func closeRoomConnection(logger *slog.Logger, conn *pgxpool.Conn, room string, cause error) {
+	dead := conn.Hijack()
+	closeCtx, cancel := duty.LeaseCall()
+	defer cancel()
+	if err := dead.Close(closeCtx); err != nil {
+		logTo(logger).Error("dispatch: close the room append's connection",
+			"room", room, "rollback", cause, "error", err)
+	}
 }
 
 // roomBatchThrough answers, under room's state lock, the commit position the call for class runs

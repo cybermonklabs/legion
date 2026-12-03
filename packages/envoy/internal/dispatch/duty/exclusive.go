@@ -222,7 +222,8 @@ const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
 // lock FreeSessionLock gives back, and the rollback a room's batch of browser updates sends on
-// that connection before its unlock (internal/dispatch/docs, appendRoomTx), which must be bounded
+// that connection in its commit's place (internal/dispatch/docs, appendRoomTx), which must be
+// bounded
 // for the same reason the unlock is (leaseCallTimeout). Three statements outside that set also
 // use it to run detached and bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that

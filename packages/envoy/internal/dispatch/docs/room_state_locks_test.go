@@ -474,3 +474,185 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		waitForNoPruneBackends(t, traced, wantApp)
 	})
 }
+
+// waitForAdvisoryLockWaiter waits until a backend of the test's own database waits on an advisory
+// lock (lockwaittest.WaitingOn, read from pg_locks, which docs/testing.md's "A test reads a lock
+// wait from pg_locks" requires). Each case below holds a database of its own, so the only session
+// that can be waiting on an advisory lock of it is the writer under test.
+func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (int, bool) {
+		var waiting int
+		if err := database.Pool.QueryRow(testwait.Context(t), `
+			select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
+		`).Scan(&waiting); err != nil {
+			t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+}
+
+// TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter is TD7 (dispatch://INFRA-7423, D4): the
+// lock key is the one the build before this one takes, hashtext(room), so the two builds exclude
+// each other while they serve one database. The test holds that build's own statement,
+// `select pg_advisory_lock(hashtext($1))`, on a connection of its own (holdDocumentLock). Every
+// room writer of this build that waits for the lock then queues on it and finishes once it is let
+// go, whatever form of the lock it takes; the one writer that does not wait, a compaction with
+// wait false, answers compactBusy at once and leaves every row as it was stored, and a new
+// attempt once the lock is let go compacts.
+func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+
+	// seedDocument is a document of its own database with updates stored updates past its seed.
+	seedDocument := func(t *testing.T, client crdt.ClientID, updates int) (*store.Store, *PgVersioned, string) {
+		t.Helper()
+		database := storetest.Open(t)
+		versioned := NewPgVersioned(database)
+		artifactID := createDocument(t, database, "Line 1.\n")
+		history := newProofHistory(t, client)
+		for i := range updates {
+			if _, err := versioned.AppendUpdate(ctx, artifactID, history.write(fmt.Sprintf("Paragraph %d.\n", i+1))); err != nil {
+				t.Fatalf("seed update %d: %v", i+1, err)
+			}
+		}
+		return database, versioned, artifactID
+	}
+
+	// heldOff runs the writer while the test holds the build before's lock on the document: it
+	// must queue on that lock, answer nothing while it is held, and finish once it is let go.
+	heldOff := func(t *testing.T, database *store.Store, artifactID, what string, run func() error) {
+		t.Helper()
+		release := holdDocumentLock(t, database, artifactID)
+		done := make(chan error, 1)
+		go func() { done <- run() }()
+		waitForAdvisoryLockWaiter(t, database, what+" to wait on the build before's lock")
+		select {
+		case err := <-done:
+			t.Fatalf("%s answered %v while the build before held the document's lock: it waited on no lock of the document", what, err)
+		default:
+		}
+		release()
+		if err := testwait.Receive(t, what+" to finish once the build before's lock was let go", done); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+
+	t.Run("snapshot", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 321, 1)
+		state := newProofHistory(t, 322).write("Snapshot.\n")
+		heldOff(t, database, artifactID, "the snapshot", func() error {
+			_, err := versioned.CaptureSnapshot(ctx, artifactID, "snap", state)
+			return err
+		})
+	})
+
+	t.Run("history delete", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 323, 1)
+		heldOff(t, database, artifactID, "the history delete", func() error {
+			return versioned.Delete(ctx, artifactID)
+		})
+	})
+
+	t.Run("prune", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 324, 2)
+		state := newProofHistory(t, 325).write("Paragraph 1.\n")
+		heldOff(t, database, artifactID, "the prune", func() error {
+			return versioned.PruneAfter(ctx, artifactID, persistence.Version(1), state)
+		})
+	})
+
+	t.Run("append of given updates", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 326, 1)
+		update := newProofHistory(t, 327).write("Given update.\n")
+		heldOff(t, database, artifactID, "the append of given updates", func() error {
+			_, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, []BrowserUpdate{{Update: update, ContentChanged: true}})
+			return err
+		})
+	})
+
+	t.Run("parked append", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 328, 1)
+		other := crdt.New(crdt.WithClientID(329))
+		otherText := other.GetText("t")
+		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 0, "base", nil) })
+		atBase := other.StateVector()
+		other.Transact(func(txn *crdt.Transaction) { otherText.Insert(txn, 4, " parked", nil) })
+		parked := crdt.EncodeStateAsUpdateV1(other, atBase)
+		heldOff(t, database, artifactID, "the parked append", func() error {
+			_, err := versioned.AppendParkedUpdate(ctx, artifactID, parked)
+			return err
+		})
+	})
+
+	t.Run("compaction that waits", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 330, 2)
+		heldOff(t, database, artifactID, "the compaction that waits", func() error {
+			res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, true)
+			if err == nil && res.outcome != compactCompacted {
+				return fmt.Errorf("compactRoom(wait=true) = %+v, want compactCompacted", res)
+			}
+			return err
+		})
+	})
+
+	t.Run("passRoomLock with nothing to fold", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 331, 1)
+		heldOff(t, database, artifactID, "the compaction with nothing to fold", func() error {
+			res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, true)
+			if err == nil && res.outcome != compactNothing {
+				return fmt.Errorf("compactRoom(nothing to fold, wait=true) = %+v, want compactNothing", res)
+			}
+			return err
+		})
+	})
+
+	t.Run("browser batch", func(t *testing.T) {
+		database := storetest.Open(t)
+		artifactID := createDocument(t, database, "Line 1.\n")
+		deps := testServiceDeps(database)
+		deps.Settle = time.Hour
+		service := New(deps)
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+		versioned := service.persistence.(*PgVersioned)
+		if _, err := versioned.AppendUpdate(ctx, artifactID, newProofHistory(t, 332).write("Paragraph 1.\n")); err != nil {
+			t.Fatalf("seed the document: %v", err)
+		}
+		server := newTestServer(t, service)
+		peer := connectPeer(t, server.URL, artifactID, "alice")
+		if err := peer.WaitForText(peerMarkdown, "Paragraph 1.\n", roomWait(t)); err != nil {
+			t.Fatalf("wait for peer sync: %v", err)
+		}
+		waitForLandedAppends(t, service, artifactID)
+
+		head := storedHead(t, database, artifactID)
+		release := holdDocumentLock(t, database, artifactID)
+		typeOver(t, peer, "Paragraph 1.", "Paragraph 1 edited.")
+		waitForAdvisoryLockWaiter(t, database, "the room's batch to wait on the build before's lock")
+		if moved := storedHead(t, database, artifactID); moved != head {
+			t.Fatalf("the room stored version %d while the build before held the document's lock, want nothing past %d", moved, head)
+		}
+		release()
+		testwait.Until(t, "the room's batch to store its updates once the build before's lock was let go", func() (int64, bool) {
+			stored := storedHead(t, database, artifactID)
+			return stored, stored > head
+		})
+	})
+
+	t.Run("compaction that does not wait", func(t *testing.T) {
+		database, versioned, artifactID := seedDocument(t, 333, 2)
+		before := storedRows(t, database, artifactID)
+		release := holdDocumentLock(t, database, artifactID)
+		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, false)
+		if err != nil || res.outcome != compactBusy {
+			t.Fatalf("compactRoom(wait=false) under the build before's lock = (%+v, %v), want compactBusy", res, err)
+		}
+		requireRowsAsStored(t, database, artifactID, before)
+		release()
+		res, err = versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, false)
+		if err != nil || res.outcome != compactCompacted {
+			t.Fatalf("compactRoom(wait=false) once the lock was let go = (%+v, %v), want compactCompacted", res, err)
+		}
+	})
+}

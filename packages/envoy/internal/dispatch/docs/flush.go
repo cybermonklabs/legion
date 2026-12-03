@@ -287,10 +287,10 @@ func foldAppended(base int64, versions []persistence.Version) int64 {
 // A run this stores whole is recorded on flush, and the transaction's commit marks those classes
 // stored and lands their credits (markStored); a transaction that rolls back marks nothing.
 //
-// Every flush runs on a transaction or a session that already holds the room's advisory lock,
-// taken before the head it is gated on was read: the room's own persistence worker holds the
-// session-level lock on its connection across the whole transaction (AppendRoomFlush,
-// appendRoomTx), and every caller of Ledger.flushThrough took the transaction-level lock in the
+// Every flush runs in a transaction that already holds the room's advisory lock,
+// taken before the head it is gated on was read: the room's own persistence worker takes it in
+// the pipeline that begins its transaction (AppendRoomFlush,
+// appendRoomTx), and every caller of Ledger.flushThrough took the same lock in the
 // same transaction - a live write's one read of the document (readFork,
 // headUnderDocumentLock), a version capture's (captureLiveTextAndAuthors) and the write's own
 // (captureWrite, through its read), a settlement's (lockSettlementCursor) and the block-id

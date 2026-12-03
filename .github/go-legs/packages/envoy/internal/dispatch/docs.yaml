@@ -151,7 +151,7 @@
   - TestAVersionThePreviousReleaseWritesWhileThisBuildIsStoppedReachesTheStore  # 2.5 s
   - TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount  # 6.0 s
   - TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart  # 0.8 s
-  - TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips  # 0.5 s
+  - TestAWarmBrowserKeystrokeFlushesInTwoRoundTrips  # 0.5 s
   - TestAWedgedCommitReportsRatherThanWedgingTheSuite  # 66.1 s
   - TestAWriteAfterItsOwnTransactionsVersionStaysPending  # 0.9 s
   - TestAWriteMeetingAFailedRoomFailsFastWhoeverHoldsItsLock  # 1.9 s
@@ -875,7 +875,6 @@
   - TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesItsRetryOverEnds  # 0.7 s
   - TestARoomALateSettlementLoadedStaysForABrowserThatJoinedIt  # 0.8 s
   - TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts  # 0.2 s
-  - TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection  # 0.4 s
   - TestARoomCloseCompactionLeavesABusyDocumentForALaterCompaction  # 0.6 s
   - TestARoomLoadDecodesItsStoredStateOnceInTheRoom  # 0.5 s
   - TestARoomLoadedAfterAnotherProcessesAppendStandsAtTheHead  # 2.2 s

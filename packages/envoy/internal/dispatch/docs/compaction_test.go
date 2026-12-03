@@ -144,7 +144,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+		return lockWaits(t, ctx, service.store, "select pg_advisory_xact_lock(%") > 0
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -604,7 +604,7 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 // comes to acquire one, and an append to the room lands while the compaction is still waiting: a
 // write that took the room's in-process lock before its connection would leave the room's writers
 // queued behind a compaction that is itself waiting, the opposite of what not waiting asks for
-// (lockRoom).
+// (holdRoom).
 func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *testing.T) {
 	t.Parallel()
 	database, versioned, artifactID := newHeldCompactionDocument(t)
@@ -647,7 +647,7 @@ func TestACompactionThatDoesNotWaitHoldsNoRoomLockWhileItWaitsForAConnection(t *
 	// pgxpool counts an acquire that waited only once it has succeeded (Stat.EmptyAcquireCount,
 	// Stat.EmptyAcquireWaitTime), so no statistic of the pool's shows an acquire in flight. What
 	// says the compaction's write has come to its connection is the room's in-process lock:
-	// lockRoom counts itself among that lock's users as it is entered, before the connection.
+	// holdRoom counts itself among that lock's users as it is entered, before the connection.
 	waitForRoomLockUsers(t, versioned, artifactID, 1)
 
 	writer := newProofHistory(t, 202)
@@ -825,8 +825,8 @@ func (c *compacted) await(t *testing.T, what string) {
 }
 
 // waitForRoomLockUsers waits up to roomWait for want callers to be counted among the users of the
-// room's in-process lock (acquireRoomLock), which lockRoom counts itself among as it is entered,
-// before the connection and the advisory lock it goes on to take.
+// room's in-process lock (acquireRoomLock), which holdRoom counts itself among as it is entered,
+// before the connection and the advisory lock the writer goes on to take.
 func waitForRoomLockUsers(t *testing.T, versioned *PgVersioned, room string, want int) {
 	t.Helper()
 	deadline := time.Now().Add(roomWait(t))
@@ -985,10 +985,11 @@ func setSettlementCursor(t *testing.T, database *store.Store, artifactID string,
 	}
 }
 
-// holdDocumentLock takes artifactID's document lock as a browser's append takes it, a session
-// lock on a connection of its own (withRoomLock), and returns what releases it, which the test's
-// end runs too. It takes a testing.TB, so a benchmark holds the lock the same way
-// (evictRoomLoadRoom).
+// holdDocumentLock takes artifactID's document lock as the build before this one takes it, a
+// session lock on a connection of its own, and returns what releases it, which the test's
+// end runs too. It is the same key the writers of this build take for their transactions
+// (lockRoomTxStatement), so a writer of either build waits for it. It takes a testing.TB, so a
+// benchmark holds the lock the same way (evictRoomLoadRoom).
 func holdDocumentLock(t testing.TB, database *store.Store, artifactID string) (unlock func()) {
 	t.Helper()
 	ctx := context.Background()

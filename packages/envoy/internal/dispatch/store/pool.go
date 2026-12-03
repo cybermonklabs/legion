@@ -298,7 +298,7 @@ const roomsApplicationName = "dispatch-rooms"
 // It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
 // other connection (store.HoldsConnection stays on its context, so a read of the shared pool under
 // it is refused), and no holder of a document lock ever waits for a connection of this pool:
-// settlements, live writes and the other withRoomLock callers take theirs where they always have,
+// settlements, live writes, prunes and the other room writers take theirs where they always have,
 // so every holder of a lock a batch can wait on finishes without one of these connections.
 const roomAppendsPoolSize = 8
 
@@ -477,10 +477,15 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
 // shared-pool caller cannot close the cycle the guard prevents, so a request holding one of the
-// shared pool's transactions may use one. Two such connections are held per process: the shared
+// shared pool's transactions may use one. Two such connections are held per process in
+// production: the shared
 // listener hub that cmd/dispatch dials, whose name is how every Dispatch process reads which
 // processes are listening (docs.ListenerApplicationPrefix), and the document rooms' NOTIFY sender
-// (docs/room_sync.go), which a request inside a transaction sends through.
+// (docs/room_sync.go), which a request inside a transaction sends through. A document's prune
+// takes a third, "dispatch-prune <process id>", held across its two transactions for the session
+// lock they share (docs.PgVersioned.PruneAfter): no production path prunes, and one prune of a
+// process holds one at a time, so it is not counted in ConnectionsPerProcess, as the test hooks'
+// fan-out is not.
 func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn, error) {
 	if err := refuseAtCut(ctx, "Dedicated"); err != nil {
 		return nil, err
@@ -709,7 +714,9 @@ const registryPoolSize = 1
 // relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
 // inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
 // fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
+// production never sets, so it is not counted here; a document's prune holds one of its own by
+// the same rule (Dedicated, docs.PgVersioned.PruneAfter), bounded to one per process and reached
+// by no production path.
 const listenerConnections = 5
 
 // ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres:
@@ -948,7 +955,7 @@ func (p *Pool) guard(ctx context.Context) error {
 // Query runs a query on a pooled connection. The rows hold that connection until they close,
 // so the caller counts as holding one for as long as they are open. A cursor is one of this
 // pool's three connection-holders - a transaction, an open cursor, and a connection taken
-// with Acquire (the durable append's withRoomLock, marked with HoldsConnection) - and work
+// with Acquire (the durable room writers' withRoomTx, marked with HoldsConnection) - and work
 // done inside the loop - a publish, a follower lookup, a write per row - is exactly the shape
 // that wedges the pool.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

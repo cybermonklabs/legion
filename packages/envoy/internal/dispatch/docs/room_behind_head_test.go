@@ -2074,7 +2074,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
 		queued := false
 		for deadline := time.Now().Add(roomWait(t)); !queued && time.Now().Before(deadline); {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_lock(hashtext%")
+			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
 			if err != nil {
 				t.Errorf("inspect the document's lock waits: %v", err)
 				return

@@ -112,7 +112,8 @@ func (f compactFold) point() rowVersion {
 // (store.Pool.Compaction), in one repeatable-read transaction, each row's version and xmin and
 // either the rows themselves, for a fold with no connection held, or, past foldBufferBytes, a
 // stream of them it folds before that transaction ends. Its write takes a connection of the same
-// pool and the room's lock (lockRoom), waiting for the lock only when wait is set and otherwise
+// pool and opens its transaction under the room's lock (withRoomTx), waiting for the lock only
+// when wait is set and otherwise
 // leaving a busy room (compactBusy), then checks inside its transaction that the rows at or below
 // the fold point are the ones it folded, version for version and xmin for xmin. A write that found
 // them changed - a prune, a rebuild, a delete, a compaction by another process or by an older
@@ -172,11 +173,20 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 // later, so the eviction that recovery waits for has to queue behind the repair's commit, and the
 // room that loads next reads the repair from the store and is born at the head. A compaction that
 // does not wait passes nothing.
+//
+// The pass is a transaction of its own that takes the lock and commits, three statements and two
+// round trips: the transaction that holds the lock is what this waits out, and the commit is what
+// gives it back (withRoomTx).
 func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room string, wait bool) error {
 	if !wait {
 		return nil
 	}
-	return p.lockRoom(ctx, room, true, pool, func(*pgxpool.Conn) error { return nil })
+	return p.withRoomTx(ctx, room, true, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("pass the document room lock: %w", err)
+		}
+		return nil
+	})
 }
 
 // readCompaction reads the rows at or below the room's fold point and folds them: in memory once
@@ -240,21 +250,14 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	return folded, compactNothing, nil
 }
 
-// writeCompaction writes folded back under the room's lock, on a connection of pool, when the rows
+// writeCompaction writes folded back under the room's lock, in one transaction on a connection of
+// pool (withRoomTx), when the rows
 // at or below its fold point are still the ones it folded (compactRoom), and takes the document off
 // the sweep's list (doc_compaction_owed) when no row stands above the fold point.
 func (p *PgVersioned) writeCompaction(ctx context.Context, pool *pgxpool.Pool, room string, wait bool, folded compactFold) (compactResult, error) {
 	result := compactResult{outcome: compactDropped}
 	point := folded.point()
-	err := p.lockRoom(ctx, room, wait, pool, func(conn *pgxpool.Conn) error {
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin compact document: %w", err)
-		}
-		defer tx.Rollback(ctx)
-		if err := lockDocumentRoom(ctx, tx, room); err != nil {
-			return err
-		}
+	err := p.withRoomTx(ctx, room, wait, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, recovered, err := p.recoverPruneTx(ctx, tx, room)
 		if err != nil {
 			return err
