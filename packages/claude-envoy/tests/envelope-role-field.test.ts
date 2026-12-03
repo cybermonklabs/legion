@@ -118,7 +118,7 @@ test("createChannelDelivery and deliveryIdentity: a role frame with the holder e
   expect(await written(withEpoch)).toEqual(before)
   expect(before.notifications).toHaveLength(1)
   expect(deliveryIdentity(JSON.stringify(withEpoch))).toStrictEqual(
-    deliveryIdentity(JSON.stringify(withoutEpoch))
+    deliveryIdentity(JSON.stringify(withoutEpoch)),
   )
 })
 

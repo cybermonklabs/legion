@@ -3537,7 +3537,11 @@ describe("an envelope or a role answer that carries the holder epoch", () => {
     const after = renderInbound(JSON.stringify(withEpoch), SESSION, AGENT);
 
     expect(after.content).toBe(before.content);
-    expect(after.envelope).toEqual({ ...before.envelope, holder_epoch: EPOCH });
+    const handedOn = before.envelope;
+    if (handedOn === undefined) {
+      throw new Error("renderInbound handed on no envelope for the frame without the field");
+    }
+    expect(after.envelope).toEqual({ ...handedOn, holder_epoch: EPOCH });
     expect(before.content).not.toContain("unrecognised");
   });
 
