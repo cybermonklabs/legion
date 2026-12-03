@@ -32,6 +32,12 @@ func (m *Machine) takeClaim() bool {
 	return takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
 }
 
+// keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
+// connection view: the claim holds a numbered row or its plugin meets the non-zero take switch.
+func (m *Machine) keepsTakeBookkeeping() bool {
+	return pendingNumber(m.claim.Pending) != 0 || m.takeClaim()
+}
+
 // The origins of a task: the source that queued it (Delivery.Origin). A request names its own
 // (RequestDeliver.Origin); one that names none is read as originOf says. OriginSilence is the
 // silence repair's (workflow's repairSilence), whichever task it writes — the work of an owed

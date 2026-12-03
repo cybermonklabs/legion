@@ -1,6 +1,10 @@
 package supervise
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
 
 func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 	t.Parallel()
@@ -95,5 +99,25 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("close with an unnumbered pending row", func(t *testing.T) {
+		h := newBareTakeHarness(t)
+		withWaits(&h.deps)
+		h.manualTakes()
+		c := fixture(StateWorking)
+		c.PluginContract = testTakeContract
+		h.restore(c)
+		h.helloOf(true, true)
+		h.wantState(StateWorking)
+		h.must(StreamClosed{Claim: h.token})
+		h.wantUnarmed("after the close with a push row", TimerRegistration)
+
+		h.must(RequestDeliver{Claim: h.token, Task: "the next phase task", Phase: phase.Reviewing})
+		if p := h.pending(); p.Number == 0 || h.m.connSeen != viewClosed || !h.armed(TimerRegistration) {
+			t.Fatalf("new task number=%d view=%v armedReconnect=%t; want a numbered task over a closed view with a reconnect deadline",
+				p.Number, h.m.connSeen, h.armed(TimerRegistration))
+		}
+		h.wantArmedFromNow(TimerRegistration, h.m.reconnectBound(), "after queueing over the closed view")
 	})
 }

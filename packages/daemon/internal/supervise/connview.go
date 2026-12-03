@@ -325,10 +325,10 @@ func (m *Machine) helloView() (served bool) {
 	return served
 }
 
-// A hello with no task ends a restore deadline and leaves the next task with a
+// A hello with no numbered task ends a restore deadline and leaves the next task with a
 // connected view. There is no take ask; the push handlers still own their asks.
 func (m *Machine) helloWithoutTask(hello StreamHello) {
-	if m.claim.Pending != nil || !m.takeClaim() {
+	if pendingNumber(m.claim.Pending) != 0 || !m.keepsTakeBookkeeping() {
 		return
 	}
 	readBacklog := m.reconnectEligible() || m.claim.TaskWritten != 0
@@ -434,8 +434,9 @@ func (m *Machine) setTurnUnseen(unseen bool) { m.turnUnseen = unseen }
 // askFirst). It is the one place an answer makes the view whole: the view is whole (setView, and
 // viewAnsweredLine where the answer made it so), the reconnect deadline that bounded the ask goes,
 // and the daemon start's own asks are answered and end with it (askFirst, askTurn), so no sweep
-// asks them again. Left armed, that deadline would find the view whole and take the path of a shim
-// that never said hello (retireNeverReady), and retire and charge a live worker in its turn.
+// asks them again. Left armed, reconnectDeadline would find the view whole and take the path of
+// a shim that never said hello (retireNeverReconnected), retiring and charging a live worker
+// in its turn.
 //
 // The answer is then applied to the claim, read behind every frame its shim sent before it, by the
 // one rule of every answer the daemon reads: a turn running over a claim not busy is a turn start,
@@ -495,15 +496,14 @@ func (m *Machine) answerView(ctx context.Context, streaming bool) error {
 // answered whether it is in a turn, nor sent a turn frame, since (helloView), a hello whose
 // decision failed after it opened that view included.
 //
-// With no hello, it probes and retires as the registration deadline does (registrationDeadline,
-// retireNeverReady). A process found gone takes the death path (judge, died). A process found
-// alive is retired and relaunched with a charged launch failure, CauseNeverReconnected, since a
-// live process whose shim never comes back is held by nothing else: no frame of it reaches the
-// daemon, so neither the take nor the turn-start wait can charge the worker. The task its turn
-// was running is taken back first, as a replacement takes it (interrupted), so the relaunched
-// worker takes it again under its number. A take awaiting its turn goes back as a cut turn
-// (markTurnUnseen, Machine.turnUnseen), since that turn may have run while no frame reached the
-// machine.
+// With no hello, it probes and retires as registrationDeadline does. A process found gone takes
+// the death path (judge, died). A process found alive is retired and relaunched with a charged
+// launch failure, CauseNeverReconnected, since a live process whose shim never comes back is held
+// by nothing else: no frame reaches the daemon, so neither the take nor the turn-start wait
+// can charge the worker. The task whose turn was running is taken back first, as a replacement
+// takes it (interrupted), so the relaunched worker takes it again under its number. A take awaiting
+// its turn goes back as a cut turn (markTurnUnseen, Machine.turnUnseen), since it may have run
+// while no frame reached the machine.
 //
 // A suspension held for the claim's turn ends here instead: no turn's end will reach it from a
 // shim that never came back. A relaunch the tree lifecycle refuses, a take-back the store would
