@@ -944,7 +944,7 @@ func (r *Registry) roleViewEpoch() uint64 {
 // HolderEpochs is the holder epoch a holder's request states for each role it acts on, keyed by
 // the role's claim key (RoleClaimKeyOf): the epoch of the claim its holder was granted
 // (RoleClaim.HolderEpoch). POST /v1/interests/subscribe states it for the renewal
-// (RenewStatedRoleClaims) and POST /v1/interests/unsubscribe for the release and the hand-back
+// (RenewRoleClaimsStating) and POST /v1/interests/unsubscribe for the release and the hand-back
 // (RoleReleaseAuthority.HolderEpochs). An effect on a role named here is refused where the claim
 // its conditional write would be made over carries a later epoch (roleClaimWrite.stated), and a
 // role not named here gets the checks it got before the holder epoch. Nil names none.

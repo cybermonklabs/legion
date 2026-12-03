@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const holderEpochHeader = "Envoy-Holder-Epoch"
-
 // epochBaseTime is the starting clock reading for holder-epoch store tests.
 var epochBaseTime = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
@@ -136,7 +134,8 @@ func (l *epochLedger) recordNoEpoch(t *testing.T, step string, claim RoleClaim) 
 }
 
 // splitEpochGrantID verifies grantID has the exact form <decimal, no leading zero>-<32 lower hex>
-// and returns the epoch prefix and 32-char random id.
+// and returns the epoch prefix and 32-char random id. It reads the form on its own rather than
+// through parseEpochGrantID, so a fault in that parser does not pass its own grants.
 func splitEpochGrantID(t *testing.T, grantID string) (uint64, string) {
 	t.Helper()
 	prefix, random, ok := strings.Cut(grantID, "-")
@@ -163,9 +162,7 @@ func epochRegistry(t *testing.T, start time.Time) (*natsgo.Conn, *Registry, *tes
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg, _ := coldRegistry(t, conn)
-	clk := newTestEpochClock(start)
-	reg.now = clk.Now
+	reg, clk := secondColdRegistry(t, conn, start)
 	return conn, reg, clk
 }
 
@@ -706,8 +703,8 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		if marker.Kind != bus.LeaderMarker || marker.Revision <= c1.Revision {
 			t.Fatalf("marker after release = %+v, want LeaderMarker past rev %d", marker, c1.Revision)
 		}
-		if got := marker.Header.Get(holderEpochHeader); got != strconv.FormatUint(e1, 10) {
-			t.Fatalf("release marker header %s = %q, want %d", holderEpochHeader, got, e1)
+		if got := marker.Header.Get(roleEpochHeader); got != strconv.FormatUint(e1, 10) {
+			t.Fatalf("release marker header %s = %q, want %d", roleEpochHeader, got, e1)
 		}
 
 		// Start the next claim on a listener whose clock is still at e1; prove it reads the marker's
@@ -776,8 +773,8 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		if marker.Kind != bus.LeaderMarker || marker.Revision <= c1.Revision {
 			t.Fatalf("marker after reap = %+v, want LeaderMarker past rev %d", marker, c1.Revision)
 		}
-		if got := marker.Header.Get(holderEpochHeader); got != strconv.FormatUint(e1, 10) {
-			t.Fatalf("reap marker header %s = %q, want %d", holderEpochHeader, got, e1)
+		if got := marker.Header.Get(roleEpochHeader); got != strconv.FormatUint(e1, 10) {
+			t.Fatalf("reap marker header %s = %q, want %d", roleEpochHeader, got, e1)
 		}
 
 		reg2, clk2 := secondColdRegistry(t, conn, epochBaseTime)
@@ -1065,8 +1062,8 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 				if err != nil {
 					t.Fatalf("ReadFromLeader(%s): %v", role, err)
 				}
-				if marker.Kind != bus.LeaderMarker || marker.Header.Get(holderEpochHeader) != "" {
-					t.Fatalf("marker = %+v, want LeaderMarker carrying no %s header", marker, holderEpochHeader)
+				if marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != "" {
+					t.Fatalf("marker = %+v, want LeaderMarker carrying no %s header", marker, roleEpochHeader)
 				}
 
 				clk1.Advance(gap)
@@ -1461,8 +1458,8 @@ func TestARoleClaimsEpochSurvivesThePreviousBuildsWrites(t *testing.T) {
 			t.Fatalf("previous build delete: %v", err)
 		}
 		marker, err := reg.roles().ReadFromLeader(context.Background(), role)
-		if err != nil || marker.Kind != bus.LeaderMarker || marker.Header.Get(holderEpochHeader) != "" {
-			t.Fatalf("marker after previous build delete = (%+v, %v), want LeaderMarker without %s", marker, err, holderEpochHeader)
+		if err != nil || marker.Kind != bus.LeaderMarker || marker.Header.Get(roleEpochHeader) != "" {
+			t.Fatalf("marker after previous build delete = (%+v, %v), want LeaderMarker without %s", marker, err, roleEpochHeader)
 		}
 
 		t1 := clk.Advance(10 * time.Millisecond)
@@ -1691,7 +1688,8 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		// the shared clock is still at e1; advance once polling proves the loser is waiting.
 		waiting := testwait.Receive(t, "both claims arriving at the barrier", armed)
 		testwait.Receive(t, "second claim waiting for clock past winner's epoch", waiting)
-		t2 := clk.SetAndReturn(t1.Add(100 * time.Microsecond))
+		t2 := t1.Add(100 * time.Microsecond)
+		clk.Set(t2)
 		e2 := uint64(t2.UnixMicro())
 
 		resA := testwait.Receive(t, "claim A", chA)
@@ -1813,9 +1811,4 @@ func TestTwoClaimsAtOnceNeverShareAnEpoch(t *testing.T) {
 		}
 		ledger.recordRaised(t, "soft winner", winner.claim)
 	})
-}
-
-func (c *testEpochClock) SetAndReturn(at time.Time) time.Time {
-	c.Set(at)
-	return at
 }

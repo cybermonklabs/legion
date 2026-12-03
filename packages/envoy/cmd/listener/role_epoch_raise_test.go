@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -148,7 +149,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		setRegistryRoleKV(t, registry, racing)
 		var out bytes.Buffer
 
-		code := raiseHolderEpochs(testwait.Context(t), registry, &out)
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out, io.Discard)
 
 		requireRaiseAnswer(t, &out, code, raiseLine(1, 1, 0, 0), 1)
 		if racing.updates != 2 {
@@ -181,7 +182,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		}
 		var out bytes.Buffer
 
-		code := raiseHolderEpochs(testwait.Context(t), registry, &out)
+		code := raiseHolderEpochs(testwait.Context(t), registry, &out, io.Discard)
 
 		requireRaiseAnswer(t, &out, code, raiseLine(2, 0, 1, 0), 1)
 		entry, err := roles.Get(unreadable)
@@ -228,7 +229,7 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		var out bytes.Buffer
 		armed.Store(true)
 
-		code := raiseHolderEpochs(ctx, registry, &out)
+		code := raiseHolderEpochs(ctx, registry, &out, io.Discard)
 
 		armed.Store(false)
 		if reads.Load() < raiseWaitReads {

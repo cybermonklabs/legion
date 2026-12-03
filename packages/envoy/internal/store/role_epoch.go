@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -30,13 +31,8 @@ var ErrRoleEpochAheadOfClock = fmt.Errorf("%w: the role's holder epoch is ahead 
 // leading zero (so epoch > 0). Any other form returns (0, "", false).
 func parseEpochGrantID(grantID string) (epoch uint64, randomID string, ok bool) {
 	prefix, random, found := strings.Cut(grantID, "-")
-	if !found || len(prefix) == 0 || prefix[0] == '0' || len(random) != 32 {
+	if !found || len(random) != 32 {
 		return 0, "", false
-	}
-	for i := range len(prefix) {
-		if prefix[i] < '0' || prefix[i] > '9' {
-			return 0, "", false
-		}
 	}
 	for i := range len(random) {
 		c := random[i]
@@ -44,11 +40,22 @@ func parseEpochGrantID(grantID string) (epoch uint64, randomID string, ok bool) 
 			return 0, "", false
 		}
 	}
-	ep, err := strconv.ParseUint(prefix, 10, 64)
-	if err != nil || ep == 0 {
+	ep, ok := positiveDecimal(prefix)
+	if !ok {
 		return 0, "", false
 	}
 	return ep, random, true
+}
+
+// positiveDecimal parses s when it is decimal digits with no leading zero, so a value above 0,
+// and reports whether it is and fits a uint64. strconv.ParseUint in base 10 refuses an empty
+// string, a sign, an underscore and any other non-digit.
+func positiveDecimal(s string) (uint64, bool) {
+	if s == "" || s[0] == '0' {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	return v, err == nil
 }
 
 // formatEpochGrantID formats a grant_id as `<epoch>-<randomID>`.
@@ -62,17 +69,8 @@ func parseHeaderEpoch(header nats.Header) uint64 {
 	if len(header) == 0 {
 		return 0
 	}
-	raw := header.Get(roleEpochHeader)
-	if len(raw) == 0 || raw[0] == '0' {
-		return 0
-	}
-	for i := range len(raw) {
-		if raw[i] < '0' || raw[i] > '9' {
-			return 0
-		}
-	}
-	ep, err := strconv.ParseUint(raw, 10, 64)
-	if err != nil {
+	ep, ok := positiveDecimal(header.Get(roleEpochHeader))
+	if !ok {
 		return 0
 	}
 	return ep
@@ -100,36 +98,28 @@ func applyRaisedEpoch(claim *RoleClaim, newEpoch uint64) {
 }
 
 // raiseHolderEpoch reads the registry clock in microseconds until it reads
-// strictly above floor, waiting on a real timer for at most 10 ms at a time
-// inside ctx. It returns the raised epoch and the clock reading that produced
-// it, or ctx.Err() if ctx ends before the clock passes floor.
+// strictly above floor, waiting on a real timer (clock.Real) for at most 10 ms
+// at a time inside ctx. It returns the raised epoch and the clock reading that
+// produced it, or ctx.Err() if ctx ends before the clock passes floor.
 func (r *Registry) raiseHolderEpoch(ctx context.Context, floor uint64) (uint64, time.Time, error) {
 	for {
 		now := r.now()
-		if micro := now.UnixMicro(); micro > 0 && uint64(micro) > floor {
+		micro := now.UnixMicro()
+		if micro > 0 && uint64(micro) > floor {
 			return uint64(micro), now, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return 0, time.Time{}, err
 		}
 		wait := roleEpochWaitMax
-		if nowMicro := now.UnixMicro(); nowMicro >= 0 && floor >= uint64(nowMicro) {
-			diff := floor - uint64(nowMicro) + 1
+		if micro >= 0 && floor >= uint64(micro) {
+			diff := floor - uint64(micro) + 1
 			if diff < uint64(roleEpochWaitMax/time.Microsecond) {
 				wait = max(time.Duration(diff)*time.Microsecond, roleEpochWaitMin)
 			}
 		}
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return 0, time.Time{}, ctx.Err()
-		case <-timer.C:
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return 0, time.Time{}, err
 		}
 	}
 }

@@ -88,23 +88,11 @@ func (r *epochAnswerRig) live(t *testing.T, sessionID string) {
 	}
 }
 
-// answerHolderEpoch is the holder_epoch key of answer's JSON body: its value, and whether the body
-// carries the key at all, which an answer that names no holder must not.
+// answerHolderEpoch is the holder_epoch key of answer's JSON body (frameHolderEpoch): its value,
+// and whether the body carries the key at all, which an answer that names no holder must not.
 func answerHolderEpoch(t *testing.T, answer *httptest.ResponseRecorder) (uint64, bool) {
 	t.Helper()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(answer.Body.Bytes(), &fields); err != nil {
-		t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
-	}
-	raw, carried := fields["holder_epoch"]
-	if !carried {
-		return 0, false
-	}
-	var epoch uint64
-	if err := json.Unmarshal(raw, &epoch); err != nil {
-		t.Fatalf("the answer %s carries holder_epoch %s, which is no unsigned integer: %v", answer.Body.String(), raw, err)
-	}
-	return epoch, true
+	return frameHolderEpoch(t, "the answer", answer.Body.Bytes())
 }
 
 // requireAnswerHolderEpoch fails the row unless answer carries holder_epoch want, the epoch of the

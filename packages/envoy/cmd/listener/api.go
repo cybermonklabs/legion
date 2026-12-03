@@ -475,10 +475,16 @@ func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, holderEp
 		"role":   role,
 		"holder": holder,
 	}
-	if holderEpoch != 0 {
-		answer["holder_epoch"] = holderEpoch
-	}
+	withHolderEpoch(answer, holderEpoch)
 	writeJSON(w, http.StatusConflict, answer)
+}
+
+// withHolderEpoch sets answer's holder_epoch to epoch, a role claim's holder epoch, where the
+// claim carries one: an epoch of 0 is none, and leaves the key out.
+func withHolderEpoch(answer map[string]any, epoch uint64) {
+	if epoch != 0 {
+		answer["holder_epoch"] = epoch
+	}
 }
 
 // storeAnswered reports whether err, from the store work of a /v1 route that writes, done within
@@ -2869,9 +2875,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"holder":         stale.Holder,
 					"claim_revision": stale.Actual,
 				}
-				if stale.HolderEpoch != 0 {
-					answer["holder_epoch"] = stale.HolderEpoch
-				}
+				withHolderEpoch(answer, stale.HolderEpoch)
 				if named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, stale.Holder); namedErr != nil {
 					writeBusUnavailable(w, namedErr)
 					return
@@ -2888,9 +2892,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"role":   held.Role,
 					"holder": held.Holder,
 				}
-				if held.HolderEpoch != 0 {
-					answer["holder_epoch"] = held.HolderEpoch
-				}
+				withHolderEpoch(answer, held.HolderEpoch)
 				if named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, held.Holder); namedErr != nil {
 					writeBusUnavailable(w, namedErr)
 					return

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,10 +17,7 @@ import (
 // hold ends the open with the error that says so (bus.OpenKeyValue). Of options it reads the
 // clock (WithClock) and the logger (WithLogger).
 func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
-	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default()}
-	for _, o := range options {
-		o(&opts)
-	}
+	opts := newOpenOpts(options)
 	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
 	if err != nil {
 		return nil, err

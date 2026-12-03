@@ -118,7 +118,7 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 // both of.
 func (f roleForward) msgID(subject string) string {
 	if contracts.DedupeKeyNamesTheUpstreamEvent(f.item) {
-		return bus.ForwardMsgID(f.forwarded().DedupeKey, subject)
+		return bus.ForwardMsgID(contracts.RoleForwardDedupeKey(f.item, f.sessionID), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }

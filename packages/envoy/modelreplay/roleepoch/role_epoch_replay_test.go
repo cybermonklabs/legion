@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -82,18 +82,13 @@ func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 	t.Logf("store operations replayed: %v", taken)
 }
 
-// replayClock is the registry's clock, which each step of the trace sets.
-type replayClock struct{ unixNano atomic.Int64 }
-
-func (c *replayClock) Now() time.Time { return time.Unix(0, c.unixNano.Load()).UTC() }
-
-func (c *replayClock) Set(at time.Time) { c.unixNano.Store(at.UnixNano()) }
-
 type replayer struct {
-	t     *testing.T
-	conn  *natsgo.Conn
-	js    natsgo.JetStreamContext
-	clock *replayClock
+	t    *testing.T
+	conn *natsgo.Conn
+	js   natsgo.JetStreamContext
+	// clock is the registry's clock, which each step of the trace sets. Only its Now reaches the
+	// registry (store.WithClock), so nothing arms a timer on it.
+	clock *clocktest.Fake
 	reg   *store.Registry
 	// backup is each role's last message on the bucket stream when the model copied the store,
 	// or nil where its subject held none.
@@ -108,11 +103,10 @@ func replayTrace(t *testing.T, url string, states []decodedState, taken map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &replayer{t: t, conn: conn, js: js, clock: &replayClock{}, taken: taken}
+	r := &replayer{t: t, conn: conn, js: js, clock: clocktest.New(replayTime(0)), taken: taken}
 	for _, bucket := range []string{bus.RoleClaimBucket, bus.InterestBucket} {
 		r.deleteBucket(bucket)
 	}
-	r.clock.Set(replayTime(0))
 	r.open()
 	t.Cleanup(func() { r.reg.StopWatch() })
 	for i, state := range states {

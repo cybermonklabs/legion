@@ -6,7 +6,6 @@ package roleepoch_test
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -472,8 +471,8 @@ func checkStep(before, after decodedState, counts map[string]int) error {
 			return fmt.Errorf("the epochs given to %s went from %v to %v", role, given, after.Given[role])
 		}
 	}
-	switch after.action {
-	case "writePresence", "renew", "readRole", "handBack":
+	switch {
+	case slices.Contains(stepRuleActions, after.action):
 		for role, rec := range before.Store {
 			if got := after.Store[role].servedEpoch(); got != rec.servedEpoch() {
 				return fmt.Errorf("%s moved %s's epoch from %d to %d", after.action, role, rec.servedEpoch(), got)
@@ -489,7 +488,7 @@ func checkStep(before, after decodedState, counts map[string]int) error {
 		if carried {
 			counts[stepRuleKey(after.action)]++
 		}
-	case "destinationCommit":
+	case after.action == "destinationCommit":
 		last, q := after.LastCommit, after.LastCommit.Request
 		if !slices.Contains(before.Inflight[last.Dest][last.Role], q) || slices.Contains(after.Inflight[last.Dest][last.Role], q) {
 			return fmt.Errorf("the commit's request %+v was not in flight at %s for %s, or still is", q, last.Dest, last.Role)
@@ -509,7 +508,7 @@ func checkStep(before, after decodedState, counts map[string]int) error {
 				return fmt.Errorf("the commit of %+v records prior tenure %d, want %d (committed %v)", q, last.Prior, want.Prior, committedAfter)
 			}
 		}
-	case "routeEffect":
+	case after.action == "routeEffect":
 		for role, commits := range after.RouteCommits {
 			prior := maxTenure(before.Answered[role], holderTenure)
 			for _, c := range commits {
@@ -602,27 +601,18 @@ func readModelEntry(t *testing.T, root string) modelEntry {
 	return modelEntry{}
 }
 
-// repositoryRoot is the directory above the test's that holds the Quint pins and the manifest.
+// repositoryRoot is the repository root (modelreplay.RepoRoot), which must hold the manifest beside
+// the Quint pins.
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := modelreplay.RepoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, manifestPath)); err == nil {
-			if _, err := os.Stat(filepath.Join(dir, pinsPath)); err == nil {
-				return dir
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatalf("no directory above the test holds %s and %s", manifestPath, pinsPath)
-		}
-		dir = parent
+	if _, err := os.Stat(filepath.Join(root, manifestPath)); err != nil {
+		t.Fatal(err)
 	}
+	return root
 }
 
 // copyModel makes a root under t.TempDir() holding the Quint pins and a copy of the model's

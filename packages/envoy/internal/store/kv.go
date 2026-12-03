@@ -91,6 +91,16 @@ type openOpts struct {
 	roleScan roleScanSeams
 }
 
+// newOpenOpts is options applied in order over the registry's defaults: one copy, the wall clock
+// and slog.Default().
+func newOpenOpts(options []OpenOption) openOpts {
+	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default()}
+	for _, o := range options {
+		o(&opts)
+	}
+	return opts
+}
+
 // WithLogger sets the logger the registry and its cache watcher write through. The listener passes
 // its own, so the registry's lines and the watcher's (internal/kvwatch) are the JSON records with
 // machine_id that the rest of its output is; the default is slog.Default(), which is what every
@@ -153,10 +163,7 @@ func WithLegacySubjectCounter(counter LegacySubjectCounter) OpenOption {
 // only the scan's idle bound (kvwatch.ScanIdleTimeout), however long it lasts. A scan that keeps no
 // run fails Open with an error that names the role claim scan, which fails the listener's start.
 func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
-	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default()}
-	for _, o := range options {
-		o(&opts)
-	}
+	opts := newOpenOpts(options)
 	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
 	if err != nil {
 		return nil, err

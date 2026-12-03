@@ -105,9 +105,7 @@ func (r *epochRouteRig) seedPreviousBuild(t *testing.T, role string) store.RoleC
 // role's lane topic exactly when want says.
 func (r *epochRouteRig) requireLane(t *testing.T, role string, want bool) {
 	t.Helper()
-	if topics := epochRecordTopics(t, r.registry, epochRouteHolder); slices.Contains(topics, epochLane(role)) != want {
-		t.Fatalf("%s's interest record holds %v, want its lane topic %s there %t", epochRouteHolder, topics, epochLane(role), want)
-	}
+	r.requireTopic(t, epochLane(role), want)
 }
 
 // requireTopic fails the row unless the holder's interest record carries topic exactly when want

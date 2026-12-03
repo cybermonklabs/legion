@@ -50,7 +50,7 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
-	root, err := repoRoot()
+	root, err := RepoRoot()
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -140,7 +140,9 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-func repoRoot() (string, error) {
+// RepoRoot is the repository root: the nearest directory at or above the working directory that
+// holds the Quint pins (.github/ci-tools.yaml).
+func RepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err

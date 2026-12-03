@@ -785,6 +785,9 @@ type InterestRemoval struct {
 // carries the lane topic of a refused role, which is the interest half of a claim the release did
 // not touch. Then it removes the record's other topics and keeps those lane topics.
 func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string) error {
+	if len(superseded) == 0 {
+		return r.removeInterestTopics(ctx, sessionID, nil)
+	}
 	var kept []string
 	for _, topic := range topics {
 		if role, ok := roleOfTopic(topic); ok && slices.Contains(superseded, role) {

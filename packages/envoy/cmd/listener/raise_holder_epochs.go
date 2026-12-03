@@ -34,7 +34,7 @@ one it carries, each in one write conditional on the claim it read, and prints o
 
   raised <n>; left <m> that a write changed first; left <k> unreadable; failed <f>
 
-It exits 0 only when m, k and f are all 0, and 1 otherwise or when the bucket cannot be read.
+It exits 0 only when m, k and f are all 0, else 1, and 2 for bad arguments.
 
 Run it while no listener serves the bucket: a restore of the role bucket runs it after the
 restore and before any listener starts on the restored store, as the rehearsed restore of the
@@ -96,18 +96,18 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "envoy-listener %s: open the role bucket %s: %v\n", raiseHolderEpochsCommand, bus.RoleClaimBucket, err)
 		return 1
 	}
-	return raiseHolderEpochs(ctx, registry, stdout)
+	return raiseHolderEpochs(ctx, registry, stdout, stderr)
 }
 
 // raiseHolderEpochs raises every standing claim of registry's role bucket within ctx
 // (store.Registry.RaiseHolderEpochs) and writes to out the one line of what it raised and what it
 // left. It answers 0 only when it left nothing - no claim a write changed first, no record it
 // cannot read, and no raise that failed - and 1 otherwise. A raise that could not list the bucket
-// writes its error to standard error and answers 1.
-func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out io.Writer) int {
+// writes its error to stderr and answers 1.
+func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
 	raise, err := registry.RaiseHolderEpochs(ctx)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
+		fmt.Fprintf(stderr, "envoy-listener %s: %v\n", raiseHolderEpochsCommand, err)
 		return 1
 	}
 	fmt.Fprintf(out, "raised %d; left %d that a write changed first; left %d unreadable; failed %d\n", raise.Raised, raise.Changed, raise.Unreadable, raise.Failed)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -752,11 +753,17 @@ var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSEr
 // nats.ErrKeyRevisionMismatch gives DeleteWithHeader callers the same
 // compare-and-swap error values as Delete.
 func mapKVRevisionMismatch(err error) error {
-	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant) {
+	if isWrongLastSequence(err) {
 		return fmt.Errorf("%w: %w", err, nats.ErrKeyRevisionMismatch)
 	}
 	return err
+}
+
+// isWrongLastSequence reports whether err is JetStream's answer to a write whose expected last
+// subject sequence the stream does not hold: code 10071, or 10164 on a replicated stream.
+func isWrongLastSequence(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant)
 }
 
 // HeaderDeletes is a bucket handle that handles a conditional delete carrying
@@ -789,9 +796,7 @@ func (kv KeyValue) DeleteWithHeader(key string, revision uint64, header nats.Hea
 	}
 	msg := nats.NewMsg("$KV." + kv.Bucket() + "." + key)
 	for k, vals := range header {
-		copied := make([]string, len(vals))
-		copy(copied, vals)
-		msg.Header[k] = copied
+		msg.Header[k] = slices.Clone(vals)
 	}
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
