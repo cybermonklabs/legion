@@ -389,6 +389,12 @@ func (e toldTurnEdge) String() string {
 	return edge + " at " + e.at.Format(time.RFC3339Nano)
 }
 
+// sameEdges reports whether got and want are the same edges in the same order, each at the same
+// moment.
+func sameEdges(got, want []toldTurnEdge) bool {
+	return slices.EqualFunc(got, want, func(a, b toldTurnEdge) bool { return a.start == b.start && a.at.Equal(b.at) })
+}
+
 func watchTurnEdges(h *harness) func() []toldTurnEdge {
 	var mu sync.Mutex
 	var seen []toldTurnEdge
@@ -409,12 +415,6 @@ func watchTurnEdges(h *harness) func() []toldTurnEdge {
 // write) lands carrying it, with start told before end; a refused write that rebuilds over the
 // store's row tells no refused edge and leaves told edges true of what the store holds.
 func TestTurnEdgesAreToldOnlyOnceTheirClaimWriteLands(t *testing.T) {
-	sameEdges := func(got, want []toldTurnEdge) bool {
-		return slices.EqualFunc(got, want, func(a, b toldTurnEdge) bool {
-			return a.start == b.start && a.at.Equal(b.at)
-		})
-	}
-
 	t.Run("owed start and end stay untold until repair lands, start before end", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -559,7 +559,7 @@ func TestATurnEdgeIsToldOnceAtTheStoresPrecisionAcrossARefusedWrite(t *testing.T
 	}
 	wantEdges := func(t *testing.T, when string, got, want []toldTurnEdge) {
 		t.Helper()
-		if !slices.EqualFunc(got, want, func(a, b toldTurnEdge) bool { return a.start == b.start && a.at.Equal(b.at) }) {
+		if !sameEdges(got, want) {
 			t.Errorf("%s the edges told are %v, want %v", when, got, want)
 		}
 	}
