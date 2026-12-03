@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch uses typed fields for document node and mark attributes. Generated views read and write
+  ask and check attributes. The block schema tells Dispatch which block types wait for a person's
+  answer. The display JSON sent to clients is unchanged.
+time: 2026-12-03T11:44:06Z
+custom:
+    Issue: typed-document-attributes

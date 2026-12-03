@@ -61,6 +61,13 @@ Migration `20261129151022_graph_supertags_decision_reading` requires `2026112903
 
 Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_graph_supertags_decision_reading` first. It moves every block type to version 13 over what `20261129151022` left: it adds the `plan_role` supertag node, a block type read from version 13 and created from version 14, with its attribute nodes `plan_role/type` and `plan_role/model`, and moves the `creatable_since` of the `decision` and `reading` type nodes, of `decision`'s attribute nodes and of `ask/shaped` from 13 to 14, leaving their `since` at 12.
 
+Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
+It uses the supertag attributes left by `20261201075933_graph_supertags_plan_role` and keeps block schema version 13.
+The server applies the migration before it installs the store's block schema.
+The previous build ignores the new JSON field and still treats only `ask` as waiting on a person.
+To roll back this release, roll back the image and leave the node and tuple in the store.
+A migration that makes another type wait on a person must also replace `search_document_text`, which strips fenced `:::ask{…}` blocks from search text by name.
+
 It holds the keyword table of each past version of the searchable text, in two tables with no foreign key (`20261120021308_search_text_versions`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.
 `search_text_versions_fill` holds the one cursor row of the keyword fill: every event at or below its `event_id` has its rows.
