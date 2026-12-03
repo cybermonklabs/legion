@@ -48,7 +48,7 @@ function Text({
 }: {
   children: ReactNode;
   /** Where the text offers Define, as an ask's words do. */
-  define?: () => void;
+  define?: () => (() => void) | undefined;
   id: string;
   quote: ((blocks: readonly string[]) => void) | null;
 }): ReactNode {
@@ -191,8 +191,11 @@ test("on a page, d defines the selected words of an ask wherever the focus is, a
   const { container } = render(
     <KeymapProvider>
       <Page>
-        <Text define={() => defined.push("ask")} id="ask" quote={() => {}}>
+        <Text define={() => () => defined.push("ask")} id="ask" quote={() => {}}>
           <p>Ship the release today?</p>
+        </Text>
+        <Text define={() => undefined} id="anchored-quote" quote={() => {}}>
+          <p>Quoted document text.</p>
         </Text>
         <Text id="comment" quote={() => {}}>
           <p>A comment.</p>
@@ -205,6 +208,11 @@ test("on a page, d defines the selected words of an ask wherever the focus is, a
   );
   act(() => container.querySelector<HTMLButtonElement>('[data-testid="elsewhere"]')?.focus());
   selectIn(container, "ask");
+  await user.keyboard("d");
+  expect(defined).toEqual(["ask"]);
+  // When a target's define returns undefined for the current selection, Define is not offered.
+  selectIn(container, "anchored-quote");
+  expect(quotableSelection()?.define).toBeUndefined();
   await user.keyboard("d");
   expect(defined).toEqual(["ask"]);
   // A comment offers no Define, so `d` over its words does nothing.

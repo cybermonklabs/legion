@@ -19,8 +19,12 @@ export interface AskCardActions {
   decline?: () => void;
   /** Absent while the reader changes a recorded answer. */
   handOn?: () => void;
+  /** Whether Define takes the words selected now: words of the body outside any field, none of
+   *  them in the anchor (`[data-ask-anchor]`). */
+  canDefine: () => boolean;
   /** Opens Define on the words selected in the card; false when none are. */
   define: () => boolean;
+  /** Whether any words of the body are selected outside any field (what Quote reply takes). */
   hasSelection: () => boolean;
   /** Present while the card shows a rewrite, whose original wording `w` shows in place. */
   toggleOriginal?: () => void;
@@ -162,7 +166,7 @@ export function useAskCardKeys(
       keys: "d",
       label: "Define selected words",
       run: () => actions()?.define(),
-      when: () => actions()?.hasSelection() === true,
+      when: () => actions()?.canDefine() === true,
     },
     // The selection bar's other action (`threads/SelectionBar.tsx`): the selected words, quoted
     // in the answer box.

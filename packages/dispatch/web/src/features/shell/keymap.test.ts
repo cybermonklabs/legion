@@ -7,11 +7,14 @@ import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { stripComments } from "../../__tests__/strip-comments";
 import { askCardLeadKeys, registerAskCard, useAskCardKeys } from "../inbox/ask-card-keys";
 import {
+  ALT_KEY_LABEL,
   appKeymap,
   createKeymap,
   DIALOG_SCOPE,
   type KeyBinding,
   type Keymap,
+  keyTokens,
+  MOD_KEY_LABEL,
   PAGE_KEYS_ATTRIBUTE,
   PANEL_ATTRIBUTE,
   type ShortcutEffect,
@@ -1004,6 +1007,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     };
     const release = registerAskCard(element, {
       askBack: act("ask back"),
+      canDefine: () => true,
       decline: act("decline"),
       define: () => {
         ran.push(`${name} define`);
@@ -1253,4 +1257,10 @@ test("Define's modified key binds nothing else and is no browser's or macOS's ke
   }
   // The Finder's Option+Cmd+Y is the Mac's press of Define's key, and acts in the Finder alone.
   expect(pressesOf(FINDER_ONLY_KEY.key, "+"), FINDER_ONLY_KEY.page).toEqual(["Alt+Meta+y"]);
+});
+
+test("keyTokens formats each step of a chord as plain strings with modifier and key glyphs", () => {
+  expect(keyTokens("$mod+Alt+y")).toEqual([`${MOD_KEY_LABEL}+${ALT_KEY_LABEL}+y`]);
+  expect(keyTokens("g g")).toEqual(["g", "g"]);
+  expect(keyTokens("ArrowDown Escape")).toEqual(["↓", "Esc"]);
 });

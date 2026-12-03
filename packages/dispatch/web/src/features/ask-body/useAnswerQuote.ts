@@ -21,7 +21,7 @@ import {
  * changes the answer - quotes into that box, from the question and the options, but not while its
  * answer or question back is out (`takesAnswer`, `answerTakesQuote` in `AskBody.tsx`); a decision
  * block's body, like every other text inside a document, offers no Quote reply. Define is the
- * body's own words' alone, never the document words an anchored ask quotes (`defines`). A quote
+ * body's own words' alone, never the document words an anchored ask quotes (`define`). A quote
  * of a text the caller draws around the body - a reply in its thread - is handed to the answer
  * box by name (`name`, `AskBodyProps.quote`): at once where it is mounted, or as it mounts.
  */
@@ -29,7 +29,6 @@ export function useAnswerQuote({
   actionsRef,
   answerFieldRef,
   define,
-  defines,
   form,
   name,
   root,
@@ -38,10 +37,9 @@ export function useAnswerQuote({
   /** The answer's actions, which come into view with the box. */
   actionsRef: RefObject<HTMLElement | null>;
   answerFieldRef: RefObject<MentionFieldHandle | null>;
-  /** Opens Define on the words selected in the question or the options. */
-  define: () => void;
-  /** Whether Define takes the words selected now (`QuoteTarget.defines`). */
-  defines: () => boolean;
+  /** Returns the runner that opens Define on the words selected in the question or options, or
+   *  undefined when Define does not take the selection (`QuoteTarget.define`). */
+  define: () => (() => void) | undefined;
   form: AskAnswerForm;
   /** The name a quote for the answer box is handed under (`quoteInto`), where the caller names
    *  one. */
@@ -62,7 +60,7 @@ export function useAnswerQuote({
     placeQuote(quoted);
   };
   const rootRef = useMemo(() => ({ current: root }), [root]);
-  useQuoteTarget(rootRef, takesAnswer ? { define, defines, quote: quoteIntoAnswer } : null);
+  useQuoteTarget(rootRef, takesAnswer ? { define, quote: quoteIntoAnswer } : null);
   useQuoteIntake(name === undefined ? undefined : hashKey(name), (blocks) => {
     if (takesAnswer) quoteIntoAnswer(blocks);
   });

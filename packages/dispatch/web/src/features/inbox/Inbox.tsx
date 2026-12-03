@@ -1558,7 +1558,7 @@ export function Inbox({
       ),
       defineSelectionKey(
         () =>
-          askCardActions(cardHand())?.hasSelection() !== true &&
+          askCardActions(cardHand())?.canDefine() !== true &&
           quotableSelection()?.define !== undefined
       ),
     ])

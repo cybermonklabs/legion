@@ -54,8 +54,7 @@ import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { keyTokens } from "../shell/ShortcutHelp";
+import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -477,9 +476,7 @@ export function ProofDocument({
   const definable = definePlace !== undefined;
   const defineRetryKey =
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
-      ? keyTokens(DEFINE_IN_EDITOR_KEYS)
-          .map(({ token }) => token)
-          .join(" ")
+      ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
   const { define, popover: definition } = useDocumentDefine(
     root,

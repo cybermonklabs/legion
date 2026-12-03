@@ -27,12 +27,10 @@ export interface AskCardMenu {
   readonly actionsRef: RefObject<HTMLDivElement | null>;
   /** Whether the answer box asks a question back rather than answering. */
   readonly askingBack: boolean;
-  /** Opens Define on the words selected in the body's question or options; false when none
-   *  are. */
-  readonly define: () => boolean;
-  /** Whether Define takes the words selected now: words of the body outside any field, none of
-   *  them the anchor's (`AskAnchorHeader`'s `data-ask-anchor`). */
-  readonly defines: () => boolean;
+  /** Returns the runner that opens Define on the words selected now, or undefined when Define
+   *  does not take the selection (none selected, or words inside `AskAnchorHeader`'s
+   *  `data-ask-anchor`). */
+  readonly define: () => (() => void) | undefined;
   /** The hand-on write that Hand this question to… makes. */
   readonly handOn: AskHandOnWrite;
   /** What the menu opens over the card: Decline to answer's dialog, Hand this question to…'s
@@ -138,8 +136,8 @@ export function useAskCardMenu({
   const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? askingBack) : null;
   if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
   const sendsQuestionBack = pressAskedBack ?? askingBack;
-  /** The words the reader selected in the body, outside any field: the card's `q` and `d` apply
-   *  over them (`hasSelection`), and `q` quotes them. */
+  /** The words the reader selected in the body, outside any field: the card's `q` applies over
+   *  them (`hasSelection`) and quotes them. */
   const wordsInCard = () => {
     const active = document.activeElement;
     if (
@@ -161,6 +159,7 @@ export function useAskCardMenu({
       ? null
       : selected;
   };
+  const canDefine = () => selectionInCard() !== null;
   const openDefine = (picked: SelectedWords | null) => {
     if (picked === null) return false;
     setDefinition(picked);
@@ -179,6 +178,7 @@ export function useAskCardMenu({
       ? null
       : {
           askBack: isOpen ? startAskBack : undefined,
+          canDefine,
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
           handOn: isOpen ? () => setHandOnOpen(true) : undefined,
@@ -321,8 +321,7 @@ export function useAskCardMenu({
     actions,
     actionsRef,
     askingBack,
-    define,
-    defines: () => selectionInCard() !== null,
+    define: () => (canDefine() ? define : undefined),
     handOn,
     overlays,
     splitButton,

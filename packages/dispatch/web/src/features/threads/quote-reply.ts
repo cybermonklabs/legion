@@ -136,12 +136,10 @@ export interface QuoteTarget {
   /** Quotes the selection's Markdown blocks into the reply box of the text's own thread: opens
    *  it, or takes the one open, and gives it the focus. */
   readonly quote: (blocks: readonly string[]) => void;
-  /** Present where the text offers Define (an ask's words): opens it on the selection. */
-  readonly define?: () => void;
-  /** Whether Define takes the words selected now, where the text offers it (`define`): an ask's
-   *  card takes none of the document words its anchor quotes. Absent, it takes every selection
-   *  of the text's words. */
-  readonly defines?: () => boolean;
+  /** Present where the text offers Define (an ask's words): returns the runner that opens it on
+   *  the selection, or undefined when Define does not take that selection (for example an anchored
+   *  ask's quote). */
+  readonly define?: () => (() => void) | undefined;
 }
 
 /** Each text's target; `null` for a text whose thread takes no reply now, which no text around
@@ -190,7 +188,7 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
 }
 
 /** A selection of words the reader may quote: the text that holds them, their Markdown blocks,
- *  Define on them where their text offers it and takes them (`QuoteTarget.define`, `defines`),
+ *  Define on them where their text offers it and takes them (`QuoteTarget.define`),
  *  and where they and that text stand on screen: the whole selection's box, its first line's,
  *  and the text's own column. */
 export interface QuotableSelection {
@@ -233,7 +231,7 @@ export function quotableSelection(): QuotableSelection | null {
       const column = box.width > 0 ? box : (node.parentElement?.getBoundingClientRect() ?? box);
       const rect = range.getBoundingClientRect();
       const firstLine = [...range.getClientRects()].find((line) => line.width > 0) ?? rect;
-      const define = target.defines?.() === false ? undefined : target.define;
+      const define = target.define?.();
       return { blocks, column, define, firstLine, rect, target };
     }
     node = node.parentNode;

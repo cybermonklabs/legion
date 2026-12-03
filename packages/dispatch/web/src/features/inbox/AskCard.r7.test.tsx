@@ -212,6 +212,63 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
   }
 });
 
+test("selecting words in an anchored ask's quote keeps ask-card Define inactive while Quote reply stays active", async () => {
+  const ask: Ask = {
+    ...openAsk({
+      anchor: {
+        artifact_id: "artifact-design",
+        block_id: "section-1",
+        mark_id: "mark-1",
+        orphaned: false,
+        quote: "The chosen passage.",
+        version: 1,
+      },
+    }),
+    anchor_artifact: {
+      name: "Design notes",
+      primary: false,
+      project: "CORE",
+      slug: "design-notes",
+    },
+  };
+  const { view } = renderCard(keyedCard(ask));
+  try {
+    await screen.findByRole("radio", { name: /^Ship/ });
+    const chevron = screen.getByRole("button", { name: "More actions" });
+    const anchor = view.container.querySelector("[data-ask-anchor]");
+    const quote = anchor?.querySelector("blockquote");
+    const documentLink = anchor?.querySelector("a");
+    if (quote == null || documentLink == null) throw new Error("the card drew no anchor");
+
+    const askBinding = (id: string) =>
+      appKeymap.describe().find((entry) => entry.scope === "ask" && entry.id === id);
+    const askPaletteLabels = () =>
+      appKeymap
+        .actions()
+        .filter((action) => action.scope === "ask")
+        .map((action) => action.label);
+
+    for (const anchorWords of [quote, documentLink]) {
+      act(() => chevron.focus());
+      selectWordsOf(anchorWords);
+      expect(askBinding("define")?.enabled).toBe(false);
+      expect(askBinding("quote-reply")?.enabled).toBe(true);
+      expect(askPaletteLabels()).not.toContain("Define selected words");
+      expect(appKeymap.effectOf(new KeyboardEvent("keydown", { key: "d" }))).toBeUndefined();
+    }
+
+    act(() => chevron.focus());
+    selectWordsOf(screen.getByText(ask.question));
+    expect(askBinding("define")?.enabled).toBe(true);
+    expect(askBinding("quote-reply")?.enabled).toBe(true);
+    expect(askPaletteLabels()).toContain("Define selected words");
+    expect(appKeymap.effectOf(new KeyboardEvent("keydown", { key: "d" }))).toBe("moves nothing");
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
 test("an approval request's menu is shorter: it is not rewritten and cannot be declined", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(approvalAsk()));

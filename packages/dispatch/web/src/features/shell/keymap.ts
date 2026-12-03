@@ -118,6 +118,30 @@ const IS_MAC = navigator.userAgent.includes("Mac");
 export const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
 /** How `Alt` is shown to the reader: the Option glyph on a Mac, `Alt` elsewhere. */
 export const ALT_KEY_LABEL = IS_MAC ? "⌥" : "Alt";
+
+const KEY_GLYPHS: Record<string, string> = {
+  Alt: ALT_KEY_LABEL,
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  ArrowUp: "↑",
+  Escape: "Esc",
+};
+
+/** Each step of a chord as shown to the reader (`$mod+k` → `⌘+k`, `g g` → `["g", "g"]`): how a
+ *  binding's keys are formatted in `?`, the palette, and wherever a page names them. */
+export function keyTokens(keys: string): string[] {
+  return keys
+    .trim()
+    .split(/\s+/)
+    .map((combo) =>
+      combo
+        .split("+")
+        .map((part) => (part === "$mod" ? MOD_KEY_LABEL : (KEY_GLYPHS[part] ?? part)))
+        .join("+")
+    );
+}
+
 const CHORD_TIMEOUT_MS = 1000;
 
 interface KeyCombo {

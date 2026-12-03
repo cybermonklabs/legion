@@ -393,7 +393,6 @@ export function AskBody({
     actionsRef: menu.actionsRef,
     answerFieldRef,
     define: menu.define,
-    defines: menu.defines,
     form,
     name: quote?.answer,
     root,
