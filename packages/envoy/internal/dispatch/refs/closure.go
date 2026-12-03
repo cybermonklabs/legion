@@ -129,28 +129,34 @@ func ownDocuments() string {
 // content links to, read from the links of that content by their source. The issue's own content
 // is its documents and its items, those of each item kind (itemKinds: its comments, its messages
 // and its asks), each read by the issue's key. Its links are each one's own refs rows, read by
-// refs' primary key (from_kind, from_id); every link of its documents' blocks, mentions and the
-// pointers block_refs lists (blockRefListed), read from block_refs by its primary key's document;
-// and the links of the current blocks of each item whose own refs rows do not hold every mention
-// its blocks hold (ItemKind.refsHoldBlockLinks), an ask's parts, read from the kind's block
-// mentions table by its primary key's item (itemBlockLinks). A comment's or a message's own refs
-// rows hold every mention its blocks hold, so their block links need no read of their own. A
-// source whose block links are read so, a document or such an item, counts its own mention of a
-// target a block of it holds as that block's link and not again (heldByABlock), so a pointer's
-// target takes the pointer's kind alone. Each read is a lateral for one source, which `offset 0`
-// keeps a nested loop keyed by that source: pulled up into a join, it could be planned as a hash
-// or a merge join over a whole read of its table. Each item kind's items are read once by the
-// issue's key (own_<its items table>), for its sources and for the read of its block links alike.
+// refs' primary key (from_kind, from_id), and the links the blocks of its documents and of each
+// item whose own refs rows do not hold every mention its blocks hold (ItemKind.refsHoldBlockLinks,
+// an ask's parts) hold. A comment's or a message's own refs rows hold every mention its blocks
+// hold, so their block links need no read of their own. Each read is a lateral for one source,
+// which `offset 0` keeps a nested loop keyed by that source: pulled up into a join, it could be
+// planned as a hash or a merge join over a whole read of its table. Each item kind's items are
+// read once by the issue's key (own_<its items table>), for its sources and for the read of its
+// block links alike.
 //
-// heldByABlock probes block_refs by the mention's target and its document's id as text
-// (`artifact_id::text = from_id`), which block_refs_to_source keys by its three columns, to_kind,
-// to_id and artifact_id::text: an Index Cond on all three, which reads the one row it looks for.
-// A probe by the document's uuid (`artifact_id = <uuid>`) was planned through the same index's
-// first two columns with artifact_id left as a Filter, at a cost of 8.43 against 21.20 for
-// block_refs' primary key, which needs a skip scan over block_id. On the fixture of
-// TestTheReferencesReadReadsOnlyTheIssuesOwnLinks, where other documents' blocks link the
-// targets the issue's documents link, it removed 342 rows a probe, and the read's statements
-// read 6,338.98 rows of the link tables against the 1,730 the test allows.
+// Those block links are read once into block_links, with a counts column saying whether the link
+// counts as a link of the read: every block_refs row of each own document, read by block_refs'
+// primary key's document, listed or not and seen or not, counting while block_refs lists it
+// (blockRefListed) and the acting person may see the block; and every row of each such item's
+// block links table (ask_block_refs), read by its primary key's item with its blocks table joined
+// left as itemBlockLinks joins it so a link of a removed block is read too, counting while the
+// block is one of the item's current ones (itemBlockCurrent) and the acting person may see it.
+// The block links arm of links reads block_links where counts. A document's or such an item's own
+// mention (refs row of kind 'mentions') of a target a block of that same source holds, listed or
+// current or seen or not, counts as that block's link and not again (heldByABlock's rule), so a
+// pointer's target takes the pointer's kind alone. The refs arm leaves those mentions out by an
+// anti-join against block_links, which already holds every link those blocks hold, in place of a
+// correlated probe of the block link tables for each mention. With heldByABlock's probe on plant
+// 4 (a copy at production's size), for SEED1-2495, the out statement made 6,049 probes of
+// block_refs_to_source by (to_kind, to_id, artifact_id::text), about 4 buffers each, each at a
+// random place of the index, and cold that node took 2,238 ms of the statement's 3,488 ms
+// (dispatch://INFRA-7284, the architect's decision D24). api's
+// TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin holds the out statement to an
+// anti-join with no SubPlan scan of block_refs or ask_block_refs under both plan-cache modes.
 //
 // The far end of a link is reduced to its node (targetNode): a document's block to its document
 // while a current version holds the block (documentTarget), and a block of an ask, a comment or a
@@ -173,15 +179,16 @@ func ownDocuments() string {
 var linksOutQuery = sync.OnceValue(func() string {
 	ownItems := make([]string, 0, len(itemKinds))
 	sources := []string{`select 'artifact', o.id::text from own_documents o`}
-	// blockLinksRead is every kind of source whose block links an arm of links reads: a
-	// document's, and an item's whose own refs rows do not hold them.
-	blockLinksRead := []string{`'artifact'`}
-	blockLinks := []string{`select r.kind, r.to_kind, r.to_id, 'artifact', o.id::text
+	// blockLinks holds every link the blocks of each own source of a block-read kind hold
+	// (documents, and items whose own refs rows do not hold their blocks' links), with whether
+	// the link counts as a link of the read.
+	blockLinks := []string{`select 'artifact', o.id::text, r.kind, r.to_kind, r.to_id, r.counts
 			from own_documents o
 			cross join lateral (
-				select r.kind, r.to_kind, r.to_id from block_refs r
-				where r.artifact_id = o.id and ` + blockRefListed("r") + `
-				  and ` + VisibleKindReserved("block", "r.from_node", "$2") + `
+				select r.kind, r.to_kind, r.to_id,
+				       ` + blockRefListed("r") + ` and ` + VisibleKindReserved("block", "r.from_node", "$2") + ` as counts
+				from block_refs r
+				where r.artifact_id = o.id
 				offset 0
 			) r`}
 	for _, item := range itemKinds {
@@ -194,13 +201,13 @@ var linksOutQuery = sync.OnceValue(func() string {
 		if item.refsHoldBlockLinks() {
 			continue
 		}
-		blockLinksRead = append(blockLinksRead, `'`+string(item)+`'`)
-		blockLinks = append(blockLinks, `select r.kind, r.to_kind, r.to_id, '`+string(item)+`', o.id::text
+		blockLinks = append(blockLinks, `select '`+string(item)+`', o.id::text, r.kind, r.to_kind, r.to_id, r.counts
 			from `+own+` o
 			cross join lateral (
-				select r.kind, r.to_kind, r.to_id from `+itemBlockLinks(item)+`
-				where r.`+tables.item+` = o.id and `+itemBlockCurrent+`
-				  and `+VisibleKindReserved(item.BlockKind(), "r.from_node", "$2")+`
+				select r.kind, r.to_kind, r.to_id,
+				       `+itemBlockCurrent+` and `+VisibleKindReserved(item.BlockKind(), "r.from_node", "$2")+` as counts
+				from `+tables.refs+` r left join `+tables.blocks+` b on b.`+tables.item+` = r.`+tables.item+` and b.block_id = r.block_id
+				where r.`+tables.item+` = o.id
 				offset 0
 			) r`)
 	}
@@ -217,19 +224,26 @@ var linksOutQuery = sync.OnceValue(func() string {
 			union all select 'artifact', o.ref_key from own_documents o
 			union all select s.kind, s.id from sources s where s.kind <> 'artifact'
 		),
+		block_links (from_kind, from_id, kind, to_kind, to_id, counts) as (
+			` + strings.Join(blockLinks, `
+			union all
+			`) + `
+		),
 		links (kind, to_kind, to_id, via_kind, via_id) as (
 			select r.kind, r.to_kind, r.to_id, s.kind, s.id
 			from sources s
 			cross join lateral (
 				select r.kind, r.to_kind, r.to_id from refs r
 				where r.from_kind = s.kind and r.from_id = s.id
-				  and (s.kind not in (` + strings.Join(blockLinksRead, ", ") + `) or not ` + heldByABlock("r") + `)
 				offset 0
 			) r
+			where not exists (
+				select 1 from block_links h
+				where r.kind = 'mentions' and h.from_kind = s.kind and h.from_id = s.id
+				  and h.to_kind = r.to_kind and h.to_id = r.to_id
+			)
 			union all
-			` + strings.Join(blockLinks, `
-			union all
-			`) + `
+			select b.kind, b.to_kind, b.to_id, b.from_kind, b.from_id from block_links b where b.counts
 		),
 		far (node_kind, node_id, kind, via_kind, via_id) as (
 			select ` + targetNode + `, r.kind, r.via_kind, r.via_id

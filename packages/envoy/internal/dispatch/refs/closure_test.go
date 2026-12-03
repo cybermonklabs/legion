@@ -287,6 +287,102 @@ func TestTheReferencesReadLeavesOutALinkFromABlockOfTheIssuesOwnContent(t *testi
 	}
 }
 
+// A document of the issue whose own refs mention a target that one of its blocks links answers
+// that target once through the block's link where it counts (listed and visible to the reader)
+// and not at all through the document's own mention when the block's link is unlisted (a typed
+// pointer whose target is not of an allowed type) or held by a block reserved for another author:
+// heldByABlock's rule, which linksOutQuery makes by an anti-join against its block_links CTE.
+// For the author of the reserved block, that block's link counts and answers the target once.
+func TestTheReferencesReadOutStatementHidesMentionsHeldByABlock(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	doc, docRef := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
+	for _, id := range []string{"b1", "b2", "b3"} {
+		insertDocumentBlock(t, tx, doc, id, docRef+"#"+id)
+	}
+	// Three targets outside the issue: a requirement block the listed pointer serves, a paragraph
+	// block an unlisted pointer (allowing requirements alone) points at, and a third document
+	// mentioned from a block reserved for privateAuthor.
+	targetListed, targetListedRef := createReferenceArtifact(t, tx, "", "CORE", "listed-md")
+	insertDocumentBlock(t, tx, targetListed, "r1", targetListedRef+"#r1")
+	if _, err := tx.Exec(ctx, `update document_blocks set type = 'requirement' where artifact_id = $1::uuid and block_id = 'r1'`, targetListed); err != nil {
+		t.Fatalf("retype r1 to requirement: %v", err)
+	}
+	targetUnlisted, targetUnlistedRef := createReferenceArtifact(t, tx, "", "CORE", "unlisted-md")
+	insertDocumentBlock(t, tx, targetUnlisted, "p1", targetUnlistedRef+"#p1")
+	targetHidden, targetHiddenRef := createReferenceArtifact(t, tx, "", "CORE", "hidden-md")
+
+	// The document's own refs mention all three targets.
+	insertReference(t, tx, "artifact", doc, "block", targetListedRef+"#r1")
+	insertReference(t, tx, "artifact", doc, "block", targetUnlistedRef+"#p1")
+	insertReference(t, tx, "artifact", doc, "artifact", targetHiddenRef)
+
+	// b1 holds a listed serves pointer to targetListed#r1; b2 holds an unlisted serves pointer
+	// (to_types = '{requirement}') to targetUnlisted#p1 (type 'paragraph'); b3 is reserved for
+	// privateAuthor and holds a mention of targetHidden.
+	for _, row := range []struct {
+		block, kind, toKind, toID string
+		toTypes                   any
+	}{
+		{"b1", "serves", "block", targetListedRef + "#r1", "{requirement}"},
+		{"b2", "serves", "block", targetUnlistedRef + "#p1", "{requirement}"},
+		{"b3", "mentions", "artifact", targetHiddenRef, nil},
+	} {
+		if _, err := tx.Exec(ctx, `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, to_types)
+			values ($1::uuid, $2, $3, $4, $5, $6, 1, $7)
+		`, doc, row.block, docRef+"#"+row.block, row.toKind, row.toID, row.kind, row.toTypes); err != nil {
+			t.Fatalf("insert block_refs for %s: %v", row.block, err)
+		}
+	}
+	reserveForAuthor(t, tx, "block", docRef+"#b3")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+
+	via := model.ReferenceVia{Kind: "artifact", ID: doc}
+	summarize := func(links []model.ReferenceLink) []string {
+		out := make([]string, 0, len(links))
+		for _, link := range links {
+			out = append(out, relatedSummary(link.Node.Kind, link.Node.ID, link.Name, link.Kinds, link.Via))
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	other, err := Closure(ctx, database.Pool, privateReader, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the references of CORE-1 as another person: %v", err)
+	}
+	wantOther := []string{
+		relatedSummary("artifact", targetListed, "listed-md", []string{"serves"}, via),
+	}
+	if got := summarize(other.Links); !slices.Equal(got, wantOther) {
+		t.Errorf("another person's links = %v; want %v (listed pointer alone, with neither the unlisted pointer nor the reserved block's target falling back to mentions)", got, wantOther)
+	}
+
+	author, err := Closure(ctx, database.Pool, privateAuthor, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the references of CORE-1 as the block's author: %v", err)
+	}
+	wantAuthor := []string{
+		relatedSummary("artifact", targetListed, "listed-md", []string{"serves"}, via),
+		relatedSummary("artifact", targetHidden, "hidden-md", []string{"mentions"}, via),
+	}
+	slices.Sort(wantAuthor)
+	if got := summarize(author.Links); !slices.Equal(got, wantAuthor) {
+		t.Errorf("the block's author's links = %v; want %v (listed pointer and reserved block's mention, without the unlisted pointer)", got, wantAuthor)
+	}
+}
+
 // The out statement of the read, the one statement of it that reduces a link to a document's
 // block to its document, reaches document_blocks through document_blocks_node_id, the hash index
 // on exactly the column it probes, and never reads that table whole. An `exists` probe written in

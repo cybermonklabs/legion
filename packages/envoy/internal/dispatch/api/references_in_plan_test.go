@@ -148,6 +148,108 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoSeed) in
 	return count
 }
 
+// The references read's out statement (refs' linksOutQuery) leaves out a document's or an ask's
+// own mention of a target a block of that same source holds by an anti-join against its
+// block_links CTE, under each plan-cache mode (explaintest's PlanCacheModes), and not by a
+// correlated SubPlan probe of block_refs or ask_block_refs for each mention (heldByABlock). Over
+// the seed of TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks (seedLinkedInto),
+// whose own documents are given blocks that mention other documents (so the out statement's refs
+// arm reads held mentions of the issue's own documents and its block_links CTE holds them), its
+// plan, read by EXPLAIN (ANALYZE, BUFFERS), holds a join node of join type Anti whose condition
+// names the block_links relation's columns, h.from_kind, h.from_id, h.to_kind and h.to_id, and
+// holds no scan of block_refs (nor of ask_block_refs) inside a SubPlan, nor any scan of
+// block_refs_to_source.
+//
+// With heldByABlock's probe, each refs row of a document or an ask probed block_refs_to_source by
+// (to_kind, to_id, artifact_id::text): on plant 4 (a copy at production's size), for SEED1-2495,
+// 6,049 probes took 2,238 ms cold of the out statement's 3,488 ms, when the statement already read
+// every block link of each own document once. The anti-join joins the refs rows against those
+// block links in memory.
+//
+// The statement is the one the server builds and binds (referencesOutStatement), explained as the
+// planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered). Both
+// plans are printed in text form.
+//
+// Negative control: with heldByABlock(r) put back in the refs arm of linksOutQuery,
+// `(s.kind not in ('artifact', 'ask') or not heldByABlock(r))`, the plan holds no anti-join
+// against block_links h, and the refs arm's filter runs SubPlan scans of block_refs (through
+// block_refs_to_source) and ask_block_refs under each mode, so the test fails naming those SubPlan
+// scans and the missing anti-join.
+func TestTheReferencesOutStatementLeavesHeldMentionsOutByAnAntiJoin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	seed := seedLinkedInto(t)
+	// Give the issue's own documents held mentions of the linking documents (a refs row and a
+	// block_refs row each), so the out statement's refs arm reads held mentions and block_links
+	// holds them, as on a real issue whose documents cite other documents.
+	if _, err := seed.store.Pool.Exec(ctx, `
+		with own_docs as (
+			select a.id, a.ref_key, row_number() over (order by a.id) as n
+			from artifacts a where a.issue_key = $1
+		),
+		targets as (
+			select a.ref_key, row_number() over (order by a.id) as n
+			from artifacts a where a.issue_key is null order by a.id limit 20
+		),
+		own_blocks as (
+			select distinct on (d.artifact_id) d.artifact_id, d.block_id, d.node_id
+			from document_blocks d join own_docs o on o.id = d.artifact_id
+			order by d.artifact_id, d.block_id
+		),
+		pairs as (
+			select o.id as artifact_id, b.block_id, b.node_id, t.ref_key as to_id
+			from own_docs o
+			join own_blocks b on b.artifact_id = o.id
+			cross join targets t
+		),
+		written_refs as (
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'artifact', artifact_id::text, 'artifact', to_id, 'mentions' from pairs
+			on conflict do nothing
+		)
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		select artifact_id, block_id, node_id, 'artifact', to_id, 'mentions', 1 from pairs
+		on conflict do nothing
+	`, seed.issue.Key); err != nil {
+		t.Fatalf("seed held mentions on the own documents of %s: %v", seed.issue.Key, err)
+	}
+	if _, err := seed.store.Pool.Exec(ctx, `analyze refs, block_refs`); err != nil {
+		t.Fatalf("analyze refs and block_refs: %v", err)
+	}
+	out := referencesOutStatement(t, ctx, seed)
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Logf("the out statement's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, seed.store.Pool, out, mode, "text"))
+		var antiJoins int
+		var subplanScans, targetIndexScans []string
+		nodes := explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, seed.store.Pool, out, mode, "json"))
+		for _, node := range nodes {
+			conditions := node.HashCond + " " + node.MergeCond + " " + node.JoinFilter
+			if node.JoinType == "Anti" &&
+				heldFromKind.MatchString(conditions) && heldFromID.MatchString(conditions) &&
+				heldToKind.MatchString(conditions) && heldToID.MatchString(conditions) {
+				antiJoins++
+			}
+			if (node.Relation == "block_refs" || node.Relation == "ask_block_refs") && strings.HasPrefix(node.Subplan, "SubPlan ") {
+				subplanScans = append(subplanScans, "  "+node.Subplan+": "+indexRead(node))
+			}
+			if node.Index == "block_refs_to_source" {
+				targetIndexScans = append(targetIndexScans, "  "+node.Subplan+": "+indexRead(node))
+			}
+		}
+		if antiJoins == 0 {
+			t.Errorf("under %s the out statement's plan holds no anti-join node whose condition names h.from_kind, h.from_id, h.to_kind and h.to_id (block_links)", mode)
+		}
+		if len(subplanScans) > 0 {
+			t.Errorf("under %s the out statement's plan scans block_refs or ask_block_refs inside a SubPlan:\n%s",
+				mode, strings.Join(subplanScans, "\n"))
+		}
+		if len(targetIndexScans) > 0 {
+			t.Errorf("under %s the out statement's plan scans block_refs_to_source:\n%s",
+				mode, strings.Join(targetIndexScans, "\n"))
+		}
+	}
+}
+
 // The references reads probe the nodes reserved for their author (refs' visibleReservedWhere)
 // through the partial index graph_nodes_reserved, keyed by the node's kind and id, under each
 // plan-cache mode (explaintest's PlanCacheModes): the closure's out and in statements (refs'
@@ -519,6 +621,14 @@ func referencesInStatement(t *testing.T, ctx context.Context, seed linkedIntoSee
 	return recordedReferencesReads(t, ctx, seed, "").Holding(t, "targets (kind, id)")
 }
 
+// referencesOutStatement is the out statement of the references read of seed's issue as the server
+// builds and binds it (recordedReferencesReads): the one statement refs.Closure sent that holds
+// `own (kind, id)`.
+func referencesOutStatement(t *testing.T, ctx context.Context, seed linkedIntoSeed) explaintest.Statement {
+	t.Helper()
+	return recordedReferencesReads(t, ctx, seed, "").Holding(t, "own (kind, id)")
+}
+
 // indexRead names a scan as a failure cites it: the node, and the Index Cond it reads its index
 // by where it carries one, which a bitmap heap scan and a sequential scan do not.
 func indexRead(node explaintest.Node) string {
@@ -541,6 +651,10 @@ func indexRead(node explaintest.Node) string {
 var (
 	ownKind            = regexp.MustCompile(`\bx\.kind\b`)
 	ownID              = regexp.MustCompile(`\bx\.id\b`)
+	heldFromKind       = regexp.MustCompile(`\bh\.from_kind\b`)
+	heldFromID         = regexp.MustCompile(`\bh\.from_id\b`)
+	heldToKind         = regexp.MustCompile(`\bh\.to_kind\b`)
+	heldToID           = regexp.MustCompile(`\bh\.to_id\b`)
 	arrayOfOwnNodes    = regexp.MustCompile(`ROW\(.*\) <> ALL \(\(InitPlan \d+\)\.col\d+\)`)
 	ownBlockKinds      = []string{"block", refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind(), refs.ItemAsk.BlockKind()}
 	reservedProbeAlias = regexp.MustCompile(`^reserved_node(?:_\d+)?$`)
