@@ -225,7 +225,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 		for _, to := range addressed {
 			if err := e.roleMessage(ctx, tx, to.issue, to.token, dropped.Record(issue.Key),
-				texts.UrgencyOf(texts.MergeForwardDropped, dropped.Role, texts.Variant{})); err != nil {
+				to.urgency(texts.MergeForwardDropped, nil)); err != nil {
 				return err
 			}
 		}

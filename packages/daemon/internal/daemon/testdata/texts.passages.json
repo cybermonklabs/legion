@@ -10075,6 +10075,13 @@
     },
     {
       "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
       "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
       "reader": "planner",
       "file": "go/worker-common.md",
@@ -10116,6 +10123,13 @@
       "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
     },
     {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
       "kind": "cut-turn-note",
       "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
       "reader": "planner",
@@ -10159,6 +10173,13 @@
     },
     {
       "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
       "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
       "reader": "planner",
       "file": "go/worker-common.md",
@@ -10197,6 +10218,13 @@
       "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
       "reader": "architect",
       "file": "go/architect-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
       "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
     },
     {

@@ -46,7 +46,7 @@ A notice or message that the daemon sends you at urgency `low` is one you can ac
 - A `phase-finished` for the design gate's opening, or for your own move back out of `accepting`.
 - A `held` that records your own escalation (`hold: escalation`).
 - A `child-status` with `change: todo`, `change: joined` or `change: started`.
-- A `checks-red` notice while a worker holds the phase the issue stays in: one that names the `head` and no `hold`. A `checks-red` notice that names no `head` is one an earlier release queued, which names no `hold` either, so it is `med` in every phase: it may be of a held issue.
+- A `checks-red` notice while one of the five built-in worker roles holds the phase the issue stays in (planner, implementer, tester, reviewer or merger), naming the `head` and no `hold`; one at a deployment role's `step` is `med`. A `checks-red` notice that names no `head` is one an earlier release queued, which names no `hold` either, so it is `med` in every phase: it may be of a held issue.
 - A `pr-merged` notice.
 - A `plan-not-taken` notice.
 - A `retro-held` notice.

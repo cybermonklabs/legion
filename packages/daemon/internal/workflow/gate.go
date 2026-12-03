@@ -1731,7 +1731,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 	if !open {
 		moved := gateMovedOn(root.Tree, stepRef(owner, step), step, document, version, version, false)
 		for _, to := range addressed {
-			if err := e.roleMessage(ctx, tx, to.issue, to.token, moved, texts.UrgencyOf(texts.GateMoved, to.role, texts.Variant{})); err != nil {
+			if err := e.roleMessage(ctx, tx, to.issue, to.token, moved, to.urgency(texts.GateMoved, nil)); err != nil {
 				return err
 			}
 		}
@@ -1765,7 +1765,7 @@ func (e *Engine) tellGateMoved(ctx context.Context, tx pgx.Tx, key string, step 
 			byNews++
 			continue
 		}
-		if err := e.roleMessage(ctx, tx, to.issue, to.token, way.message, texts.UrgencyOf(texts.GateMoved, to.role, texts.Variant{})); err != nil {
+		if err := e.roleMessage(ctx, tx, to.issue, to.token, way.message, to.urgency(texts.GateMoved, nil)); err != nil {
 			return err
 		}
 		messages++

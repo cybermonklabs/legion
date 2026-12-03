@@ -725,7 +725,8 @@ func keptStatuses(pr record.PullRequest, head string) []record.CommitStatus {
 // implementer when it needs it. A held issue tells the worker of each step where it stood
 // (record.StandsAt), at the urgency the rule gives it in the held phase, where no worker works:
 // low, so its variant names no role. A role named twice, the implementer holding the step, is told
-// once, and an issue where no step works names no worker of a step (addressRoles). told is what
+// once, and where two roles resolve to one claim, the one copy it gets takes the highest urgency
+// any of those roles gets (addressRoles). An issue where no step works names no worker of a step. told is what
 // the settlement standing for the head said before this one (settledHead), so a second settlement
 // of the same head that leaves the same conclusions and
 // each commit status in the same state tells nobody again, and so does a settlement that stands
@@ -833,14 +834,16 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		if slices.Contains(woken, to.token) {
 			continue
 		}
-		variant := texts.Variant{Phase: issue.Phase}
-		if standing && slices.Contains(stepWorkers, to.role) {
-			variant.Role = to.role
-		}
-		if to.role == claim.RoleArchitect && worker != "" {
-			variant.Role = worker
-		}
-		urgency := texts.UrgencyOf(texts.CISettled, to.role, variant)
+		urgency := to.urgency(texts.CISettled, func(role claim.Role) texts.Variant {
+			variant := texts.Variant{Phase: issue.Phase}
+			if standing && slices.Contains(stepWorkers, role) {
+				variant.Role = role
+			}
+			if role == claim.RoleArchitect && worker != "" {
+				variant.Role = worker
+			}
+			return variant
+		})
 		if err := e.roleMessage(ctx, tx, to.issue, to.token, message, urgency); err != nil {
 			return err
 		}

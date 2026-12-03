@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
@@ -24,15 +25,39 @@ type roleRecipient struct {
 }
 
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, the role and the agent of the recipient that named it first, and the issue its
-// outbox row belongs to. The role is the recipient's and never read off the token, which names the
-// claim's agent: the worker on a role's step need not be the role's own claim. A kind's urgency
-// rule reads the role (texts.UrgencyOf).
+// is published to, the role and the agent of the recipient that named it first, every role of the
+// recipients that resolved to that token (in the given order and without duplicates), and the issue
+// its outbox row belongs to. Each role is the recipient's and never read off the token, which names
+// the claim's agent: the worker on a role's step need not be the role's own claim. Where more than
+// one role resolves to one token, the one copy it gets takes the highest urgency any of those roles
+// gets (urgency).
 type addressedRole struct {
 	token claim.Token
 	role  claim.Role
+	roles []claim.Role
 	agent claim.Agent
 	issue string
+}
+
+// urgency is the highest urgency kind gets across every role that resolved to a's token, with
+// variantOf choosing the variant for each role (texts.Med beats texts.Low). A nil variantOf passes
+// the zero variant for every role.
+func (a addressedRole) urgency(kind texts.Kind, variantOf func(claim.Role) texts.Variant) texts.Urgency {
+	var highest texts.Urgency
+	for _, role := range a.roles {
+		var variant texts.Variant
+		if variantOf != nil {
+			variant = variantOf(role)
+		}
+		got := texts.UrgencyOf(kind, role, variant)
+		if got == texts.Med {
+			return texts.Med
+		}
+		if highest == "" {
+			highest = got
+		}
+	}
+	return highest
 }
 
 // addressRoles resolves the claim token of each recipient, the claim of the worker on the
@@ -85,10 +110,13 @@ func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, re
 			}
 			continue
 		}
-		if slices.ContainsFunc(addressed, func(a addressedRole) bool { return a.token == token }) {
+		if i := slices.IndexFunc(addressed, func(a addressedRole) bool { return a.token == token }); i >= 0 {
+			if !slices.Contains(addressed[i].roles, recipient.role) {
+				addressed[i].roles = append(addressed[i].roles, recipient.role)
+			}
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, role: recipient.role, agent: recipient.agent, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, role: recipient.role, roles: []claim.Role{recipient.role}, agent: recipient.agent, issue: recipient.row})
 	}
 	return addressed, nil
 }
