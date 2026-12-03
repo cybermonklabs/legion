@@ -81,11 +81,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	onto := branch
-	if len(needs) > 1 {
-		onto += claim.JoinBranchSuffix
-	}
-	conflicts, err := r.joinBranch(ctx, issue, branch, onto, needs)
+	conflicts, err := r.joinBranch(ctx, issue, branch, needs)
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
@@ -155,14 +151,19 @@ func sameJoin(now, joined record.PlanTask) bool {
 	return now.Branch == joined.Branch && now.PlanVersion == joined.PlanVersion && slices.Equal(now.Needs, joined.Needs)
 }
 
-// joinBranch joins the needs on onto, then incorporates that branch into
-// branch if they differ. A need's merge conflict is returned by task ID.
-func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch, onto string, needs []record.PlanTask) ([]string, error) {
+// joinBranch joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
+// or more needs are joined, and incorporates that join branch into branch. A need's merge conflict
+// is returned by task ID.
+func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch string, needs []record.PlanTask) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return nil, err
+	}
+	onto := branch
+	if len(needs) > 1 {
+		onto += claim.JoinBranchSuffix
 	}
 	base := issue.DefaultBranch
 	if len(needs) > 0 {
@@ -182,7 +183,7 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch, ont
 			conflicts = append(conflicts, need.Task)
 		}
 	}
-	if branch != onto {
+	if onto != branch {
 		if err := ghbranch.Create(ctx, github, repo, branch, onto, r.privateNameRules); err != nil {
 			return nil, err
 		}
