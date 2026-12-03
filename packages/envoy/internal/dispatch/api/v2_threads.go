@@ -384,9 +384,10 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 		// The blocks are read after the thread, whose own reader has resolved, so they are
 		// shaped over a reader of their own.
-		read := newItemBlocksRead(blocks, reader)
+		read := &itemBlocksRead{}
+		shapeItemBlocks(read, blocks, reader)
 		reader.resolve()
-		answer.Blocks = &read
+		answer.Blocks = read
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
@@ -754,9 +755,10 @@ func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-		read := newItemBlocksRead(blocks, reader)
+		read := &itemBlocksRead{}
+		shapeItemBlocks(read, blocks, reader)
 		reader.resolve()
-		answer.Blocks = &read
+		answer.Blocks = read
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

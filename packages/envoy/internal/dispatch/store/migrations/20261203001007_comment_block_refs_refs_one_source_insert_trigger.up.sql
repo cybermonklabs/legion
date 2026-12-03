@@ -8,15 +8,16 @@
 -- re-indexes a comment's blocks only beside its references and settles the row after both
 -- (refs.replaceRefs, after refs.IndexItem), so only an insert by a build that does not settle
 -- this table stays owed.
--- A statement trigger over the inserted rows, whose insert keeps an owed row's enqueued_at, and
--- a row written for a comment that is gone owes nothing (20261203001006's rules).
+-- A statement trigger over the inserted rows, whose insert keeps an owed row's enqueued_at, a
+-- row written for a comment that is gone owes nothing, and the rows are made distinct before
+-- that probe (20261203001006's rules).
 -- Its own migration, so the transaction holds comment_block_refs' lock alone (20261117025908's
 -- precedent).
 create or replace function refs_one_source_owe_added_comment_block_refs() returns trigger language plpgsql as $$
 begin
   insert into refs_one_source_owed (kind, id)
-  select distinct 'comment', added.comment_id from added
-  where exists (select 1 from comments c where c.id = added.comment_id)
+  select 'comment', owed.comment_id from (select distinct comment_id from added) as owed
+  where exists (select 1 from comments c where c.id = owed.comment_id)
   on conflict (kind, id) do nothing;
   return null;
 end;

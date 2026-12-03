@@ -268,7 +268,9 @@ func ParseTypedDirectiveOpen(line string) (string, Attrs, bool) {
 // the empty range after a name written alone, whose value is the empty string. A class (`.name`)
 // is no value and writes none. The ranges index line as the parser passes it - past its
 // indentation and its containers' markers - so a reader of the whole markdown adds the offset of
-// the line itself (AnswerAttributeSpans). A line this refuses fills nothing.
+// the line itself (AnswerAttributeSpans). Each range is written where it is read, so a line this
+// refuses leaves the ranges it read before the refusal: its one caller with a map hands a map of
+// its own to each opener and reads none of a refused line's (blockScan.openDirective).
 func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, Attrs, bool) {
 	colons := colonRun([]byte(line))
 	if colons < 3 {
@@ -283,25 +285,18 @@ func parseTypedDirectiveOpenAt(line string, spans map[string][2]int) (string, At
 		return "", nil, false
 	}
 	name := rest[:nameEnd]
-	var found map[string][2]int
-	if spans != nil {
-		found = map[string][2]int{}
-	}
-	attrs, err := parseDirectiveAttributes(rest[nameEnd+1:len(rest)-1], found)
+	attrs, err := parseDirectiveAttributes(rest[nameEnd+1:len(rest)-1], spans, colons+nameEnd+1)
 	if err != nil {
 		return "", nil, false
-	}
-	at := colons + nameEnd + 1
-	for attribute, span := range found {
-		spans[attribute] = [2]int{at + span[0], at + span[1]}
 	}
 	return name, attrs, true
 }
 
 // parseDirectiveAttributes reads the attributes between a typed block opener's braces, and
 // records the byte range of each value it reads in spans, where the caller holds one
-// (parseTypedDirectiveOpenAt). The ranges are into value.
-func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, error) {
+// (parseTypedDirectiveOpenAt). The ranges are into value, moved by at, which is where value
+// stands in the line the caller reads ranges of.
+func parseDirectiveAttributes(value string, spans map[string][2]int, at int) (Attrs, error) {
 	attrs := Attrs{}
 	for offset := 0; offset < len(value); {
 		for offset < len(value) && unicode.IsSpace(rune(value[offset])) {
@@ -325,7 +320,7 @@ func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, err
 				return nil, fmt.Errorf("invalid id attribute")
 			}
 			attrs[BlockIDAttr] = value[start:offset]
-			recordAttributeSpan(spans, BlockIDAttr, start, offset)
+			recordAttributeSpan(spans, at, BlockIDAttr, start, offset)
 		case '.':
 			start := offset + 1
 			offset = start
@@ -360,7 +355,7 @@ func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, err
 				}
 				// The raw value stands between the quotes the read passed: `="` opens it at the
 				// name's end, and the quote before end closes it.
-				recordAttributeSpan(spans, BlockIDAttr, offset+len(`="`), end-1)
+				recordAttributeSpan(spans, at, BlockIDAttr, offset+len(`="`), end-1)
 				attrs[BlockIDAttr], offset = id, end
 				break
 			}
@@ -377,7 +372,7 @@ func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, err
 			// to a space, so a tab after one is part of it.
 			if offset == len(value) || value[offset] == ' ' {
 				attrs[name] = ""
-				recordAttributeSpan(spans, name, offset, offset)
+				recordAttributeSpan(spans, at, name, offset, offset)
 				continue
 			}
 			if value[offset] != '=' {
@@ -402,7 +397,7 @@ func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, err
 				return nil, fmt.Errorf("unterminated value for %q", name)
 			}
 			attrs[name] = html.UnescapeString(value[start:offset])
-			recordAttributeSpan(spans, name, start, offset)
+			recordAttributeSpan(spans, at, name, start, offset)
 			offset++
 		}
 		if offset < len(value) && !unicode.IsSpace(rune(value[offset])) {
@@ -413,10 +408,11 @@ func parseDirectiveAttributes(value string, spans map[string][2]int) (Attrs, err
 }
 
 // recordAttributeSpan records the byte range [start, end) of one attribute's value in spans,
-// which is nil for a caller that reads no range (parseTypedDirectiveOpenAt).
-func recordAttributeSpan(spans map[string][2]int, name string, start, end int) {
+// which is nil for a caller that reads no range (parseTypedDirectiveOpenAt), moved by at, where
+// the text the range is into stands in the line the caller reads ranges of.
+func recordAttributeSpan(spans map[string][2]int, at int, name string, start, end int) {
 	if spans != nil {
-		spans[name] = [2]int{start, end}
+		spans[name] = [2]int{at + start, at + end}
 	}
 }
 

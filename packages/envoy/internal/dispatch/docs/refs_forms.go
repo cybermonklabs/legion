@@ -45,16 +45,6 @@ type RefsFormsTick struct {
 	Full bool
 }
 
-// refsDrainName is what a pass over queue calls itself in the lines it logs: one loop runs a
-// pass of each queue (RunRefsFormsReconciliation), so each writes `dispatch: refs forms index`
-// or `dispatch: refs one-source index`, and a reader sees which drain the line is from.
-func refsDrainName(queue refs.OwedQueue) string {
-	if queue == refs.RefsOneSourceOwed {
-		return "refs one-source"
-	}
-	return "refs forms"
-}
-
 // refsFormsDrain is one queue's walk across the loop's passes: the queue itself, the keyset
 // cursor the next pass starts from, the documents its passes found live ahead, and the last
 // pass it logged. Each queue keeps its own, so neither drain's state moves the other's.
@@ -114,7 +104,7 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 // drained nothing and left the counts drain.logged holds, and returns how long to wait before
 // the next pass. It moves drain's cursor to the row the next pass starts from.
 func (s *Service) refsFormsTick(ctx context.Context, drain *refsFormsDrain) time.Duration {
-	name := refsDrainName(drain.queue)
+	name := drain.queue.Name()
 	tick, err := s.ReconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead)
 	if ctx.Err() != nil {
 		return BlockIndexReconcileInterval
@@ -162,7 +152,7 @@ func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}
-	name := refsDrainName(queue)
+	name := queue.Name()
 	tick := RefsFormsTick{Cursor: after}
 	owed, err := refs.ListOwedAfter(ctx, s.store.Pool, queue, after, blockIndexItemBatch)
 	if err != nil {

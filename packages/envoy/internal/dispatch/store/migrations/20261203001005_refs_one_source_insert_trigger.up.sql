@@ -44,15 +44,18 @@
 -- Only the queue's four source kinds are owed, and only an id in the one spelling a source's
 -- `id::text` writes, the canonical lowercase uuid (refs.canonicalUUID's rule): a refs row a test
 -- writes for a synthetic source carries an id that is no uuid and owes nothing, and the filter
--- reads the id before the cast, so such a row is passed over rather than refused.
+-- reads the id before the cast, so such a row is passed over rather than refused. The inserted
+-- rows are made distinct before that filter and that cast, so a statement that wrote a hundred
+-- edges of one source reads its kind, tests its id and casts it once.
 -- Its own migration, so the transaction holds refs' lock alone, for milliseconds
 -- (20261117025906's precedent).
 create or replace function refs_one_source_owe_added() returns trigger language plpgsql as $$
 begin
   insert into refs_one_source_owed (kind, id)
-  select distinct added.from_kind, added.from_id::uuid from added
-  where added.from_kind in ('comment', 'ask', 'message', 'artifact')
-    and added.from_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  select owed.from_kind, owed.from_id::uuid
+  from (select distinct from_kind, from_id from added) as owed
+  where owed.from_kind in ('comment', 'ask', 'message', 'artifact')
+    and owed.from_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   on conflict (kind, id) do nothing;
   return null;
 end;

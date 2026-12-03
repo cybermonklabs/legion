@@ -214,40 +214,33 @@ func TestTheOneSourceDrainConvergesWhatAnOlderBuildIndexed(t *testing.T) {
 	// line carries. It writes no source row, so the insert into each edge table is all there is
 	// to see, and each one owes the queue its source (migrations
 	// 20261203001005-20261203001009).
-	for _, back := range []struct{ source, table, column, id, key string }{
-		{"refs", "refs", "", comment, "CORE-2"},
-		{"refs", "refs", "", notes, "CORE-2"},
-		{"refs", "refs", "", decision, "CORE-4"},
-		{"refs", "refs", "", ask, "CORE-3"},
+	for _, back := range []struct{ kind, table, column, id, key string }{
+		{"comment", "refs", "", comment, "CORE-2"},
+		{"artifact", "refs", "", notes, "CORE-2"},
+		{"artifact", "refs", "", decision, "CORE-4"},
+		{"ask", "refs", "", ask, "CORE-3"},
 		{"comment", "comment_block_refs", "comment_id", comment, "CORE-2"},
 		{"artifact", "block_refs", "artifact_id", notes, "CORE-2"},
 		{"artifact", "block_refs", "artifact_id", decision, "CORE-4"},
 		{"ask", "ask_block_refs", "ask_id", ask, "CORE-3"},
 	} {
 		if back.table == "refs" {
-			kind := "artifact"
-			switch back.id {
-			case comment:
-				kind = "comment"
-			case ask:
-				kind = "ask"
-			}
-			edge(kind+" to "+back.key,
-				`insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3)`, kind, back.id, back.key)
+			edge(back.kind+" to "+back.key,
+				`insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3)`, back.kind, back.id, back.key)
 			continue
 		}
 		// The edge rides on a block the source holds, as an older build's index of the same text
 		// writes it: a block id of its own would be one no index of this build reconciles.
-		block := queryStrings(t, database, "read a block of the "+back.source,
+		block := queryStrings(t, database, "read a block of the "+back.kind,
 			`select distinct block_id from `+back.table+` where `+back.column+` = $1::uuid order by 1 limit 1`, back.id)
 		if len(block) != 1 {
-			t.Fatalf("the %s holds no block edge after this build's index, so an older build's re-index has no block to write from", back.source)
+			t.Fatalf("the %s holds no block edge after this build's index, so an older build's re-index has no block to write from", back.kind)
 		}
 		columns, values := back.column+", block_id, from_node, to_kind, to_id", "$1::uuid, $2, 'n-' || $2, 'issue', $3"
 		if back.table == "block_refs" {
 			columns, values = columns+", created_version", values+", 1"
 		}
-		edge(back.source+"'s block to "+back.key,
+		edge(back.kind+"'s block to "+back.key,
 			`insert into `+back.table+` (`+columns+`) values (`+values+`)`, back.id, block[0], back.key)
 	}
 	owed = oneSourceOwedRows(t, database)

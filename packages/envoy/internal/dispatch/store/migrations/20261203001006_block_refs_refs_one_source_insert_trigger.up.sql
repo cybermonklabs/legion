@@ -13,14 +13,15 @@
 --
 -- A statement trigger over the inserted rows, whose insert keeps an owed row's enqueued_at (`do
 -- nothing`), for 20261203001005's reasons. A row written for a document that is gone owes
--- nothing: a gone document owes no text.
+-- nothing: a gone document owes no text. The inserted rows are made distinct before that probe,
+-- so a statement that wrote every block edge of one document reads the artifacts table once.
 -- Its own migration, so the transaction holds block_refs' lock alone, for milliseconds
 -- (20261117025907's precedent).
 create or replace function refs_one_source_owe_added_block_refs() returns trigger language plpgsql as $$
 begin
   insert into refs_one_source_owed (kind, id)
-  select distinct 'artifact', added.artifact_id from added
-  where exists (select 1 from artifacts a where a.id = added.artifact_id)
+  select 'artifact', owed.artifact_id from (select distinct artifact_id from added) as owed
+  where exists (select 1 from artifacts a where a.id = owed.artifact_id)
   on conflict (kind, id) do nothing;
   return null;
 end;

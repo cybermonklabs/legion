@@ -189,10 +189,15 @@ func (r *Reader) Mentions(body string) []text.Located {
 // Reader.Mentions of a document source answers it, and the seed, which writes a document's
 // edges itself, reads the same through it (cmd/dispatch-seed's write_docs.go). It costs the
 // block scan of the markdown only where the markdown holds a `:::` line, which is what opens an
-// ask block.
+// ask block, and an `answer=` or a `selected=`: an opener's parser records the range of a value
+// only for a `name="value"` (pmdoc's parseDirectiveAttributes), so a markdown with a range to
+// read holds the attribute's name and the `=` beside it. A name written alone records the empty
+// range after it, which holds no mention and which the scan drops anyway
+// (pmdoc's recordAnswerSpans).
 func DocumentIndexed(markdown string, located []text.Located) []text.Located {
 	indexed := text.Indexed(located)
-	if len(indexed) == 0 || !strings.Contains(markdown, ":::") {
+	noAnswerAttribute := !strings.Contains(markdown, "answer=") && !strings.Contains(markdown, "selected=")
+	if len(indexed) == 0 || !strings.Contains(markdown, ":::") || noAnswerAttribute {
 		return indexed
 	}
 	spans := pmdoc.AnswerAttributeSpans(markdown)

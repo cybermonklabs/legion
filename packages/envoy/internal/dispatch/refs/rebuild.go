@@ -402,21 +402,30 @@ func sourceOwner(ctx context.Context, q Queryer, kind, id string) (*store.Owner,
 // OwedQueue is one queue of text owed a re-index: a table of (kind, id, enqueued_at) a trigger
 // upserts a row into for every source a write left indexed with a grammar older than the one
 // this build reads it with, which a drain lists oldest first (ListOwed), settles (SettleOwed)
-// and re-indexes (ReindexOwed). Dispatch holds the three below, and the table each names is the
-// whole of the difference between them: one drain, one order, for all three.
+// and re-indexes (ReindexOwed). Dispatch holds the four below, and the table each names is the
+// whole of the difference between them: one drain, one order, for all four.
 type OwedQueue struct {
 	// table is the queue's table, which every statement of the drain names.
 	table string
+	// name is what a pass over this queue calls itself in the lines its drain logs (Name).
+	name string
+}
+
+// Name is what a pass over this queue calls itself in the lines its drain logs, so a reader of
+// `dispatch: refs forms index` and of `dispatch: refs one-source index` sees which drain wrote
+// the line (docs.Service.refsFormsTick).
+func (queue OwedQueue) Name() string {
+	return queue.name
 }
 
 // BlockGrammarOwed is the queue of comments, asks and issue messages an older build indexed
 // without the block grammar (migration 0121, block_grammar_owed).
-var BlockGrammarOwed = OwedQueue{table: "block_grammar_owed"}
+var BlockGrammarOwed = OwedQueue{table: "block_grammar_owed", name: "block grammar"}
 
 // RefsGrammarOwed is the queue of sources an older build indexed without this build's whole
 // grammar (migration 20261103205037, refs_grammar_owed). A queue of its own rather than a row
 // in the block grammar's: that migration says why.
-var RefsGrammarOwed = OwedQueue{table: "refs_grammar_owed"}
+var RefsGrammarOwed = OwedQueue{table: "refs_grammar_owed", name: "refs grammar"}
 
 // RefsFormsOwed is the queue of sources an older build indexed without the reference forms
 // migration 20261117025900 adds (an issue's tab addresses and a document's dashboard URLs,
@@ -429,7 +438,7 @@ var RefsGrammarOwed = OwedQueue{table: "refs_grammar_owed"}
 // every delete that index made, in a statement its write phase already sends after them
 // (Replacement.SettlingForms, ItemIndexing.SettlingForms), so only an older build's re-index,
 // and a write of this build that left the blocks to its block index, leave the source owed.
-var RefsFormsOwed = OwedQueue{table: "refs_forms_owed"}
+var RefsFormsOwed = OwedQueue{table: "refs_forms_owed", name: "refs forms"}
 
 // RefsOneSourceOwed is the queue of sources an older build indexed without the rule that gives
 // a mention one source (dispatch://INFRA-7366, migration 20261203001000, refs_one_source_owed):
@@ -448,18 +457,20 @@ var RefsFormsOwed = OwedQueue{table: "refs_forms_owed"}
 // phase sends after every insert its index of the whole text made, so only an older build's
 // re-index, and a write of this build that left the blocks to its block index, leave the source
 // owed.
-var RefsOneSourceOwed = OwedQueue{table: "refs_one_source_owed"}
+var RefsOneSourceOwed = OwedQueue{table: "refs_one_source_owed", name: "refs one-source"}
 
 // Owed is one source a queue owes an index, as of the write that last owed it (EnqueuedAt).
 //
-// Kind is the source's own kind - comment, ask or message - or, in the whole grammar's queue and
-// the forms queue, `artifact`, a document read at its latest version, or, in the whole grammar's
-// queue alone, `scope`, whose id is a document whose question blocks moved. Those last two name no
-// text this re-indexes: what a `scope` row owes is a re-index of every source whose text belongs
-// to that document (ScopeSources) and what an `artifact` row owes is a block index of that
-// document, each the drain's own work (docs.Service.reindexOwedText, and for the forms queue
-// docs.Service.drainFormsDocument). ReindexOwed answers an error for either rather than reading a
-// row with no text of its own and settling it, so no caller can drain one by handing it here.
+// Kind is the source's own kind - comment, ask or message - or, in the whole grammar's queue,
+// the forms queue and the one-source queue, `artifact`, a document read at its latest version,
+// or, in the whole grammar's queue alone, `scope`, whose id is a document whose question blocks
+// moved. Those last two name no text this re-indexes: what a `scope` row owes is a re-index of
+// every source whose text belongs to that document (ScopeSources) and what an `artifact` row
+// owes is a block index of that document, each the drain's own work
+// (docs.Service.reindexOwedText, and docs.Service.drainFormsDocument for the document rows of
+// the forms queue and of the one-source queue alike). ReindexOwed answers an error for either
+// rather than reading a row with no text of its own and settling it, so no caller can drain one
+// by handing it here.
 type Owed struct {
 	Queue      OwedQueue
 	Kind       string

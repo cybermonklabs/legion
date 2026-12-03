@@ -1263,10 +1263,11 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 }
 
 // shapeTextAsks registers the stored texts each ask entry of a document's text carries with
-// reader: the words an answer gave and each label it chose, which fills the entry of
-// SelectedTrees at its own index so a reader draws a chosen option from the tree of exactly the
-// label beside it. Both are stored texts - the ask's own answer text and an option's label,
-// whose trees the write of the ask stored - so they go through the request's own reader.
+// reader: the words an answer gave and each label it chose (registerSelectedLabels), which
+// fills the entry of SelectedTrees at its own index so a reader draws a chosen option from the
+// tree of exactly the label beside it. Both are stored texts - the ask's own answer text and an
+// option's label, whose trees the write of the ask stored - so they go through the request's
+// own reader.
 //
 // With no reader every entry stays as it stood, so a caller that asked for no trees reads the
 // bytes it read before.
@@ -1277,14 +1278,8 @@ func shapeTextAsks(reader *displayTreeReader, asks []model.TextAsk) {
 	for index := range asks {
 		entry := &asks[index]
 		reader.textOf(&entry.AnswerTree, entry.Answer)
-		if entry.Selected == nil || len(*entry.Selected) == 0 {
-			continue
-		}
-		// The list is made whole before any entry is registered, because each entry must stand
-		// where it will stand when the reader resolves.
-		entry.SelectedTrees = make([]model.DisplayTree, len(*entry.Selected))
-		for at, label := range *entry.Selected {
-			reader.text(&entry.SelectedTrees[at], label)
+		if entry.Selected != nil {
+			registerSelectedLabels(reader, *entry.Selected, &entry.SelectedTrees)
 		}
 	}
 }

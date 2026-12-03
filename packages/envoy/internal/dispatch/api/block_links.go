@@ -32,13 +32,9 @@ func (s *server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	answer := blockLinksRead{
-		From:  graphNodeRead{GraphNode: documents[0]},
-		To:    graphNodeRead{GraphNode: documents[1]},
-		Links: blockLinkReads(links, reader),
-	}
-	answer.From.shape(reader, graphFootnotes{}, graphPrefixes{})
-	answer.To.shape(reader, graphFootnotes{}, graphPrefixes{})
+	answer := blockLinksRead{Links: blockLinkReads(links, reader)}
+	shapeNodeRead(&answer.From, documents[0], reader)
+	shapeNodeRead(&answer.To, documents[1], reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }

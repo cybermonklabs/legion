@@ -172,7 +172,10 @@ type blockLinksV2 struct {
 }
 
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
-// answers whole, a document that does not exist answered with its own 404.
+// answers whole, a document that does not exist answered with its own 404. The page is cut from
+// the links before they are shaped, so a link the page leaves out costs no reading of its
+// blocks' texts; the envelope is the one pageOf writes of the links themselves, and an empty
+// page of them answers `[]` as it does (newPage).
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -190,13 +193,12 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	cut := pageOf(links, query.pageQuery)
 	answer := blockLinksV2{
-		From: graphNodeRead{GraphNode: documents[0]},
-		To:   graphNodeRead{GraphNode: documents[1]},
-		page: pageOf(blockLinkReads(links, reader), query.pageQuery),
+		page: newPage(blockLinkReads(cut.Items, reader), cut.Total, pageQuery{Limit: cut.Limit, Offset: cut.Offset}),
 	}
-	answer.From.shape(reader, graphFootnotes{}, graphPrefixes{})
-	answer.To.shape(reader, graphFootnotes{}, graphPrefixes{})
+	shapeNodeRead(&answer.From, documents[0], reader)
+	shapeNodeRead(&answer.To, documents[1], reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }

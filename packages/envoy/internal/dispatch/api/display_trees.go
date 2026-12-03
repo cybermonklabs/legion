@@ -540,26 +540,31 @@ func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnote
 	registerBlockTree(reader, &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
 }
 
-// newGraphNodeRead is one node of a list shaped for the dashboard: the node at the end of an
-// edge, of a block link, of a decision's link or of an issue's references row, and the item a
-// blocks read names. Such a node carries no text of its own - refs.resolveNodes sets neither
-// Text nor Pin, and the text it reads of a node goes into the edge's excerpt instead
-// (refs/graph.go) - so it calls no footnote and carries no container prefix; its texts are
-// registered all the same, so a read that starts answering one answers its tree with it.
-func newGraphNodeRead(node model.GraphNode, reader *displayTreeReader) graphNodeRead {
-	read := graphNodeRead{GraphNode: node}
+// shapeNodeRead shapes node into *read, one node of a list as the dashboard reads it: the node
+// at the end of an edge, of a block link, of a decision's link or of an issue's references row,
+// and the item a blocks read names. Such a node carries no text of its own - refs.resolveNodes
+// sets neither Text nor Pin, and the text it reads of a node goes into the edge's excerpt
+// instead (refs/graph.go) - so it calls no footnote and carries no container prefix; its texts
+// are registered all the same, so a read that starts answering one answers its tree with it.
+//
+// The caller hands over the address its answer carries - a row of a list it no longer appends
+// to, or a field of the read it is building - because the reader fills the field it was given
+// and not a copy of it (displayTreeReader.text).
+func shapeNodeRead(read *graphNodeRead, node model.GraphNode, reader *displayTreeReader) {
+	read.GraphNode = node
 	read.shape(reader, graphFootnotes{}, graphPrefixes{})
-	return read
 }
 
-// newGraphNodePointerRead is newGraphNodeRead for a node a row may not hold at all, nil staying
-// nil.
+// newGraphNodePointerRead is shapeNodeRead for a node a row may not hold at all, nil staying
+// nil. The value it answers is shaped on the heap, where it still stands when the reader
+// resolves.
 func newGraphNodePointerRead(node *model.GraphNode, reader *displayTreeReader) *graphNodeRead {
 	if node == nil {
 		return nil
 	}
-	read := newGraphNodeRead(*node, reader)
-	return &read
+	read := &graphNodeRead{}
+	shapeNodeRead(read, *node, reader)
+	return read
 }
 
 // itemBlocksRead is a comment's or a message's blocks as the dashboard reads it: the item node
@@ -573,18 +578,16 @@ type itemBlocksRead struct {
 	Blocks   []model.ItemBlock `json:"blocks"`
 }
 
-// newItemBlocksRead is a blocks read shaped for the dashboard, every text registered with the
-// request's reader. A block of an item is no document's block, so it carries no container prefix
-// and calls no footnote its document defines outside it.
-func newItemBlocksRead(blocks model.ItemBlocks, reader *displayTreeReader) itemBlocksRead {
-	read := itemBlocksRead{
-		Item: newGraphNodeRead(blocks.Item, reader), Revision: blocks.Revision,
-		Indexed: blocks.Indexed, Blocks: blocks.Blocks,
-	}
+// shapeItemBlocks shapes blocks into *read, a blocks read for the dashboard, every text
+// registered with the request's reader. A block of an item is no document's block, so it
+// carries no container prefix and calls no footnote its document defines outside it. The caller
+// hands over the address its answer carries, for shapeNodeRead's reason.
+func shapeItemBlocks(read *itemBlocksRead, blocks model.ItemBlocks, reader *displayTreeReader) {
+	read.Revision, read.Indexed, read.Blocks = blocks.Revision, blocks.Indexed, blocks.Blocks
+	shapeNodeRead(&read.Item, blocks.Item, reader)
 	for index := range read.Blocks {
 		reader.text(&read.Blocks[index].TextTree, read.Blocks[index].Text)
 	}
-	return read
 }
 
 // blockLinkRead is one link from a block of one document to a block of another as the dashboard
@@ -618,12 +621,11 @@ func blockLinkReads(links []model.BlockLink, reader *displayTreeReader) []blockL
 		link := &links[index]
 		reads[index] = blockLinkRead{
 			Kind: link.Kind, CreatedAt: link.CreatedAt, CreatedVersion: link.CreatedVersion,
-			From: graphNodeRead{GraphNode: link.From}, To: graphNodeRead{GraphNode: link.To},
 		}
 	}
-	for index := range reads {
-		reads[index].From.shape(reader, graphFootnotes{}, graphPrefixes{})
-		reads[index].To.shape(reader, graphFootnotes{}, graphPrefixes{})
+	for index := range links {
+		shapeNodeRead(&reads[index].From, links[index].From, reader)
+		shapeNodeRead(&reads[index].To, links[index].To, reader)
 	}
 	return reads
 }
@@ -651,7 +653,7 @@ type decisionRead struct {
 // decisionReads is a read's decisions shaped for the dashboard, an absent list staying absent.
 // It runs after the request's reader has resolved, so each decision's own tree
 // (model.Decision.TextTree) is already filled where the read registered it and the rows here
-// carry it. The block a link reaches carries no text of its own (newGraphNodeRead), so its tree
+// carry it. The block a link reaches carries no text of its own (shapeNodeRead), so its tree
 // is read where it stands (shapeBuilt) and asked of no table.
 func decisionReads(decisions []model.Decision, trees bool) []decisionRead {
 	if decisions == nil {
@@ -667,7 +669,7 @@ func decisionReads(decisions []model.Decision, trees bool) []decisionRead {
 		for at := range decisions[index].Links {
 			link := &decisions[index].Links[at]
 			reads[index].Links[at] = decisionLinkRead{
-				FromBlock: link.FromBlock, To: graphNodeRead{GraphNode: link.To},
+				FromBlock:      link.FromBlock,
 				CreatedVersion: link.CreatedVersion, CreatedAt: link.CreatedAt, Stale: link.Stale,
 			}
 		}
@@ -675,7 +677,7 @@ func decisionReads(decisions []model.Decision, trees bool) []decisionRead {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range reads {
 			for at := range reads[index].Links {
-				reads[index].Links[at].To.shape(reader, graphFootnotes{}, graphPrefixes{})
+				shapeNodeRead(&reads[index].Links[at].To, decisions[index].Links[at].To, reader)
 			}
 		}
 	})
@@ -778,10 +780,10 @@ func graphEdgeReads(edges []model.GraphEdge, trees bool, excerpts map[int]blockT
 			edge, read := &edges[index], &reads[index]
 			*read = graphEdgeRead{
 				Kind: edge.Kind, Direction: edge.Direction,
-				Node:      newGraphNodeRead(edge.Node, reader),
-				Block:     newGraphNodePointerRead(edge.Block, reader),
 				CreatedAt: edge.CreatedAt, SourceSeq: edge.SourceSeq,
 			}
+			shapeNodeRead(&read.Node, edge.Node, reader)
+			read.Block = newGraphNodePointerRead(edge.Block, reader)
 			if edge.Excerpt != nil {
 				read.Excerpt = &graphExcerptRead{GraphExcerpt: *edge.Excerpt}
 				registerBlockTree(reader, &read.Excerpt.TextTree, edge.Excerpt.Text, excerpts[index])
@@ -882,12 +884,10 @@ func referenceLinkReads(rows []model.ReferenceLink, reader *displayTreeReader) [
 	}
 	reads := make([]referenceLinkRead, len(rows))
 	for index, row := range rows {
-		reads[index] = referenceLinkRead{
-			Node: graphNodeRead{GraphNode: row.Node}, Name: row.Name, Kinds: row.Kinds, Via: row.Via,
-		}
+		reads[index] = referenceLinkRead{Name: row.Name, Kinds: row.Kinds, Via: row.Via}
 	}
 	for index := range reads {
-		reads[index].Node.shape(reader, graphFootnotes{}, graphPrefixes{})
+		shapeNodeRead(&reads[index].Node, rows[index].Node, reader)
 		reader.text(&reads[index].NameTree, reads[index].Name)
 	}
 	return reads
@@ -1058,11 +1058,27 @@ func newAskResolutionWithTree(resolution *model.AskResolution, reader *displayTr
 // whole before any entry is registered, because each entry must stand where it will stand when
 // the reader resolves.
 func registerChosenLabels(reader *displayTreeReader, answer *model.AskAnswerWithTree) {
-	if reader == nil || answer == nil || len(answer.Selected) == 0 {
+	if answer == nil {
 		return
 	}
-	answer.SelectedTrees = make([]model.DisplayTree, len(answer.Selected))
-	for index, label := range answer.Selected {
-		reader.text(&answer.SelectedTrees[index], label)
+	registerSelectedLabels(reader, answer.Selected, &answer.SelectedTrees)
+}
+
+// registerSelectedLabels registers each label of selected with reader, each filling the entry
+// of *trees at its own index: the labels one answer chose, wherever the read carries them - an
+// answer a read gives (registerChosenLabels), an ask entry of a document's text (shapeTextAsks)
+// and a row of the session answers (shapeSessionAnswers). Each is a stored text, read as
+// registerChosenLabels says.
+//
+// With no reader, and for an answer that chose nothing, the list stays as it stood, so a caller
+// that asked for no trees reads the bytes it read before. It is made whole before any entry is
+// registered, because each entry must stand where it will stand when the reader resolves.
+func registerSelectedLabels(reader *displayTreeReader, selected []string, trees *[]model.DisplayTree) {
+	if reader == nil || len(selected) == 0 {
+		return
+	}
+	*trees = make([]model.DisplayTree, len(selected))
+	for index, label := range selected {
+		reader.text(&(*trees)[index], label)
 	}
 }

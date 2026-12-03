@@ -49,7 +49,8 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 		return
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read := newItemBlocksRead(answer, reader)
+	var read itemBlocksRead
+	shapeItemBlocks(&read, answer, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, read)
 }

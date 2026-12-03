@@ -848,3 +848,33 @@ func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 		}
 	}
 }
+
+// Every node a read answers carries the tree of its own text where the answer carries the node:
+// the shaping registers the field the answer writes and not a copy of it (shapeNodeRead,
+// shapeItemBlocks), so resolve fills what the reader is handed. A node of a list carries no
+// text today - refs.resolveNodes sets neither Text nor Pin - so these build one that does.
+func TestAShapedNodeCarriesTheTreeOfItsOwnText(t *testing.T) {
+	t.Parallel()
+	node := model.GraphNode{Kind: "comment", ID: "node-1", Text: "The **node**'s own text.\n"}
+	want := pmdoc.DisplayJSON(node.Text, pmdoc.DisplayLatest)
+	var read graphNodeRead
+	var pointer *graphNodeRead
+	var blocks itemBlocksRead
+	shapeBuilt(true, func(reader *displayTreeReader) {
+		shapeNodeRead(&read, node, reader)
+		pointer = newGraphNodePointerRead(&node, reader)
+		shapeItemBlocks(&blocks, model.ItemBlocks{Item: node, Indexed: true}, reader)
+	})
+	for _, shaped := range []struct {
+		what string
+		read graphNodeRead
+	}{
+		{"the node of a list", read},
+		{"the node a row may not hold", *pointer},
+		{"the item a blocks read names", blocks.Item},
+	} {
+		if !bytes.Equal(shaped.read.TextTree, want) {
+			t.Errorf("%s reads %s, want %s", shaped.what, shaped.read.TextTree, want)
+		}
+	}
+}

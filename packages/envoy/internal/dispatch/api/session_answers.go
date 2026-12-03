@@ -118,8 +118,8 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 
 // shapeSessionAnswers registers the stored texts of each item with reader: the person's own
 // words, the question of the ask the item answers, declines or replies in, and each label an
-// answer chose, which fills the entry of SelectedTrees at its own index so a reader draws a
-// chosen option from the tree of exactly the label beside it.
+// answer chose (registerSelectedLabels), which fills the entry of SelectedTrees at its own
+// index so a reader draws a chosen option from the tree of exactly the label beside it.
 //
 // Every one of them is a stored text - a comment's or a message's body, an ask's answer text, an
 // ask's question, an option's label - so they go through the request's own reader, which copies
@@ -136,15 +136,7 @@ func shapeSessionAnswers(reader *displayTreeReader, items []model.SessionAnswer)
 		if item.Ask != nil {
 			reader.text(&item.Ask.QuestionTree, item.Ask.Question)
 		}
-		if len(item.Selected) == 0 {
-			continue
-		}
-		// The list is made whole before any entry is registered, because each entry must stand
-		// where it will stand when the reader resolves.
-		item.SelectedTrees = make([]model.DisplayTree, len(item.Selected))
-		for at, label := range item.Selected {
-			reader.text(&item.SelectedTrees[at], label)
-		}
+		registerSelectedLabels(reader, item.Selected, &item.SelectedTrees)
 	}
 }
 

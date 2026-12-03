@@ -508,7 +508,6 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	var ids []string
 	for index, link := range links {
 		rows[index].ReferenceLink = link
-		rows[index].Node = graphNodeRead{GraphNode: link.Node}
 		if relation != "linked_from" && link.Node.Kind == "artifact" {
 			documentRows = append(documentRows, index)
 			ids = append(ids, link.Node.ID)
@@ -516,7 +515,7 @@ func referenceRowsV2(ctx context.Context, q queryer, relation string, links []mo
 	}
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range rows {
-			rows[index].Node.shape(reader, graphFootnotes{}, graphPrefixes{})
+			shapeNodeRead(&rows[index].Node, links[index].Node, reader)
 			reader.text(&rows[index].NameTree, rows[index].Name)
 		}
 	})
@@ -692,10 +691,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes
