@@ -1968,9 +1968,9 @@ test("outside NoTooltips an explicit component set makes no architecture read", 
 // a shared control builds from a template of its own, and `null` where the element has no class.
 // The reason box of Request changes and the answer box of an ask grow with their text
 // (`growingField`) on both sides of `NoTooltips`, so that a reason Dispatch wrote after it refused
-// an approval for the form of The Spec shows whole. Under 1280 px each is two of its lines tall
-// at least, where the touch floor and `field-sizing: content` would otherwise draw an empty box
-// one line tall.
+// an approval for the form of The Spec shows whole. Below `xl` with a coarse pointer, each is
+// at least two lines tall, where the touch floor and `field-sizing: content` would otherwise
+// draw an empty box one line tall.
 test("the default shapes keep their recorded class strings", async () => {
   const want: Record<string, string | null> = {
     "approvalPillClassName approved":
@@ -2019,8 +2019,7 @@ test("the default shapes keep their recorded class strings", async () => {
     "ApprovalChip review's reason": "mt-1 text-sm text-slate-700 dark:text-slate-300",
     // The Request changes dialog of features/doc/ApprovalChip.tsx: its backdrop, its box, its
     // heading, its label, the reason box, a refused request's line, Cancel and its Request changes.
-    // Each is `main`'s but the reason box, which `growingField` keeps two of its lines tall at
-    // least under 1280 px.
+    // `growingField` keeps the reason box at least two lines tall below `xl` with a coarse pointer.
     "ApprovalChip request backdrop": "fixed inset-0 z-40 bg-slate-950/40",
     "ApprovalChip request dialog":
       "pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900",
@@ -2029,7 +2028,7 @@ test("the default shapes keep their recorded class strings", async () => {
     // the label around the box, then its own classes and the dialog's text size.
     "ApprovalChip request label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "ApprovalChip request reason box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 text-sm field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
     "ApprovalChip request refused": "text-sm text-rose-700 dark:text-rose-400",
     "ApprovalChip request Cancel":
       "rounded-lg border px-3 py-1.5 text-sm font-medium border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 not-refused:hover:border-sky-500 dark:not-refused:hover:border-sky-400",
@@ -2288,11 +2287,11 @@ test("the default shapes keep their recorded class strings", async () => {
     "AskCard handed on": null,
     // The answer box is the shared field (features/conversation/MentionField.tsx): the label
     // around the box, whose name is its `aria-label` while it draws no words, then the box with
-    // the field's own classes and the card's weight. The box differs from `main`'s by
-    // `growingField`'s minimum height, which the comment over this test describes.
+    // the field's own classes and the card's weight. `growingField` gives the box a two-line
+    // minimum below `xl` with a coarse pointer.
     "AskCard answer label": "block text-sm font-medium text-slate-700 dark:text-slate-300",
     "AskCard answer box":
-      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!",
+      "mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none min-h-24 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:focus:border-sky-400 text-slate-900 dark:text-slate-100 font-normal field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!",
     // Answer, Ask back and Answer with it anyway are `RefusableButton`s, and Cancel wears the same
     // `secondaryButton`.
     "AskCard Answer":

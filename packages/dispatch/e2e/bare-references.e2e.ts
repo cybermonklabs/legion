@@ -18,8 +18,12 @@ import {
   ANCHOR,
   ANSWER_PREVIEW,
   ANSWER_ROW_ATTRIBUTE,
+  answeredQuestionPreview,
+  expectIssueReference,
   FOUND_REFERENCE,
   HOST_KEY,
+  issueReferenceName,
+  type NamedIssue,
   OTHER_KEY,
   openMarginThread,
   QUESTION_IDS,
@@ -336,17 +340,18 @@ async function expectWorldHolds(world: ReferenceWorld, cases: readonly Case[]): 
   }
 }
 
-/** The title each target this world made reads as, by its reference: the two kinds of target a
- *  bare key and a `#id` name. */
+/** What each target this world made reads as, by its reference: the two kinds of target a bare
+ *  key and a `#id` name. An issue is drawn as its status mark and its key, its title in its
+ *  accessible name, and a question's ask as its question. */
 function madeTitles(
   world: ReferenceWorld,
   questions: Readonly<Record<string, SettledQuestion>>,
   scope: string
-): Map<string, string> {
-  return new Map([
-    [`dispatch://${world.host.key}`, `${world.host.key} ${world.host.title}`],
-    [`dispatch://${world.other.key}`, `${world.other.key} ${world.other.title}`],
-    [`dispatch://${world.acme.key}`, `${world.acme.key} ${world.acme.title}`],
+): Map<string, string | NamedIssue> {
+  return new Map<string, string | NamedIssue>([
+    [`dispatch://${world.host.key}`, world.host],
+    [`dispatch://${world.other.key}`, world.other],
+    [`dispatch://${world.acme.key}`, world.acme],
     ...QUESTION_IDS.map(
       (id) => [askReference(world, questions, id), questionText(id, scope)] as const
     ),
@@ -364,14 +369,15 @@ function readsAs(shown: string, title: string): string {
 }
 
 /**
- * Checks that every reference in scope to a target this world made reads as its title
- * (`readsAs`). It lists the references once, so its caller waits first until the references in
- * scope are the row's links.
+ * Checks that every reference in scope to a target this world made reads as it: an issue as its
+ * status mark and its key, named by its key, its status's words and its title
+ * (`expectIssueReference`), and a question's ask as its question (`readsAs`). It lists the
+ * references once, so its caller waits first until the references in scope are the row's links.
  */
 async function expectMadeTitles(
   scope: Locator,
   selector: (reference: string) => string,
-  titles: ReadonlyMap<string, string>,
+  titles: ReadonlyMap<string, string | NamedIssue>,
   item: Case
 ): Promise<void> {
   for (const link of new Set(item.links)) {
@@ -382,6 +388,11 @@ async function expectMadeTitles(
     // Every caller first polls the scope's references until they are the row's links, so the
     // references this link names are all drawn when they are read here.
     for (const each of await scope.locator(selector(link)).all()) {
+      if (typeof title !== "string") {
+        await test.step(`${rowName(item)}: ${link} reads as its status mark and its key`, () =>
+          expectIssueReference(each, title));
+        continue;
+      }
       // A reference is drawn before its target's title reaches it, so what it reads is polled
       // until it is the title or the title's opening.
       await expect
@@ -445,25 +456,35 @@ function drawnReferences(
   );
 }
 
-/** What each reference `shown` holds to a target this world made reads as (`readsAs`). */
+/** What each reference `shown` holds to a question this world made reads as (`readsAs`). An
+ *  issue's reference draws its key and not its title, so `expectMadeTitles` reads it apart
+ *  (`issueLinks`). */
 function titlesShown(
   shown: DrawnReferences["shown"],
-  titles: ReadonlyMap<string, string>
+  titles: ReadonlyMap<string, string | NamedIssue>
 ): string[] {
   return shown.flatMap(({ ref, text }) => {
     const title = titles.get(ref);
-    return title === undefined ? [] : [readsAs(text, title)];
+    return typeof title === "string" ? [readsAs(text, title)] : [];
   });
 }
 
-/** The titles `item`'s links to a target this world made read as, in the row's order. */
-function titlesOf(item: Case, titles: ReadonlyMap<string, string>): string[] {
+/** The questions `item`'s links to a question this world made read as, in the row's order. */
+function titlesOf(item: Case, titles: ReadonlyMap<string, string | NamedIssue>): string[] {
   return item.links.flatMap((link) => {
     const title = titles.get(link);
-    return title === undefined ? [] : [title];
+    return typeof title === "string" ? [title] : [];
   });
 }
 
+/** `item` with only its links to an issue this world made, which `expectMadeTitles` reads one
+ *  reference at a time, down to its status mark and its name (`expectIssueReference`). */
+function issueLinks(item: Case, titles: ReadonlyMap<string, string | NamedIssue>): Case {
+  return { ...item, links: item.links.filter((link) => typeof titles.get(link) === "object") };
+}
+
+// SLOW(>=2s): the reference world, one reply per row of the shared table, and every reply read
+// in the margin, each issue reference down to its status mark and its name.
 test("a margin thread's replies link each reference the shared table links and nothing else, and a link opens its target", async ({
   browser,
 }, testInfo) => {
@@ -514,8 +535,8 @@ test("a margin thread's replies link each reference the shared table links and n
     const replies = card.locator("li[data-reply]");
     await expect(replies).toHaveCount(cases.length);
     // Every reply read in one pass and compared at once: a reply that finds other references
-    // than its row's, draws one as no link, or whose link to a target this world made does not
-    // read as that target's title, is named in the comparison beside every reply that holds. The
+    // than its row's, draws one as no link, or whose link to a question this world made does not
+    // read as that question, is named in the comparison beside every reply that holds. The
     // reader finds exactly the row's references; each whose target this world holds is a link,
     // and each it does not hold is its writer's words (R8), which `reference-naming.e2e.ts` holds
     // on its own rows. It is polled, since a reference is drawn before its target's title
@@ -540,16 +561,29 @@ test("a margin thread's replies link each reference the shared table links and n
               unlinked: reply.unlinked,
             };
           }),
-        { message: "each reply links its row's references, and each made target's as its title" }
+        {
+          message:
+            "each reply links its row's references, and each made question's as its question",
+        }
       )
       .toEqual(expected);
+    // Each reference to an issue this world made, once the poll above found every reply's links,
+    // down to its status mark and its name.
+    for (const item of cases) {
+      await expectMadeTitles(
+        replies.nth(cases.indexOf(item)).locator(RENDERED_BODY).first(),
+        (link) => `a[data-dispatch-ref="${link}"]`,
+        titles,
+        issueLinks(item, titles)
+      );
+    }
 
     // A bare key opens its issue.
     await replies
       .nth(cases.indexOf(caseOf(cases, "See XCORE-1 here.")))
       .locator(RENDERED_BODY)
       .first()
-      .getByRole("link", { exact: true, name: `${world.other.key} ${world.other.title}` })
+      .getByRole("link", { exact: true, name: issueReferenceName(world.other) })
       .click();
     await expect(page).toHaveURL(new RegExp(`/issues/${OTHER_KEY}$`));
     await expect(page.getByRole("heading", { name: world.other.title }).first()).toBeVisible();
@@ -573,7 +607,9 @@ test("a margin thread's replies link each reference the shared table links and n
   }
 });
 
-test("the one-line preview shows each reference the shared table links as its target's title", async ({
+// SLOW(>=2s): the reference world, one answered ask per row of the shared table, and every row's
+// preview read on the Answers page.
+test("the one-line preview shows each reference the shared table links as its target's name, an issue as its status mark and its key", async ({
   browser,
 }) => {
   test.setTimeout(60_000 + DISPATCH_TEXT_REFERENCES.length * 1_500);
@@ -674,10 +710,20 @@ test("the one-line preview shows each reference the shared table links as its ta
         },
         {
           message:
-            "each preview shows its row's references, each made target's as its title, each as a link",
+            "each preview shows its row's references, each made question's as its question, each as a link",
         }
       )
       .toEqual(expected);
+    // Each reference to an issue this world made, once the poll above found every preview's
+    // links, down to its status mark and its name.
+    for (const [item, ask] of asks) {
+      await expectMadeTitles(
+        answeredQuestionPreview(page, ask),
+        (link) => `[data-dispatch-ref="${link}"]`,
+        titles,
+        issueLinks(item, titles)
+      );
+    }
   } finally {
     await context.close();
   }
@@ -717,6 +763,8 @@ function drawnTitlesByRow(page: Page): Promise<Record<string, string[]>> {
   });
 }
 
+// SLOW(>=2s): the reference world, a document of every row of the shared table, and every
+// reference the editor draws read, then followed twice.
 // @pr: The live document: every reference of the shared table drawn in the editor, followed, and the stored text left as written.
 test("the live editor draws each reference the shared table links whose target exists, follows it, and leaves the stored text as written @pr", async ({
   browser,
