@@ -51,12 +51,13 @@ var projectedTables = slices.Sorted(maps.Keys(projectedColumns))
 
 // nodeProjectedTables are the projected tables that carry (node_kind, node_address) and the
 // foreign key to graph_nodes directly: every table in projectedTables except messages (whose node
-// pair and foreign key sit in message_nodes, migration 20261116114515) and the six item block and
-// block-ref tables (whose node pair and foreign key sit in the six side tables of migration
-// 20261116140000).
+// pair and foreign key sit in message_nodes, migration 20261116114515), comment_tuples_stored
+// (whose parent comments carries the node pair and foreign key, migration 20261116124447), and the
+// six item block and block-ref tables (whose node pair and foreign key sit in the six side tables
+// of migration 20261116140000).
 var nodeProjectedTables = slices.DeleteFunc(slices.Clone(projectedTables), func(table string) bool {
 	switch table {
-	case "messages",
+	case "messages", "comment_tuples_stored",
 		"comment_blocks", "message_blocks", "ask_blocks",
 		"comment_block_refs", "message_block_refs", "ask_block_refs":
 		return true
@@ -149,7 +150,7 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 // projectionWriteHead matches the head of every statement that writes a projected table
 // (projectedTables): an insert or a delete, which makes or unmakes a row, and an update, which
 // changes columns of a row that is already there.
-var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
+var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:public\.)?(` +
 	literalAlternation(projectedTables) + `)\b`)
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
@@ -582,12 +583,13 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	},
 	// The block index of a comment, a message and an ask, over the item's own tables (refs'
 	// itemTables): its block state and block texts, which are projected by no node, and its
-	// blocks and block links, which are (projectedTables), each row naming its block's node. The
-	// index's inserts and deletes of those rows are held to the store writer's path, where it
-	// writes the blocks' nodes in the same batch (refs.ItemIndexing.Queue). The two updates of its
-	// blocks share one site and set different columns - the removal's position and removed_at, and
-	// the move's position, type, excerpt and node columns - so the site is read as no projected
-	// table, and the census holds those rows to the store (graphcensus's inboxProjections).
+	// blocks, block links and their six node side tables (projectedTables), where each side-table
+	// row names its block's node. The index's inserts and deletes of those rows are held to the
+	// store writer's path, where it writes the blocks' nodes in the same batch
+	// (refs.ItemIndexing.Queue). The two updates of its blocks share one site and set different
+	// non-node columns - the removal's position and removed_at, and the move's position, type and
+	// excerpt (the side tables hold the node columns) - so the site is read as no projected table,
+	// and the census holds those rows to the store (graphcensus's inboxProjections).
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueRecordIndexed: update i.tables.state":  {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.clearItemWindowsOwed: update tables.state":               {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueStateLock: insert into i.tables.state": {},
@@ -1122,6 +1124,10 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 				t.Logf("migration %s writes %s: %s, %s", entry.Name(), clause.table, clause.text, before)
 				continue
 			}
+			if entry.Name() == "20261116150000_store_marker_writer.up.sql" && clause.text == "delete from "+clause.table && isOlderWriterUnmarkTable(clause.table) {
+				t.Logf("migration %s writes %s: %s, older-writer unmark trigger deletes the side-table marker on an older build's update", entry.Name(), clause.table, clause.text)
+				continue
+			}
 			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.table, clause.text)
 		}
 	}
@@ -1298,6 +1304,10 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.text)
 				continue
 			}
+			if olderWriterUnmarksTable(name, clause) {
+				t.Logf("%s writes %s: %s, older-writer unmark trigger deletes the side-table marker on an older build's update", name, clause.table, clause.text)
+				continue
+			}
 			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.table, clause.text))
 		}
 	}
@@ -1305,6 +1315,40 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 		t.Fatalf("read the catalogue: %v", err)
 	}
 	return writes, read
+}
+
+// olderWriterUnmarkFunctions are the six trigger functions of migration 20261116150000 that delete
+// a side-table node marker when an older build updates the parent block or block-ref row (without
+// dispatch.store_marker_writer = 'on'), so the backfill sees the row as unmarked. Each deletes
+// from its own side table alone and writes no projection of its own.
+var olderWriterUnmarkFunctions = map[string]string{
+	"comment_block_nodes_unmarked_by_older_writer":     "comment_block_nodes",
+	"message_block_nodes_unmarked_by_older_writer":     "message_block_nodes",
+	"ask_block_nodes_unmarked_by_older_writer":         "ask_block_nodes",
+	"comment_block_ref_nodes_unmarked_by_older_writer": "comment_block_ref_nodes",
+	"message_block_ref_nodes_unmarked_by_older_writer": "message_block_ref_nodes",
+	"ask_block_ref_nodes_unmarked_by_older_writer":     "ask_block_ref_nodes",
+}
+
+func isOlderWriterUnmarkTable(table string) bool {
+	for _, allowed := range olderWriterUnmarkFunctions {
+		if allowed == table {
+			return true
+		}
+	}
+	return false
+}
+
+// olderWriterUnmarksTable reports whether catalogue entry name (either a function name from
+// pg_proc or a trigger label ending " -> <function>" from pg_trigger) is one of the six
+// older-writer unmark functions performing its own delete on its side table.
+func olderWriterUnmarksTable(name string, clause matchedClause) bool {
+	fn := name
+	if _, after, ok := strings.Cut(name, " -> "); ok {
+		fn = after
+	}
+	allowed, ok := olderWriterUnmarkFunctions[fn]
+	return ok && clause.table == allowed && clause.text == "delete from "+allowed
 }
 
 // readStateWrite matches a statement that writes a projection the one Go writer of a thread keeps
@@ -1469,10 +1513,12 @@ var deferredCountersOfAProjection = []string{
 	"comment_deliveries trigger comment_deliveries_watermark",
 	"message_deliveries constraint message_deliveries_watermark",
 	"message_deliveries trigger message_deliveries_watermark",
-	// message_nodes references messages (id) deferrable initially deferred so writers can insert
-	// the side-table row right before inserting into messages in the same transaction; its foreign
-	// key to graph_nodes (message_nodes_node) is NOT deferrable.
+	// message_nodes and comment_tuples_stored reference their parent tables deferrable initially
+	// deferred so writers can insert the side-table row right before inserting the parent row in
+	// the same transaction; message_nodes' foreign key to graph_nodes (message_nodes_node) is NOT
+	// deferrable.
 	"message_nodes constraint message_nodes_message_id_fkey",
+	"comment_tuples_stored constraint comment_tuples_stored_comment_id_fkey",
 }
 
 // requireNoDeferredCheckOnAProjection proves the foreign key is checked where the row is

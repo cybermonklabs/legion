@@ -1484,11 +1484,12 @@ type itemBlockRow struct {
 // removed one, at the revision. A kind whose blocks record a maker writes each written block's; a
 // kept block keeps the maker it was written with, as it keeps its text.
 //
-// Each written and kept row names its node in the statement that writes it where the block is a
-// node (itemBlockRow.named), and names none where it is not, so the row says which arm of
-// graph_edges answers it (migration 20261126045003); the node is already written, queued before
-// these statements (Queue), since the foreign key is checked inside the statement. A removed row
-// keeps the node columns it had.
+// Each written and kept block that is a node (itemBlockRow.named) has its node recorded in its
+// side table (tables.blockNodes) by a separate statement after the block insert, and an unnamed
+// one has any side-table row deleted, so the side table says which arm of graph_edges answers it
+// (migration 20261126045003); the node is already written, queued before these statements (Queue),
+// since the foreign key on tables.blockNodes is checked inside the statement. A removed block
+// keeps any side-table row it had.
 func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 	kind, tables, itemID, revision := i.kind, i.tables, i.itemID, i.revision
 	if len(i.removed) > 0 {

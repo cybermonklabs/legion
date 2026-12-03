@@ -1220,7 +1220,7 @@ artifact_citation_section() {
               and to_kind = 'issue' and to_id = '$cited') || '|'
            || (select exists(select 1 from ref_tuples_stored
                where from_kind = 'artifact' and from_id = '$document' and to_kind = 'issue'
-                 and to_id = '$cited' and kind = 'mentions')::text) || '|'
+                 and to_id = '$cited')::text) || '|'
            || (select count(*) from graph_tuples
                where from_kind = 'artifact' and from_id in ('$document', '$ref_key') and kind = 'mentions'
                  and to_kind = 'issue' and to_id = '$cited')"

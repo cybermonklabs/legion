@@ -64,6 +64,12 @@ var ProjectedColumns = map[string]map[string]string{
 		"answers":          "the comment's answers tuple, and its part_of",
 		"replies_to_block": "the comment's replies_to tuple",
 	},
+	// comment_tuples_stored records whether the store states a comment's pointers (migration
+	// 20261116124447): its row is written beside those tuples on the store writer's path.
+	"comment_tuples_stored": {
+		"comment_id":    "the comment whose pointers the store states",
+		"tuples_stored": "whether the store states the comment's pointers",
+	},
 	"document_blocks": {
 		"node_kind":    "the row's node",
 		"node_address": "the row's node",
