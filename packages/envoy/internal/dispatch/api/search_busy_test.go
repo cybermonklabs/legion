@@ -401,7 +401,6 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 				check.BlockID, check.Suggestions)
 		}
 	}
-	awaitTermStatsRefresh(t, srv, "FANO")
 }
 
 // relatedLegQuestion is the question whose cross-project leg the two cases below follow.

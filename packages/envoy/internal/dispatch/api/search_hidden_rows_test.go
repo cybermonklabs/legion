@@ -546,16 +546,14 @@ func (w *hiddenStepsWorld) embed(t *testing.T) {
 }
 
 // index brings every index up to date with every write so far: the windows and the embeddings,
-// the keyword index's worker run to the horizon (store.IndexToHorizon), which also keeps the term
-// statistics the near-copy gate reads, and the release before's term statistics, which the
-// related-item check still reads (RefreshEverySearchTermStats).
+// and the keyword index's worker run to the horizon (store.IndexToHorizon), which also keeps the
+// term statistics the near-copy gate and the related-item check read.
 func (w *hiddenStepsWorld) index(t *testing.T) {
 	t.Helper()
 	w.embed(t)
 	if err := w.database.IndexToHorizon(t.Context(), w.horizon); err != nil {
 		t.Fatalf("run the keyword index's worker to the horizon: %v", err)
 	}
-	RefreshEverySearchTermStats(t.Context(), w.database.Pool)
 }
 
 // addHidden posts the ten hidden comments, each reserved for alice with its `keyword` mark where

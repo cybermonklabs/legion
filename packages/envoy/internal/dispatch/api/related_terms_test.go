@@ -15,28 +15,34 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relatedTermsServer is a server whose term statistics and picker a test drives directly, with
-// the handler that seeds its items. It is the server that handler runs on, so a refresh a
-// seeding check started (ensureSearchTermStats) is one the test can wait out.
+// relatedTermsServer is a server whose picker a test drives directly, with the handler that seeds
+// its items.
 func relatedTermsServer(t *testing.T) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	return handler, database, served
 }
 
-// refreshTermStats refreshes the project's statistics and answers its item count, which is the
-// picker's N; refreshTermStatsPass answers the whole of what the pass did.
+// refreshTermStats refreshes the project's statistics of the release before (search_term_stats,
+// which this build's refresh keeps for it) and answers their item count; refreshTermStatsPass
+// answers the whole of what the pass did.
 func refreshTermStats(t *testing.T, database *store.Store, project string) int {
 	t.Helper()
 	return refreshTermStatsPass(t, database, project).Items
 }
 
-// awaitTermStatsRefresh waits for the refresh of project's statistics srv has running, if any,
-// to end, and starts none of its own. Its one bound is the test binary's deadline
-// (testwait.Receive): a refresh a loaded machine runs slowly still ends it.
-func awaitTermStatsRefresh(t *testing.T, srv *server, project string) {
+// indexTermStats runs the search table's worker to the horizon (indexRelatedItems), which writes
+// every item seeded so far and the term statistics the picker reads, building the project's where
+// it has none, and answers the project's item count there, the picker's N.
+func indexTermStats(t *testing.T, database *store.Store, project string) int {
 	t.Helper()
-	testwait.Receive(t, fmt.Sprintf("the end of the refresh of %s's statistics", project), srv.termStats.DoChan(project, func() (any, error) { return nil, nil }))
+	indexRelatedItems(t, database)
+	var items int
+	if err := database.Pool.QueryRow(context.Background(),
+		`select items from search_items_term_totals where project_key = $1`, project).Scan(&items); err != nil {
+		t.Fatalf("read %s's item count from the search table's term statistics: %v", project, err)
+	}
+	return items
 }
 
 // pickTerms picks from text as an ask's question is picked: the whole text is its title.
@@ -86,7 +92,7 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 		rare = append(rare, word)
 		createSearchIssue(t, handler, "CAP", "Calibrate the "+word, "")
 	}
-	refreshTermStats(t, database, "CAP")
+	indexTermStats(t, database, "CAP")
 
 	words := append([]string{}, rare...)
 	filler := []string{"lorem", "ipsum", "dolor", "amet", "consectetur", "adipiscing", "elit", "tempor", "incididunt", "labore"}
@@ -115,7 +121,7 @@ func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 	for _, word := range []string{"zephyr", "quokka", "marimba", "obsidian"} {
 		createSearchIssue(t, handler, "COMMON", "The "+word+" ledger", "")
 	}
-	items := refreshTermStats(t, database, "COMMON")
+	items := indexTermStats(t, database, "COMMON")
 	if items/10 <= relatedCommonFloor {
 		t.Fatalf("the project has %d items, too few for a tenth of it to pass %d", items, relatedCommonFloor)
 	}
@@ -141,7 +147,7 @@ func TestRelatedTermsDropNumbersAndHexRuns(t *testing.T) {
 	createSuggestionProject(t, handler, "NOISE")
 	title := "Rollout 20261027 broke at deadbeefcafe1234 on 1.2.3"
 	createSearchIssue(t, handler, "NOISE", title, "")
-	refreshTermStats(t, database, "NOISE")
+	indexTermStats(t, database, "NOISE")
 
 	picked := pickTerms(t, srv, "NOISE", title, relatedExclusion{})
 	for _, noise := range []string{"20261027", "deadbeefcafe1234", "1.2.3"} {
@@ -164,7 +170,7 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	source := createSearchIssue(t, handler, "OWN", "Quixotic rollout plan", "The quixotic part.")
 	addIssueComment(t, handler, source, "Still quixotic.")
 	createSearchIssue(t, handler, "OWN", "Gizmo inventory", "")
-	refreshTermStats(t, database, "OWN")
+	indexTermStats(t, database, "OWN")
 
 	unexcluded := pickTerms(t, srv, "OWN", "quixotic gizmo", relatedExclusion{})
 	if term, ok := pickedTerm(unexcluded, "quixot"); !ok || term.DF != 3 {
@@ -176,19 +182,27 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	}
 }
 
-// A lexeme written since the last refresh has no statistics row; the picker probes it live,
-// leaving out the excluded source's items, and a hit counts as df 1.
-func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
+// A lexeme the term statistics do not count has no statistics row: here the rows of the items
+// written after the worker's pass, which the release before's queue drain wrote into the search
+// table without moving the statistics (store.DrainSearchItemsQueue). The picker probes it in the
+// search table, leaving out the excluded source's items, and a hit counts as df 1.
+func TestRelatedTermsProbeLexemesTheStatisticsDoNotCount(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "PROBE")
 	createSearchIssue(t, handler, "PROBE", "Harbour crane schedule", "")
-	// The issue's check found no statistics and started a refresh; one ending after the test's
-	// would count the items written since.
-	awaitTermStatsRefresh(t, srv, "PROBE")
-	refreshTermStats(t, database, "PROBE")
+	indexTermStats(t, database, "PROBE")
 	createSearchIssue(t, handler, "PROBE", "Flamingo enclosure", "")
 	document := createProjectDocument(t, handler, "PROBE", "Island notes", "# Notes\nZanzibar ferries.\n")
+	for {
+		taken, err := database.DrainSearchItemsQueue(context.Background())
+		if err != nil {
+			t.Fatalf("drain the search items queue as the release before does: %v", err)
+		}
+		if taken < store.SearchItemsQueueBatch {
+			break
+		}
+	}
 
 	picked := pickTerms(t, srv, "PROBE", "flamingo pelican zanzibar crane", relatedExclusion{})
 	for _, lexeme := range []string{"flamingo", "zanzibar"} {
@@ -200,7 +214,7 @@ func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 		t.Fatalf("picked %v, want no 'pelican': no item holds it", termLexemes(picked))
 	}
 	if !picked.StatsPresent {
-		t.Fatal("stats present = false, want true: the project was refreshed")
+		t.Fatal("stats present = false, want true: the worker built the project's statistics")
 	}
 
 	excluded := pickTerms(t, srv, "PROBE", "flamingo pelican zanzibar crane", relatedExclusion{artifactID: document.ID})
@@ -209,19 +223,20 @@ func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 	}
 }
 
-// A project with no statistics is picked in probe mode, and the pick starts its refresh.
-func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.T) {
+// A project with no statistics, here one whose rows the search table holds and whose statistics
+// no build has made, is picked in probe mode, and the pick starts no build of them: the search
+// table's worker builds them in its next pass.
+func TestRelatedTermsProbeAProjectWithNoStatisticsAndLeaveTheirBuildToTheWorker(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
 	createSuggestionProject(t, handler, "FRESH")
 	createSearchIssue(t, handler, "FRESH", "Lighthouse lens", "")
-	// The issue's own check found no statistics and started a refresh: wait it out and drop
-	// what it wrote, so the pick below finds none.
-	awaitTermStatsRefresh(t, srv, "FRESH")
+	indexTermStats(t, database, "FRESH")
 	if _, err := database.Pool.Exec(context.Background(), `
-		delete from search_term_stats where project_key = 'FRESH';
-		delete from search_term_totals where project_key = 'FRESH'`); err != nil {
-		t.Fatalf("drop the statistics the seeding check's refresh wrote: %v", err)
+		delete from search_items_terms where project_key = 'FRESH';
+		delete from search_items_counted where project_key = 'FRESH';
+		delete from search_items_term_totals where project_key = 'FRESH'`); err != nil {
+		t.Fatalf("drop the statistics the worker built: %v", err)
 	}
 
 	picked := pickTerms(t, srv, "FRESH", "lighthouse beacon", relatedExclusion{})
@@ -231,15 +246,16 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 	if term, ok := pickedTerm(picked, "lighthous"); !ok || term.DF != 1 || len(picked.Terms) != 1 {
 		t.Fatalf("picked %+v, want only 'lighthous' probed at df 1", picked.Terms)
 	}
-	// Nothing else refreshes the project now, so totals present once no refresh runs are the
-	// ones the refresh the pick started wrote.
-	awaitTermStatsRefresh(t, srv, "FRESH")
-	var items int
-	if err := database.Pool.QueryRow(context.Background(), `select items from search_term_totals where project_key = 'FRESH'`).Scan(&items); err != nil {
-		t.Fatalf("read the refreshed totals: %v", err)
+	var built bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select exists (select from search_items_term_totals where project_key = 'FRESH')`).Scan(&built); err != nil {
+		t.Fatalf("read whether the project's statistics were built: %v", err)
 	}
-	if items == 0 {
-		t.Fatal("the refreshed totals count no items")
+	if built {
+		t.Fatal("the pick built the project's statistics, want them left to the worker's next pass")
+	}
+	if items := indexTermStats(t, database, "FRESH"); items == 0 {
+		t.Fatal("the worker's next pass built statistics that count no item")
 	}
 }
 
@@ -252,8 +268,8 @@ func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 	// Statistics of a project far larger than a test seeds: 100,000 items, so no df below is too
 	// common, and three lexemes whose df sum past the budget.
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into search_term_totals (project_key, items, refreshed_at) values ('BUDGET', 100000, now());
-		insert into search_term_stats (project_key, lexeme, ndoc) values
+		insert into search_items_term_totals (project_key, items, lexemes) values ('BUDGET', 100000, 3600);
+		insert into search_items_terms (project_key, lexeme, ndoc) values
 		  ('BUDGET', 'alpha', 2000), ('BUDGET', 'bravo', 1500), ('BUDGET', 'charli', 100)`); err != nil {
 		t.Fatalf("seed statistics: %v", err)
 	}
@@ -267,17 +283,22 @@ func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 	}
 }
 
-// seedTermStats writes a project's statistics directly: items as its N, and each lexeme's df.
+// seedTermStats writes a project's term statistics in the search table's tables directly: items
+// as its N, and each lexeme's df.
 func seedTermStats(t *testing.T, database *store.Store, project string, items int, df map[string]int) {
 	t.Helper()
 	ctx := context.Background()
+	lexemes := 0
+	for _, ndoc := range df {
+		lexemes += ndoc
+	}
 	if _, err := database.Pool.Exec(ctx,
-		`insert into search_term_totals (project_key, items, refreshed_at) values ($1, $2, now())`, project, items); err != nil {
+		`insert into search_items_term_totals (project_key, items, lexemes) values ($1, $2, $3)`, project, items, lexemes); err != nil {
 		t.Fatalf("seed %s's totals: %v", project, err)
 	}
 	for lexeme, ndoc := range df {
 		if _, err := database.Pool.Exec(ctx,
-			`insert into search_term_stats (project_key, lexeme, ndoc) values ($1, $2, $3)`, project, lexeme, ndoc); err != nil {
+			`insert into search_items_terms (project_key, lexeme, ndoc) values ($1, $2, $3)`, project, lexeme, ndoc); err != nil {
 			t.Fatalf("seed %s's df of %q: %v", project, lexeme, err)
 		}
 	}
@@ -391,7 +412,7 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	walrus := createSearchIssue(t, handler, "CAST", "Walrus migration", "")
 	tundra := createSearchIssue(t, handler, "CAST", "Tundra survey", "")
 	other := createSearchIssue(t, handler, "CAST", "Glacier survey", "")
-	refreshTermStats(t, database, "CAST")
+	indexTermStats(t, database, "CAST")
 
 	picked := pickTerms(t, srv, "CAST", "Walruses crossing the tundra, 2026", relatedExclusion{})
 	if picked.TSQuery != "'walrus' | 'tundra'" && picked.TSQuery != "'tundra' | 'walrus'" {
@@ -434,7 +455,7 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 	createSearchIssue(t, handler, "SURF", "Walrus migration", "")
 	createSearchIssue(t, handler, "SURF", "Tundra survey", "")
 	createSearchIssue(t, handler, "SURF", "Glacier survey", "")
-	refreshTermStats(t, database, "SURF")
+	indexTermStats(t, database, "SURF")
 
 	title := "Walruses on the move"
 	text := title + "\nThey cross the tundra each spring."
@@ -486,7 +507,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	const inline = "al:::ask{#x} Which? :::pha_"
 	document := createProjectDocument(t, handler, "ORDER", "run-notes.md",
 		strings.Repeat("alpha_", 8)+inline+strings.Repeat("alpha_", 7)+"beta.example.com\n")
-	refreshTermStats(t, database, "ORDER")
+	indexTermStats(t, database, "ORDER")
 	var markdown string
 	var stored []string
 	var alphas int

@@ -122,8 +122,8 @@ type SearchItemsIndexConfig struct {
 // transaction, under the cursor row's lock, that duty_holds still names this holder live. The
 // related terms step takes no lease either, so it holds no connection beside the ones it writes
 // through: each project's refresh (refreshSearchTermStats) claims and locks the project's totals
-// row first, which serialises it against the refresh's own leased pass, the release before's,
-// and a related-item check's (ensureSearchTermStats), each of which takes the same row lock.
+// row first, which serialises it against the refresh's own leased pass and the release before's
+// pass and related-item check, each of which takes the same row lock.
 //
 // When ctx ends the batch in flight commits or rolls back, and the holder releases its hold, so a
 // standby takes it at once, before RunSearchItemsIndex returns. It answers an error only for a

@@ -57,8 +57,8 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	// The seeded spec's settlement takes the owner lock this test holds; keep it out of the queue.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Closed while waiting", "A spec")
-	// Creating the issue starts the project's term-statistics refresh, which commits its rows
-	// whenever it finishes: waited out here, it cannot read as a write of the refused ask.
+	// Creating the issue can leave detached writes running past its answer (srv.detached, a
+	// related_checks record's retry): waited out here, none can read as a write of the refused ask.
 	awaitBackgroundWrites(t, served)
 	before := databaseFingerprint(t, database)
 
@@ -183,26 +183,11 @@ func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
 	return holders, running
 }
 
-// awaitNoTransactionIDHolder waits until the TEST project's search term statistics are committed
-// and then until no backend holds a transaction id. An issue create leaves one write running past
-// its answer: the refresh of the project's search term statistics its related-item check starts
-// for a project that has none (ensureSearchTermStats), a background write with an id of its own.
-// That refresh can begin after the create answers, and its rebuild takes its id only once it
-// inserts, so a moment with no holder does not show it has ended; its row of search_term_totals,
-// written in the same transaction, does. A test that counts every backend waits it out first, as
-// the refusal tests wait it out, so what it counts afterwards is the writers it drives. Each of its
-// two waits has one bound, the test binary's deadline (testwait.UntilPolling).
+// awaitNoTransactionIDHolder waits until no backend holds a transaction id, so what a test that
+// counts every backend counts afterwards is the writers it drives. Its one bound is the test
+// binary's deadline (testwait.UntilPolling).
 func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the TEST project's search term statistics to be refreshed (its search_term_totals row)", func() (bool, bool) {
-		var refreshed bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from search_term_totals where project_key = 'TEST')
-		`).Scan(&refreshed); err != nil {
-			t.Fatalf("read search_term_totals: %v", err)
-		}
-		return refreshed, refreshed
-	})
 	testwait.UntilPolling(t, 5*time.Millisecond, "no backend to hold a transaction id (the holders and what they run)", func() (string, bool) {
 		holders, running := transactionIDHolders(t, database)
 		return fmt.Sprintf("%d: %s", holders, running), holders == 0
@@ -435,8 +420,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		release := func() { released.Do(func() { close(gate.releaseFirst) }) }
 		defer release()
 		_, artifactID, commentID := suggest(t, handler)
-		// The issue's create starts the term-statistics refresh; it has committed before the
-		// accept starts, so the fingerprint below holds none of its writes.
+		// The issue's create can leave detached writes running past its answer; they have
+		// committed before the accept starts, so the fingerprint below holds none of them.
 		awaitBackgroundWrites(t, served)
 
 		responses := make(chan *httptest.ResponseRecorder, 1)
@@ -534,9 +519,9 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		handler = withDeadline(t, handler)
 		issue := createInteractionIssue(t, handler, "TEST", "Failed comment write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
-		// Creating the issue starts the project's term-statistics refresh, which drains
-		// search_term_queue and commits search_term_stats and search_term_totals whenever it
-		// finishes: waited out here, it cannot read as a write of the refused comment.
+		// Creating the issue can leave detached writes running past its answer (srv.detached, a
+		// related_checks record's retry): waited out here, none can read as a write of the
+		// refused comment.
 		awaitBackgroundWrites(t, served)
 		before := databaseFingerprint(t, database)
 

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,8 +39,10 @@ const (
 // SearchTermStatsInterval is how often RunSearchTermStatsRefresh brings every project's term
 // statistics up to date: it applies the items 20261101182522's triggers queued since the last
 // pass, and counts every item of a project again only where no pass of this build has counted
-// it. A lexeme written since the last pass is probed live (relatedProbeLimit), so a stale table
-// costs probes, not results.
+// it. These are the release before's statistics (search_term_stats, search_term_totals), which
+// its related-item check, near-copy gate and broadening read during a roll and after a rollback;
+// no reader of this build reads them, since each reads the search table's own
+// (searchItemsTermStats).
 const SearchTermStatsInterval = 10 * time.Minute
 
 // searchTermStatsLease names the lease one refresh pass runs under, as the suggestion-outcome
@@ -98,10 +99,11 @@ select m.search from messages m join issues i on i.key = m.issue_key where i.pro
 var searchTermItemsTSStat = strings.ReplaceAll(searchTermItemsSQL, "{project}", "%1$L")
 
 // searchTermTotalsClaim makes the project's totals row exist, so the select after it can lock it:
-// that row lock serialises two refreshes of one project (a check's and the leased pass), each of
-// which writes the same keys. Locking the projects row instead would hold every event append of
-// the project, which takes that row, for the whole rebuild. The row it writes carries no
-// snapshot, which is what has the pass that claimed it count the project in full.
+// that row lock serialises two refreshes of one project (the leased pass, the search table
+// worker's queue step, and the release before's check and pass), each of which writes the same
+// keys. Locking the projects row instead would hold every event append of the project, which
+// takes that row, for the whole rebuild. The row it writes carries no snapshot, which is what has
+// the pass that claimed it count the project in full.
 const (
 	searchTermTotalsClaim = `insert into search_term_totals (project_key, items, refreshed_at) values ($1, 0, now())
 on conflict (project_key) do nothing`
@@ -181,7 +183,8 @@ const searchTermQueuedItemSQL = `
 // sees, so a row whose transaction commits after it stays for the next pass and no row is applied
 // twice. It drains every visible row of the project rather than a batch of them: moving
 // refreshed_at after a partial drain would leave the counts behind for every item queued at or
-// before that moment, which relatedTermsSQL reads as the moment the counts were taken.
+// before that moment, which the release before's relatedTermsSQL reads as the moment the counts
+// were taken.
 //
 // Of two queued rows for one item it reads the older one's vector, by id, which is the vector the
 // stored counts hold: a writer takes the item's row lock, so one item's rows are written, and
@@ -254,9 +257,9 @@ returning t.items, (select count(*) from changed)`
 // searchTermStatsRebuild writes the project's lexemes with the number of items holding each
 // (ts_stat's ndoc) and its item count, in one statement so both read the same moment, and drops
 // the queue rows that statement's snapshot sees, which are the changes it has counted by reading
-// the items themselves. refreshed_at is that statement's start, which is what the picker compares
-// item creation times with (relatedTermsSQL), and it writes the snapshot and the snapshot_at
-// beside it that have the next pass read this row as one of its own.
+// the items themselves. refreshed_at is that statement's start, which is what the release
+// before's picker compares item creation times with (its relatedTermsSQL), and it writes the
+// snapshot and the snapshot_at beside it that have the next pass read this row as one of its own.
 //
 // Parameters: $1 the project key, $2 searchTermItemsTSStat.
 var searchTermStatsRebuild = `
@@ -290,9 +293,9 @@ returning t.items`
 // later either.
 const searchTermQueueSweep = `delete from search_term_queue q where ` + searchTermQueueProjectSQL + ` is null`
 
-// searchTermRefresh is what one project's refresh did: the project's item count (the picker's N),
-// the mode it ran in, and how many items it applied - the queued items for a step, every item of
-// the project for a full build, which counts them all again.
+// searchTermRefresh is what one project's refresh did: the project's item count (the release
+// before's picker's N), the mode it ran in, and how many items it applied - the queued items for
+// a step, every item of the project for a full build, which counts them all again.
 type searchTermRefresh struct {
 	Items   int
 	Mode    string
@@ -407,39 +410,15 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 	return tag.RowsAffected()
 }
 
-// RunSearchTermStatsRefresh keeps every project's term statistics, the related-item check's df
-// and N, up to date at boot and then every interval, until ctx is done. Each pass runs under
-// searchTermStatsLease for one interval, so one process refreshes per interval however many serve
-// the database; leases is required, as it is of every leased loop. The ticks are
-// duty.RunLeased's, a ticker's: the first at the moment the call starts, then one each interval.
+// RunSearchTermStatsRefresh keeps every project's term statistics, the release before's
+// related-item check's df and N, up to date at boot and then every interval, until ctx is done.
+// Each pass runs under searchTermStatsLease for one interval, so one process refreshes per
+// interval however many serve the database; leases is required, as it is of every leased loop.
+// The ticks are duty.RunLeased's, a ticker's: the first at the moment the call starts, then one
+// each interval.
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		RefreshEverySearchTermStats(ctx, pool)
-	})
-}
-
-// ensureSearchTermStats starts a refresh of project's statistics in the background, unless one
-// this process started is still running, and returns at once with a channel that receives once
-// that refresh ends. A check that finds a project with no totals row (one created since the last
-// pass, or a server whose first pass has not reached it) calls it and picks in probe mode
-// meanwhile; many checks of that project then cost one refresh, not one each. The refresh runs on
-// the server's lifetime, bounded by one interval, by which the leased pass would have refreshed
-// the project anyway.
-func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
-	return s.termStats.DoChan(project, func() (any, error) {
-		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
-		defer cancel()
-		started := time.Now()
-		result, err := refreshSearchTermStats(ctx, s.deps.Store.Pool, project)
-		if err != nil {
-			slog.Warn("dispatch: refresh the search term statistics of a project the related-item check found without them",
-				"project", project, "error", err)
-			return nil, err
-		}
-		slog.Info("dispatch: search term statistics refreshed for a project the related-item check found without them",
-			"project", project, "mode", result.Mode, "changes", result.Changes, "items", result.Items,
-			"duration", time.Since(started).Round(time.Millisecond))
-		return result.Items, nil
 	})
 }
 
@@ -471,10 +450,11 @@ type relatedTerms struct {
 	// TSQuery is Terms as one tsquery text, each lexeme quoted by quote_literal and joined with
 	// " | ", to be cast with ::tsquery (relatedQOpener); empty when Terms is.
 	TSQuery string
-	// StatsPresent is whether the project had a totals row. Without one every lexeme was probed
-	// (probe mode) and a refresh was started.
+	// StatsPresent is whether the project had a totals row of the search table's term statistics.
+	// Without one every lexeme was probed (probe mode); no build of them is started, since the
+	// search table's worker builds them in its next pass.
 	StatsPresent bool
-	// Items is the project's item count at its last refresh (N); zero in probe mode.
+	// Items is the project's item count as its statistics hold it (N); zero in probe mode.
 	Items int
 	// NoLexemes is a text that holds no lexeme at all: blank, or stopwords alone.
 	NoLexemes bool
@@ -486,25 +466,85 @@ type relatedTerms struct {
 	TextLexemes int
 }
 
+// searchItemsTermStats is the read of the search table's term statistics that every statement
+// weighing a text's words by them shares (nearCopyTermsSQL, which the near-copy gate and the
+// related-item check's weights read, and relatedTermsSQL, which the check picks its words by), so
+// the statistics are corrected for what a reader may not read in one form. It is CTEs over
+// text_lexemes (lexeme), the text's lexemes, which the statement defines before them, for the
+// project $1 names.
+//
+// The statistics (search_items_terms and search_items_term_totals, 20261202123349) count each
+// item of the project whose node was not reserved for its author when the search table's worker
+// took it (store's countSearchItemsQuery). An item reserved since by a change of visibility alone
+// stays counted until the worker takes its `keyword` mark, so the read subtracts, from each
+// lexeme's ndoc and from the item count, the counted items of the project (search_items_counted)
+// whose node is reserved for its author now (graph_nodes, read through graph_nodes_author_only,
+// 20261202123350): no item some reader may not read moves a df or N, from the moment its
+// visibility changes. subtracted names a CTE of further counted items, (kind, id, lexemes) as
+// search_items_counted holds them, that each df leaves out, or is empty for none; an item both
+// name is subtracted once.
+//
+// It writes four CTEs:
+//
+//   - hidden, the counted items of the project whose node is reserved for its author now;
+//   - subtracted_counts, for each lexeme of the text, how many of those and of subtracted hold it;
+//   - totals, the project's item count less the hidden items, as items, and no row where the
+//     project has no totals row: statistics no build has made yet, which the worker builds in its
+//     next pass (store's RebuildUnbuiltSearchItemsTerms);
+//   - term_stats, one row for each lexeme of the text: df, the lexeme's ndoc less the items
+//     subtracted_counts holds of it, never below 0, and null where the statistics hold no such
+//     lexeme or no totals row; and items, totals' item count, null where it has no row.
+func searchItemsTermStats(subtracted string) string {
+	counted := `select h.kind, h.id, h.lexemes from hidden h`
+	if subtracted != "" {
+		counted += ` union select x.kind, x.id, x.lexemes from ` + subtracted + ` x`
+	}
+	return `hidden as (
+  select c.kind, c.id, c.lexemes
+    from public.graph_nodes g
+    left join public.artifacts a on g.kind = 'artifact' and a.ref_key = g.id
+    join public.search_items_counted c
+      on c.kind = case when g.kind = 'artifact' then 'document' else g.kind end
+     and c.id = case when g.kind = 'artifact' then a.id::text else g.id end
+   where g.visibility = 'author' and c.project_key = $1
+),
+subtracted_counts as (
+  select u.lexeme, count(*) as n
+    from (` + counted + `) x cross join lateral unnest(x.lexemes) u(lexeme)
+   where u.lexeme in (select lexeme from text_lexemes)
+   group by u.lexeme
+),
+totals as (
+  select greatest(t.items - (select count(*) from hidden), 0) as items
+    from public.search_items_term_totals t
+   where t.project_key = $1
+),
+term_stats as (
+  select l.lexeme,
+         case when t.items is not null and s.ndoc is not null then greatest(s.ndoc - coalesce(x.n, 0), 0) end as df,
+         t.items
+    from text_lexemes l
+    left join totals t on true
+    left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme
+    left join subtracted_counts x on x.lexeme = l.lexeme
+)`
+}
+
 // relatedTermsSQL reads, for every lexeme of the text, its frequency there (tf), its df from the
-// project's statistics, and its surface word in the title, in one statement.
+// project's term statistics, and its surface word in the title, in one statement.
 //
 // The text is tokenized as a document version's vector is built (20261121060636): the ask blocks
 // removed and then search_text, both through search_document_text, and then search_vector, so its
 // lexemes are the ones stored vectors hold. Each lexeme's tf is its position count.
 //
-// df is null for a lexeme the statistics do not hold, and for every lexeme when the project has
-// no totals row; the caller probes those. Otherwise it is ndoc less the excluded owner's items
-// the refresh counted: those holding the lexeme that existed at refreshed_at (created at or
-// before it, the moment of the last pass that changed the project's counts), and of a document
-// the latest version created by then, which is the version document_search held for the refresh
-// to count. Issues, comments, asks and messages keep no history, so their current vector stands
-// in for the one counted; a word one gained since is subtracted though it was not counted, which
-// only lowers df (never below zero). A df lowered to zero is not taken as final
-// (pickRelatedTerms probes it): an own item whose transaction began before the pass's snapshot
-// and committed after it is subtracted though the stored count never held it - the pass leaves
-// that item's queued change for its successor, while refreshed_at has already moved past the
-// item's creation - and an item written since may hold a word only the source held then.
+// df and the item count are the search table's term statistics less what a reader may not read
+// (searchItemsTermStats), and df leaves out the excluded owner's items too (own_items): the
+// issue $3, its documents and the document $4, and the comments, asks and messages on either,
+// each with the lexemes the statistics counted of it (search_items_counted), so what is
+// subtracted is exactly what was counted. df is null for a lexeme the statistics do not hold, and
+// for every lexeme when the project has no totals row; the caller probes those. A df brought to
+// zero is probed too (pickRelatedTerms): the statistics count no item the worker has not taken,
+// and the search table can hold such an item's row, written by the release before's queue drain.
 //
 // A surface costs a to_tsvector per distinct word, so only the title's words are read for one:
 // they are what a reader recognises (Suggestions.SearchQuery), and the title is a few words where
@@ -512,7 +552,7 @@ type relatedTerms struct {
 //
 // Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none), $5 the title.
-const relatedTermsSQL = `
+var relatedTermsSQL = `
 with body as (
   select search_document_text($2::text) as text
 ),
@@ -520,41 +560,32 @@ text_lexemes as (
   select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
     from body cross join lateral unnest(search_vector('', body.text)) u
 ),
-totals as (
-  select items, refreshed_at from search_term_totals where project_key = $1
-),
 own_items as (
-  select i.search from issues i cross join totals t
-   where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
+  select c.kind, c.id, c.lexemes
+    from public.search_items_counted c
+   where c.kind = 'issue' and c.id = $3 and c.project_key = $1
   union all
-  select v.search from artifacts a cross join totals t
-    join lateral (select v.search from artifact_versions v
-                  where v.artifact_id = a.id and v.created_at <= t.refreshed_at
-                  order by v.number desc limit 1) v on true
-   where a.kind = 'doc' and a.project_key = $1 and (a.issue_key = $3 or a.id = $4::uuid)
+  select c.kind, c.id, c.lexemes
+    from public.artifacts a
+    join public.search_items_counted c on c.kind = 'document' and c.id = a.id::text
+   where a.kind = 'doc' and (a.issue_key = $3 or a.id = $4::uuid) and c.project_key = $1
   union all
-  select c.search from comments c cross join totals t
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-   where (c.issue_key = $3 or c.artifact_id = $4::uuid) and coalesce(i.project_key, a.project_key) = $1
-     and c.created_at <= t.refreshed_at
+  select c.kind, c.id, c.lexemes
+    from public.comments m
+    join public.search_items_counted c on c.kind = 'comment' and c.id = m.id::text
+   where (m.issue_key = $3 or m.artifact_id = $4::uuid) and c.project_key = $1
   union all
-  select k.search from asks k cross join totals t
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-   where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
-     and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
+  select c.kind, c.id, c.lexemes
+    from public.asks k
+    join public.search_items_counted c on c.kind = 'ask' and c.id = k.id::text
+   where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid) and c.project_key = $1
   union all
-  select m.search from messages m cross join totals t
-    join issues i on i.key = m.issue_key
-   where m.issue_key = $3 and i.project_key = $1 and m.created_at <= t.refreshed_at
+  select c.kind, c.id, c.lexemes
+    from public.messages m
+    join public.search_items_counted c on c.kind = 'message' and c.id = m.id::text
+   where m.issue_key = $3 and c.project_key = $1
 ),
-own_counts as (
-  select u.lexeme, count(*) as n
-    from own_items o cross join lateral unnest(o.search) u
-   where u.lexeme in (select lexeme from text_lexemes)
-   group by u.lexeme
-),
+` + searchItemsTermStats("own_items") + `,
 words as (
   select w.word, min(w.n) as n
     from regexp_split_to_table(search_text($5::text), '\s+') with ordinality w(word, n)
@@ -568,33 +599,32 @@ surfaces as (
     cross join lateral unnest(wv.vector) u
    order by u.lexeme, length(wv.vector) > 1, w.n
 )
-select l.lexeme, l.tf, quote_literal(l.lexeme),
-       case when s.ndoc is not null then greatest(s.ndoc - coalesce(o.n, 0), 0) end,
-       coalesce(sf.word, ''), t.items
+select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, coalesce(sf.word, ''), s.items
   from text_lexemes l
-  left join totals t on true
-  left join search_term_stats s on t.items is not null and s.project_key = $1 and s.lexeme = l.lexeme
-  left join own_counts o on o.lexeme = l.lexeme
+  join term_stats s on s.lexeme = l.lexeme
   left join surfaces sf on sf.lexeme = l.lexeme`
 
-// relatedProbeSQL answers which of the given lexemes some item of the project holds, leaving out
-// the excluded owner's items. Each kind probes its own search index with an exists: issues, then
-// documents through document_search (migration 20261101182447), the GIN-indexed vector of each
-// document's latest version, then comments, asks and messages.
+// relatedProbeSQL answers which of the given lexemes some item of the project holds that the term
+// statistics would count, leaving out the excluded owner's items: a row of the search table
+// (search_items, 20261201082431) of the project whose vector holds the lexeme and whose node is
+// not reserved for its author now (graph_nodes, read through graph_nodes_author_only), the items
+// the statistics count (searchItemsTermStats). It is the picker's read of a lexeme the
+// statistics do not hold, or whose df they bring to zero: a row the release before's queue drain
+// wrote, which moves no statistics, or the rows of a project the worker has built no statistics
+// for yet. An item the worker has not taken is in neither, and the check reads it nowhere.
 //
-// The document arm's lexeme test is a subquery of its own, which `offset 0` keeps the planner
-// from folding into the exists around it. Folded in, the arm is costed as the search for a
-// single row, for which a scan of the whole table starts cheapest, and that scan then detoasts
-// one document vector after another until it meets a match - a cost paid again for every lexeme
-// the arms before it leave unanswered, which is what made a probe of twenty rare words cost
-// seconds. Planned on its own the arm is costed for every document it matches, and there the
-// GIN index is cheapest, so each lexeme is answered from the index: on the measurement database
-// the probe reads tens of milliseconds at twenty rare lexemes where the release before this
-// change reads about ten seconds.
+// The lexeme test is a subquery of its own, which `offset 0` keeps the planner from folding into
+// the exists around it. Folded in, it is costed as the search for a single row, for which a scan
+// of the whole table starts cheapest, and that scan then detoasts one vector after another until
+// it meets a match - a cost paid again for every lexeme, which is what made a probe of twenty rare
+// words cost seconds. Planned on its own it is costed for every row it matches, and there the GIN
+// index (search_items_search, 20261202203343) is cheapest, so each lexeme is answered from the
+// index.
 //
-// An item on no document (an issue's comment or ask) is never the excluded document's, so the
-// document test applies only when $4 names one: `is distinct from` a null $4 would leave out
-// every such item.
+// A row's issue_key is the issue itself for an issue and the issue the item is on for every other
+// kind, so `is distinct from $3` leaves out the excluded issue and everything on it. The excluded
+// document's own items are a comment and an ask on it, which the row does not name, so they are
+// read live by the row's id; that test applies only when $4 names a document.
 //
 // Parameters: $1 project, $2 lexemes, $3 excluded issue key (empty for none), $4 excluded document
 // artifact id (null for none).
@@ -603,25 +633,24 @@ with probe as (
   select l.lexeme, quote_literal(l.lexeme)::tsquery as tq from unnest($2::text[]) l(lexeme)
 )
 select p.lexeme from probe p
- where exists (select 1 from issues i where i.search @@ p.tq and i.project_key = $1 and i.key <> $3)
-    or exists (select 1
-                 from (select v.artifact_id from document_search v where v.search @@ p.tq offset 0) v
-                 join artifacts a on a.id = v.artifact_id
-                where a.kind = 'doc' and a.project_key = $1
-                  and a.issue_key is distinct from $3 and a.id is distinct from $4::uuid)
-    or exists (select 1 from comments c
-                 left join issues i on i.key = c.issue_key
-                 left join artifacts a on a.id = c.artifact_id
-                where c.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and c.issue_key is distinct from $3 and ($4::uuid is null or c.artifact_id is distinct from $4::uuid))
-    or exists (select 1 from asks k
-                 left join issues i on i.key = k.issue_key
-                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-                where k.search @@ p.tq and coalesce(i.project_key, a.project_key) = $1
-                  and k.issue_key is distinct from $3
-                  and ($4::uuid is null or coalesce(k.artifact_id, k.block_artifact_id) is distinct from $4::uuid))
-    or exists (select 1 from messages m join issues i on i.key = m.issue_key
-                where m.search @@ p.tq and i.project_key = $1 and m.issue_key <> $3)`
+ where exists (
+   select 1
+     from (select s.kind, s.id, s.issue_key, s.node_kind, s.node_id
+             from public.search_items s
+            where s.search @@ p.tq and s.project_key = $1
+           offset 0) s
+    where s.issue_key is distinct from $3
+      and not exists (select 1 from public.graph_nodes g
+                       where g.kind = s.node_kind and g.id = s.node_id and g.visibility = 'author')
+      and ($4::uuid is null or not (
+            (s.kind = 'document' and s.id = $4::uuid::text)
+         or (s.kind = 'comment' and exists (
+               select 1 from public.comments c
+                where c.id = case when s.kind = 'comment' then s.id::uuid end and c.artifact_id = $4::uuid))
+         or (s.kind = 'ask' and exists (
+               select 1 from public.asks k
+                where k.id = case when s.kind = 'ask' then s.id::uuid end
+                  and coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)))))`
 
 var (
 	// relatedDigitsLexeme is a lexeme of digits and separators alone: a number, a version, a date
@@ -649,14 +678,15 @@ type relatedCandidate struct {
 }
 
 // probeUnknownTerms and priceUnknownTerms are pickRelatedTerms's two ways with a lexeme the
-// project's statistics do not hold. The related-item check probes: a live exists per kind, up to
-// relatedProbeLimit of them, which costs a text of many unseen words hundreds of milliseconds.
-// The near-copy gate, which a create waits on before it is written, prices instead: such a
-// lexeme is taken at the rarest document frequency the statistics did price, the highest idf
-// they carry, because a word they have not seen is almost always rare or new since the last
-// refresh. Document frequency 1 would rank it above every priced word and reorder the pick, and
-// zero weight would be wrong the other way: a copy filed seconds after its original would lose
-// exactly the words that make it a copy.
+// project's statistics do not hold. The related-item check probes: an exists over the search
+// table per lexeme (relatedProbeSQL), up to relatedProbeLimit of them, which costs a text of many
+// unseen words hundreds of milliseconds. The near-copy gate, which a create waits on before it
+// is written, prices instead: such a lexeme is taken at the rarest document frequency the
+// statistics did price, the highest idf they carry, because a word they have not seen is almost
+// always rare or in a write the search table's worker has not taken yet. Document frequency 1
+// would rank it above every priced word and reorder the pick, and zero weight would be wrong the
+// other way: a copy filed seconds after its original would lose exactly the words that make it a
+// copy.
 const (
 	probeUnknownTerms = true
 	priceUnknownTerms = false
@@ -671,16 +701,20 @@ const (
 // summed df past relatedMatchBudget is skipped, and the next by score is weighed in its place. The
 // excluded owner's items count toward no df.
 //
-// df comes from the project's statistics: the related-item check's from the release before's
-// (refreshSearchTermStats, relatedTermsSQL), and the near-copy gate's, the one price caller, from
-// the search table's (search_items_terms, nearCopyTermsSQL), which excludes no owner and reads no
-// surface. A lexeme they do not hold, or whose df the excluded owner's items bring to zero, is
-// probed live, the relatedProbeLimit most frequent in the text, and a hit counts as df 1, or is
-// priced instead where the caller asks for that (priceUnknownTerms). A project with no statistics
-// is picked with N taken as 0: a probe caller starts their refresh (ensureSearchTermStats) and
-// probes the relatedProbeLimit most frequent lexemes, as above, while a price caller starts no
-// refresh and probes nothing, so no lexeme is priced and each is taken at df 1, the fallback
-// rarest when nothing is priced. Each chosen term's surface is read from title alone
+// df comes from the search table's term statistics of the project less the items a reader may
+// not read (searchItemsTermStats): the related-item check's through relatedTermsSQL, which also
+// leaves out the excluded owner's items and reads each term's surface, and the near-copy gate's,
+// the one price caller, through nearCopyTermsSQL, which excludes no owner and reads no surface. A
+// lexeme they do not hold, or whose df the subtracted items bring to zero, is probed in the search
+// table (relatedProbeSQL), the relatedProbeLimit most frequent in the text, and a hit counts as
+// df 1, or is priced instead where the caller asks for that (priceUnknownTerms).
+//
+// A project with no totals row has statistics no build has made yet, and the related-item check
+// falls back as its keyword weights do (weighRelatedTerms): it starts no build, since the search
+// table's worker builds them in its next pass (store's RebuildUnbuiltSearchItemsTerms), and is
+// picked with N taken as 0. A probe caller probes the relatedProbeLimit most frequent lexemes, as
+// above, while a price caller probes nothing, so no lexeme is priced and each is taken at df 1,
+// the fallback rarest when nothing is priced. Each chosen term's surface is read from title alone
 // (relatedTermsSQL).
 func (s *server) pickRelatedTerms(
 	ctx context.Context, q queryer, project, text, title string, exclude relatedExclusion, probe bool,
@@ -722,12 +756,6 @@ func (s *server) pickRelatedTerms(
 	picked := relatedTerms{StatsPresent: items != nil}
 	if items != nil {
 		picked.Items = *items
-	} else if probe {
-		// Only the related-item check starts the refresh. It needs the statistics, since it
-		// drops a word it cannot price; the near-copy gate prices one instead and reads whatever
-		// is there. Starting it from the gate as well would run a second refresh of the same
-		// project per create, each holding a pool connection for as long as the read takes.
-		s.ensureSearchTermStats(project)
 	}
 
 	candidates = slices.DeleteFunc(candidates, func(candidate relatedCandidate) bool {

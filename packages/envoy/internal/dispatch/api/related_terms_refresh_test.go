@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // refreshTermStatsPass runs one refresh of the project and answers what it did: whether it
@@ -194,11 +193,10 @@ func queuedChanges(t *testing.T, database *store.Store) int {
 // makes.
 func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 	t.Parallel()
-	handler, database, srv := relatedTermsServer(t)
+	handler, database, _ := relatedTermsServer(t)
 	const project = "TERM"
 	issue := createInteractionIssue(t, handler, project, "Astrolabe survey", "The astrolabe measures altitude.\n")
 	document := createProjectDocument(t, handler, project, "atlas.md", "# Atlas\n\nThe plateau ranges north.\n")
-	awaitTermStatsRefresh(t, srv, project)
 	refreshTermStatsPass(t, database, project)
 
 	var comment, ask, message string
@@ -270,7 +268,6 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			change.apply(t)
-			awaitTermStatsRefresh(t, srv, project)
 			applied := refreshTermStatsPass(t, database, project)
 			if applied.Mode != searchTermModeStep || applied.Changes == 0 {
 				t.Fatalf("the pass ran mode=%s changes=%d, want a step that applied something", applied.Mode, applied.Changes)
@@ -304,30 +301,6 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 		t.Fatalf("%d changes are still queued, want the full build to have dropped the ones it counted", queued)
 	}
 	assertCountsEqualAFullRebuild(t, fixture.database, fixture.project)
-}
-
-// A2. A check that finds a project it needs counts refreshes it (ensureSearchTermStats), and that
-// refresh applies whatever waits in the queue, so its counts are a full rebuild's too.
-func TestRefreshFromTheRelatedCheckAppliesTheQueuedChanges(t *testing.T) {
-	t.Parallel()
-	handler, database, srv := relatedTermsServer(t)
-	const project = "ENSURE"
-	issue := createInteractionIssue(t, handler, project, "Astrolabe survey", "The astrolabe measures altitude.\n")
-	awaitTermStatsRefresh(t, srv, project)
-	refreshTermStatsPass(t, database, project)
-
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The gnomon casts a shadow.')
-	`, issue.Key); err != nil {
-		t.Fatalf("write a comment: %v", err)
-	}
-	if result := testwait.Receive(t, "the check's refresh of the term statistics to end", srv.ensureSearchTermStats(project)); result.Err != nil {
-		t.Fatalf("the check's refresh failed: %v", result.Err)
-	}
-	if queued := queuedChanges(t, database); queued != 0 {
-		t.Fatalf("%d changes are still queued after the check's refresh", queued)
-	}
-	assertCountsEqualAFullRebuild(t, database, project)
 }
 
 // A2. A writer whose transaction opens before a pass and commits after it is counted by the next
@@ -451,11 +424,12 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	}
 }
 
-// relatedTermDF is the df relatedTermsSQL answers for each lexeme of text with the owner
-// excluded, which is the number the picker scores a term by.
+// relatedTermDF is the df the release before's picker reads for each lexeme of text with the
+// owner excluded (mainRelatedTermsSQL), the number it scores a term by: the df these statistics
+// exist to answer, since no reader of this build reads them.
 func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIssue string) map[string]int {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), relatedTermsSQL, project, text, excludeIssue, nil, text)
+	rows, err := database.Pool.Query(context.Background(), mainRelatedTermsSQL, project, text, excludeIssue, nil, text)
 	if err != nil {
 		t.Fatalf("read the related terms of %s: %v", project, err)
 	}
@@ -478,8 +452,9 @@ func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIs
 	return found
 }
 
-// A3. The df the picker reads, with the owner of an item written since the last full build left
-// out, is the same after a pass that applied the queue as after one that counted every item.
+// A3. The df the release before's picker reads, with the owner of an item written since the last
+// full build left out, is the same after a pass that applied the queue as after one that counted
+// every item.
 func TestRelatedTermDFAfterAStepPassEqualsAFullRebuilds(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "DF")

@@ -10,6 +10,9 @@ import (
 
 // This file is the refresh as main writes it: the oracle of the equality tests in
 // related_terms_refresh_test.go and the old release this change has to meet during a roll.
+// It holds the release before's read of those statistics too (mainRelatedTermsSQL), which its
+// related-item check picks its words by: this release's picker reads the search table's own
+// statistics (searchItemsTermStats), and these statistics are kept for that release alone.
 //
 // The statements are a literal copy of that release's text, nothing built from this package's own
 // constants: an oracle that shared a constant with the statement under test would move with it
@@ -108,3 +111,76 @@ func runMainSearchTermStatsRebuild(t *testing.T, database *store.Store, project 
 	}
 	return items
 }
+
+// mainRelatedTermsSQL is main's relatedTermsSQL, the statement the release before's related-item
+// check picks its words by: for every lexeme of the text its tf, its df in search_term_stats less
+// the excluded owner's items the refresh counted, its surface in the title, and the project's
+// item count. The refresh tests read the df it answers (relatedTermDF), which is what the
+// statistics are kept for.
+//
+// Parameters: $1 project, $2 text, $3 excluded issue key (empty for none), $4 excluded document
+// artifact id (null for none), $5 the title.
+const mainRelatedTermsSQL = `
+with body as (
+  select search_document_text($2::text) as text
+),
+text_lexemes as (
+  select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
+    from body cross join lateral unnest(search_vector('', body.text)) u
+),
+totals as (
+  select items, refreshed_at from search_term_totals where project_key = $1
+),
+own_items as (
+  select i.search from issues i cross join totals t
+   where i.key = $3 and i.project_key = $1 and i.created_at <= t.refreshed_at
+  union all
+  select v.search from artifacts a cross join totals t
+    join lateral (select v.search from artifact_versions v
+                  where v.artifact_id = a.id and v.created_at <= t.refreshed_at
+                  order by v.number desc limit 1) v on true
+   where a.kind = 'doc' and a.project_key = $1 and (a.issue_key = $3 or a.id = $4::uuid)
+  union all
+  select c.search from comments c cross join totals t
+    left join issues i on i.key = c.issue_key
+    left join artifacts a on a.id = c.artifact_id
+   where (c.issue_key = $3 or c.artifact_id = $4::uuid) and coalesce(i.project_key, a.project_key) = $1
+     and c.created_at <= t.refreshed_at
+  union all
+  select k.search from asks k cross join totals t
+    left join issues i on i.key = k.issue_key
+    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+   where (k.issue_key = $3 or coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)
+     and coalesce(i.project_key, a.project_key) = $1 and k.created_at <= t.refreshed_at
+  union all
+  select m.search from messages m cross join totals t
+    join issues i on i.key = m.issue_key
+   where m.issue_key = $3 and i.project_key = $1 and m.created_at <= t.refreshed_at
+),
+own_counts as (
+  select u.lexeme, count(*) as n
+    from own_items o cross join lateral unnest(o.search) u
+   where u.lexeme in (select lexeme from text_lexemes)
+   group by u.lexeme
+),
+words as (
+  select w.word, min(w.n) as n
+    from regexp_split_to_table(search_text($5::text), '\s+') with ordinality w(word, n)
+   where w.word <> ''
+   group by w.word
+),
+surfaces as (
+  select distinct on (u.lexeme) u.lexeme, regexp_replace(w.word, '^[^[:alnum:]]+|[^[:alnum:]]+$', '', 'g') as word
+    from words w
+    cross join lateral (select to_tsvector('english', w.word) as vector) wv
+    cross join lateral unnest(wv.vector) u
+   order by u.lexeme, length(wv.vector) > 1, w.n
+)
+select l.lexeme, l.tf, quote_literal(l.lexeme),
+       case when s.ndoc is not null then greatest(s.ndoc - coalesce(o.n, 0), 0) end,
+       coalesce(sf.word, ''), t.items
+  from text_lexemes l
+  left join totals t on true
+  left join search_term_stats s on t.items is not null and s.project_key = $1 and s.lexeme = l.lexeme
+  left join own_counts o on o.lexeme = l.lexeme
+  left join surfaces sf on sf.lexeme = l.lexeme`

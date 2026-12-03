@@ -274,9 +274,12 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			// The probe declares no order, so its answer is a set.
 			sorted: true,
 			// Only documents hold documentSearchDocumentWord, so answering it is the document
-			// arm's own work; documentSearchOldWord is in an old version alone.
+			// rows' own work; documentSearchOldWord is in an old version alone.
 			holds: []string{documentSearchWord, documentSearchDocumentWord},
 			lacks: []string{documentSearchOldWord},
+			// The probe matches each lexeme against the search table (relatedProbeSQL), as the
+			// related-item check's statements do, so it is held to that table's GIN index.
+			index: searchItemsSearchIndex,
 		},
 	}
 }
@@ -336,9 +339,10 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
 // read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. The related-item check's statements match their
-// keywords against the search table instead (relatedKeywordMatches), so they are held to its GIN
-// index (searchItemsSearchIndex) in the same way. Naming the index is the assertion, not merely
+// to move off a table no index can serve. The related-item check's statements and the
+// related-terms probe match their keywords against the search table instead
+// (relatedKeywordMatches, relatedProbeSQL), so they are held to its GIN index
+// (searchItemsSearchIndex) in the same way. Naming the index is the assertion, not merely
 // the absence of a sequential scan - a scan can carry an index condition on a column its index
 // does not lead with and still read the whole index - so the scan's condition is held to the
 // index's own first key column too. Sequential scans are off for the plan: a fixture this small

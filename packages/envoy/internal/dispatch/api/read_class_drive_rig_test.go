@@ -46,7 +46,7 @@ type writingOracle struct{}
 
 // poolStatements records every statement run on the pool it traces, whatever context it runs on:
 // the request's own, the work a request detaches from it, and the server's own context, where a
-// read can start a statistics refresh or a roster fetch, and where every duty of the rig runs.
+// read can start a roster fetch, and where every duty of the rig runs.
 // Each statement of a batch is recorded on its own, and a copy as the insert it is. waitWork joins
 // every worker the world's reads can leave running before a window closes (window).
 type poolStatements struct {
@@ -245,16 +245,15 @@ func TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb(t *testing.T) {
 // readMayWrite is whether a read may write table with verb, statement being the whole statement.
 // A read writes nothing but the spec's closed list, wherever the write runs: the insert that
 // spends a broker token's proof, a personal token's last use, the inserts of the display trees,
-// the route roster and the event horizon (writesOf reads an upsert as the insert it is), a
-// project's term statistics, GitHub's rate limits, a compaction's rewrite and delete of a
-// document's updates, and a search's record.
+// the route roster and the event horizon (writesOf reads an upsert as the insert it is), GitHub's
+// rate limits, a compaction's rewrite and delete of a document's updates, and a search's record.
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
 	case "agent_tokens", "agent_read_tokens":
 		return verb == "update" && lastUsedUpdate.MatchString(statement)
-	case "search_term_stats", "search_term_totals", "search_term_queue", "github_rate_limits":
+	case "github_rate_limits":
 		return true
 	case "doc_updates":
 		return verb == "update" || verb == "delete"

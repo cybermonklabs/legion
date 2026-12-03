@@ -92,7 +92,7 @@ type searchSplitSubjects struct {
 	Issue       string `json:"issue"`
 	Model       string `json:"model"`
 	QueryVector string `json:"query_vector"`
-	// Rare, Medium and Common are the three words, from Project's search_term_stats.
+	// Rare, Medium and Common are the three words, from Project's search_items_terms.
 	Rare   string `json:"rare"`
 	Medium string `json:"medium"`
 	Common string `json:"common"`
@@ -105,9 +105,12 @@ type searchSplitSubjects struct {
 // benchtime.Subjects' rules (benchtime/subjects.go) for the subjects the split reads, printing one
 // JSON object: the project holding the most issues; its issue with the most children and blockers
 // together; that issue's stored vector and model; the rarest word of the project in at least 100
-// of its items, the rarest in at least 1,000 and the commonest; and whether the embeddings
-// project_key fill is done. Every tie is broken as benchtime breaks it. Each name of the database
-// is written with its schema, as the production read login's rules ask.
+// of its items, the rarest in at least 1,000 and the commonest, by the search table's term
+// statistics (search_items_terms, 20261202123349), which benchtime reads them from; and whether
+// the embeddings project_key fill is done. Every tie is broken as benchtime breaks it. Each name
+// of the database is written with its schema, as the production read login's rules ask. It reads
+// tables of this release, so it runs only against a database that holds them: one migrated to
+// this release or a later one.
 //
 // A word the rules choose that a public repository may not name (the plan's D8, "Production
 // words in a public repository") is passed over for the next word by the same rule: passOver is
@@ -126,7 +129,7 @@ func searchSplitSubjectsQuery(passOver string) string {
   select e.embedding::text as query_vector, e.model from public.embeddings e, issue
    where e.kind = 'issue' and e.id = issue.key and e.embedding is not null and e.model is not null
 ), words as (
-  select s.lexeme, s.ndoc from public.search_term_stats s, project p
+  select s.lexeme, s.ndoc from public.search_items_terms s, project p
    where s.project_key = p.key and s.lexeme <> all (` + passOver + `)
 )
 select json_build_object(
@@ -144,7 +147,9 @@ select json_build_object(
 // searchSplitSubjectsSQL is subjects.sql, the seeded form: searchSplitSubjectsQuery as one psql
 // script whose pass_over variable is psql's, empty when unset.
 var searchSplitSubjectsSQL = `-- The subjects of search's split (TestSearchReadSplitScript, search_split_test.go), by the
--- rules of benchtime.Subjects. Run as:
+-- rules of benchtime.Subjects. Its words come from the search table's term statistics
+-- (search_items_terms), tables of this release: run it against a database that holds them, one
+-- migrated to this release or a later one. Run as:
 --   psql "$URL" -X -q -At -v ON_ERROR_STOP=1 [-v pass_over='{word,...}'] -f subjects.sql -o subjects.json
 \if :{?pass_over}
 \else

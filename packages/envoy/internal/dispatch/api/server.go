@@ -25,7 +25,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
-	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -866,9 +865,6 @@ type server struct {
 	// per configured job names and apply step it has asked about, until the configuration is fixed
 	// or the process restarts.
 	warnedUnmatchedRuns sync.Map
-	// termStats is the per-project term-statistics refreshes a related-item check started
-	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
-	termStats singleflight.Group
 	// readWorkers is an optional test barrier for read stages that can outlive their request.
 	// A nil barrier leaves their scheduling and the production path unchanged.
 	readWorkers *backgroundWork

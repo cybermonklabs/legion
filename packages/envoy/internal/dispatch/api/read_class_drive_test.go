@@ -550,8 +550,8 @@ var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
 //
 // A tracer on the whole pool the server and the broker-token verifier share records every
 // statement on any context (poolStatements), and each read-only request is sent in a window: it
-// opens before the request and closes only after its read stages, statistics refreshes, roster
-// fetches, startup marker and detached writes have completed. The window waits for that work with
+// opens before the request and closes only after its read stages, roster fetches, startup marker
+// and detached writes have completed. The window waits for that work with
 // no bound of its own, so work that never completes fails the row where every wait of the test
 // gives up, at the test binary's deadline less the margin. The window must hold no write a read
 // may not make (readMayWrite), wherever it ran; it must hold the request's own credential check,
@@ -577,10 +577,9 @@ var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
 // In each world, before its first row, a calibration window, GET /api/v1/limits under the
 // deployment's shared token, joins known workers and observes two more seconds for an unknown
 // background writer. It must hold no write. Then the pre-check must see, in its own windows, an insert
-// into text_trees (the first read of a version no other test or world has shown), one upsert of
-// route_roster on the server's own context (a read of a stale roster), and the term statistics
-// refresh a related read starts on the server's own context, so a tracer that sees nothing, or
-// sees the request's own context alone, fails before any row.
+// into text_trees (the first read of a version no other test or world has shown) and one upsert of
+// route_roster on the server's own context (a read of a stale roster), so a tracer that sees
+// nothing, or sees the request's own context alone, fails before any row.
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
 // "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
@@ -647,8 +646,8 @@ func (w *driveWorld) calibrate(t *testing.T) {
 	t.Logf("the calibration window held %d statements and no write", len(statements))
 }
 
-// precheck shows the tracer sees the three writes a read makes beyond its proof, each in its own
-// window, two of them on the server's own context, and leaves the roster stale again for the rows.
+// precheck shows the tracer sees the two writes a read makes beyond its proof, each in its own
+// window, one of them on the server's own context, and leaves the roster stale again for the rows.
 func (w *driveWorld) precheck(t *testing.T) {
 	t.Helper()
 	readOnly := w.brokerSend("the machine login's narrowed token", w.readOnly)
@@ -687,15 +686,7 @@ func (w *driveWorld) precheck(t *testing.T) {
 		t.Fatalf("the pre-check's read of a stale roster made %d upserts of route_roster, %d of them on the server's own context, want one there: %v",
 			upserts, unmarked, writesIn(roster))
 	}
-
-	related := send("the pre-check's related read of a project with no term statistics",
-		"/api/v1/projects/$precheckProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask")
-	totals, unmarked := count(related, statementOf(`\b(insert\s+into|update)\s+search_term_totals\b`))
-	if totals == 0 || unmarked != totals {
-		t.Fatalf("the pre-check's related read made %d writes of search_term_totals, %d of them on the server's own context, want the refresh's, all there: %v",
-			totals, unmarked, writesIn(related))
-	}
-	t.Logf("the pre-check saw one insert into text_trees, one upsert of route_roster on the server's own context, and %d writes of search_term_totals there", totals)
+	t.Logf("the pre-check saw one insert into text_trees and one upsert of route_roster on the server's own context")
 	w.staleRoster(t)
 }
 

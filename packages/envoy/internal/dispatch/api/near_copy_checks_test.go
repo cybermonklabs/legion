@@ -169,8 +169,9 @@ func TestNearCopyChecksRecordANudge(t *testing.T) {
 }
 
 // A create whose check did not answer is recorded as not made, with why; a create naming a
-// GitHub issue runs no gate and leaves no row. Only the near-copy read is held: a lock
-// on search_term_stats also stalls the later related-item check, which is not under test.
+// GitHub issue runs no gate and leaves no row. Only the near-copy read is held: a lock on the
+// term statistics (search_items_terms) also stalls the later related-item check, which is not
+// under test.
 func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(fakeClockEpoch)
@@ -238,9 +239,9 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 
 // A read that does not answer names the step it was waiting at. The server clock is held and
 // the test keeps its long statement_timeout so it can cancel the statement itself.
-// It holds search_items_terms, the gate's term statistics, which no other step of the create
-// reads, sees the term pick wait for it, and cancels that statement (SQLSTATE 57014,
-// nearCopyBoundHit).
+// It holds search_items_terms, the gate's term statistics, which the create's related-item check
+// reads only after the gate has answered, sees the term pick wait for it, and cancels that
+// statement (SQLSTATE 57014, nearCopyBoundHit).
 func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{

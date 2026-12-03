@@ -203,56 +203,31 @@ var (
 // project, an empty surface and the project's item count. The text is tokenized as
 // relatedTermsSQL tokenizes it, so its lexemes are the ones stored vectors hold.
 //
-// df and the item count are the search table's term statistics of the project
-// (search_items_terms and search_items_term_totals, 20261202123349), which count each item of the
-// project whose node was not reserved for its author when the worker took it. An item reserved
-// since by a change of visibility alone stays counted until the worker takes its `keyword` mark,
-// so the statement subtracts, from each lexeme's ndoc and from the item count, the counted items
-// of the project whose node is reserved for its author now (graph_nodes, read through
-// graph_nodes_author_only, 20261202123350): the weights count no item some reader may not read.
-// A df that the subtraction brings to 0 is priced as a word the statistics do not hold.
+// df and the item count are the search table's term statistics of the project less the counted
+// items whose node is reserved for its author now (searchItemsTermStats, the one form of that
+// read the related-item check's picker shares): the weights count no item some reader may not
+// read. A df that the subtraction brings to 0 is priced as a word the statistics do not hold.
 //
 // A project with no totals row has statistics no build has made yet (store's
-// countSearchItemsQuery), and the statement reads none of it: df and the item count are null, so
-// the picker prices no lexeme and takes each at df 1, and every term weighs the same. That is
-// what the gate weighed in a project with no statistics before it read the search table, and a
-// project's statistics are built by the worker's first pass that finds the project holding items.
+// RebuildUnbuiltSearchItemsTerms), and the statement reads none of it: df and the item count are
+// null, so the picker prices no lexeme and takes each at df 1, and every term weighs the same.
+// That is what the gate weighed in a project with no statistics before it read the search table,
+// and a project's statistics are built by the worker's first pass that finds the project
+// without them.
 //
 // It excludes no owner's items, since the new issue owns none yet, and reads no surface, since the
 // gate names no search words.
 //
 // Parameters: $1 project, $2 text.
-const nearCopyTermsSQL = `
+var nearCopyTermsSQL = `
 with text_lexemes as (
   select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
     from unnest(search_vector('', search_document_text($2::text))) u
 ),
-totals as (
-  select t.items from public.search_items_term_totals t where t.project_key = $1
-),
-hidden as (
-  select c.lexemes
-    from public.graph_nodes g
-    left join public.artifacts a on g.kind = 'artifact' and a.ref_key = g.id
-    join public.search_items_counted c
-      on c.kind = case when g.kind = 'artifact' then 'document' else g.kind end
-     and c.id = case when g.kind = 'artifact' then a.id::text else g.id end
-   where g.visibility = 'author' and c.project_key = $1
-),
-hidden_counts as (
-  select u.lexeme, count(*) as n
-    from hidden h cross join lateral unnest(h.lexemes) u(lexeme)
-   where u.lexeme in (select lexeme from text_lexemes)
-   group by u.lexeme
-)
-select l.lexeme, l.tf, quote_literal(l.lexeme),
-       case when t.items is not null and s.ndoc is not null then greatest(s.ndoc - coalesce(h.n, 0), 0) end,
-       ''::text,
-       case when t.items is not null then greatest(t.items - (select count(*) from hidden), 0) end
+` + searchItemsTermStats("") + `
+select l.lexeme, l.tf, quote_literal(l.lexeme), s.df, ''::text, s.items
   from text_lexemes l
-  left join totals t on true
-  left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme
-  left join hidden_counts h on h.lexeme = l.lexeme`
+  join term_stats s on s.lexeme = l.lexeme`
 
 // duplicateScoreQuery scores the project's open issues against the new text's picked rarest
 // words: the share of the picked weight that a candidate's vector, its title and spec, and its

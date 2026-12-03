@@ -39,12 +39,10 @@ const (
 	// driveSession is S: the session those broker tokens prove, and the one session the
 	// listener stand-in lists.
 	driveSession = "ses_d71e0a5b3c9f"
-	// driveProject holds the seeded work. driveRelatedProject and precheckRelatedProject hold
-	// none and have no term statistics, so a related read of either starts their refresh: the
-	// related row's read of the first, and the pre-check's of the second.
-	driveProject           = "DRV"
-	driveRelatedProject    = "RELB"
-	precheckRelatedProject = "RELA"
+	// driveProject holds the seeded work. driveRelatedProject holds none, and is the project the
+	// related row reads.
+	driveProject        = "DRV"
+	driveRelatedProject = "RELB"
 	// driveRepo is the repository the drive project's issues name, on driveGitHub.
 	driveRepo = "acme/widgets"
 	// driveSpecRepo is the repository the drive project names a spec source: the architecture
@@ -138,11 +136,10 @@ func newDriveRig(t *testing.T) *driveWorld {
 	return world
 }
 
-// waitReadWork joins the startup marker, every read stage (including a timed-out stage), the
-// statistics those stages started, and the writes the request or its stages detached. No request
-// is in flight when it starts. Stages register before launching, and finish before statistics
-// are joined, so none can start a refresh after this barrier looked for it. The raw pool keeps
-// this barrier's own project lookup out of the request's traced SQL.
+// waitReadWork joins the startup marker, every read stage (including a timed-out stage), and the
+// writes the request or its stages detached. No request is in flight when it starts. Stages
+// register before launching, and finish before the detached writes are joined, so none can detach
+// a write after this barrier looked for it.
 func (w *driveWorld) waitReadWork(ctx context.Context) error {
 	s := w.rig.served
 	if s.bootMark != nil {
@@ -154,31 +151,6 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 	}
 	if err := driveWaitForWork(ctx, s.readWorkers); err != nil {
 		return fmt.Errorf("read stages: %w", err)
-	}
-	rows, err := w.raw.Pool.Query(ctx, `select key from projects`)
-	if err != nil {
-		return fmt.Errorf("read the projects whose statistics may be refreshing: %w", err)
-	}
-	var projects []string
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			rows.Close()
-			return err
-		}
-		projects = append(projects, project)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, project := range projects {
-		select {
-		case <-s.termStats.DoChan(project, func() (any, error) { return nil, nil }):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
 	}
 	return driveWaitForWork(ctx, &s.detached)
 }
@@ -316,12 +288,10 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.values["person"] = drivePerson
 	w.values["project"] = driveProject
 	w.values["relatedProject"] = driveRelatedProject
-	w.values["precheckProject"] = precheckRelatedProject
 
 	// The projects: the drive project, whose default repository is driveRepo, defaulting to P and
-	// reading its architecture from legion/arch; and the two projects with no work and no term
-	// statistics.
-	for _, project := range []string{driveProject, driveRelatedProject, precheckRelatedProject} {
+	// reading its architecture from legion/arch; and the project with no work.
+	for _, project := range []string{driveProject, driveRelatedProject} {
 		w.as(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "The " + project + " project"}, http.StatusCreated)
 	}
 	w.as(t, alice, http.MethodPut, "/api/v1/projects/"+driveProject+"/default-repository", map[string]any{"repo": driveRepo}, http.StatusOK)

@@ -666,21 +666,21 @@ func (s *server) relatedCheckTerms(
 // table's term statistics hold them (search_items_terms and search_items_term_totals,
 // 20261202123349). It reads them with the near-copy gate's term statement (nearCopyTermsSQL),
 // which answers the df of every lexeme of a text from those statistics less the counted items
-// whose node is reserved for its author now. The statistics count no item reserved for its
-// author, so no row a reader may not read moves a weight, and with it the order of the rows the
-// check offers; the statistics the picker chose the words by (relatedTermsSQL) count every item.
-// The statement excludes no owner, so the weights count the items of the check's own source that
-// the worker has taken, which the picker's df leaves out.
+// whose node is reserved for its author now (searchItemsTermStats, the read the picker's
+// relatedTermsSQL shares). The statistics count no item reserved for its author, so no row a
+// reader may not read moves a weight, and with it the order of the rows the check offers. The
+// statement excludes no owner, so the weights count the items of the check's own source that the
+// worker has taken, which the picker's df leaves out.
 //
-// A lexeme the statistics do not hold is weighed at df 1: the picker chose it because some item
-// holds it, one the worker has yet to take, and a word one item holds is as rare as a held word
-// gets. A project with no totals row has statistics no build has made (the worker builds them in
-// the first pass that finds the project without them, store's RebuildUnbuiltSearchItemsTerms), and
-// the statement answers none of them: every term is then weighed at df 1 of 0 items, so all
-// weigh the same and the rank counts the chosen words an item holds. That is what the check
-// ranked by in a project with no statistics before it read the search table, where the picker's
-// probe took each word at df 1 of 0 items; the check starts no build of them, since the worker's
-// next pass makes one.
+// A lexeme the statistics do not hold is weighed at df 1: the picker chose it because its probe
+// found some row of the search table holding it that the statistics do not count yet, and a word
+// one item holds is as rare as a held word gets. A project with no totals row has statistics no
+// build has made (the worker builds them in the first pass that finds the project without them,
+// store's RebuildUnbuiltSearchItemsTerms), and the statement answers none of them: every term is
+// then weighed at df 1 of 0 items, so all weigh the same and the rank counts the chosen words an
+// item holds. The picker picks in such a project as it weighs, from no statistics: N is 0 and
+// each word its probe finds is taken at df 1 (pickRelatedTerms). Neither starts a build of them,
+// since the worker's next pass makes one.
 func weighRelatedTerms(ctx context.Context, q queryer, project, text string, terms []relatedTerm) error {
 	rows, err := q.Query(ctx, nearCopyTermsSQL, project, text)
 	if err != nil {
