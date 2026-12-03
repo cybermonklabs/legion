@@ -605,6 +605,89 @@ func TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone(t *testing
 	}
 }
 
+// A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
+// the airlock's placeholder (cipheraddr.PlaceholderPrefix), which only the airlock swaps for the
+// real token. Under HTTPS_PROXY and https_proxy that name the airlock, the curl read of such a
+// token keeps both, the caller's ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle,
+// by which curl verifies the airlock, and sends the placeholder; it keeps no TLS key log and no
+// token variable. Every other token (TokenChildKeeps): a directory's token that is no placeholder,
+// and one that holds the prefix past its start, keep neither the airlock's proxy, nor ALL_PROXY,
+// nor SSL_CERT_FILE, as the directory's row of
+// TestTheCurlReadLeavesTheAirlocksProxyOutForADirectorysTokenAlone does; a placeholder under a
+// proxy that is not the airlock keeps the caller's proxies and no trust store; and the caller's own
+// GH_TOKEN, a placeholder too here, keeps the airlock's proxy and ALL_PROXY and no trust store.
+// Each keeps NO_PROXY and no_proxy as they are.
+func TestTheCurlReadKeepsTheAirlockAndItsBundleForAPlaceholderDirectoryToken(t *testing.T) {
+	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
+	const (
+		other       = "http://127.0.0.1:3"
+		bundle      = "/invented/airlock-bundle.pem"
+		placeholder = cipheraddr.PlaceholderPrefix + "invented-not-a-secret"
+		callers     = cipheraddr.PlaceholderPrefix + "callers-not-a-secret"
+	)
+	environ := func(proxy string) []string {
+		return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "ALL_PROXY=http://127.0.0.1:1", "all_proxy=http://127.0.0.1:2",
+			"NO_PROXY=localhost,.internal", "no_proxy=localhost,.svc",
+			"SSL_CERT_FILE=" + bundle, "SSL_CERT_DIR=/invented/airlock-certs", "CURL_CA_BUNDLE=" + bundle, "SSLKEYLOGFILE=/invented/keys"}
+	}
+	always := map[string]string{
+		"noproxy": "localhost,.internal", "noproxylower": "localhost,.svc",
+		"certdir": "unset", "cabundle": "unset", "sslkeylog": "unset", "ghtoken": "unset", "githubtoken": "unset",
+	}
+	// proxies is curl's proxies, HTTPS_PROXY and https_proxy naming https, the caller's ALL_PROXY
+	// and all_proxy, and its SSL_CERT_FILE, certfile.
+	proxies := func(https, certfile string) map[string]string {
+		return map[string]string{"httpsproxy": https, "httpsproxylower": https, "allproxy": "http://127.0.0.1:1", "allproxylower": "http://127.0.0.1:2", "certfile": certfile}
+	}
+	direct := map[string]string{"httpsproxy": "unset", "httpsproxylower": "unset", "allproxy": "unset", "allproxylower": "unset", "certfile": "unset"}
+	for _, tc := range []struct {
+		name string
+		// proxy is what HTTPS_PROXY and https_proxy name; answer what gh auth git-credential get
+		// answers, the directory's token; token the token curl must send.
+		proxy, answer string
+		extra         []string
+		token         string
+		want          map[string]string
+	}{
+		{name: "a gh directory's placeholder", proxy: airlock, answer: placeholder, token: placeholder, want: proxies(airlock, bundle)},
+		{name: "a gh directory's token that is no placeholder", proxy: airlock, answer: theToken, token: theToken, want: direct},
+		{
+			name: "a gh directory's token that holds the prefix past its start", proxy: airlock,
+			answer: "invented-" + placeholder, token: "invented-" + placeholder, want: direct,
+		},
+		{
+			name: "a gh directory's placeholder under a proxy that is not the airlock", proxy: other, answer: placeholder, token: placeholder,
+			want: proxies(other, "unset"),
+		},
+		{
+			name: "the caller's GH_TOKEN, a placeholder too", proxy: airlock, answer: placeholder, extra: []string{"GH_TOKEN=" + callers}, token: callers,
+			want: proxies(airlock, "unset"),
+		},
+	} {
+		want := maps.Clone(tc.want)
+		maps.Copy(want, always)
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTransportRig(t, ghTLSTimeout, noGraphQL, curlAnswers("private"), answersTheRefs, append(environ(tc.proxy), tc.extra...)...)
+			writeProgram(t, rig.bin, "gh", transportGh(rig.reads, ghTLSTimeout, noGraphQL(rig.graphql), rig.credential, tc.answer))
+			if visibility, err := rig.guard.Visibility(bound(t), theRepo); err != nil || visibility != Private {
+				t.Fatalf("read %q, %v; want curl's private", visibility, err)
+			}
+			calls := readCalls(t, rig.curl)
+			if len(calls) != 1 {
+				t.Fatalf("curl ran %d times, want once", len(calls))
+			}
+			for key, want := range want {
+				if got := calls[0][key]; got != want {
+					t.Errorf("curl ran with %s=%q, want %q", key, got, want)
+				}
+			}
+			if stdin, err := os.ReadFile(rig.curlStdin); err != nil || string(stdin) != "Authorization: Bearer "+tc.token+"\n" {
+				t.Errorf("curl's standard input held %q (%v), want the token's one header", stdin, err)
+			}
+		})
+	}
+}
+
 // A token that holds a line break, a carriage return included, is never sent: curl reads the
 // header on its standard input a line at a time, so the break would put a header of the token's
 // own on the request. The caller's GH_TOKEN or GITHUB_TOKEN, and the password `gh auth
