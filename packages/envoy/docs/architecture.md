@@ -803,9 +803,14 @@ the NATS headers `Envoy-Keep-For` and `Envoy-Keep-Key` (`bus.KeptKeepForHeader`,
 listener writes, and only after it proved Dispatch's principal, so every reader of the copy
 measures it by its own keep (`keptCopyWindow`). A holder's claim drains each of the role's lanes,
 today's and each keep-time lane the stream's subject list names for the role (`keptRoleLanes`),
-one after another under the role's guard, each from its own cursor under its own claims; a copy
-that waits, and a lane another walk holds a claim on, end that lane's part alone. Copies of one
-lane reach the holder in stream order, and two lanes carry no order between them. The sweep reads
+under the role's guard, each from its own cursor under its own claims, in turns
+(`handOverKeptLanes`): each pass of a lane runs in turn, and a lane whose next pass must wait - a
+read or a walk that failed, on its own widening pauses, or today's lane under another walk's
+claim, walked again after `bus.KeptRoleClaimWindow` as at main - waits while the role's other
+lanes are walked, so no lane holds another back. A copy
+that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
+part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
+order, and two lanes carry no order between them. The sweep reads
 today's lanes and the keep-time lanes with two filters from its one position, keys each lane by
 role and keep time, and holds that position at the lowest copy any lane still holds unfinished; a
 lane's copies wake their role while 20 minutes of their own keep are left. Unless it is already an
