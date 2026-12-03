@@ -4070,3 +4070,147 @@ func TestARuleChangeOfOneRepositoryLeavesAnotherRepositorysRowsAndAttributionAsT
 	}
 	expectTruth(t, "once the pass published acme/alpha-ops' new rule", r.storedFigures(t), r.truthFigures(t))
 }
+
+// TestASettingsRewriteLogsTheSameEvalDaysChangesAsTheTriggers: a settings rewrite's publication
+// sets dispatch.eval_days_log_self = 'on' so the eval_days change triggers skip scanning their
+// transition tables, and logs each moved eval's span itself through eval_days_change_log
+// (logRewrittenChanges). Against a second fresh database over the exact same history where the
+// triggers log every change instead (rewriteLogChangesSelf = false), each production rule and
+// deploy card change logs the exact same sorted list of eval_days changes — RunKind, Repo, Ref,
+// TOld and TNew to the microsecond, including SettingsRecorded and owner-key fan-out to readers —
+// and leaves eval_day_owners holding the exact same rows.
+func TestASettingsRewriteLogsTheSameEvalDaysChangesAsTheTriggers(t *testing.T) {
+	// Not t.Parallel(): toggles the package-level rewriteLogChangesSelf seam.
+	was := rewriteLogChangesSelf
+	defer func() { rewriteLogChangesSelf = was }()
+
+	byTriggers, deliveries := newSettingsRig(t, walkBatch)
+	bySelf, _ := newSettingsRig(t, walkBatch)
+
+	type evalChange struct {
+		runKind, repo, ref string
+		hasOld             bool
+		oldMicro           int64
+		hasNew             bool
+		newMicro           int64
+	}
+	readEvalChanges := func(t *testing.T, r *refresherRig, seq int64) []evalChange {
+		t.Helper()
+		if _, err := delivery.DrainPending(t.Context(), r.database.Pool); err != nil {
+			t.Fatalf("drain the change log's outbox: %v", err)
+		}
+		changes, err := delivery.ChangesSince(t.Context(), r.database.Pool, seq, 100000)
+		if err != nil {
+			t.Fatalf("read the delivery changes after %d: %v", seq, err)
+		}
+		var out []evalChange
+		for _, c := range changes {
+			if c.Kind != delivery.ChangeKindEvalDays {
+				continue
+			}
+			item := evalChange{runKind: c.RunKind, repo: c.Repo, ref: c.Ref}
+			if c.TOld != nil {
+				item.hasOld, item.oldMicro = true, c.TOld.UTC().UnixMicro()
+			}
+			if c.TNew != nil {
+				item.hasNew, item.newMicro = true, c.TNew.UTC().UnixMicro()
+			}
+			out = append(out, item)
+		}
+		slices.SortFunc(out, func(a, b evalChange) int {
+			if c := cmp.Compare(a.runKind, b.runKind); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.repo, b.repo); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.ref, b.ref); c != 0 {
+				return c
+			}
+			if a.hasOld != b.hasOld {
+				if !a.hasOld {
+					return -1
+				}
+				return 1
+			}
+			if c := cmp.Compare(a.oldMicro, b.oldMicro); c != 0 {
+				return c
+			}
+			if a.hasNew != b.hasNew {
+				if !a.hasNew {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(a.newMicro, b.newMicro)
+		})
+		return out
+	}
+
+	type ownerRow struct {
+		owner, repo    string
+		sharers, lists []string
+	}
+	readOwners := func(t *testing.T, r *refresherRig) []ownerRow {
+		t.Helper()
+		rows, err := r.database.Pool.Query(t.Context(), `
+			select owner, repo, sharers, lists from eval_day_owners order by owner
+		`)
+		if err != nil {
+			t.Fatalf("read eval_day_owners: %v", err)
+		}
+		defer rows.Close()
+		var out []ownerRow
+		for rows.Next() {
+			var one ownerRow
+			if err := rows.Scan(&one.owner, &one.repo, &one.sharers, &one.lists); err != nil {
+				t.Fatalf("scan eval_day_owners: %v", err)
+			}
+			out = append(out, one)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read eval_day_owners: %v", err)
+		}
+		return out
+	}
+
+	original := deliveries.Settings
+	steps := []struct {
+		name   string
+		change func(*delivery.DeliverySettings)
+	}{
+		{"the apply step named", func(s *delivery.DeliverySettings) { s.ProductionApplyStepName = new(settingsApplyStep) }},
+		{"the apply step cleared", func(s *delivery.DeliverySettings) { s.ProductionApplyStepName = nil }},
+		{"the staging gate renamed to a job no run holds", func(s *delivery.DeliverySettings) { s.StagingE2EJobName = new("staging-e2e / run-v2") }},
+		{"the staging gate named back", func(s *delivery.DeliverySettings) { s.StagingE2EJobName = original.StagingE2EJobName }},
+	}
+	settings := original
+	for _, step := range steps {
+		step.change(&settings)
+		seqTriggers, seqSelf := byTriggers.latestSeq(t), bySelf.latestSeq(t)
+		byTriggers.putSettings(t, settings, alice)
+		bySelf.putSettings(t, settings, alice)
+
+		rewriteLogChangesSelf = false
+		byTriggers.pass(t)
+		rewriteLogChangesSelf = true
+		bySelf.pass(t)
+
+		want := readEvalChanges(t, byTriggers, seqTriggers)
+		got := readEvalChanges(t, bySelf, seqSelf)
+		if len(want) <= 1 {
+			t.Fatalf("%s: trigger run logged %d eval_days changes, want SettingsRecorded plus moved evals", step.name, len(want))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: self-logged eval_days changes differ from triggers\ngot  (%d): %+v\nwant (%d): %+v", step.name, len(got), got, len(want), want)
+		}
+		wantOwners, gotOwners := readOwners(t, byTriggers), readOwners(t, bySelf)
+		if len(wantOwners) == 0 {
+			t.Fatalf("%s: eval_day_owners is empty, want owner keys exercised", step.name)
+		}
+		if !reflect.DeepEqual(gotOwners, wantOwners) {
+			t.Errorf("%s: eval_day_owners differs\ngot:  %+v\nwant: %+v", step.name, gotOwners, wantOwners)
+		}
+		t.Logf("%s: matched %d eval_days changes and %d eval_day_owners rows", step.name, len(got), len(gotOwners))
+	}
+}

@@ -1371,16 +1371,33 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 		owned = &read
 	}
 	// The rule is recorded before any row is written: the project it names reads the repository's
-	// source key (eval_project_owners), so the change trigger logs the rows' changes, and the marks
-	// below mark their cuts, for the project the new rule names. It is the rules' place in the eval
-	// tables' lock order too (defaults.go), before eval_days, where the boot's rename pass locks them
-	// (store's repoRenameLines), so the two wait for each other in turn.
+	// source key (eval_project_owners), so the rewrite's change logging (logRewrittenChanges) and
+	// the marks below mark their cuts for the project the new rule names. It is the rules' place in
+	// the eval tables' lock order too (defaults.go), before eval_days, where the boot's rename pass
+	// locks them (store's repoRenameLines), so the two wait for each other in turn.
 	if err := recordRule(ctx, tx, next); err != nil {
 		return err
 	}
 	times.bookkeeping = times.lap()
+	// The staged rows' writes log no eval_days change of their own (dispatch.eval_days_log_self,
+	// migration 20261203144039): the rewrite logs each moved eval's span itself once they are
+	// written (logRewrittenChanges), from the rows it holds. The setting is turned off again at once,
+	// so every later write of the transaction logs its changes through the triggers as before.
+	if rewriteLogChangesSelf {
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.eval_days_log_self', 'on', true)`); err != nil {
+			return fmt.Errorf("mark a settings rewrite to log its own eval_days changes: %w", err)
+		}
+	}
 	if err := staging.writeRows(ctx, tx); err != nil {
 		return err
+	}
+	if rewriteLogChangesSelf {
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.eval_days_log_self', 'off', true)`); err != nil {
+			return fmt.Errorf("end a settings rewrite's logging of its own eval_days changes: %w", err)
+		}
+		if err := logRewrittenChanges(ctx, tx, rewritten); err != nil {
+			return err
+		}
 	}
 	if err := staging.writeMembers(ctx, tx); err != nil {
 		return err
@@ -1437,6 +1454,67 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	r.store.drainChanges(ctx)
 	times.drain = times.lap()
 	times.log(after.minus(before), builtDays, builtRows, sent)
+	return nil
+}
+
+// rewriteLogChangesSelf tells rewriteSettings' publication to set dispatch.eval_days_log_self = 'on'
+// so eval_days' change triggers skip scanning their transition tables, and to log each moved eval's
+// span itself through eval_days_change_log (logRewrittenChanges). Always true in production; a test
+// sets it to false to compare self-logged changes against trigger-logged changes on the exact same
+// rewrite.
+var rewriteLogChangesSelf = true
+
+// logRewrittenChanges logs, in tx, one eval_days change span per (project_key, eval_id) that
+// rewritten moved (changed or deleted rows in rewritten.rewrote), through eval_days_change_log,
+// in the order the change triggers log them (order by project_key, eval_id). It leaves out any
+// non-owner project deleted since the rewrite's reads, matching stagedRowWrites' filter so no
+// change is logged for a row that was not written or deleted.
+func logRewrittenChanges(ctx context.Context, tx pgx.Tx, rewritten *rewrittenRows) error {
+	type spanKey struct{ project, eval string }
+	spans := map[spanKey]daySpan{}
+	add := func(day time.Time, rows []DayRow) {
+		for i := range rows {
+			k := spanKey{project: rows[i].ProjectKey, eval: rows[i].EvalID}
+			s, ok := spans[k]
+			if !ok {
+				spans[k] = daySpan{first: day, last: day}
+				continue
+			}
+			if day.Before(s.first) {
+				s.first = day
+			}
+			if day.After(s.last) {
+				s.last = day
+			}
+			spans[k] = s
+		}
+	}
+	for at, day := range rewritten.rewrote {
+		add(at.day, day.changed)
+		add(at.day, day.gone)
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	projects := make([]string, 0, len(spans))
+	evalIDs := make([]string, 0, len(spans))
+	firstDays := make([]time.Time, 0, len(spans))
+	lastDays := make([]time.Time, 0, len(spans))
+	for k, s := range spans {
+		projects, evalIDs = append(projects, k.project), append(evalIDs, k.eval)
+		firstDays, lastDays = append(firstDays, s.first), append(lastDays, s.last)
+	}
+	if _, err := tx.Exec(ctx, `
+		select eval_days_change_log(moved.project_key, moved.eval_id, moved.first_day, moved.last_day)
+		from (
+			select g.project_key, g.eval_id, g.first_day, g.last_day
+			from unnest($1::text[], $2::text[], $3::date[], $4::date[]) as g(project_key, eval_id, first_day, last_day)
+			where starts_with(g.project_key, '`+ownerPrefix+`') or g.project_key in (select key from projects)
+			order by g.project_key, g.eval_id
+		) moved
+	`, projects, evalIDs, firstDays, lastDays); err != nil {
+		return fmt.Errorf("log the eval_days changes of a settings change's rewrite: %w", err)
+	}
 	return nil
 }
 
@@ -1862,7 +1940,8 @@ func markSettingsApplied(ctx context.Context, tx pgx.Tx) error {
 //     selection read where the source's project moved, the rule recorded, and then a building
 //     rebuild begun again and the two reads of what the transaction wrote
 //     (rewriteCountsStatement);
-//   - published, the staged rows and members written in it (stagedRowWrites, stagedMemberWrites);
+//   - published, the staged rows and members written in it (stagedRowWrites, stagedMemberWrites)
+//     and the moved evals' changes logged (logRewrittenChanges);
 //   - markCuts, the cuts the moved rows reach found, with those a move of the source moves where
 //     the rule moves it (selectionMoves), and marked stale (markMovedCuts);
 //   - paints, the marked cuts' first paints folded, with the reads of the day rows they folded and

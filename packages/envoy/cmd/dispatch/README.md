@@ -3140,6 +3140,12 @@ It writes `eval_days_updated` again with `sample_keys` among the columns it comp
 Each `add column` of a nullable column with no default writes the catalog alone and rewrites no row, under `ACCESS EXCLUSIVE` for an instant, and the trigger takes `SHARE ROW EXCLUSIVE` on `eval_days` for the migration's short transaction: its statements change the catalog alone, so `eval_days` past `CensusTableLimit` admits it.
 Its census answers `0`.
 
+Migration `20261203144039_eval_days_log_self` lets a transaction that logs its own `eval_days` changes skip the `eval_days` change triggers (`eval_days_inserted` and `eval_days_updated`).
+When the transaction-local setting `dispatch.eval_days_log_self` is `'on'`, both functions return `null` at once without scanning the `written` and `replaced` transition tables, and otherwise behave as `20261117100014` and `20261127230251` defined them.
+A settings rewrite's publication (`evals.rewriteSettings`) already holds every changed and deleted day row in memory, sets `dispatch.eval_days_log_self` to `'on'` before writing its staged rows (`stagedRowWrites`), and logs each moved `(project_key, eval_id)` span itself through `eval_days_change_log` (`evals.logRewrittenChanges`).
+`create or replace function` writes the catalog alone, takes no table lock on `eval_days`, and touches no stored row; the release before never sets the setting so its writes fire the triggers unchanged, and rolling back past this migration is an image rollback alone.
+Its census answers `0`.
+
 Migration `20261128030142_signal_refusals` creates `check_fail_refusals`, `incident_refusals` and `revert_refusals`, the record that an automatic failure was refused because the deploy it blamed counted for other projects alone (dispatch://INFRA-978/comment/d57e8d06-afb3-4456-9e3d-516923e2b706), and, for a revert, the record of the hold of one that writes no row for now.
 `check_fail_refusals`, keyed by `result_id`, holds each failed after-merge check result refused so, with the deploy it blamed (`deploy_id`) and `refused_at` (`signals.RecordCheckFailure`).
 `incident_refusals`, keyed by `(issue_key, deploy_id)`, holds each incident issue and the deploy its links blamed when it was refused so, with `refused_at` (`signals`' `recordIncident`).
