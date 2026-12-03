@@ -1188,7 +1188,24 @@ const AWAITED_ACTS: Readonly<Record<string, AwaitedAct>> = {
       await loadIssue(page, pageKind, host.key);
       if (pageKind === "today") {
         const composer = page.getByRole("form", { name: "Comment composer" });
+        // The draft's pill reads the cited issue's summary 250 ms after the last keystroke
+        // (`draft-pills.tsx`'s `useDraftPills`); without this wait that read can land in the act's
+        // timed window on either server. The page is loaded afresh (`loadIssue`), so nothing on
+        // it has read that summary before the fill.
+        const summaryRead = page.waitForResponse(
+          (response) =>
+            response.request().method() === "GET" &&
+            new URL(response.url()).pathname === `/api/v1/issues/${PRIMARY_ISSUE}/summary` &&
+            response.status() === 200
+        );
         await composer.getByRole("textbox", { name: "Comment" }).fill(`${said} ${CITATION}.`);
+        await summaryRead;
+        // The pill drawn from that summary: the cited issue's key, then its title.
+        await expect(
+          composer
+            .getByRole("region", { exact: true, name: "References" })
+            .getByRole("link", { name: new RegExp(`^${PRIMARY_ISSUE} `) })
+        ).toBeVisible();
         return {
           drawn: () => expect(conversationTurn(page, said)).toBeVisible(),
           moves: COMMENT_CITATION,
