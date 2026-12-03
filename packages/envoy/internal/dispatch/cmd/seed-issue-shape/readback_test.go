@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // issueReadBacks are the counts the seed reads back of each issue it shapes, each over the
@@ -16,11 +19,11 @@ var issueReadBacks = map[string]string{
 	// The subtree as refs.IssueDescendants walks it, to refs.IssueDepthCap.
 	"subtree_size": `with recursive walk (key, depth) as (
 		select key, 1 from issues where parent_key = $1
-		union select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < 32)
+		union select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < ` + strconv.Itoa(refs.IssueDepthCap) + `)
 		select count(distinct key) from walk`,
 	"subtree_depth": `with recursive walk (key, depth) as (
 		select key, 1 from issues where parent_key = $1
-		union select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < 32)
+		union select c.key, w.depth + 1 from walk w join issues c on c.parent_key = w.key where w.depth < ` + strconv.Itoa(refs.IssueDepthCap) + `)
 		select coalesce(max(depth), 0) from walk`,
 	"blocked_issues": `select count(*) from issue_links where target_key = $1 and kind = 'blocked_by'`,
 	// Each ask's state as askNodeStateOf (api/ask_rows.go) reads it, the state
@@ -195,8 +198,9 @@ func refKey(ownerKind, owner, slug string) string {
 
 // artifactMismatches is a line for each artifact of the shapes the database does not hold as
 // the shapes give it: of its kind, with the versions the seed writes of it, its version count
-// equal to them; and for each served file version whose row is not its size, or holds bytes
-// where production's are an object, or none where they are in the row.
+// (artifacts.version_count, where the schema holds it) equal to them; and for each served file
+// version whose row is not its size, or holds bytes where production's are an object, or none
+// where they are in the row.
 func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]string, error) {
 	var refs, kinds, servedRefs, servedSources []string
 	var versions, servedNumbers []int
@@ -218,15 +222,26 @@ func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]strin
 			}
 		}
 	}
+	// artifacts.version_count is migration 20261203071000's: a database seeded at an earlier schema
+	// (ISSUE_SHAPE_MIGRATE_THROUGH) holds no such column.
+	var countKept bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from pg_attribute
+		where attrelid = 'artifacts'::regclass and attname = 'version_count' and not attisdropped)`).Scan(&countKept); err != nil {
+		return nil, fmt.Errorf("read whether artifacts keeps a version count: %w", err)
+	}
+	versionCount, countDiffers := "null::int", ""
+	if countKept {
+		versionCount, countDiffers = "a.version_count", " or a.version_count is distinct from c.versions::int"
+	}
 	var lines []string
 	for start := 0; start < len(refs); start += versionBatch {
 		end := min(start+versionBatch, len(refs))
 		rows, err := q.Query(ctx, `
-			select e.ref, e.kind, e.versions, a.kind, coalesce(c.versions, 0), a.version_count
+			select e.ref, e.kind, e.versions, a.kind, coalesce(c.versions, 0), `+versionCount+`
 			from unnest($1::text[], $2::text[], $3::int[]) e(ref, kind, versions)
 			left join artifacts a on a.ref_key = e.ref
 			left join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = a.id) c on true
-			where a.id is null or a.kind <> e.kind or c.versions <> e.versions or a.version_count is distinct from c.versions::int`,
+			where a.id is null or a.kind <> e.kind or c.versions <> e.versions`+countDiffers,
 			refs[start:end], kinds[start:end], versions[start:end])
 		if err != nil {
 			return nil, fmt.Errorf("read back the artifacts: %w", err)
@@ -245,8 +260,12 @@ func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]strin
 			case gotKind == nil:
 				lines = append(lines, fmt.Sprintf("artifact %s: not written", ref))
 			default:
-				lines = append(lines, fmt.Sprintf("artifact %s: a %s of %d versions (version_count %v), and the shape gives a %s of %d",
-					ref, *gotKind, got, counted, kind, want))
+				kept := ""
+				if countKept {
+					kept = fmt.Sprintf(" (version_count %v)", deref(counted))
+				}
+				lines = append(lines, fmt.Sprintf("artifact %s: a %s of %d versions%s, and the shape gives a %s of %d",
+					ref, *gotKind, got, kept, kind, want))
 			}
 		}
 		rows.Close()

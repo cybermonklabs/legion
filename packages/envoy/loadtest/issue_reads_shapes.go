@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // loadgen issue-reads-shapes turns the census (testdata/issue-reads/census.sql, run on
@@ -404,7 +406,7 @@ func buildShapes(census *shapesCensus, ph *placeholders) ([]seedShape, map[strin
 			}
 			known := census.artifacts[id]
 			a := b.knownArtifact(known)
-			a.OwnerKind, a.Owner = known.row.OwnerKind, b.owner(known.row.OwnerKind, known.row.Owner)
+			a.OwnerKind, a.Owner = known.row.OwnerKind, b.ph.ownerPlaceholder(ownerRef{ownerKind: known.row.OwnerKind, owner: known.row.Owner})
 			shape.Artifacts = append(shape.Artifacts, a)
 		}
 		if len(shape.Artifacts) > 0 {
@@ -412,18 +414,6 @@ func buildShapes(census *shapesCensus, ph *placeholders) ([]seedShape, map[strin
 		}
 	}
 	return b.shapes, b.adjustments
-}
-
-// owner is an owner's placeholder.
-func (b *shapesBuild) owner(kind, owner string) string {
-	switch kind {
-	case "issue":
-		return b.ph.issue(owner)
-	case "project":
-		return b.ph.project(owner)
-	default:
-		return b.ph.session(owner)
-	}
 }
 
 // adjust counts one adjustment of kind.
@@ -441,9 +431,9 @@ func (b *shapesBuild) issueShape(line shapesCensusLine, known []string) seedShap
 	}
 	if line.Children > 0 || line.Subtree.Size > 0 {
 		tree := seedSubtree{Depth: line.Subtree.Depth, Size: line.Subtree.Size}
-		if tree.Size < line.Children+max(tree.Depth-1, 0) || (tree.Depth == 1 && tree.Size > line.Children) || tree.Depth < 1 || tree.Depth > 32 {
+		if tree.Size < line.Children+max(tree.Depth-1, 0) || (tree.Depth == 1 && tree.Size > line.Children) || tree.Depth < 1 || tree.Depth > refs.IssueDepthCap {
 			b.adjust("subtree")
-			tree.Depth = min(max(tree.Depth, 1), 32)
+			tree.Depth = min(max(tree.Depth, 1), refs.IssueDepthCap)
 			if tree.Size > line.Children && tree.Depth == 1 {
 				tree.Depth = 2
 			}
@@ -553,6 +543,8 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact) seedArtifact {
 			b.adjust("a served version whose bytes are nowhere")
 			r.Served = false
 		}
+		// 25<<20 is the store's cap, files.MaxObjectSize, a package loadgen does not import: it
+		// would build the file store's AWS and GCS clients into loadgen for one constant.
 		if r.Served && r.Representation == "bytes" && r.Bytes > 25<<20 {
 			b.adjust("a served version past the store's size")
 			r.Served = false
@@ -573,20 +565,13 @@ func (b *shapesBuild) knownArtifact(known *knownArtifact) seedArtifact {
 	}
 	for _, r := range a.Reads {
 		if r.Representation == "bytes" {
-			a.Mime, a.Source = r.Mime, cmpOrString(r.Source, "object")
+			a.Mime, a.Source = r.Mime, cmp.Or(r.Source, "object")
 			if a.Source == "none" {
 				a.Source = "object"
 			}
 		}
 	}
 	return a
-}
-
-func cmpOrString(value, fallback string) string {
-	if value != "" {
-		return value
-	}
-	return fallback
 }
 
 // restArtifacts is the artifacts an issue line's counts leave beside the known ones: of each
@@ -713,8 +698,7 @@ func meanTimes(mean *float64, versions int) int64 {
 // adjustments counts each ask block beyond it.
 func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, error) {
 	adjustments := map[string]int{}
-	type ref struct{ ownerKind, owner, name string }
-	at := map[ref]*seedArtifact{}
+	at := shapeArtifacts(shapes)
 	primary := map[string]*seedArtifact{}
 	issues := map[string]*seedShape{}
 	for s := range shapes {
@@ -722,19 +706,17 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 			issues[shapes[s].Key] = &shapes[s]
 		}
 		for a := range shapes[s].Artifacts {
-			artifact := &shapes[s].Artifacts[a]
-			kind, owner := artifact.OwnerKind, artifact.Owner
-			if kind == "" {
-				kind, owner = "issue", shapes[s].Key
-			}
-			at[ref{kind, owner, artifact.Name}] = artifact
-			if artifact.Primary {
+			if artifact := &shapes[s].Artifacts[a]; artifact.Primary {
+				owner := artifact.Owner
+				if artifact.OwnerKind == "" {
+					owner = shapes[s].Key
+				}
 				primary[owner] = artifact
 			}
 		}
 	}
 	for _, d := range writes.Documents {
-		artifact := at[ref{d.OwnerKind, d.Owner, d.Artifact}]
+		artifact := at[artifactRef{d.OwnerKind, d.Owner, d.Artifact}]
 		if artifact == nil {
 			return nil, fmt.Errorf("writes.json writes %s of %s %s, which no shape holds", d.Artifact, d.OwnerKind, d.Owner)
 		}
@@ -762,7 +744,7 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 		}
 	}
 	for _, f := range writes.Files {
-		artifact := at[ref{f.OwnerKind, f.Owner, f.Artifact}]
+		artifact := at[artifactRef{f.OwnerKind, f.Owner, f.Artifact}]
 		if artifact == nil {
 			return nil, fmt.Errorf("writes.json measures %s of %s %s, which no shape holds", f.Artifact, f.OwnerKind, f.Owner)
 		}

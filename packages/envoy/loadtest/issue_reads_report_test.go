@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"io"
 	"os"
 	"path/filepath"
@@ -259,7 +260,7 @@ func (s *reportStep) add(t *testing.T, templates map[string]accessLine, head boo
 			l := withField(tmpl, "time", at.Format("2006-01-02T15:04:05.000Z07:00"))
 			l = withField(l, "path", g.path)
 			l = withField(l, "elapsed_ms", strconv.Itoa(g.elapsed))
-			l = withField(l, "status", strconv.Itoa(cmpOrInt(g.status, 200)))
+			l = withField(l, "status", strconv.Itoa(cmp.Or(g.status, 200)))
 			if head {
 				if g.shape != "" {
 					l = withField(l, "read_shape", g.shape)
@@ -270,13 +271,6 @@ func (s *reportStep) add(t *testing.T, templates map[string]accessLine, head boo
 			s.lines = append(s.lines, l)
 		}
 	}
-}
-
-func cmpOrInt(v, fallback int) int {
-	if v != 0 {
-		return v
-	}
-	return fallback
 }
 
 func withoutField(l accessLine, key string) accessLine {
@@ -533,8 +527,9 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 	}
 	t.Run("a step with no meta.json is refused", func(t *testing.T) {
 		dir := t.TempDir()
-		if err := issueReadsReport([]string{dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "meta.json") {
-			t.Fatalf("the report of an empty directory = %v, want a refusal naming meta.json", err)
+		meta := filepath.Join(dir, "meta.json")
+		if err := issueReadsReport([]string{dir}, io.Discard); err == nil || !strings.Contains(err.Error(), meta) {
+			t.Fatalf("the report of an empty directory = %v, want a refusal naming %s", err, meta)
 		}
 	})
 }

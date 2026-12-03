@@ -16,6 +16,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // writes.json is what the capture (loadgen issue-reads-capture-writes) records of production's
@@ -81,8 +83,8 @@ type writesVersion struct {
 	Blocks    []writesBlock `json:"blocks"`
 }
 
-// writesFileVersion is one served JSON file version: its size and its gzip size as production's
-// bytes gzip at the default level.
+// writesFileVersion is one served JSON file version: its size and its gzip size, production's
+// bytes gzipped as the server's compression gzips an answer (gzipLength).
 type writesFileVersion struct {
 	Artifact  string `json:"artifact"`
 	OwnerKind string `json:"owner_kind"`
@@ -149,10 +151,6 @@ type writesBytes struct {
 
 // writesActor is the session every write of loadgen issue-reads-writes names as its actor.
 const writesActor = "loadgen-issue-reads-writes"
-
-// legionDaemonPrefix is the session of a project's Legion daemon less the project
-// (ciphertoken.LegionDaemonSessionPrefix): the plans and the step rows are its writes alone.
-const legionDaemonPrefix = "legion-daemon:"
 
 // issueReadsWriter makes the writes of one run on the stack.
 type issueReadsWriter struct {
@@ -364,20 +362,25 @@ func (w *issueReadsWriter) writeVersions(ctx context.Context) error {
 	return nil
 }
 
-// upload uploads text as the next version of the document ref and answers the version it wrote,
-// refusing an answer other than success and a version other than want.
+// upload uploads text as the next version of the document ref, refusing an answer other than
+// success, and where want is a version reads back the version it wrote, refusing any other. An
+// upload with no version to hold (want 0) reads nothing back: the server stores a name it slugs
+// (plan.md as plan-md) at an address ref.refKey() does not give.
 func (w *issueReadsWriter) upload(ctx context.Context, ref artifactRef, text string, want int) error {
 	body := map[string]any{"name": ref.name, "content": text, "actor": sessionActor(writesActor)}
 	res := w.api.callRetry(ctx, "POST", ref.ownerPath()+"/artifacts", who{}, body)
 	if !res.ok() {
 		return fmt.Errorf("upload %s: %d %s", ref.refKey(), res.status, trunc(res.body))
 	}
+	if want == 0 {
+		return nil
+	}
 	var number int
 	if err := w.pool.QueryRow(ctx, `select max(v.number) from public.artifact_versions v join public.artifacts a on a.id = v.artifact_id where a.ref_key = $1`,
 		ref.refKey()).Scan(&number); err != nil {
 		return err
 	}
-	if want != 0 && number != want {
+	if number != want {
 		return fmt.Errorf("the upload of %s wrote version %d, and writes.json gives its newest as %d", ref.refKey(), number, want)
 	}
 	return nil
@@ -396,8 +399,8 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 			return fmt.Errorf("%s is no text target of the shapes: give issue-reads-shapes writes.json (-text-targets)", ref.refKey())
 		}
 		attrs := typedIDs("t")
-		if c, ok := coverage[d.Owner]; ok && d.OwnerKind == "issue" && artifact.Primary {
-			attrs = requirementIDs(c, typedIDs("t"))
+		if _, ok := coverage[d.Owner]; ok && d.OwnerKind == "issue" && artifact.Primary {
+			attrs = requirementIDs(typedIDs("t"))
 		}
 		text, err := structuredMarkdown(ref.refKey(), d.Newest.Bytes, d.Newest.Blocks, attrs)
 		if err != nil {
@@ -413,7 +416,7 @@ func (w *issueReadsWriter) writeNewest(ctx context.Context) error {
 
 // requirementIDs names the spec's requirement blocks r1, r2, ..., and every other typed block as
 // fallback does.
-func requirementIDs(_ writesCoverage, fallback textAttrs) textAttrs {
+func requirementIDs(fallback textAttrs) textAttrs {
 	seen := 0
 	return func(index int, block writesBlock) string {
 		if block.Type == "requirement" {
@@ -462,7 +465,7 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 				blocks = append(blocks, writesBlock{Type: "requirement", Bytes: 64})
 			}
 			blocks = append(blocks, writesBlock{Type: "paragraph", Bytes: max(size-64*len(c.Requirements), 16)})
-			text, err := structuredMarkdown(specRef.refKey(), max(size, 80*len(c.Requirements)+16), blocks, requirementIDs(c, typedIDs("t")))
+			text, err := structuredMarkdown(specRef.refKey(), max(size, 80*len(c.Requirements)+16), blocks, requirementIDs(typedIDs("t")))
 			if err != nil {
 				return fmt.Errorf("the spec of %s: %w", c.Issue, err)
 			}
@@ -518,7 +521,7 @@ func (w *issueReadsWriter) writeCoverage(ctx context.Context) error {
 func (w *issueReadsWriter) writeSteps(ctx context.Context) error {
 	for _, s := range w.writes.Steps {
 		project, _, _ := strings.Cut(s.Issue, "-")
-		actor := sessionActor(legionDaemonPrefix + project)
+		actor := sessionActor(oauthwire.LegionDaemonSessionPrefix + project)
 		generation := int64(1)
 		tasks := make([]map[string]any, 0, len(s.Tasks))
 		for _, t := range s.Tasks {

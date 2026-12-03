@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,14 +180,13 @@ func (r *readbackRun) checkIssues(ctx context.Context) error {
 	for _, shape := range r.shapes {
 		for _, a := range shape.Artifacts {
 			if a.OwnerKind == "" || a.OwnerKind == "issue" {
-				owner := cmpOrString(a.Owner, shape.Key)
-				owned[owner]++
+				owned[cmp.Or(a.Owner, shape.Key)]++
 			}
 		}
 	}
-	for owner := range r.writtenArtifacts() {
+	for owner, count := range r.writtenArtifacts() {
 		if owner.ownerKind == "issue" {
-			owned[owner.owner]++
+			owned[owner.owner] += count
 		}
 	}
 	for _, shape := range r.shapes {

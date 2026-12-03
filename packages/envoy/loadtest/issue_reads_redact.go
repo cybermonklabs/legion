@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // The issue-read run (dispatch://INFRA-7290) reads production's own lines and production's own
@@ -331,7 +332,7 @@ var redactedFieldsKept = map[string]bool{
 // a field accesslog adds later cannot carry a name into a fixture.
 func (p *placeholders) redactLine(l accessLine) (accessLine, error) {
 	if !l.isRequest() {
-		return accessLine{}, errors.New("not a request line: its msg is not " + strconv.Quote(accessRequestMessage))
+		return accessLine{}, errors.New("not a request line: its msg is not " + strconv.Quote(accesslog.Message))
 	}
 	out := l.clone()
 	for i, f := range out.fields {
@@ -502,11 +503,7 @@ func runIssueReadsRedact(args []string) error {
 	if err := os.WriteFile(*out, []byte(b.String()), 0o644); err != nil {
 		return err
 	}
-	m, err := json.MarshalIndent(p, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*mapFile, append(m, '\n'), 0o600); err != nil {
+	if err := writeJSONOut(*mapFile, p, true); err != nil {
 		return err
 	}
 	fmt.Printf("%s: %d lines redacted into %s\n", *in, len(lines), *out)

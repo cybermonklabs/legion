@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // loadgen issue-reads-report is the issue-read run's report (dispatch://INFRA-7290, plan task 6
@@ -272,7 +274,7 @@ func readReportLines(file string, in reportInputs) (lines []reportLine, skipped 
 	sc.Buffer(make([]byte, 1<<20), 1<<24)
 	for n := 1; sc.Scan(); n++ {
 		text := sc.Text()
-		if !strings.Contains(text, accessRequestMessage) {
+		if !strings.Contains(text, accesslog.Message) {
 			continue
 		}
 		l, perr := parseAccessLine(text)
@@ -489,7 +491,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 				if otherShape[name] == nil {
 					otherShape[name] = map[string]int{}
 				}
-				otherShape[name][cmpOrString(r.readShape, "(none)")]++
+				otherShape[name][cmp.Or(r.readShape, "(none)")]++
 			}
 		}
 		if x.isDownload(name, r, vals) {
@@ -504,7 +506,7 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 			if forms[name] == nil {
 				forms[name] = map[string]*latency{}
 			}
-			shape := cmpOrString(r.readShape, "(none)")
+			shape := cmp.Or(r.readShape, "(none)")
 			if forms[name][shape] == nil {
 				forms[name][shape] = &latency{}
 			}
@@ -540,14 +542,14 @@ func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsRepor
 			}
 		}
 		slices.Sort(others)
-		verdict(len(others) == 0, "status", subject, "expected %d; other statuses below 500: %s", d.ExpectedStatus, cmpOrString(strings.Join(others, ", "), "none"))
+		verdict(len(others) == 0, "status", subject, "expected %d; other statuses below 500: %s", d.ExpectedStatus, cmp.Or(strings.Join(others, ", "), "none"))
 		if shapes := otherShape[d.Name]; len(shapes) > 0 {
 			want, _ := readShapeOfQuery(v.Query)
 			var parts []string
 			for _, s := range slices.Sorted(maps.Keys(shapes)) {
 				parts = append(parts, fmt.Sprintf("%s×%d", s, shapes[s]))
 			}
-			verdict(false, "read_shape", subject, "its user agent's lines must read as %q, and these read otherwise: %s", cmpOrString(want, "(none)"), strings.Join(parts, ", "))
+			verdict(false, "read_shape", subject, "its user agent's lines must read as %q, and these read otherwise: %s", cmp.Or(want, "(none)"), strings.Join(parts, ", "))
 		}
 		if len(forms[d.Name]) > 1 {
 			for _, shape := range slices.Sorted(maps.Keys(forms[d.Name])) {
@@ -658,8 +660,8 @@ func issueReadsReport(args []string, out io.Writer) error {
 		return errors.New("usage: loadgen issue-reads-report [-workload f] [-targets f] [-forms f] <step dir>")
 	}
 	step := fs.Arg(0)
-	in, err := readReportInputs(step, cmpOrString(*workloadFile, filepath.Join(step, "workload.json")),
-		cmpOrString(*targetsFile, filepath.Join(step, "targets.json")), cmpOrString(*formsFile, filepath.Join(step, "forms.json")))
+	in, err := readReportInputs(step, cmp.Or(*workloadFile, filepath.Join(step, "workload.json")),
+		cmp.Or(*targetsFile, filepath.Join(step, "targets.json")), cmp.Or(*formsFile, filepath.Join(step, "forms.json")))
 	if err != nil {
 		return err
 	}

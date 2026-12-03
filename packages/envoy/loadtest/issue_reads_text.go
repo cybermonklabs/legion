@@ -229,11 +229,12 @@ func typedIDs(prefix string) textAttrs {
 	return func(index int, _ writesBlock) string { return "#" + prefix + strconv.Itoa(index+1) }
 }
 
-// gzipLength is body's length gzipped at the default level, as the server's compression of a JSON
-// answer writes it (api/response_compression.go).
+// gzipLength is body's length gzipped at gzip.BestSpeed, the level the server's compression of a
+// JSON answer writes it at (api/response_compression.go, gzipWriters), so it is the size the
+// server sends. The level is a constant, so NewWriterLevel cannot refuse it.
 func gzipLength(body []byte) int64 {
 	var out bytes.Buffer
-	writer := gzip.NewWriter(&out)
+	writer, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	_, _ = writer.Write(body)
 	_ = writer.Close()
 	return int64(out.Len())

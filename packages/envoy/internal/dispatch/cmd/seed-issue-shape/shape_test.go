@@ -1,14 +1,15 @@
 package seedissueshape
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // Shape is one shape of a shape file: an issue and what it holds and what points at it, or, with
@@ -280,8 +281,8 @@ func (s Shape) refusal() string {
 		return "subtree is smaller than its children and one issue at each level below them"
 	case tree.Depth == 1 && tree.Size > s.Children:
 		return "subtree holds issues below its children at a depth of 1"
-	case tree.Depth > 32:
-		return "subtree is deeper than refs.IssueDepthCap, 32"
+	case tree.Depth > refs.IssueDepthCap:
+		return "subtree is deeper than refs.IssueDepthCap, " + strconv.Itoa(refs.IssueDepthCap)
 	}
 	if claim := s.Claim; claim != nil {
 		switch {
@@ -366,7 +367,7 @@ func (s Shape) artifactsAloneRefusal() string {
 // artifactsRefusal is the first artifact of artifacts the seed cannot write, or "". An artifact
 // names no owner only in an issue's shape (ownerKind and owner, the issue's).
 func artifactsRefusal(artifacts []Artifact, ownerKind, owner string) string {
-	seen := map[[2]string]bool{}
+	seen := map[string]bool{}
 	for _, a := range artifacts {
 		kind, holder := a.owner(ownerKind, owner)
 		name := fmt.Sprintf("artifact %s of %s %s", a.Name, kind, holder)
@@ -389,10 +390,11 @@ func artifactsRefusal(artifacts []Artifact, ownerKind, owner string) string {
 		if !slugPattern.MatchString(a.Name) || a.Filename == "" {
 			return fmt.Sprintf("%s: a slug of lower-case letters and digits and a filename are needed", name)
 		}
-		if seen[[2]string{holder, a.Name}] {
+		ref := refKey(kind, holder, a.Name)
+		if seen[ref] {
 			return name + " is named twice"
 		}
-		seen[[2]string{holder, a.Name}] = true
+		seen[ref] = true
 		switch {
 		case a.Kind != "doc" && a.Kind != "file" && a.Kind != "image":
 			return fmt.Sprintf("%s: kind %q is not doc, file or image", name, a.Kind)
@@ -454,7 +456,7 @@ func artifactsRefusal(artifacts []Artifact, ownerKind, owner string) string {
 // (files.MaxObjectSize). maxFillerBytes is the largest filler version, which Postgres holds in one
 // integer size column and one text value.
 const (
-	maxServedBytes = 25 << 20
+	maxServedBytes = files.MaxObjectSize
 	maxFillerBytes = 1 << 30
 )
 
@@ -575,8 +577,8 @@ func (a Artifact) plannedVersions() []plannedVersion {
 			version.size++
 		}
 		if !version.markdown {
-			version.mime = cmpOr(a.Mime, defaultMime(a.Kind))
-			version.source = cmpOr(a.Source, sourceObject)
+			version.mime = cmp.Or(a.Mime, defaultMime(a.Kind))
+			version.source = cmp.Or(a.Source, sourceObject)
 		}
 		planned = append(planned, version)
 	}
@@ -593,22 +595,4 @@ func unreadPlace(place, first int, reads map[int]VersionRead) int {
 		}
 	}
 	return unread
-}
-
-func cmpOr(value, fallback string) string {
-	if value != "" {
-		return value
-	}
-	return fallback
-}
-
-// sortedArtifacts is artifacts in the order the seed writes them: by owner, then by name.
-func sortedArtifacts(artifacts []Artifact, ownerKind, owner string) []Artifact {
-	sorted := slices.Clone(artifacts)
-	slices.SortStableFunc(sorted, func(x, y Artifact) int {
-		xKind, xOwner := x.owner(ownerKind, owner)
-		yKind, yOwner := y.owner(ownerKind, owner)
-		return strings.Compare(xKind+"/"+xOwner+"/"+x.Name, yKind+"/"+yOwner+"/"+y.Name)
-	})
-	return sorted
 }

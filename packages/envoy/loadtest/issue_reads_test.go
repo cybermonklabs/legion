@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -20,20 +21,22 @@ const issueReadsFixtures = "testdata/issue-reads"
 
 // The placeholders a committed file may name (the contract's table), by what they stand for.
 var (
-	placeholderIssue    = regexp.MustCompile(`^PRJ[A-Z]+-[0-9]+$`)
-	placeholderProject  = regexp.MustCompile(`^PRJ[A-Z]+$`)
-	placeholderSession  = regexp.MustCompile(`^session-[0-9]+$`)
-	placeholderRef      = regexp.MustCompile(`^(doc|file)-[0-9]+(\.[a-z0-9]+)?$`)
-	placeholderUUID     = regexp.MustCompile(`^00000000-0000-4000-8000-[0-9]{12}$`)
-	placeholderBlock    = regexp.MustCompile(`^block-[0-9]+$`)
-	placeholderAnyValue = regexp.MustCompile(`^(PRJ[A-Z]+(-[0-9]+)?|session-[0-9]+|(doc|file)-[0-9]+(\.[a-z0-9]+)?|00000000-0000-4000-8000-[0-9]{12})$`)
+	placeholderIssue     = regexp.MustCompile(`^PRJ[A-Z]+-[0-9]+$`)
+	placeholderProject   = regexp.MustCompile(`^PRJ[A-Z]+$`)
+	placeholderSession   = regexp.MustCompile(`^session-[0-9]+$`)
+	placeholderRef       = regexp.MustCompile(`^(doc|file)-[0-9]+(\.[a-z0-9]+)?$`)
+	placeholderUUID      = regexp.MustCompile(`^00000000-0000-4000-8000-[0-9]{12}$`)
+	placeholderBlock     = regexp.MustCompile(`^block-[0-9]+$`)
+	placeholderUserAgent = regexp.MustCompile(`^user-agent-[0-9]+$`)
+	placeholderAnyValue  = regexp.MustCompile(`^(PRJ[A-Z]+(-[0-9]+)?|session-[0-9]+|(doc|file)-[0-9]+(\.[a-z0-9]+)?|00000000-0000-4000-8000-[0-9]{12})$`)
 )
 
-// Anywhere in a committed file: a key is what Dispatch's keys look like, and a uuid any uuid.
-var (
-	anyKey  = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
-	anyUUID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-)
+// versionNumber is what a path's {number} may hold: a version's number, which names no object.
+var versionNumber = regexp.MustCompile(`^[0-9]+$`)
+
+// Anywhere in a committed file: a key is what Dispatch's keys look like (anyKey), and a uuid any
+// uuid (anyUUIDPattern).
+var anyKey = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
 
 // copiedUnchanged is what the census's own files, copied unchanged from the census the controller
 // ran, hold that the rules below would otherwise refuse, each exact text with why it names no
@@ -80,7 +83,7 @@ func fieldRefusal(l accessLine, f accessField) string {
 	case "path":
 		return pathRefusal(l.get("route"), f.value)
 	case "user_agent":
-		if f.value == "" || regexp.MustCompile(`^user-agent-[0-9]+$`).MatchString(f.value) {
+		if f.value == "" || placeholderUserAgent.MatchString(f.value) {
 			return ""
 		}
 		name, version, ok := strings.Cut(f.value, "/")
@@ -133,7 +136,7 @@ func pathRefusal(route, escaped string) string {
 		case r == "{id}":
 			grammar = placeholderUUID
 		case r == "{number}":
-			grammar = regexp.MustCompile(`^[0-9]+$`)
+			grammar = versionNumber
 		case r == "{block_id}":
 			grammar = placeholderBlock
 		default:
@@ -169,7 +172,7 @@ func textRefusals(text string) []string {
 			out = append(out, "a key that is no placeholder ("+strings.Repeat("X", len(key))+")")
 		}
 	}
-	for _, id := range anyUUID.FindAllString(text, -1) {
+	for _, id := range anyUUIDPattern.FindAllString(text, -1) {
 		if !placeholderUUID.MatchString(id) {
 			out = append(out, "a uuid that is no placeholder")
 		}
@@ -566,7 +569,7 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 			if math.Abs(v.RatePerSecond-rate) > 1e-9 {
 				t.Errorf("rate %g/s of weights %g, want %g/s", v.RatePerSecond, total, rate)
 			}
-			window := cmpOrString(row.window, windowBaseline)
+			window := cmp.Or(row.window, windowBaseline)
 			if v.Count == nil || v.Count.Window != window || v.Count.Floored != row.floored {
 				t.Errorf("count %+v, want the window %q, floored %t", v.Count, window, row.floored)
 			}

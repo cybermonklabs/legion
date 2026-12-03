@@ -3,16 +3,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
-)
 
-// accessRequestMessage is the msg of the one line Dispatch writes per served request
-// (internal/dispatch/accesslog.Message). Production's request log and the stack's dispatch.log
-// carry the same line.
-const accessRequestMessage = "dispatch: request"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+)
 
 // accessField is one key=value pair of an access line, its value unquoted.
 type accessField struct {
@@ -127,11 +125,13 @@ func (l *accessLine) set(key, value string) {
 
 // clone is a copy that shares nothing with l.
 func (l accessLine) clone() accessLine {
-	return accessLine{fields: append([]accessField(nil), l.fields...)}
+	return accessLine{fields: slices.Clone(l.fields)}
 }
 
-// isRequest reports whether the line is a request's line, not another line of the same log.
-func (l accessLine) isRequest() bool { return l.get("msg") == accessRequestMessage }
+// isRequest reports whether the line is a request's line, the one Dispatch writes per served
+// request (accesslog.Message), which production's request log and the stack's dispatch.log carry
+// alike, and not another line of the same log.
+func (l accessLine) isRequest() bool { return l.get("msg") == accesslog.Message }
 
 // intField is the value of an integer field.
 func (l accessLine) intField(key string) (int, error) {

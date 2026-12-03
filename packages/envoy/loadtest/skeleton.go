@@ -104,11 +104,6 @@ func mediaType(contentType string) string {
 	return media
 }
 
-func isJSONMedia(media string) bool {
-	base, _, _ := strings.Cut(media, ";")
-	return base == "application/json" || strings.HasSuffix(base, "+json")
-}
-
 // skeletonOf is an answer's skeleton. newest is the newest version's number of the document a v1
 // text read answers (whose answer does not name it), 0 for any other read: a v2 row names its
 // own (latest_version). An answer other than a success keeps its status and type alone.
@@ -117,7 +112,7 @@ func skeletonOf(status int, contentType string, body []byte, newest int) (answer
 	if status < 200 || status > 299 {
 		return s, nil
 	}
-	if !isJSONMedia(s.ContentType) {
+	if !jsonMediaType(s.ContentType) {
 		n := int64(len(body))
 		s.Length = &n
 		return s, nil

@@ -2,14 +2,20 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const censusSample = "testdata/issue-reads/census-sample.jsonl"
@@ -104,9 +110,11 @@ func boolCount(b bool) int {
 // census's own form, and holds the shapes to it (censusMismatches): every issue line's counts and
 // artifacts, every artifact one by one with its reads, none twice. The census read as two files,
 // each holding lines the other holds (a target named in both), gives the same shapes and the same
-// map, so one target read twice is read once. Every name the shapes give is a placeholder of the
-// map or one of the shapes' own (SRC, route-<n>, session-<n>). Its negative controls are the same
-// shapes with one artifact taken out and with one count changed, each named.
+// map, so one target read twice is read once; and two census files that read other versions of one
+// target, an artifact id and an owner and a slug, give a census that answers every version either
+// read. Every name the shapes give is a placeholder of the map or one of the shapes' own (SRC,
+// route-<n>, session-<n>). Its negative controls are the same shapes with one artifact taken out
+// and with one count changed, each named.
 func TestTheShapesHoldTheCensusCounts(t *testing.T) {
 	t.Parallel()
 	shapes, census, ph := convertSample(t, censusSample)
@@ -121,6 +129,40 @@ func TestTheShapesHoldTheCensusCounts(t *testing.T) {
 	if !reflect.DeepEqual(stripSources(twice), stripSources(shapes)) || !reflect.DeepEqual(phTwice.Issues, ph.Issues) ||
 		!reflect.DeepEqual(phTwice.Artifacts, ph.Artifacts) {
 		t.Errorf("the census read as two files that share lines gives other shapes or another map than the census read once")
+	}
+	// A later census reads versions written after the first: version 4, which the first read as
+	// missing, and not version 2, which the first read.
+	const laterID = "00000000-0000-4000-8000-000000000024"
+	laterLine := func(target, by string, reads ...string) string {
+		return `{"part":"artifact","target":` + target + `,"resolved_by":"` + by + `","miss":null,"artifact":{"id":"` + laterID +
+			`","kind":"doc","slug":"doc-24","newest":4,"filename":"doc-24.md","versions":4,"owner_kind":"project","owner_key":"PRJC"},` +
+			`"version_reads":[` + strings.Join(reads, ",") + `]}`
+	}
+	versionRead := func(number int, exists bool) string {
+		return fmt.Sprintf(`{"number":%d,"exists":%t,"representation":"markdown","mime":"text/markdown","bytes":700,"source":"row"}`, number, exists)
+	}
+	laterDirectory := t.TempDir()
+	var laterFiles []string
+	for index, reads := range [][]string{{versionRead(2, true), versionRead(4, false)}, {versionRead(4, true)}} {
+		path := filepath.Join(laterDirectory, fmt.Sprintf("census-%d.jsonl", index+1))
+		text := laterLine(`{"id":"`+laterID+`"}`, "id", reads...) + "\n" +
+			laterLine(`{"owner_kind":"project","owner":"PRJC","ref":"doc-24"}`, "slug", reads...) + "\n"
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		laterFiles = append(laterFiles, path)
+	}
+	_, laterCensus, err := readShapesCensus(laterFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, answer := range map[string]censusAnswer{
+		"the artifact id":        laterCensus.ids[laterID],
+		"the owner and the slug": laterCensus.refs[ownerRef{"project", "PRJC", "doc-24"}],
+	} {
+		if want := map[int]bool{2: true, 4: true}; !maps.Equal(answer.versions, want) {
+			t.Errorf("two census files that read other versions of %s answer its versions %v, want %v: every version either read", target, answer.versions, want)
+		}
 	}
 	names := map[string]bool{"SRC": true}
 	for _, values := range []map[string]string{ph.Issues, ph.Projects, ph.Sessions} {
@@ -301,5 +343,78 @@ func TestTheWritesTextHoldsTheRecordedStructure(t *testing.T) {
 	}
 	if text, err := structuredMarkdown("PRJA-1/doc-1", 100, blocks, typedIDs("t")); err == nil {
 		t.Errorf("structuredMarkdown of 100 bytes for blocks of 2,710 answers %d bytes and no error", len(text))
+	}
+}
+
+// TestAnUploadWithNoVersionToHoldReadsNothingBack holds the writes' upload to reading a version
+// back only where it has one to hold: the plan document writeCoverage uploads as plan.md, which
+// the server stores at the slug plan-md, an address its name does not give, is uploaded with no
+// version to hold and reads nothing back. Its control is an upload with a version to hold, which
+// reads it back: the pool's address answers nothing, so that read fails.
+func TestAnUploadWithNoVersionToHoldReadsNothingBack(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/PRJA-1/artifacts" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	// The pool dials nothing until it is used, so only a read back reaches the address.
+	pool, err := pgxpool.New(context.Background(), "postgres://u:p@127.0.0.1:1/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	w := &issueReadsWriter{api: newAPI(srv.URL, "token", 1), pool: pool}
+	if err := w.upload(context.Background(), artifactRef{"issue", "PRJA-1", "plan.md"}, "The plan.\n", 0); err != nil {
+		t.Errorf("the upload of plan.md with no version to hold = %v, want it done without a read back", err)
+	}
+	if err := w.upload(context.Background(), artifactRef{"issue", "PRJA-1", "doc-1"}, "The spec.\n", 4); err == nil {
+		t.Errorf("the upload of doc-1 with version 4 to hold read no version back")
+	}
+}
+
+// TestTheReadbackCountsEveryArtifactTheWritesAdded holds the read-back's count of an issue's
+// artifacts to the shapes' and to every artifact the writes added to the issue (a coverage
+// target's two serving documents and its plan): an issue that answers that many is no difference,
+// and its control, one that answers one fewer, is named by its artifacts.
+func TestTheReadbackCountsEveryArtifactTheWritesAdded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		answered    int
+		differences int
+	}{{4, 0}, {3, 1}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/issues/PRJA-1":
+				fmt.Fprintf(w, `{"key":"PRJA-1","comment_count":0,"artifacts":[%s],"children":[],"blocks":[]}`,
+					strings.TrimSuffix(strings.Repeat("{},", row.answered), ","))
+			case "/api/v1/issues/PRJA-1/asks":
+				fmt.Fprint(w, `[]`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		r := &readbackRun{api: newAPI(srv.URL, "token", 1),
+			shapes: []seedShape{{Key: "PRJA-1", Artifacts: []seedArtifact{{Name: "doc-1", Filename: "doc-1.md", Kind: "doc", Primary: true, Versions: 1}}}},
+			targets: issueReadsTargets{Artifacts: map[string]seededArtifact{
+				"doc-1":                  {OwnerKind: "issue", Owner: "PRJA-1"},
+				"coverage-checks-prja-1": {OwnerKind: "issue", Owner: "PRJA-1"},
+				"coverage-plan-prja-1":   {OwnerKind: "issue", Owner: "PRJA-1"},
+				"plan-md":                {OwnerKind: "issue", Owner: "PRJA-1"},
+			}},
+		}
+		err := r.checkIssues(context.Background())
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.differences) != row.differences || (row.differences > 0 && !strings.Contains(r.differences[0], ".artifacts")) {
+			t.Errorf("PRJA-1 answering %d artifacts, its shape's one and the writes' three, reads back as %q; want %d differences of its artifacts",
+				row.answered, r.differences, row.differences)
+		}
 	}
 }

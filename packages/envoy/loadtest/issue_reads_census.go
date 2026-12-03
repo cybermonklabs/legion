@@ -18,16 +18,16 @@ import (
 
 // censusLine is one census line, holding the members of every part this package reads.
 type censusLine struct {
-	Part    string          `json:"part"`
-	Key     string          `json:"key"`
-	Found   *bool           `json:"found"`
-	Project string          `json:"project"`
-	Session string          `json:"session"`
-	Members []censusMember  `json:"members"`
-	Target  *censusTarget   `json:"target"`
-	By      string          `json:"resolved_by"`
-	Miss    *string         `json:"miss"`
-	Row     *censusArtifact `json:"artifact"`
+	Part    string           `json:"part"`
+	Key     string           `json:"key"`
+	Found   *bool            `json:"found"`
+	Project string           `json:"project"`
+	Session string           `json:"session"`
+	Members []censusArtifact `json:"members"`
+	Target  *censusTarget    `json:"target"`
+	By      string           `json:"resolved_by"`
+	Miss    *string          `json:"miss"`
+	Row     *censusArtifact  `json:"artifact"`
 	Reads   []struct {
 		Number int  `json:"number"`
 		Exists bool `json:"exists"`
@@ -44,19 +44,9 @@ type censusTarget struct {
 	ID        string `json:"id"`
 }
 
-// censusArtifact is what the census says of one artifact.
+// censusArtifact is what the census says of one artifact: a part artifact line's, or a member of
+// a project's or a session's page. A session's member names no owner: the session is its owner.
 type censusArtifact struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Slug      string `json:"slug"`
-	Filename  string `json:"filename"`
-	OwnerKind string `json:"owner_kind"`
-	Owner     string `json:"owner_key"`
-}
-
-// censusMember is one member of a project's or a session's page. A session's member names no
-// owner: the session is its owner.
-type censusMember struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
 	Slug      string `json:"slug"`
@@ -152,13 +142,13 @@ func (c *issueCensus) add(raw []byte) error {
 	case "project":
 		c.projects[line.Project] = c.projects[line.Project] || (line.Found != nil && *line.Found)
 		for _, m := range line.Members {
-			c.know(censusArtifact(m))
+			c.know(m)
 		}
 	case "session":
 		c.sessions[line.Session] = true
 		for _, m := range line.Members {
 			m.OwnerKind, m.Owner = "session", line.Session
-			c.know(censusArtifact(m))
+			c.know(m)
 		}
 	case "artifact":
 		if line.Target == nil {
@@ -176,6 +166,21 @@ func (c *issueCensus) add(raw []byte) error {
 		}
 		for _, r := range line.Reads {
 			answer.versions[r.Number] = r.Exists
+		}
+		// A target two census files name (a later census reading versions written after the
+		// first) keeps every version each file read, and the artifact the first resolved it to.
+		held, ok := c.refs[ownerRef{line.Target.OwnerKind, line.Target.Owner, line.Target.Ref}]
+		if t := line.Target; t.ID != "" {
+			held, ok = c.ids[t.ID]
+		}
+		if ok {
+			for number, exists := range answer.versions {
+				held.versions[number] = held.versions[number] || exists
+			}
+			if held.id == "" && answer.id != "" {
+				held.id, held.miss, held.by = answer.id, "", answer.by
+			}
+			answer = held
 		}
 		if t := line.Target; t.ID != "" {
 			c.ids[t.ID] = answer

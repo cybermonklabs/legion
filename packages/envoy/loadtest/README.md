@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan`, `issue-reads-redact`, `issue-reads-rates`, `issue-reads` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan`, `issue-reads-redact`, `issue-reads-rates`, `issue-reads`, `issue-reads-forms`, `issue-reads-report`, `issue-reads-skeleton`, `issue-reads-v1same`, `issue-reads-shapes`, `issue-reads-capture-writes`, `issue-reads-writes`, `issue-reads-readback` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -90,7 +90,7 @@ same step before and after its change, and compares the two rows.
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation) and `meta.json` `replay` |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
 | `zz_loadtest_pprof.go.txt` | The pprof listener a Dispatch tree without `cmd/dispatch/pprof.go` gets when `stack.sh` builds it from another commit |
-| `accessline.go`, `issue_reads_redact.go`, `issue_reads_census.go`, `issue_reads_rates.go`, `issue_reads.go`, `issue-reads-workload.json`, `testdata/issue-reads/` | The issue-read run: the access-line parser, the redaction, the census reader, the rates and workload builder, the driver, the workload file and the run's fixtures (The issue-read run, below) |
+| `accessline.go`, `issue_reads_redact.go`, `issue_reads_census.go`, `issue_reads_rates.go`, `issue_reads.go`, `issue_reads_shapes.go`, `issue_reads_capture.go`, `issue_reads_writes.go`, `issue_reads_text.go`, `issue_reads_readback.go`, `issue_reads_forms.go`, `issue_reads_report.go`, `skeleton.go`, `issue_reads_v1same.go`, `issue-reads-workload.json`, `testdata/issue-reads/` | The issue-read run: the access-line parser, the redaction, the census reader, the rates and workload builder, the driver, the shapes of the seed, the capture of `writes.json`, the writes and `targets.json`, the synthetic text, the read-back, the dry pass of the forms, the report, the answer skeletons, c-v1-same's comparison, the workload file and the run's fixtures (The issue-read run, below, "Its files") |
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
 | `refs-sample-2026-10-27.json` | The reference seed's input: for each of 160 production issues sampled on 2026-10-27, the version count of every member of its references answer. 160 arrays of numbers, no issue key and no name. |
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
@@ -176,7 +176,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_DISPATCH_ENV` | unset | A file of `NAME=value` lines appended to Dispatch's environment when `stack.sh` starts it, which is how the spec loop's stack points Dispatch at `loadgen stub-embed` (The embedding gate and the stub embedder, below). A line that is not `NAME=value`, and a file that cannot be read, are refused naming the file. It is a file rather than a variable so a key never reaches another process's argv or environment listing. |
 | `LOADTEST_GOMAXPROCS` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | Dispatch's `GOMAXPROCS` (`run-step.sh --replay --gomaxprocs`), which `stack.sh` sets in Dispatch's environment. An explicit `GOMAXPROCS` overrides Go's own default, which since Go 1.25 follows the CPU affinity mask and the cgroup quota. The unpinned shell's nproc gave Dispatch `GOMAXPROCS` values of 32 and 48 when it was pinned to two CPUs. #2402's server change sizes admission lanes by `runtime.GOMAXPROCS`; this tree's Dispatch has no such lanes. With the server list set, `GOMAXPROCS` is the list's CPU count, each CPU counted once (`common.sh` `gomaxprocs`), and a value that differs from that count is refused, naming both numbers, before anything starts (`run-step.sh`, `run-series.sh`, and every `stack.sh` command that starts Dispatch). `meta.json` records the `GOMAXPROCS` Dispatch runs with, read back from its process, beside `server_cpus` and `server_cpu_count`, and a step where it is not that count is refused before its window opens (The step directory, below). |
 | `LOADTEST_REPLAY_ISSUE` | unset | The issue the replay's bundle and seed parts are file artifacts of. `stack.sh replay-get` and a `run-step.sh --replay` step require it and refuse before they start without it; the manifest names no issue. To find it, search Dispatch for the bundle parts' name before `.tar.zst` (the manifest's `bundle.parts[].file`; for this manifest, `dispatch search --query 'linux-replay-2026-10-26'`): among the hits is that issue's comment naming the parts. A search for the manifest's file name does not find it. |
-| `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | unset | Read by `stack.sh replay-get` alone, in its own shell, to download the replay's parts. |
+| `DISPATCH_URL`, `DISPATCH_TOKEN_FILE` | unset | Read by `stack.sh replay-get`, in its own shell, to download the replay's parts, and by the issue-read run's two production captures, `loadgen issue-reads-capture-writes` and `loadgen issue-reads-skeleton capture`, which run as the bare binary for that reason (The issue-read run, below). |
 | `LOADTEST_NO_RESUME` | unset | `1`, under consumer delivery, leaves the resume point out of every registration's `delivery`, as a plugin sends that never wrote a frame. `stack.sh loadgen` passes it to `loadgen run`. |
 | `LOADTEST_SERVER_CPUS` | unset | A CPU list as `taskset -c` reads it (`0`, `0-3`, `0,2`): `stack.sh` starts Postgres, the latency proxy, NATS, the listener, `envoy_proxy` and Dispatch under `taskset -c` this list, on every start, restart and reset, and `restart-step.sh` restarts its listener on it, and Dispatch's `GOMAXPROCS` is its CPU count (`LOADTEST_GOMAXPROCS`, above). Unset pins nothing. `summary.json` records it as `config.server_cpus`, and `meta.json` as `server_cpus`, with its CPU count, `server_cpu_count`. |
 | `LOADTEST_GENERATOR_CPUS` | unset | A CPU list for the generator, or `auto`: every `stack.sh loadgen`, `loadgen run` and its samplers among them, runs under `taskset -c` this list; beside `LOADTEST_SERVER_CPUS` under a pod CPU quota, `auto` and an unset list are the CPUs the quota leaves the generator, and a list too wide for the quota is refused (The pod's CPU quota, below), and otherwise unset pins nothing. `summary.json` records the list the generator ran on as `config.generator_cpus`, and `meta.json` as `generator_cpus`. |
@@ -3198,52 +3198,91 @@ a variant of its own (`<variant>-miss`), sent at its line's weight and expected 
 
 ### The commands
 
+`stack.sh loadgen` starts loadgen under `env -i` with the stack's environment alone
+(`loadgen_env`), from `$LOADTEST_ROOT`. So it drops `DISPATCH_URL` and `DISPATCH_TOKEN_FILE`, the
+pod's own Dispatch credential the two production captures (`issue-reads-skeleton capture`,
+`issue-reads-capture-writes`) read from their environment, and a relative path given to it names a
+file under the stack's root, not under the repository. The captures, and the commands that read
+and write files alone (`issue-reads-redact`, `issue-reads-rates`, `issue-reads-shapes`,
+`issue-reads-report`, `issue-reads-v1same`), therefore run as the bare binary `stack.sh setup`
+builds, `"$LOADTEST_ROOT/bin/loadgen"`, from `packages/envoy`, as `replay-fetch` does (The replay,
+above). The commands that read the stack `stack.json` names (`issue-reads-writes`,
+`issue-reads-readback`, `issue-reads-skeleton compare`, `issue-reads-forms`, `issue-reads`) run
+through `stack.sh loadgen` from the repository root. Each run file (the capture's lines, the
+census, the map, the rates, the shapes, `writes.json`, `skeletons.json`, `targets.json`,
+`forms.json`, the OpenAPI documents) is named by its path under `$LOADTEST_ROOT/issue-reads`, and
+each step directory under `$LOADTEST_ROOT/runs`, so one path names a file from either directory;
+the committed workload is `loadtest/issue-reads-workload.json` from `packages/envoy`, and its
+absolute path through `stack.sh loadgen`. `LOADTEST_ROOT` is set in your shell as `stack.sh` reads
+it.
+
+From `packages/envoy`, the bare binary:
+
 ```bash
+mkdir -p "$LOADTEST_ROOT/issue-reads"
 # A committed fixture from production's lines; -map keeps one placeholder a name across fixtures.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-redact -in <lines> -out loadtest/testdata/issue-reads/<fixture>.log \
-  -census <census.jsonl> -map <map.json> -header '<what the fixture is, and where its capture is>'
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-redact -in "$LOADTEST_ROOT/issue-reads/<lines>" -out loadtest/testdata/issue-reads/<fixture>.log \
+  -census "$LOADTEST_ROOT/issue-reads/census.jsonl" -map "$LOADTEST_ROOT/issue-reads/map.json" \
+  -header '<what the fixture is, and where its capture is>'
 # The rates, the placeholder map (extended where it exists) and the workload, from the capture's
 # three reads of the day (<timestamp>\t<window>\t<line>): a sampled line under 1 s and not 5xx weighs
 # 180 (one 5 s window in each 15 minutes), a line of the exact scans of lines of 1 s or more and of
 # 5xx lines weighs 1; and every line of the newest window, for a route the day holds no line of.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-rates -sample sample.log.gz -slow slow.log.gz -5xx 5xx.log.gz \
-  -recent recent.log -recent-from <RFC 3339> -recent-to <RFC 3339> [-floor 600] \
-  -census census.jsonl [-census census-2.jsonl] -ranking ranking.json -named <issue,...> -source <rates document> \
-  -map-out map.json -rates-out rates.json -workload-out loadtest/issue-reads-workload.json
-# Production's answers of the workload's targets (each cohort issue's, and a sample of 200 others of
-# each variant), with the pod's own Dispatch credential (DISPATCH_URL, DISPATCH_TOKEN_FILE) at 5 reads
-# a second at most, as their skeletons under the placeholders: skeletons.json.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-skeleton capture -workload loadtest/issue-reads-workload.json \
-  -census census.jsonl [-census census-2.jsonl] -map map.json -out skeletons.json [-sample 200] [-rng-seed 20261203]
-# The dry pass of P10, on the seeded stack in stack.json before the clock: forms.json.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-forms -workload loadtest/issue-reads-workload.json -targets targets.json \
-  -out forms.json [-log <dispatch.log>] [-parallel N]
-# The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json).
-packages/envoy/loadtest/stack.sh loadgen issue-reads -workload loadtest/issue-reads-workload.json -targets targets.json \
-  -forms forms.json -duration 30m -out <step dir> [-rng-seed N] [-max-in-flight N]
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-rates -sample "$LOADTEST_ROOT/issue-reads/sample.log.gz" \
+  -slow "$LOADTEST_ROOT/issue-reads/slow.log.gz" -5xx "$LOADTEST_ROOT/issue-reads/5xx.log.gz" \
+  -recent "$LOADTEST_ROOT/issue-reads/recent.log" -recent-from <RFC 3339> -recent-to <RFC 3339> [-floor 600] \
+  -census "$LOADTEST_ROOT/issue-reads/census.jsonl" [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] \
+  -ranking "$LOADTEST_ROOT/issue-reads/ranking.json" -named <issue,...> -source <rates document> \
+  -map-out "$LOADTEST_ROOT/issue-reads/map.json" -rates-out "$LOADTEST_ROOT/issue-reads/rates.json" \
+  -workload-out loadtest/issue-reads-workload.json
 # The shape file of the seed from the census (-census once for each file; a target two files name
 # is read once), the map extended where it exists; with -text-targets writes.json the documents the
 # writes upload the newest version of are marked, so the SQL seed writes every version but that one.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-shapes -census census.jsonl [-census census-2.jsonl] \
-  -map-out map.json -shapes-out shapes.json [-text-targets writes.json]
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-shapes -census "$LOADTEST_ROOT/issue-reads/census.jsonl" \
+  [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] -map-out "$LOADTEST_ROOT/issue-reads/map.json" \
+  -shapes-out "$LOADTEST_ROOT/issue-reads/shapes.json" [-text-targets "$LOADTEST_ROOT/issue-reads/writes.json"]
 # What production answers for the writes, read with the pod's own Dispatch credential (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures and placeholders alone.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-capture-writes -census census.jsonl -map map.json \
-  -out writes.json [-workload loadtest/issue-reads-workload.json]
-# On the seeded stack in stack.json, Dispatch running: the writes, then targets.json.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-writes -shapes shapes.json -writes writes.json -targets-out targets.json
-# Every count of the shapes read back through the stack's API, then the skeleton comparison (each
-# schema flag once for the v1 OpenAPI document and once for the v2 one); exit 1 on a difference.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-readback -shapes shapes.json -targets targets.json -skeletons skeletons.json \
-  [-schemas deployed-openapi.json -schemas deployed-openapi-v2.json -base-schemas base-openapi.json -base-schemas base-openapi-v2.json]
-# The skeleton comparison alone.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-skeleton compare -skeletons skeletons.json -targets targets.json \
-  [-schemas deployed-openapi.json -base-schemas base-openapi.json]
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-capture-writes -census "$LOADTEST_ROOT/issue-reads/census.jsonl" \
+  -map "$LOADTEST_ROOT/issue-reads/map.json" -out "$LOADTEST_ROOT/issue-reads/writes.json" \
+  [-workload loadtest/issue-reads-workload.json]
+# Production's answers of the workload's targets (each cohort issue's, and a sample of 200 others of
+# each variant), with the pod's own Dispatch credential (DISPATCH_URL, DISPATCH_TOKEN_FILE) at 5 reads
+# a second at most, as their skeletons under the placeholders: skeletons.json.
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-skeleton capture -workload loadtest/issue-reads-workload.json \
+  -census "$LOADTEST_ROOT/issue-reads/census.jsonl" [-census "$LOADTEST_ROOT/issue-reads/census-2.jsonl"] \
+  -map "$LOADTEST_ROOT/issue-reads/map.json" -out "$LOADTEST_ROOT/issue-reads/skeletons.json" [-sample 200] [-rng-seed 20261203]
 # One step directory judged: the driver's files, dispatch.log, and the workload, targets.json and
 # forms.json the driver sent (workload.json, targets.json, forms.json in the step, or the flags).
-packages/envoy/loadtest/stack.sh loadgen issue-reads-report [-workload <f>] [-targets <f>] [-forms <f>] <step dir>
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-report [-workload <f>] [-targets <f>] [-forms <f>] "$LOADTEST_ROOT/runs/<step>"
 # c-v1-same's comparison of the base's and the head's captures.
-packages/envoy/loadtest/stack.sh loadgen issue-reads-v1same compare -base <base capture dir> -head <head capture dir>
+"$LOADTEST_ROOT/bin/loadgen" issue-reads-v1same compare -base <base capture dir> -head <head capture dir>
+```
+
+From the repository root, on the stack:
+
+```bash
+# On the seeded stack in stack.json, Dispatch running: the writes, then targets.json.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-writes -shapes "$LOADTEST_ROOT/issue-reads/shapes.json" \
+  -writes "$LOADTEST_ROOT/issue-reads/writes.json" -targets-out "$LOADTEST_ROOT/issue-reads/targets.json"
+# Every count of the shapes read back through the stack's API, then the skeleton comparison (each
+# schema flag once for the v1 OpenAPI document and once for the v2 one); exit 1 on a difference.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-readback -shapes "$LOADTEST_ROOT/issue-reads/shapes.json" \
+  -targets "$LOADTEST_ROOT/issue-reads/targets.json" -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
+  [-schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi.json" -schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi-v2.json" \
+  -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi.json" -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi-v2.json"]
+# The skeleton comparison alone.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-skeleton compare -skeletons "$LOADTEST_ROOT/issue-reads/skeletons.json" \
+  -targets "$LOADTEST_ROOT/issue-reads/targets.json" [-schemas "$LOADTEST_ROOT/issue-reads/deployed-openapi.json" \
+  -base-schemas "$LOADTEST_ROOT/issue-reads/base-openapi.json"]
+# The dry pass of P10, on the seeded stack in stack.json before the clock: forms.json.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-forms -workload "$PWD/packages/envoy/loadtest/issue-reads-workload.json" \
+  -targets "$LOADTEST_ROOT/issue-reads/targets.json" -out "$LOADTEST_ROOT/issue-reads/forms.json" \
+  [-log "$LOADTEST_ROOT/logs/dispatch.log"] [-parallel N]
+# The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json).
+packages/envoy/loadtest/stack.sh loadgen issue-reads -workload "$PWD/packages/envoy/loadtest/issue-reads-workload.json" \
+  -targets "$LOADTEST_ROOT/issue-reads/targets.json" -forms "$LOADTEST_ROOT/issue-reads/forms.json" -duration 30m \
+  -out "$LOADTEST_ROOT/runs/<step>" [-rng-seed N] [-max-in-flight N]
 ```
 
 `issue-reads-rates` holds each route the baseline publishes a count of to that count: a total
@@ -3346,9 +3385,15 @@ target's, the older version's row taking the same text (its doc comment says how
 and no field outside its placeholders. `TestTheRatesReachEachSeededTarget` builds the rates of
 `rates-lines.log` over `census-sample.jsonl`. `TestTheShapesHoldTheCensusCounts` converts
 `census-sample.jsonl` and holds every count of it to the shapes, read once as one file and once
-as two that share lines, with a lost artifact and a changed count as its negative controls;
+as two that share lines, with a lost artifact and a changed count as its negative controls, and
+holds two census files that read other versions of one target to a census that answers every
+version either read;
 `TestTheTextTargetsMarkTheDocumentsTheWritesUpload` holds the marks `writes.json` makes, and
 `TestTheWritesTextHoldsTheRecordedStructure` the writes' text to its structure and its exact size.
+`TestAnUploadWithNoVersionToHoldReadsNothingBack` holds the writes' upload of `plan.md`, which the
+server stores as `plan-md`, to reading no version back, and
+`TestTheReadbackCountsEveryArtifactTheWritesAdded` the read-back's count of an issue's artifacts to
+every document the writes added to it.
 `TestTheDriverSpreadsEachVariantByItsWeights` holds the driver's draw to the weights.
 `TestTheFormChoiceTakesTheSlowestMeasuredForm` holds the dry pass's choice to `forms-lines.log`.
 `TestTheAccessReportJudgesEachLimit` holds the report to each limit, each row a step directory of

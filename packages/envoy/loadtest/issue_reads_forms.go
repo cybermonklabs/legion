@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -273,7 +275,7 @@ func formatCut(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.
 func (c *cutFinder) deepest(ownerKind, owner string) (seededArtifact, bool) {
 	var best seededArtifact
 	found := false
-	for _, name := range slicesSortedKeys(c.targets.Artifacts) {
+	for _, name := range slices.Sorted(maps.Keys(c.targets.Artifacts)) {
 		a := c.targets.Artifacts[name]
 		if a.OwnerKind == ownerKind && a.Owner == owner && a.Kind == "doc" && a.Newest > best.Newest {
 			best, found = a, true
@@ -318,15 +320,6 @@ func (c *cutFinder) cut(v workloadVariant, t readTarget) (string, error) {
 		return c.versionCut(a.ID, t.Number)
 	}
 	return c.versionCut(a.ID, max((a.Newest+1)/2, 1))
-}
-
-func slicesSortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // stackLogFile is the log the running Dispatch writes, as stack.json records it.
@@ -427,7 +420,7 @@ func runIssueReadsForms(args []string) error {
 				for range formsWarmReads {
 					if _, _, err := s.read(ctx, p.path, p.Query, formsAgentPrefix+"warm", p.person); err != nil {
 						mu.Lock()
-						failed = cmpOrError(failed, fmt.Errorf("%s %s ?%s: %w", p.Variant, targetText(p.Target), p.Query, err))
+						failed = cmp.Or(failed, fmt.Errorf("%s %s ?%s: %w", p.Variant, targetText(p.Target), p.Query, err))
 						mu.Unlock()
 						return
 					}
@@ -436,7 +429,7 @@ func runIssueReadsForms(args []string) error {
 					status, code, err := s.read(ctx, p.path, p.Query, p.UserAgent, p.person)
 					if err != nil {
 						mu.Lock()
-						failed = cmpOrError(failed, fmt.Errorf("%s %s ?%s: %w", p.Variant, targetText(p.Target), p.Query, err))
+						failed = cmp.Or(failed, fmt.Errorf("%s %s ?%s: %w", p.Variant, targetText(p.Target), p.Query, err))
 						mu.Unlock()
 						return
 					}
@@ -478,13 +471,6 @@ func runIssueReadsForms(args []string) error {
 		return fmt.Errorf("%d forms or misses refused: the run stops before the clock", len(result.Refused))
 	}
 	return nil
-}
-
-func cmpOrError(a, b error) error {
-	if a != nil {
-		return a
-	}
-	return b
 }
 
 // checkMisses reads each target of each recorded-miss variant once and records its status.

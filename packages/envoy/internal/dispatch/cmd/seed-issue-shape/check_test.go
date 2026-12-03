@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -217,7 +218,8 @@ func checkTheRefusals(t *testing.T) {
 			t.Errorf("a shape that breaks the rule %q is refused %q", refused.want, got)
 		}
 	}
-	// Each shape production holds that the seed before refused: written now.
+	// Each shape production holds that the seed before refused, and two artifacts of one name whose
+	// owners, a project and a session, share a key and an id: written now.
 	for _, kept := range []struct {
 		holds string
 		shape func() Shape
@@ -228,6 +230,9 @@ func checkTheRefusals(t *testing.T) {
 		{"document mentions beside fewer current relations than citing documents",
 			oneObject(func(s *Shape) { s.CurrentRelations, s.TupleRows, s.DocumentMentions = 1, 6, 1 })},
 		{"an artifact with no version", listed(1, func(s *Shape) { s.Artifacts[0].Versions, s.Artifacts[0].Bytes = 0, 0 })},
+		{"a project's document and a session's picture of one name, the session's id the project's key", listed(1, func(s *Shape) {
+			s.Artifacts = append(s.Artifacts, Artifact{Name: "doc-5", Filename: "doc-5.png", Kind: "image", OwnerKind: ownerSession, Owner: "PRJA", Versions: 1, Bytes: 1})
+		})},
 	} {
 		if got := kept.shape().refusal(); got != "" {
 			t.Errorf("a shape that holds %s, which production holds, is refused %q", kept.holds, got)
@@ -240,8 +245,9 @@ const checkedBucket = "seed-issue-shape"
 
 // checkTheCounts seeds the checked list and the one-object shape into a database of the test's
 // own, with a file store of its own, and holds each count the seed reads back to what the shapes
-// imply (wantCounts, artifactMismatches). Then it reads the checked list back through Dispatch's
-// own routes, on a server over the same database and file store (checkTheReads).
+// imply (wantCounts, artifactMismatches, checkTheArtifactReadBack). Then it reads the checked list
+// back through Dispatch's own routes, on a server over the same database and file store
+// (checkTheReads).
 func checkTheCounts(t *testing.T) {
 	database := storetest.Open(t)
 	filestest.ServeS3(t, checkedBucket)
@@ -282,7 +288,41 @@ func checkTheCounts(t *testing.T) {
 		t.Errorf("PRJA-1/doc-2 holds %d versions over %d s, want 3 over 2 s", versions, spread)
 	}
 	t.Logf("the seed of the checked shapes reads back %+v", report)
+	checkTheArtifactReadBack(t, database, shapes)
 	checkTheReads(t, newReadServer(t, database, fileStore), database)
+}
+
+// checkTheArtifactReadBack holds artifactMismatches, over the seeded database, to naming an
+// artifact whose version_count is not its count of versions by that version_count, and to reading
+// the artifacts of a schema before artifacts.version_count (migration 20261203071000), the base
+// build's, at which ISSUE_SHAPE_MIGRATE_THROUGH seeds: each in a transaction rolled back after it,
+// the second with the column dropped.
+func checkTheArtifactReadBack(t *testing.T, database *store.Store, shapes []Shape) {
+	ctx := t.Context()
+	for _, row := range []struct {
+		change string
+		want   []string
+	}{
+		{`update artifacts set version_count = 99 where ref_key = 'PRJA/doc-5'`,
+			[]string{"artifact PRJA/doc-5: a doc of 2 versions (version_count 99), and the shape gives a doc of 2"}},
+		{`alter table artifacts drop column version_count cascade`, nil},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, row.change); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: %v", row.change, err)
+		}
+		lines, err := artifactMismatches(ctx, tx, shapes)
+		if rollback := tx.Rollback(ctx); rollback != nil {
+			t.Fatal(rollback)
+		}
+		if err != nil || !slices.Equal(lines, row.want) {
+			t.Errorf("the artifacts read back after %s = %q, %v; want %q", row.change, lines, err, row.want)
+		}
+	}
 }
 
 // checkedServerURL is the URL the check's server names itself by.
@@ -354,9 +394,10 @@ func readJSON[T any](t *testing.T, handler http.Handler, target string, person b
 // (GET /api/v1/issues/{key}/asks, by its node's state as every read of an ask picks it), so a
 // seed whose open count matches and whose total does not fails; each served version by a
 // download, its content type and its length, from the file store or the row, and the JSON
-// file's gzip size; the project's and the session's lists; the issue's v1 read, whose route the
-// roster read answers a route_status for, with no claim; and the issue at a cut after its
-// creation, which the read finds, and before it, which it does not.
+// file's gzip size, which is the size of the server's own gzip answer of it; the project's and the
+// session's lists; the issue's v1 read, whose route the roster read answers a route_status for,
+// with no claim; and the issue at a cut after its creation, which the read finds, and before it,
+// which it does not.
 func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 	type askRow struct {
 		State string `json:"state"`
@@ -411,6 +452,15 @@ func checkTheReads(t *testing.T, handler http.Handler, database *store.Store) {
 		if download.ref == "PRJA-1/file-4" {
 			if got := gzipSize(body); got < 9000*95/100 || got > 9000*105/100 {
 				t.Errorf("the JSON file's bytes gzip to %d bytes, want within 5%% of 9000", got)
+			}
+			request := httptest.NewRequest(http.MethodGet, target, nil)
+			request.Header.Set("Authorization", "Bearer agent-token")
+			request.Header.Set("Accept-Encoding", "gzip")
+			compressed := httptest.NewRecorder()
+			handler.ServeHTTP(compressed, request)
+			if compressed.Header().Get("Content-Encoding") != "gzip" || int64(compressed.Body.Len()) != gzipSize(body) {
+				t.Errorf("the JSON file's answer to a caller that takes gzip is %d bytes (Content-Encoding %q), and gzipSize gives its bytes %d",
+					compressed.Body.Len(), compressed.Header().Get("Content-Encoding"), gzipSize(body))
 			}
 		}
 	}

@@ -255,11 +255,12 @@ func gzipShaped(random *rand.Rand, size, target int64) []byte {
 	return best
 }
 
-// gzipSize is the length of body gzipped at the default level, as the server's compression
-// writes it.
+// gzipSize is the length of body gzipped at gzip.BestSpeed, the level the server's compression
+// writes an answer at (api/response_compression.go, gzipWriters), so it is the size the server
+// sends. The level is a constant, so NewWriterLevel cannot refuse it.
 func gzipSize(body []byte) int64 {
 	var out bytes.Buffer
-	writer := gzip.NewWriter(&out)
+	writer, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	_, _ = writer.Write(body)
 	_ = writer.Close()
 	return int64(out.Len())
