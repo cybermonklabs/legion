@@ -16,7 +16,6 @@ import { type Write, Writes, writeRetries, writesOf } from "../writes/write-stor
 import {
   boardDropChangeWrite,
   boardPlaceWrite,
-  type DropChange,
   type GivenUpPlace,
   movedOnTheBoard,
   placeNotKeptMessage,
@@ -150,7 +149,7 @@ test("a reload keeps a given-up place and takes it up again, refused, from its k
 
 /** The drop of ACME-2 whose question chose `include_parent`: the card, and the change. Its answer
  *  is the route's own as the real server wrote it (`fixtureAnswer`). */
-const drop: DropChange = { card: "ACME-2" };
+const drop: GivenUpPlace = { key: "ACME-2" };
 const chosen: StatusChangeInput = { include_parent: true, status: "in_progress" };
 
 /** Presses the drop's chosen change on `writes`, as the board's question makes it
@@ -162,8 +161,8 @@ function pressChosenChange(writes: Writes): Promise<unknown> {
     kind: boardDropChangeWrite,
     label: "ACME-2 set to In progress",
     presentation: "indicator",
-    request: statusChangeRequest(drop.card, chosen),
-    target: `issue:${drop.card}`,
+    request: statusChangeRequest(drop.key, chosen),
+    target: `issue:${drop.key}`,
   });
 }
 
@@ -195,8 +194,8 @@ test("a chosen change a reload took up says, once it lands, that the card's plac
       after.resume("alice");
       await settle();
       expect(statusChanges.mock.calls.map(([key, input]) => [key, input])).toEqual([
-        [drop.card, chosen],
-        [drop.card, chosen],
+        [drop.key, chosen],
+        [drop.key, chosen],
       ]);
       expect(
         readAgain,
@@ -206,11 +205,57 @@ test("a chosen change a reload took up says, once it lands, that the card's plac
       expect(more).toEqual([]);
       expect([said?.kind, said?.detail, said?.label]).toEqual([
         "board-place",
-        { key: drop.card },
-        movedOnTheBoard(drop.card),
+        { key: drop.key },
+        movedOnTheBoard(drop.key),
       ]);
-      expect(refusalOf(said)).toBe(placeNotKeptMessage(drop.card));
+      expect(refusalOf(said)).toBe(placeNotKeptMessage(drop.key));
       expect(said === undefined ? undefined : writeRetries(said)).toBe(false);
+    } finally {
+      writesOf(client).clear();
+      before.clear();
+    }
+  });
+});
+
+// The same reload, but another person than the one who pressed the change is signed in by the
+// time it lands: the page has read who is signed in again, and the store has not yet been told
+// (`Writes.signedIn`), so the change still goes and lands. Its kind reads every query again, and
+// says nothing of the card's place, as the board's own move says nothing then (`givePlaceUp`):
+// nothing of it shows under the other person's login.
+test("a chosen change a reload took up that lands while another person is signed in says nothing of the card's place", async () => {
+  await onFakeClock(async () => {
+    const statusChanges = answerStatusChanges()
+      .mockImplementationOnce(never)
+      .mockResolvedValue(fixtureAnswer("changed"));
+    const before = new Writes(
+      signedIn(),
+      new WriteStorage(window.sessionStorage, new UnloadTarget()),
+      memoryFiles()
+    );
+    const client = signedIn();
+    const readAgain = spyOn(client, "invalidateQueries");
+    try {
+      void pressChosenChange(before).catch(() => {});
+      await settle();
+
+      // The reader reloads: the app's store takes up what the tab kept, and by the time the
+      // change lands the page reads bob as the one signed in.
+      const after = writesOf(client);
+      after.resume("alice");
+      client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "bob" });
+      await settle();
+      expect(statusChanges.mock.calls.map(([key, input]) => [key, input])).toEqual([
+        [drop.key, chosen],
+        [drop.key, chosen],
+      ]);
+      expect(
+        readAgain,
+        "the landing no press waited for read nothing again"
+      ).toHaveBeenCalledWith();
+      expect(
+        after.rows(),
+        "the landing of alice's change said her card's place under bob's login"
+      ).toEqual([]);
     } finally {
       writesOf(client).clear();
       before.clear();

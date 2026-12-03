@@ -196,7 +196,7 @@ export function useBoardMoves(
   // or gives its place up and says so (`givePlaceUp`); once nothing waits for it - a reload took it
   // up, or a Retry from Pending changes made it again - its kind gives the place up and says so.
   const parentStatus = useParentStatusMove({
-    detail: ({ key }) => ({ card: key }),
+    detail: ({ key }) => ({ key }),
     kind: boardDropChangeWrite,
   });
   const { ask, move } = parentStatus;

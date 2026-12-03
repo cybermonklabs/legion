@@ -5,7 +5,7 @@ import { STOPPED_WRITE_WORDS } from "../web/src/features/writes/write-words";
 import { changeIssueStatus, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { mouseDrag } from "./board-drag";
 import { listTrigger, pickFromList } from "./filters";
-import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
+import { answerTo, type KeyedWrite, pendingWrites, watchWrites } from "./keyed-writes";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { goOffline, stopOfflineWrite } from "./offline-writes";
 import {
@@ -828,6 +828,31 @@ test("parent-status-choice: a plain move queued in the board's scope when anothe
   }
 });
 
+/** Holds `page` to what a drop of `parent` whose place was given up proves once its chosen
+ *  change landed: the shell's Pending changes says, in the board's words, that the place was not
+ *  kept, with Discard and no Retry, and no place PATCH of the card went out (`patches`). `when`
+ *  says, in the assertion messages, when each was due: the line (`line`), and the place PATCH
+ *  that must not go (`patch`). */
+async function expectPlaceNotKept(
+  page: Page,
+  parent: string,
+  patches: readonly KeyedWrite<unknown>[],
+  when: { readonly line: string; readonly patch: string }
+): Promise<void> {
+  const said = placeNotKeptMessage(parent);
+  const line = pendingWrites(page).getByRole("listitem").filter({ hasText: said });
+  await expect(
+    line,
+    `the shell's Pending changes says nothing of the given-up place ${when.line}`
+  ).toContainText(`Not saved: ${parent} moved on the board — ${said}`);
+  await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+  await expect(
+    line.getByRole("button", { exact: true, name: "Retry" }),
+    "the given-up place offered a Retry that cannot succeed"
+  ).toHaveCount(0);
+  expect(placeBodies(patches), `a place PATCH of the card went out ${when.patch}`).toEqual([]);
+}
+
 // Once the reader has left the board, nothing of it is drawn to say that a drop's place was not
 // kept, so the refused write `givePlaceUp` makes (`notKept`, board-moves.ts; `boardPlaceWrite`,
 // board-place.ts) is the shell's Pending changes' to show, with Discard and no Retry, since a
@@ -865,21 +890,10 @@ test("parent-status-choice: a drop whose question closed while its chosen change
     change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
 
-    const said = placeNotKeptMessage(parent);
-    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: said });
-    await expect(
-      line,
-      "the shell's Pending changes says nothing of the given-up place once the board had gone"
-    ).toContainText(`Not saved: ${parent} moved on the board — ${said}`);
-    await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    await expect(
-      line.getByRole("button", { exact: true, name: "Retry" }),
-      "the given-up place offered a Retry that cannot succeed"
-    ).toHaveCount(0);
-    expect(
-      placeBodies(patches),
-      "a place PATCH of the card went out after its question closed"
-    ).toEqual([]);
+    await expectPlaceNotKept(page, parent, patches, {
+      line: "once the board had gone",
+      patch: "after its question closed",
+    });
   } finally {
     await context.close();
   }
@@ -1115,21 +1129,8 @@ async function landTakenUpAfterReload(
     change.land();
     await expect.poll(async () => (await getIssue(parent)).status).toBe("backlog");
 
-    const said = placeNotKeptMessage(parent);
-    const line = pendingWrites(page).getByRole("listitem").filter({ hasText: said });
-    await expect(
-      line,
-      "the shell's Pending changes says nothing of the given-up place once the change a reload took up landed"
-    ).toContainText(`Not saved: ${parent} moved on the board — ${said}`);
-    await expect(line.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
-    await expect(
-      line.getByRole("button", { exact: true, name: "Retry" }),
-      "the given-up place offered a Retry that cannot succeed"
-    ).toHaveCount(0);
-    expect(
-      placeBodies(patches),
-      "a place PATCH of the card went out once the change a reload took up landed"
-    ).toEqual([]);
+    const landed = "once the change a reload took up landed";
+    await expectPlaceNotKept(page, parent, patches, { line: landed, patch: landed });
   } finally {
     await context.close();
   }

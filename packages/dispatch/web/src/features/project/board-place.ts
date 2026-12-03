@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { WriteRefusedHere } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
-import { defineWriteKind, writesOf } from "../writes/write-store";
+import { defineWriteKind, signedInLogin, writesOf } from "../writes/write-store";
 
 /**
  * The place a board move gave up (`board-moves.ts`'s `givePlaceUp`): the reader closed the
@@ -43,7 +43,9 @@ export class PlaceNotKept extends WriteRefusedHere {
   }
 }
 
-/** A given-up place as the write store keeps it: the card's key alone. */
+/** The card a board write names, as the write store keeps it: its key alone. A given-up place
+ *  keeps it (`boardPlaceWrite`), and so does the drop's chosen change that gives it up
+ *  (`boardDropChangeWrite`). */
 export interface GivenUpPlace {
   readonly key: string;
 }
@@ -67,50 +69,57 @@ export const boardPlaceWrite = defineWriteKind<GivenUpPlace>({
   retries: () => false,
 });
 
-/** A drop's chosen status change as the write store keeps it: the dropped card's key. */
-export interface DropChange {
-  readonly card: string;
-}
-
-const keptDropChange = shape.record({ card: shape.string }) satisfies Shape<DropChange>;
-
-/** Says in the shell's Pending changes that the place of `card` was not kept: one write of the
- *  given-up place (`boardPlaceWrite`), made as the board makes it (`board-moves.ts`'s `notKept`)
- *  and refused at once (`refusePlace`). The store tells a kind of a landing in the middle of its
- *  own bookkeeping of it (`Writes.#landed`), so the write is made once that is done, in a
- *  microtask of its own; its refusal is what says the place was not kept, so nothing else reads
- *  it. */
-function sayPlaceNotKept(client: QueryClient, card: string): void {
-  queueMicrotask(() => {
-    void writesOf(client)
-      .run({
-        detail: { key: card },
-        kind: boardPlaceWrite,
-        label: movedOnTheBoard(card),
-        method: "PATCH",
-        presentation: "indicator",
-        write: () => refusePlace({ key: card }),
-      })
-      .catch(() => {});
-  });
+/** Says in the shell's Pending changes that `place` was not kept: one write of the given-up
+ *  place (`boardPlaceWrite`), made as the board makes it (`board-moves.ts`'s `notKept`) and
+ *  refused at once (`refusePlace`); its refusal is what says the place was not kept, so nothing
+ *  else reads it. It runs in the landing's own microtask (`boardDropChangeWrite`), and makes
+ *  nothing where another person than the one who pressed the change (`login`) is signed in by
+ *  then, as the board's own move says nothing then (`givePlaceUp`): nothing of it shows under
+ *  the other person's login. */
+function sayPlaceNotKept(
+  client: QueryClient,
+  place: GivenUpPlace,
+  login: string | undefined
+): void {
+  if (signedInLogin(client) !== login) return;
+  void writesOf(client)
+    .run({
+      detail: place,
+      kind: boardPlaceWrite,
+      label: movedOnTheBoard(place.key),
+      method: "PATCH",
+      presentation: "indicator",
+      write: () => refusePlace(place),
+    })
+    .catch(() => {});
 }
 
 /**
  * A board drop's chosen status change (`useParentStatusMove`'s `change`, which `board-moves.ts`
- * names this kind): a plain write but for its record, the dropped card, so a reload makes it
- * again from its request as it makes any plain write (no `resume`). A kind that tells its
- * landings is left to read the queries again itself (`Writes.#landed`), so it reads every query
- * again where a plain write's landing would: one no press waits for, or one Dispatch had no
- * answer to give for (`plainWrite`). A press of this page that waits for the write is the board's
- * own move, which places the card or gives its place up and says so (`givePlaceUp`). A write no
- * press waits for is one a reload took up, or a Retry from Pending changes: nobody is left to place
- * the card, so its place is given up, and said in Pending changes (`sayPlaceNotKept`).
+ * names this kind): a plain write but for its record, the dropped card's key as every board write
+ * names it (`GivenUpPlace`), so a reload makes it again from its request as it makes any plain
+ * write (no `resume`). A kind that tells its landings is left to read the queries again itself
+ * (`Writes.#landed`), so it reads every query again where a plain write's landing would: one no
+ * press waits for, or one Dispatch had no answer to give for (`plainWrite`). A press of this page
+ * that waits for the write is the board's own move, which places the card or gives its place up
+ * and says so (`givePlaceUp`). A write no press waits for is one a reload took up, or a Retry from
+ * Pending changes: nobody is left to place the card, so its place is given up, and said in
+ * Pending changes (`sayPlaceNotKept`).
  */
-export const boardDropChangeWrite = defineWriteKind<DropChange>({
-  kept: keptDropChange,
-  landed: (client, { detail }, answer, awaited) => {
-    if (!awaited || answer === null) void client.invalidateQueries();
-    if (!awaited) sayPlaceNotKept(client, detail.card);
+export const boardDropChangeWrite = defineWriteKind<GivenUpPlace>({
+  kept: keptPlace,
+  landed: (client, { detail, login }, answer, awaited) => {
+    if (awaited && answer !== null) return;
+    // The store tells a kind of a landing in the middle of its own bookkeeping of it, before it
+    // tells the landing's listeners (`Writes.#landed`), and one of those counts each read a
+    // landing starts as newer than the landing only where the read starts after it is told
+    // (`issue-field-writes.ts`'s `confirmLanding`). So the kind reads again, and says the place,
+    // in a microtask of its own, once the store is done with the landing: as the store reads
+    // again only after it told a plain write's landing.
+    queueMicrotask(() => {
+      void client.invalidateQueries();
+      if (!awaited) sayPlaceNotKept(client, detail, login);
+    });
   },
   name: "board-drop-change",
 });
