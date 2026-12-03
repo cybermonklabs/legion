@@ -23,8 +23,10 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
 // kinds, and a branch row. The way back deletes the two branch-refused notices, which the release
 // before does not decode, keeps every other row of the outbox and every issue, drops the table and
-// deletes the migration's version row. The only migration above it, 20261203030000_merged_into_issue_base,
-// is rolled back first, so the store for the release before holds every migration except those two.
+// deletes the migration's version row. Of the two migrations above it,
+// 20261203030000_merged_into_issue_base is rolled back first, and both stores keep
+// 20261203035000_task_held, which touches no table of either, so the store for the release before
+// holds every migration except this one and 20261203030000_merged_into_issue_base.
 // The rollback file says each statement runs again with no error, so the branch refusals' block
 // runs a second time and must leave the store as the first run left it. The roll forward then
 // applies both migrations again: the table comes back, empty, and the schema matches the original.

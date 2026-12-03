@@ -36,13 +36,14 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The ways back of three of the four
+// the merge-unread notices, and keeps every other notice. The ways back of three of the five
 // migrations above it run before it, newest first: the stacked merge record, the branch refusals
 // and the task copies. The task copies' writes outbox_kind_check last, over the seeded merge read,
-// which its list keeps. The remaining migration, 20261202072700_pull_requests_by_task, touches only
-// pull_requests and pull_request_settled_heads, so both stores keep it. The store is then exactly
-// the store the release before migrated: every embedded migration except this one and the three
-// rolled back before it.
+// which its list keeps. Both stores keep the two others: 20261203035000_task_held, which touches
+// only plan_tasks and pending_task_deliveries, and 20261202072700_pull_requests_by_task, which
+// touches only pull_requests and pull_request_settled_heads. The store is then exactly the store
+// the release before migrated: every embedded migration except this one and the three rolled back
+// before it.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -152,11 +153,11 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The ways back of
-// three of the four migrations above this one run first, newest first: the stacked merge record,
-// the branch refusals and the task copies. Both stores keep 20261202072700_pull_requests_by_task,
-// which changes neither rollback's tables or checks. The database before done-by-checks holds
-// every migration except done-by-checks, this one, the task copies, the branch refusals and the
-// stacked merge record.
+// three of the five migrations above this one run first, newest first: the stacked merge record,
+// the branch refusals and the task copies. Both stores keep 20261203035000_task_held and
+// 20261202072700_pull_requests_by_task, which change neither rollback's tables or checks. The
+// database before done-by-checks holds every migration except done-by-checks, this one, the task
+// copies, the branch refusals and the stacked merge record.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.

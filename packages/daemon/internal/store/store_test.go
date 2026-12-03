@@ -811,11 +811,11 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 }
 
 // aboveEveryOther is the six migration versions that stand above every other embedded migration
-// but 20261202200000_task_held, in version order: 20261201223437_done_by_checks,
-// 20261201223438_merged_new_work, 20261202072600_task_copies, 20261202072700_pull_requests_by_task,
-// 20261202160500_branch_refusals and 20261203030000_merged_into_issue_base. A test that leaves them
-// out builds a database of every migration below 20261201223437 and 20261202200000_task_held,
-// which writes none of their objects.
+// but 20261203035000_task_held, which stands above all six, in version order:
+// 20261201223437_done_by_checks, 20261201223438_merged_new_work, 20261202072600_task_copies,
+// 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals and
+// 20261203030000_merged_into_issue_base. A test that leaves them out builds a database of every
+// migration below 20261201223437 and 20261203035000_task_held, which writes none of their objects.
 var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion}
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
@@ -1114,7 +1114,7 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // a version of the list creates, as the givers of a plan version (20261124033010), the parent of a
 // plan task (20261124022547) and the task copies (20261202072600) add a column to
 // 20261117034837's issue_plans and plan_tasks, the design news agents' 20261201070351 adds three
-// to 20261119203047's design_news_told, and the held task (20261202200000) writes plan_tasks'
+// to 20261119203047's design_news_told, and the held task (20261203035000) writes plan_tasks'
 // state check again, adds plan_tasks.hold_reason and the three columns of a task's held start, and
 // holds the running task of each held issue from issues: applied as main's, before that table
 // exists, each fails on the missing table. So do the launch totals' 20261125171320 and the owner's
@@ -1162,8 +1162,8 @@ var thisRelease = map[int]bool{
 	migrations.TaskCopies: true,
 	// The branch refusals (20261202160500) write no kind list.
 	20261202160500: true,
-	20261202200000: true,
 	20261203030000: true,
+	20261203035000: true,
 }
 
 const idleRelease = 20261101222956

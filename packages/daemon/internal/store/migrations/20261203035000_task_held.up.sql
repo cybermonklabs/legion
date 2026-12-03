@@ -1,4 +1,4 @@
--- 20261202200000_task_held.up.sql — a task held where it stands, for the reason of its hold,
+-- 20261203035000_task_held.up.sql — a task held where it stands, for the reason of its hold,
 -- the start of a task that the open Dispatch children of its issue hold, and the plan task of a
 -- claim's pending task.
 --
@@ -87,7 +87,7 @@
 -- end $$;
 -- alter table if exists plan_tasks add constraint plan_tasks_state_check
 --   check (state in ('waiting', 'running', 'done', 'stopped', 'left'));
--- delete from schema_version where version = 20261202200000;
+-- delete from schema_version where version = 20261203035000;
 -- commit;
 alter table plan_tasks drop constraint if exists plan_tasks_state_check;
 alter table plan_tasks add constraint plan_tasks_state_check

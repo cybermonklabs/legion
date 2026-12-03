@@ -39,7 +39,7 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 // with no claim named. The retry restarts the tester, the issue stands in testing with no hold,
 // and its task runs at step 2 with no hold reason, whether the store holds the task running beside
 // the issue's hold, as the release before wrote it, or held, as the upgrade writes it (store
-// migration 20261202200000_task_held: the row is seeded as that migration's backfill leaves it,
+// migration 20261203035000_task_held: the row is seeded as that migration's backfill leaves it,
 // through record.Store.HoldTask, since this package's database is migrated before any row is
 // written).
 //
@@ -83,7 +83,7 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 // A later version of the plan of an issue held at the release by a failed claim counts its
 // held task as one that runs: LEGION-208, of one task, `implementer tester reviewer`, held
 // from testing, its task at its tester's step held as the upgrade leaves the running task of an
-// issue held then (store migration 20261202200000_task_held: held, with the issue's hold reason,
+// issue held then (store migration 20261203035000_task_held: held, with the issue's hold reason,
 // none for a failed claim; seeded through record.Store.HoldTask, since this package's database is
 // migrated before any row is written). A version that changes the task's steps is refused, naming
 // the task, and writes nothing. The owner's retry then releases the hold, and the task goes on at

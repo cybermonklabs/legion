@@ -361,7 +361,7 @@ func unheld(issue record.Issue) record.Issue {
 // hold of one task release that task alone, on its scope (releaseTask): the retry (retryPhase) and
 // the start of a retro held for children (StartHeldRetro). A move of the task (moveTask) needs
 // none, since a move of a held task ends its hold (record.Store.MoveTask). So a task held with its
-// issue, as store migration 20261202200000_task_held holds the running task of each issue held at
+// issue, as store migration 20261203035000_task_held holds the running task of each issue held at
 // the upgrade, does not stay held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
