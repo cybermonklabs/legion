@@ -27,6 +27,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"io"
 	"maps"
 	"net/http"
@@ -54,10 +55,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The sweep's two templates. sweep-full is sweep-visible with the hidden rows added.
+// The sweep's three templates. sweep-full is sweep-visible with the hidden rows added;
+// sweep-stripped is sweep-full with TGT's rows and the items no reader may read deleted as the owner.
 const (
-	sweepVisibleTemplate = "sweep-visible"
-	sweepFullTemplate    = "sweep-full"
+	sweepVisibleTemplate  = "sweep-visible"
+	sweepFullTemplate     = "sweep-full"
+	sweepStrippedTemplate = "sweep-stripped"
 )
 
 // The sweep world's projects, sessions and words.
@@ -260,8 +263,12 @@ type sweepWorld struct {
 // sweepWorldOptions is what a sweep world is built of beside its template: the template it
 // clones and what its server is built with beyond what every sweep world's is.
 type sweepWorldOptions struct {
-	// full clones sweep-full; a world of sweep-visible holds no hidden row.
-	full bool
+	// full clones sweep-full; a world of sweep-visible holds no hidden row. stripped clones
+	// sweep-stripped, a copy of sweep-full with TGT's rows and the items no reader may read
+	// deleted as the owner while every other value stays fixed (spec R3, decision 3e75ff43).
+	// stripped takes precedence over full when set.
+	full     bool
+	stripped bool
 	// testHooks is Deps.TestHooksEnabled, which mounts the test-hook routes too, and
 	// legionStatusScope Deps.LegionStatusScope; false is a deployment's own.
 	testHooks, legionStatusScope bool
@@ -282,15 +289,22 @@ func newSweepWorld(t *testing.T, full bool) *sweepWorld {
 // newSweepWorldOn is a world of its own on a clone of the template options names, seeding each
 // template first where no test of this binary has. A world of sweep-full asks for sweep-visible
 // too, the template storetest.OpenFromTemplate needs made first, and leaves that clone unused.
+// A world of sweep-stripped asks for sweep-visible and sweep-full first, leaving those clones
+// unused, then clones sweep-stripped.
 func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 	t.Helper()
-	full := options.full
+	full := options.full && !options.stripped
 	database := storetest.OpenFrom(t, sweepVisibleTemplate, func(databaseURL string) error {
 		return seedSweepTemplate(t, sweepVisibleTemplate, databaseURL, true, seedSweepVisible)
 	})
-	if full {
+	if full || options.stripped {
 		database = storetest.OpenFromTemplate(t, sweepFullTemplate, sweepVisibleTemplate, func(databaseURL string) error {
 			return seedSweepTemplate(t, sweepFullTemplate, databaseURL, false, seedSweepHidden)
+		})
+	}
+	if options.stripped {
+		database = storetest.OpenFromTemplate(t, sweepStrippedTemplate, sweepFullTemplate, func(databaseURL string) error {
+			return seedSweepStrippedTemplate(t, databaseURL)
 		})
 	}
 	fakeListenerURL, listener := newFakeListener(t, nil, nil)
@@ -790,6 +804,671 @@ func seedSweepTemplate(t *testing.T, key, databaseURL string, migrate bool, seed
 	return nil
 }
 
+// seedSweepStrippedTemplate makes sweep-stripped from a file copy of sweep-full: it deletes every
+// row of project TGT and every item no reader may read as the owner (stripSweepHidden), refreshes
+// search coverage counts from the kept rows, and verifies that every kept issue's updated_at,
+// last_seq and last_event_at stayed fixed. It logs, per table, each remaining row matching
+// sweepTargetRows, every one of which must be a row the readers may read.
+func seedSweepStrippedTemplate(t *testing.T, databaseURL string) error {
+	t.Helper()
+	began := time.Now()
+	stripped := t.Run("seed the "+sweepStrippedTemplate+" template", func(t *testing.T) {
+		database, err := store.Open(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the %s template: %v", sweepStrippedTemplate, err)
+		}
+		t.Cleanup(database.Pool.Close)
+		stripSweepHidden(t, database)
+	})
+	if !stripped {
+		return errors.New("its seed failed: the subtest \"seed the " + sweepStrippedTemplate + " template\" says why")
+	}
+	took := time.Since(began)
+	sweepSeeded.mu.Lock()
+	if sweepSeeded.took == nil {
+		sweepSeeded.took = map[string]time.Duration{}
+	}
+	sweepSeeded.took[sweepStrippedTemplate] = took
+	sweepSeeded.mu.Unlock()
+	t.Logf("seeded the %s template in %s", sweepStrippedTemplate, took.Round(time.Millisecond))
+	return nil
+}
+
+// keptIssueState is the mutable metadata of a readable issue that stripSweepHidden holds fixed.
+type keptIssueState struct {
+	key         string
+	updatedAt   time.Time
+	lastSeq     int
+	lastEventAt *time.Time
+}
+
+// stripSweepHidden removes every row of project TGT and every item no reader may read from a
+// clone of sweep-full, as the owner, holding every other row and value fixed (spec R3, decision
+// dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa).
+//
+// The tables to strip are discovered from the catalog (information_schema.columns) and ordered by
+// foreign-key dependencies (pg_constraint), with user triggers disabled on every public table for
+// the transaction and re-enabled before commit (the pod's test role may not set
+// session_replication_role, 42501). Disabling user triggers prevents a link-column update
+// (issues.parent_key = null) or a delete from moving a kept row's timestamps or counters or from
+// queueing background work. After the commit, fillCoverageCounts recalculates the coverage counts
+// from the kept rows so no deleted TGT item or hidden session file stays counted.
+//
+// Rows matching sweepTargetRows (`\mTGT\M|wombat`) that intentionally stay after the strip, each
+// readable by the five readers:
+//   - delivery_settings: the single deployment settings row whose deploy_repo names acme/wombat
+//     (sweepPublic: every reader reads GET /api/v1/settings/delivery and GET /api/v2/settings/delivery).
+//   - events on LIST-4..LIST-7: LIST-4's and LIST-7's issue.updated events whose stored payload
+//     names a TGT parent (kept by decision 3e75ff43 and masked to parent: null on read by
+//     maskHiddenIssueEvents), and LIST-5's and LIST-6's child.added and child.status events whose
+//     stored payload names a TGT child (dropped on read by maskHiddenIssueEvents because the child
+//     issue is gone/unseen, keeping LIST-5's and LIST-6's last_seq and last_event_at fixed).
+//   - going_requests (if a reader had asked about asked_project TGT): none in the template, and
+//     only rlsOwner's going request about every project is stripped.
+func stripSweepHidden(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+
+	readKeptIssues := func() []keptIssueState {
+		rows, err := database.Pool.Query(ctx, `
+			select key, updated_at, last_seq, last_event_at
+			from issues
+			where project_key <> $1
+			order by key`, sweepTarget)
+		if err != nil {
+			t.Fatalf("read kept issues: %v", err)
+		}
+		defer rows.Close()
+		var kept []keptIssueState
+		for rows.Next() {
+			var row keptIssueState
+			if err := rows.Scan(&row.key, &row.updatedAt, &row.lastSeq, &row.lastEventAt); err != nil {
+				t.Fatalf("scan kept issue: %v", err)
+			}
+			kept = append(kept, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate kept issues: %v", err)
+		}
+		return kept
+	}
+	beforeIssues := readKeptIssues()
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin strip transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Discover every public base table, its columns, and its foreign-key order from the catalog.
+	tableCols := catalogTableColumns(t, ctx, tx)
+	fkOrder := catalogDeleteOrder(t, ctx, tx, slices.Sorted(maps.Keys(tableCols)))
+
+	// Identify every hidden entity set in sweep-full before deleting anything:
+	//   - TGT issues
+	//   - sessions that acted in TGT alone (in session_projects for TGT and no other project)
+	//   - TGT's artifacts (project_key = TGT, issue_key in TGT issues, or session_id in TGT sessions)
+	//   - TGT's comments, asks, messages, broadcasts, going_requests, check_results, search_records
+	//   - TGT's repositories (projects.default_repo and repo_projects for TGT, excluding any repo
+	//     mapped to a kept project)
+	tgtIssues := queryTextSlice(t, ctx, tx, `select key from issues where project_key = $1 order by key`, sweepTarget)
+	tgtSessions := queryTextSlice(t, ctx, tx, `
+		select distinct sp.session_id
+		from session_projects sp
+		where sp.project_key = $1
+		  and not exists (
+			select 1 from session_projects other
+			where other.session_id = sp.session_id and other.project_key <> $1
+		  )
+		order by sp.session_id`, sweepTarget)
+	tgtRepos := queryTextSlice(t, ctx, tx, `
+		select distinct repo from (
+			select default_repo as repo from projects where key = $1 and default_repo is not null
+			union
+			select repo from repo_projects where project = $1
+			union
+			select repo from issues where project_key = $1 and repo is not null
+		) r
+		where repo is not null and repo <> ''
+		  and not exists (select 1 from repo_projects rp where rp.repo = r.repo and rp.project <> $1)
+		  and not exists (select 1 from projects p where p.default_repo = r.repo and p.key <> $1)
+		order by repo`, sweepTarget)
+	tgtArtifacts := queryTextSlice(t, ctx, tx, `
+		select id::text from artifacts
+		where project_key = $1
+		   or issue_key = any($2)
+		   or session_id = any($3)
+		order by id`, sweepTarget, tgtIssues, tgtSessions)
+	tgtArtifactRefs := queryTextSlice(t, ctx, tx, `
+		select ref_key from artifacts
+		where id::text = any($1) and ref_key is not null and ref_key <> ''
+		order by ref_key`, tgtArtifacts)
+	tgtComments := queryTextSlice(t, ctx, tx, `
+		select id::text from comments
+		where issue_key = any($1) or artifact_id::text = any($2)
+		order by id`, tgtIssues, tgtArtifacts)
+	tgtAsks := queryTextSlice(t, ctx, tx, `
+		select id::text from asks
+		where issue_key = any($1) or artifact_id::text = any($2) or block_artifact_id::text = any($2)
+		order by id`, tgtIssues, tgtArtifacts)
+	tgtMessages := queryTextSlice(t, ctx, tx, `
+		select id::text from messages
+		where issue_key = any($1)
+		   or (issue_key is null and (
+			target = any($2)
+			or (author->>'kind' = 'session' and author->>'id' = any($3))
+		   ))
+		order by id`, tgtIssues, prefixAll("session:", tgtSessions), tgtSessions)
+	tgtBroadcasts := queryTextSlice(t, ctx, tx, `
+		select distinct b.id::text
+		from broadcasts b
+		where exists (select 1 from messages m where m.broadcast_id = b.id and m.id::text = any($1))
+		  and not exists (select 1 from messages m where m.broadcast_id = b.id and not (m.id::text = any($1)))
+		order by b.id::text`, tgtMessages)
+	tgtCheckResults := queryTextSlice(t, ctx, tx, `
+		select id::text from check_results
+		where issue_key = any($1) or check_issue_key = any($1) or check_artifact_id::text = any($2)
+		order by id`, tgtIssues, tgtArtifacts)
+	tgtGoing := queryTextSlice(t, ctx, tx, `
+		select id::text from going_requests
+		where project = $1
+		   or (project = '' and author->>'id' = $2)
+		order by id`, sweepTarget, rlsOwner)
+	tgtSearchRecords := queryTextSlice(t, ctx, tx, `
+		select id::text from search_records
+		where filters->>'project' = $1
+		   or (filters->'projects') ? $1
+		   or (coalesce(filters->>'project', '') = '' and not (filters ? 'projects') and caller_kind = 'user' and caller_id = $2)
+		order by id`, sweepTarget, rlsOwner)
+
+	// Disable user triggers on every table that has one, re-enabling them before commit so no
+	// strip statement moves a kept row or queues background work.
+	triggerTables := queryTextSlice(t, ctx, tx, `
+		select distinct tgrelid::regclass::text
+		from pg_trigger
+		where not tgisinternal and tgrelid::regclass::text not like 'pg_%'
+		order by 1`)
+	for _, tbl := range triggerTables {
+		if _, err := tx.Exec(ctx, "alter table "+tbl+" disable trigger user"); err != nil {
+			t.Fatalf("disable user triggers on %s: %v", tbl, err)
+		}
+	}
+
+	exec := func(what, sql string, args ...any) {
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("strip %s: %v", what, err)
+		}
+	}
+
+	// Null out cross-project links from kept rows into TGT rows before deleting TGT rows:
+	// a readable issue's parent_key naming a TGT issue is a private link (decision 3e75ff43).
+	exec("kept issues.parent_key naming TGT",
+		`update issues set parent_key = null where project_key <> $1 and parent_key = any($2)`,
+		sweepTarget, tgtIssues)
+	// Clear self-referential FKs among deleted rows so deletes need no recursive ordering.
+	exec("deleted comments self-refs",
+		`update comments set reply_to = null, answers = null where id::text = any($1)`, tgtComments)
+	exec("deleted asks handed_back_reply_id",
+		`update asks set handed_back_reply_id = null where id::text = any($1)`, tgtAsks)
+	exec("deleted messages in_reply_to",
+		`update messages set in_reply_to = null where id::text = any($1)`, tgtMessages)
+	exec("deleted issues parent_key",
+		`update issues set parent_key = null where key = any($1)`, tgtIssues)
+
+	// Build the set of hidden graph_nodes so graph_tuples, refs, priority_tuples and
+	// workflow_nodes/tuples pointing at any hidden node are removed cleanly.
+	tgtNodeIDs := slices.Concat(
+		tgtIssues, tgtArtifacts, tgtArtifactRefs, tgtComments, tgtAsks, tgtMessages, tgtSessions,
+		[]string{sweepTarget},
+	)
+	var tgtGraphNodes [][2]string
+	{
+		rows, err := tx.Query(ctx, `
+			select kind, id from graph_nodes
+			where project_key = $1
+			   or (parties is not null and parties && $2)
+			   or id = any($3)
+			   or (kind = 'session' and id = any($4))
+			   or (kind = 'project' and id = $1)
+			   or (kind = 'issue' and id = any($5))
+			   or (kind = 'artifact' and (id = any($6) or id = any($7)))
+			   or (kind = 'component' and id like $1 || '/%')
+			   or (kind = 'block' and (id like $1 || '-%' or id like $1 || '/%'))`,
+			sweepTarget, prefixAll("session:", tgtSessions), tgtNodeIDs, tgtSessions, tgtIssues, tgtArtifacts, tgtArtifactRefs)
+		if err != nil {
+			t.Fatalf("find hidden graph_nodes: %v", err)
+		}
+		for rows.Next() {
+			var k, id string
+			if err := rows.Scan(&k, &id); err != nil {
+				rows.Close()
+				t.Fatalf("scan hidden graph_node: %v", err)
+			}
+			tgtGraphNodes = append(tgtGraphNodes, [2]string{k, id})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate hidden graph_nodes: %v", err)
+		}
+	}
+	tgtGraphKinds := make([]string, len(tgtGraphNodes))
+	tgtGraphIDs := make([]string, len(tgtGraphNodes))
+	for i, n := range tgtGraphNodes {
+		tgtGraphKinds[i], tgtGraphIDs[i] = n[0], n[1]
+	}
+
+	// Walk every public table in FK-safe child-before-parent order and delete every hidden row
+	// according to its catalog columns.
+	for _, table := range fkOrder {
+		cols := tableCols[table]
+		ident := pgx.Identifier{table}.Sanitize()
+
+		switch table {
+		case "delivery_settings", "people", "schema_migrations":
+			// Deployment settings, identity and migration catalog stay fixed.
+			continue
+		case "agent_tokens":
+			// Delete rlsOwner's personal token listing TGT alone (seeded by seedSweepHidden).
+			exec(table, `delete from agent_tokens where $1 = any(projects)`, sweepTarget)
+			continue
+		case "request_keys":
+			// Delete idempotency entries of requests targeting TGT or its hidden session.
+			exec(table, `delete from request_keys where path ~ $1 or response::text ~ $1`, sweepTargetRows)
+			continue
+		case "events":
+			// Delete TGT's project/issue/artifact events and no-owner events of TGT's hidden
+			// sessions/messages. Keep LIST-4..LIST-7's own events (decision 3e75ff43).
+			exec(table, `
+				delete from events
+				where project_key = $1
+				   or issue_key = any($2)
+				   or artifact_id::text = any($3)
+				   or (issue_key is null and artifact_id is null and project_key is null and (
+					payload->>'id' = any($4)
+					or payload->>'message_id' = any($4)
+					or payload->>'target' = any($5)
+					or payload->>'session_id' = any($6)
+				   ))`,
+				sweepTarget, tgtIssues, tgtArtifacts, tgtMessages, prefixAll("session:", tgtSessions), tgtSessions)
+			continue
+		case "graph_tuples":
+			exec(table, `
+				delete from graph_tuples
+				where (from_kind, from_id) in (select * from unnest($1::text[], $2::text[]))
+				   or (to_kind, to_id) in (select * from unnest($1::text[], $2::text[]))
+				   or from_id = any($3) or to_id = any($3)`,
+				tgtGraphKinds, tgtGraphIDs, tgtNodeIDs)
+			continue
+		case "graph_nodes":
+			exec(table, `
+				delete from graph_nodes
+				where (kind, id) in (select * from unnest($1::text[], $2::text[]))`,
+				tgtGraphKinds, tgtGraphIDs)
+			continue
+		case "priority_tuples":
+			exec(table, `
+				delete from priority_tuples
+				where (from_kind = 'issue' and from_id = any($1))
+				   or (to_kind = 'issue' and to_id = any($1))`, tgtIssues)
+			continue
+		case "refs":
+			exec(table, `
+				delete from refs
+				where from_id = any($1) or to_id = any($1)`, tgtNodeIDs)
+			continue
+		case "embeddings":
+			ownerKeys := slices.Concat(
+				tgtIssues, tgtArtifacts,
+				prefixAll("comment/", tgtComments),
+				prefixAll("ask/", tgtAsks),
+				prefixAll("message/", tgtMessages),
+			)
+			exec(table, `
+				delete from embeddings
+				where project_key = $1
+				   or id = any($2)
+				   or split_part(id, '#', 1) = any($3)`,
+				sweepTarget, tgtNodeIDs, ownerKeys)
+			continue
+		case "embedding_window_states":
+			ownerKeys := slices.Concat(
+				tgtIssues, tgtArtifacts,
+				prefixAll("comment/", tgtComments),
+				prefixAll("ask/", tgtAsks),
+				prefixAll("message/", tgtMessages),
+			)
+			exec(table, `delete from embedding_window_states where owner_key = any($1)`, ownerKeys)
+			continue
+		case "search_items":
+			exec(table, `
+				delete from search_items
+				where project_key = $1 or issue_key = any($2) or id = any($3)`,
+				sweepTarget, tgtIssues, tgtNodeIDs)
+			continue
+		case "search_items_queue":
+			exec(table, `delete from search_items_queue where item_id = any($1)`, tgtNodeIDs)
+			continue
+		case "search_term_queue":
+			exec(table, `
+				delete from search_term_queue
+				where issue_key = any($1) or artifact_id::text = any($2) or item_id::text = any($3)`,
+				tgtIssues, tgtArtifacts, slices.Concat(tgtComments, tgtAsks, tgtMessages))
+			continue
+		case "block_grammar_owed", "refs_forms_owed", "refs_grammar_owed":
+			exec(table, fmt.Sprintf(`delete from %s where id::text = any($1)`, ident),
+				slices.Concat(tgtArtifacts, tgtComments, tgtAsks, tgtMessages))
+			continue
+		case "search_coverage_project_counts", "search_coverage_project_deltas":
+			exec(table, fmt.Sprintf(`delete from %s where project_key = $1`, ident), sweepTarget)
+			continue
+		case "search_coverage_issues":
+			exec(table, `delete from search_coverage_issues where project_key = $1 or key = any($2)`, sweepTarget, tgtIssues)
+			continue
+		case "workflow_tuples":
+			exec(table, `delete from workflow_tuples where from_id = any($1) or to_id = any($1)`, tgtNodeIDs)
+			continue
+		case "workflow_nodes":
+			exec(table, `delete from workflow_nodes where id = any($1) or attributes->>'issue' = any($2)`, tgtNodeIDs, tgtIssues)
+			continue
+		case "search_records":
+			exec(table, `delete from search_records where id::text = any($1)`, tgtSearchRecords)
+			continue
+		case "search_opened_hits":
+			exec(table, `delete from search_opened_hits where search_id::text = any($1)`, tgtSearchRecords)
+			continue
+		case "going_requests":
+			exec(table, `delete from going_requests where id::text = any($1)`, tgtGoing)
+			continue
+		case "broadcasts":
+			exec(table, `delete from broadcasts where id::text = any($1)`, tgtBroadcasts)
+			continue
+		case "projects":
+			exec(table, `delete from projects where key = $1`, sweepTarget)
+			continue
+		case "issues":
+			exec(table, `delete from issues where key = any($1)`, tgtIssues)
+			continue
+		case "artifacts":
+			exec(table, `delete from artifacts where id::text = any($1)`, tgtArtifacts)
+			continue
+		case "comments":
+			exec(table, `delete from comments where id::text = any($1)`, tgtComments)
+			continue
+		case "asks":
+			exec(table, `delete from asks where id::text = any($1)`, tgtAsks)
+			continue
+		case "messages":
+			exec(table, `delete from messages where id::text = any($1)`, tgtMessages)
+			continue
+		case "check_results":
+			exec(table, `delete from check_results where id::text = any($1)`, tgtCheckResults)
+			continue
+		}
+
+		// Generic catalog-driven predicates from information_schema.columns.
+		var clauses []string
+		var args []any
+		add := func(cond string, arg any) {
+			args = append(args, arg)
+			clauses = append(clauses, fmt.Sprintf(cond, len(args)))
+		}
+		if cols["project_key"] {
+			add("project_key = $%d", sweepTarget)
+		}
+		if cols["project"] {
+			add("project = $%d", sweepTarget)
+		}
+		if cols["issue_key"] {
+			add("issue_key = any($%d)", tgtIssues)
+		}
+		if cols["source_issue_key"] {
+			add("source_issue_key = any($%d)", tgtIssues)
+		}
+		if cols["suggested_issue_key"] {
+			add("suggested_issue_key = any($%d)", tgtIssues)
+		}
+		if cols["check_issue_key"] {
+			add("check_issue_key = any($%d)", tgtIssues)
+		}
+		if cols["target_key"] {
+			add("target_key = any($%d)", tgtIssues)
+		}
+		if cols["from_key"] {
+			add("from_key = any($%d)", tgtIssues)
+		}
+		if cols["to_key"] {
+			add("to_key = any($%d)", tgtIssues)
+		}
+		if cols["issue"] {
+			add("issue = any($%d)", tgtIssues)
+		}
+		if cols["parent_key"] {
+			add("parent_key = any($%d)", tgtIssues)
+		}
+		if cols["artifact_id"] {
+			add("artifact_id::text = any($%d)", tgtArtifacts)
+		}
+		if cols["source_artifact_id"] {
+			add("source_artifact_id::text = any($%d)", tgtArtifacts)
+		}
+		if cols["block_artifact_id"] {
+			add("block_artifact_id::text = any($%d)", tgtArtifacts)
+		}
+		if cols["check_artifact_id"] {
+			add("check_artifact_id::text = any($%d)", tgtArtifacts)
+		}
+		if cols["comment_id"] {
+			add("comment_id::text = any($%d)", tgtComments)
+		}
+		if cols["ask_id"] {
+			add("ask_id::text = any($%d)", tgtAsks)
+		}
+		if cols["source_ask_id"] {
+			add("source_ask_id::text = any($%d)", tgtAsks)
+		}
+		if cols["message_id"] {
+			add("message_id::text = any($%d)", tgtMessages)
+		}
+		if cols["result_id"] {
+			add("result_id::text = any($%d)", tgtCheckResults)
+		}
+		if cols["request_id"] && (table == "going_events" || table == "going_request_posts") {
+			add("request_id::text = any($%d)", tgtGoing)
+		}
+		if cols["session_id"] {
+			add("session_id = any($%d)", tgtSessions)
+		}
+		if cols["session"] {
+			add("session = any($%d)", tgtSessions)
+		}
+		if cols["repo"] {
+			add("repo = any($%d)", tgtRepos)
+		}
+		if cols["repository"] {
+			add("repository = any($%d)", tgtRepos)
+		}
+		if cols["key"] && table == "embedding_issue_sources" {
+			add("key = any($%d)", tgtIssues)
+		}
+		if len(clauses) == 0 {
+			continue
+		}
+		exec(table, fmt.Sprintf("delete from %s where %s", ident, strings.Join(clauses, " or ")), args...)
+	}
+
+	// Re-enable user triggers in the same transaction before commit.
+	for _, tbl := range triggerTables {
+		if _, err := tx.Exec(ctx, "alter table "+tbl+" enable trigger user"); err != nil {
+			t.Fatalf("enable user triggers on %s: %v", tbl, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit strip transaction: %v", err)
+	}
+
+	// Recalculate search coverage counts from the kept rows so no deleted TGT item or hidden
+	// session file remains counted in search_coverage_project_counts or deltas.
+	fillCoverageCounts(t, database)
+
+	// Verify kept issues kept their exact updated_at, last_seq and last_event_at.
+	afterIssues := readKeptIssues()
+	if len(afterIssues) != len(beforeIssues) {
+		t.Fatalf("kept issue count changed across strip: before=%d after=%d", len(beforeIssues), len(afterIssues))
+	}
+	for i := range beforeIssues {
+		b, a := beforeIssues[i], afterIssues[i]
+		sameLastEvent := (b.lastEventAt == nil && a.lastEventAt == nil) ||
+			(b.lastEventAt != nil && a.lastEventAt != nil && b.lastEventAt.Equal(*a.lastEventAt))
+		if b.key != a.key || !b.updatedAt.Equal(a.updatedAt) || b.lastSeq != a.lastSeq || !sameLastEvent {
+			t.Fatalf("kept issue %s moved across strip: before=(updated_at=%s last_seq=%d last_event_at=%v) after=(updated_at=%s last_seq=%d last_event_at=%v)",
+				b.key, b.updatedAt, b.lastSeq, b.lastEventAt, a.updatedAt, a.lastSeq, a.lastEventAt)
+		}
+	}
+
+	// Log, per table, every row still matching sweepTargetRows (`\mTGT\M|wombat`) after the strip.
+	// Every remaining row must be one the five readers may read (listed in the doc comment above).
+	var residualTables []string
+	for _, table := range slices.Sorted(maps.Keys(tableCols)) {
+		var count int
+		query := fmt.Sprintf(`select count(*) from %s t where t::text ~ $1`, pgx.Identifier{table}.Sanitize())
+		if table == "going_requests" {
+			query = `select count(*) from going_requests t where (to_jsonb(t) - 'asked_project')::text ~ $1`
+		}
+		if err := database.Pool.QueryRow(ctx, query, sweepTargetRows).Scan(&count); err != nil {
+			t.Fatalf("count post-strip matches in %s: %v", table, err)
+		}
+		if count > 0 {
+			residualTables = append(residualTables, fmt.Sprintf("%s=%d", table, count))
+		}
+	}
+	t.Logf("sweep-stripped rows still matching %s: %s", sweepTargetRows, strings.Join(residualTables, ", "))
+}
+
+// catalogTableColumns returns every base table in schema public mapped to its set of column names.
+func catalogTableColumns(t *testing.T, ctx context.Context, tx pgx.Tx) map[string]map[string]bool {
+	t.Helper()
+	rows, err := tx.Query(ctx, `
+		select c.table_name, c.column_name
+		from information_schema.columns c
+		join information_schema.tables t
+		  on t.table_schema = c.table_schema and t.table_name = c.table_name and t.table_type = 'BASE TABLE'
+		where c.table_schema = 'public'
+		order by c.table_name, c.ordinal_position`)
+	if err != nil {
+		t.Fatalf("read public schema columns: %v", err)
+	}
+	defer rows.Close()
+	cols := map[string]map[string]bool{}
+	for rows.Next() {
+		var table, col string
+		if err := rows.Scan(&table, &col); err != nil {
+			t.Fatalf("scan public schema column: %v", err)
+		}
+		if cols[table] == nil {
+			cols[table] = map[string]bool{}
+		}
+		cols[table][col] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate public schema columns: %v", err)
+	}
+	return cols
+}
+
+// catalogDeleteOrder orders tables so every referencing (child) table precedes every referenced
+// (parent) table according to pg_constraint foreign keys in schema public. Self-references and
+// cycles (such as asks <-> comments) are broken deterministically in alphabetical order.
+func catalogDeleteOrder(t *testing.T, ctx context.Context, tx pgx.Tx, tables []string) []string {
+	t.Helper()
+	rows, err := tx.Query(ctx, `
+		select distinct conrelid::regclass::text, confrelid::regclass::text
+		from pg_constraint
+		where contype = 'f' and connamespace = 'public'::regnamespace`)
+	if err != nil {
+		t.Fatalf("read foreign keys: %v", err)
+	}
+	defer rows.Close()
+	childrenOf := map[string][]string{}
+	inDegree := map[string]int{}
+	for _, tbl := range tables {
+		inDegree[tbl] = 0
+	}
+	for rows.Next() {
+		var child, parent string
+		if err := rows.Scan(&child, &parent); err != nil {
+			t.Fatalf("scan foreign key: %v", err)
+		}
+		child = strings.TrimPrefix(child, "public.")
+		parent = strings.TrimPrefix(parent, "public.")
+		if child == parent {
+			continue
+		}
+		if _, ok := inDegree[child]; !ok {
+			continue
+		}
+		if _, ok := inDegree[parent]; !ok {
+			continue
+		}
+		// Edge child -> parent (child must be deleted before parent).
+		childrenOf[child] = append(childrenOf[child], parent)
+		inDegree[parent]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate foreign keys: %v", err)
+	}
+	// Kahn's topological sort with alphabetical tie-breaking; break remaining cycles alphabetically.
+	var order []string
+	placed := map[string]bool{}
+	for len(order) < len(tables) {
+		var ready []string
+		for _, tbl := range tables {
+			if !placed[tbl] && inDegree[tbl] == 0 {
+				ready = append(ready, tbl)
+			}
+		}
+		if len(ready) == 0 {
+			// Break any mutual FK cycle (asks <-> comments) by picking the first unplaced table.
+			for _, tbl := range tables {
+				if !placed[tbl] {
+					ready = append(ready, tbl)
+					break
+				}
+			}
+		}
+		for _, tbl := range ready {
+			placed[tbl] = true
+			order = append(order, tbl)
+			for _, parent := range childrenOf[tbl] {
+				inDegree[parent]--
+			}
+		}
+	}
+	return order
+}
+
+func queryTextSlice(t *testing.T, ctx context.Context, tx pgx.Tx, sql string, args ...any) []string {
+	t.Helper()
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		t.Fatalf("query text slice (%s): %v", sql, err)
+	}
+	defer rows.Close()
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("collect text slice: %v", err)
+	}
+	return out
+}
+
+func prefixAll(prefix string, items []string) []string {
+	out := make([]string, len(items))
+	for i, item := range items {
+		out[i] = prefix + item
+	}
+	return out
+}
+
 // settle waits until every projection the seed's writes owe is written: the session pairs the
 // backfill records (fillSessionProjects), the documents' settling, the embeddings and the
 // server's background work.
@@ -1285,8 +1964,13 @@ func newSweepSecretsBroker(t *testing.T) *tourSecretsBroker {
 	broker.answer(http.MethodGet, "/v1/pending", http.StatusOK, map[string]any{"pending": []map[string]any{
 		{"record_id": "tour-record", "kind": "launcher_credential", "identifiers": []string{"tour-host"}, "session": map[string]any{}},
 	}})
+	logins := tourMachineLogins(rlsOwner)
+	for i := range logins {
+		logins[i].IssuedAt = sweepClockAt()
+		logins[i].ExpiresAt = sweepClockAt().Add(time.Hour)
+	}
 	broker.answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-		wire.LauncherCredentialsResponse{Credentials: tourMachineLogins(rlsOwner)})
+		wire.LauncherCredentialsResponse{Credentials: logins})
 	broker.answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, tourLoginRecord("tour-record-lookup", "pending"))
 	for path, kind := range map[string]string{
 		"/v1/grants/no-such-grant/revoke-by-approver":               "grant",

@@ -54,7 +54,9 @@ var sweepUncompared = []sweepUncomparedField{
 	{"/**/since", "the event a page or a subscription resumes after (events_start, the relay's cursor): " + sweepPositionsResidual},
 	{"/**/after", "the event a page of a log reads after: " + sweepPositionsResidual},
 	{"/**/before", "the event a page of a log reads before: " + sweepPositionsResidual},
-	{"/**/as_of", "the time of the read the v2 asks page answers at: the moment of the read, not of any row"},
+	{"/**/as_of", "the time of the read the v2 asks page and Inbox thread reads answer at: the moment of the read, not of any row"},
+	{"/**/computed_at", "the time of the read the delivery measures, pipeline, timeline and legion board reads stamp from the wall clock: the moment of the read, not of any row"},
+	{"/**/last_used_at", "the time the caller's personal token was last presented (GET /api/v1/me/agent-tokens, GET /api/v2/me/agent-tokens): Postgres now() on the request's own authentication, not a row of any project"},
 	{"/**/took_ms", "how long the search's own work took (search's answer, both versions): a time of the read's own work"},
 	{"/**/search_id", "the fresh UUID a search generates per call (newSearchTrace, search_record.go) and stores for its own call (storeSearchRecord): " +
 		"a fresh id per call, so two calls never share one"},
@@ -62,6 +64,43 @@ var sweepUncompared = []sweepUncomparedField{
 		"an event id: " + sweepPositionsResidual + "; the sweep matches a frame to its log entry by it and compares nothing else of it"},
 	{"header Date", "the time of the read"},
 	{"header ETag", "a validator made of the log position and the time of the read with the content: the sweep compares the content it validates"},
+}
+
+// sweepHiddenRowResiduals names the two residuals the architect decided for spec R3's comparison
+// of answers with and without TGT's hidden rows (logged beside sweepUncompared):
+//   - A readable issue's updated_at, last_seq and last_event_at, which a write by someone who sees
+//     both issues moved (decision dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa, C).
+//     Because R3's "without" world is built by stripping TGT's rows from sweep-full with every other
+//     value held fixed, these fields compare equal and are NOT blanked out of the comparison.
+//   - The installed field of GET /api/v1/github/app-installation/{owner}/{repo} and
+//     GET /api/v2/repositories/{owner}/{repo}/app-installation (decision
+//     dispatch://INFRA-7328/comment/d65b48be-8999-44cc-93e6-259381683f5a, group A; proxy rule in
+//     dispatch://INFRA-6668, R2): a repository only a hidden project names answers installed: false
+//     (without asking GitHub), whereas once the hidden project is stripped, no project names the
+//     repository and the route answers GitHub's own fact (installed: true). Only the installed field
+//     of those two routes is left out of R3's comparison; the rest of each answer is compared and
+//     checked to name no hidden project or item.
+var sweepHiddenRowResiduals = []sweepUncomparedField{
+	{
+		"a readable issue's updated_at, last_seq and last_event_at (compared equal on sweep-stripped)",
+		"a value of the readable issue that a write by someone who sees both issues moved " +
+			"(dispatch://INFRA-7328/comment/3e75ff43-03c0-41bd-9005-d1cc8424adaa, C): held fixed by " +
+			"stripping sweep-full rather than blanked from the comparison",
+	},
+	{
+		"installed on GET /api/v1/github/app-installation/{owner}/{repo} and GET /api/v2/repositories/{owner}/{repo}/app-installation",
+		"a repository only a hidden project names answers installed: false without asking GitHub, " +
+			"while a repository no project names answers GitHub's fact (proxy rule dispatch://INFRA-6668, R2; " +
+			"accepted residual dispatch://INFRA-7328/comment/d65b48be-8999-44cc-93e6-259381683f5a, group A); " +
+			"the rest of each answer is compared and holds no hidden project or item",
+	},
+}
+
+// sweepHiddenRowUncomparedByMount is the per-mount JSON members left out of R3's comparison alone,
+// for the named residuals in sweepHiddenRowResiduals that differ between sweep-stripped and sweep-full.
+var sweepHiddenRowUncomparedByMount = map[string]map[string]bool{
+	"GET /api/v1/github/app-installation/{owner}/{repo}":       {"installed": true},
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {"installed": true},
 }
 
 // sweepPublicValue is a value of the world that every reader reads by design, though a marker

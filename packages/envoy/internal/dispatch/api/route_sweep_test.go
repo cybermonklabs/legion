@@ -269,18 +269,25 @@ func sweepNamesAMount(table sweepMountTable, key string) bool {
 // and row-security class the world does not hold; the sight, which proves on the world, before
 // any route runs, that each reader reads each LIST control and no hidden item and that each
 // control credential reads its items; the mounts, a subtest of each mount for each reader, by
-// family (sweepMountRows); and the sockets, a subtest of each view of GET /ws/live and of the
-// document socket (sweepSocketRows). The inventory's mount part reads no database, and runs
-// before any world is seeded. The test logs what it does not compare (sweepUncompared).
+// family (sweepMountRows); the sockets, a subtest of each view of GET /ws/live and of the
+// document socket (sweepSocketRows); and hidden rows change no answer (spec R3,
+// compareHiddenRowWorlds), which compares every GET mount of both versions on sweep-stripped and
+// sweep-full for each of the five readers and checks alice's named-family differences. The
+// inventory's mount part reads no database, and runs before any world is seeded. The test logs what
+// it does not compare (sweepUncompared and sweepHiddenRowResiduals).
 func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	t.Parallel()
 	for _, field := range sweepUncompared {
 		t.Logf("not compared: %s: %s", field.path, field.reason)
 	}
+	for _, field := range sweepHiddenRowResiduals {
+		t.Logf("R3 residual: %s: %s", field.path, field.reason)
+	}
 	t.Run("inventory", sweepInventory)
 	t.Run("sight", sweepSight)
 	t.Run("mounts", sweepMountRows)
 	t.Run("sockets", sweepSocketRows)
+	t.Run("hidden rows change no answer", compareHiddenRowWorlds)
 }
 
 // sweepInventory is the inventory subtest (plan A1).
