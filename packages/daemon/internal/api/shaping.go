@@ -2398,6 +2398,16 @@ func withoutClaimLeft(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
+// withoutStartWaitsForPod is the issue with no `startWaitsForPod`, the one key
+// startWaitsForPodContract added to each issue. It is a list with `omitempty`, so nil takes the
+// key off, and the band reports a move only for an issue whose list holds a role. Issue is a
+// value, so the state the source answered is left as it was.
+func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
+	moved := len(issue.StartWaitsForPod) > 0
+	issue.StartWaitsForPod = nil
+	return issue, moved
+}
+
 // withoutResumePauses is records with no resume carrying `pause`, the one key pauseContract added
 // to the release records. The key is `omitempty` and absent from a wake no pause held, so records
 // whose resumes carry none are returned as they are, with no copy made. Otherwise the resumes are
