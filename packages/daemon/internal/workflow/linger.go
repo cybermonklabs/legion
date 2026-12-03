@@ -203,15 +203,20 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if status == "done" {
 		op = "issue_close"
 	}
-	// The close spares the roles that still work the issue after it: the checking role of a merged
-	// child whose close opens a production check or records a wait for one, the agent of the retro
+	// The close spares the claims that still work the issue after it: the claim of the worker on
+	// the checking role's step of a merged child whose close opens a production check or records a
+	// wait for one (Engine.workerClaim, the claim the check's close reaches), the agent of the retro
 	// the close starts or keeps, and the agent of a retro after an earlier close that is still open.
-	var spared []claim.Role
+	var spared []claim.Token
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		spared = append(spared, e.checkRole())
+		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		if err != nil {
+			return err
+		}
+		spared = spareClaim(spared, checking)
 	}
 	if plan.kind != retroCloseNone {
-		spared = spareRole(spared, plan.agent)
+		spared = spareClaim(spared, plan.agent)
 	}
 	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
 		return err
@@ -540,12 +545,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if err != nil {
 		return err
 	}
-	spared := map[string][]claim.Role{}
+	spared := map[string][]claim.Token{}
 	for _, retro := range open {
-		spared[retro.Issue] = spareRole(spared[retro.Issue], retro.Agent)
+		spared[retro.Issue] = spareClaim(spared[retro.Issue], retro.Agent)
 	}
 	if rootRetro != "" {
-		spared[root.Key] = spareRole(spared[root.Key], rootRetro)
+		spared[root.Key] = spareClaim(spared[root.Key], rootRetro)
 	}
 	root.LingerUntil = &until
 	// The root's leave writes it done, and ends its task where it stands (endTaskWithLeave).
@@ -809,18 +814,29 @@ func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree str
 }
 
 // closeTreeRows queues the close of root's tree over members, its issues: a tree_close of every
-// role of every member and the removal of every member's workspace. Each row names the root
-// generation whose linger it closes: a member keeps its own generation across re-admission, so only
-// that tells this linger's rows from a later one's. The linger's expiry writes them for every
-// member but one whose retro after its close is open (lingerExpired). The close the end of the
-// tree's last open retro queued writes them for each member whose retro after a close ended at
-// the linger's deadline or later, and for the root where a retro's wake brought its architect
-// back or where the tree's cleanup is not reserved yet, so that a tree_close of the tree reserves
-// that cleanup even once each such member has left the tree (closeAfterRetros, rootCloseOwed).
+// claim of every member, and the removal of every member's workspace. The rows are the ones every
+// request of every claim of a member writes (claimTargets): one for each stored claim, which names
+// it only where it is not its role's own token, and one by the role alone for each role the member
+// can hold whose step's claim is none of those, so a claim that comes up after this read gets its
+// close when the row runs. The executor at this head reads each row's role alone and closes that
+// role's own token (everyClaim). Each row names the root generation whose linger it closes: a
+// member keeps its own generation across re-admission, so only that tells this linger's rows from
+// a later one's. The linger's expiry writes them for every member but one whose retro after its
+// close is open
+// (lingerExpired). The close the end of the tree's last open retro queued writes them for each
+// member whose retro after a close ended at the linger's deadline or later, and for the root where
+// a retro's wake brought its architect back or where the tree's cleanup is not reserved yet, so
+// that a tree_close of the tree reserves that cleanup even once each such member has left the tree
+// (closeAfterRetros, rootCloseOwed).
 func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) error {
 	for _, member := range members {
-		for _, role := range claim.Roles {
-			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: role, Generation: member.Generation, Linger: root.Generation}
+		targets, err := e.claimTargets(ctx, tx, member)
+		if err != nil {
+			return err
+		}
+		for _, target := range targets {
+			closeRow := record.SuperviseRequest{Op: "tree_close", Tree: member.Tree, Role: target.role, Claim: target.token,
+				Generation: member.Generation, Linger: root.Generation}
 			if err := e.enqueue(ctx, tx, member.Key, closeRow); err != nil {
 				return err
 			}
