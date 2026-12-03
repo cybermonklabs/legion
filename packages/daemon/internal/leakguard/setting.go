@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -161,9 +160,10 @@ type heldCheck struct {
 	bytecode *heldBytecode
 }
 
-// heldBytecode is a bytecode pair as one read took it (readHeldBytecode): the cache tag it is
-// built for, the bytecode, and its hash file, each held to the digest the role is told
-// (BytecodeCheckerVar) and to the module beside it.
+// heldBytecode is a bytecode pair as one read took it: the cache tag it is built for, the
+// bytecode, and its hash file. A role's read (readHeldBytecode) holds it to the digest the role is
+// told (BytecodeCheckerVar) and to the module beside it; the install's read of what its build made
+// (buildServedBytecode) holds it to the module, and its digest is the one every role is then told.
 type heldBytecode struct {
 	cacheTag  string
 	pyc, sums []byte
@@ -237,11 +237,11 @@ func bytecodePair(tag string, program, pyc, sums []byte) (digest string, ofProgr
 }
 
 // readBytecodePair reads the bytecode and hash file for tag from dirfd, the bytecodeDir at pycache
-// as rolefile.OpenDirectory opened it, each bounded by manifestFileLimit and, where chmod is not
-// zero, made chmod first. Both are opened under dirfd rather than by path so that a __pycache__
-// swapped for a symlink, or for a directory of another role's pair, once dirfd was opened cannot
-// redirect either open: both files come from the one directory OpenDirectory found to be no link.
-func readBytecodePair(dirfd int, pycache, tag string, chmod os.FileMode) (pyc, sums []byte, err error) {
+// as rolefile.OpenDirectory opened it, each bounded by manifestFileLimit. Both are opened under
+// dirfd rather than by path so that a __pycache__ swapped for a symlink, or for a directory of
+// another role's pair, once dirfd was opened cannot redirect either open: both files come from the
+// one directory OpenDirectory found to be no link.
+func readBytecodePair(dirfd int, pycache, tag string) (pyc, sums []byte, err error) {
 	pycName, sumsName := bytecodeNames(tag)
 	read := func(name string) ([]byte, error) {
 		path := filepath.Join(pycache, name)
@@ -250,11 +250,6 @@ func readBytecodePair(dirfd int, pycache, tag string, chmod os.FileMode) (pyc, s
 			return nil, err
 		}
 		defer file.Close()
-		if chmod != 0 {
-			if err := file.Chmod(chmod); err != nil {
-				return nil, err
-			}
-		}
 		return rolefile.ReadBounded(file, path, manifestFileLimit)
 	}
 	pyc, err = read(pycName)
@@ -286,7 +281,7 @@ func readHeldBytecode(dir, spec string, program []byte) (*heldBytecode, error) {
 		return nil, err
 	}
 	defer func() { _ = unix.Close(dirfd) }()
-	pyc, sums, err := readBytecodePair(dirfd, pycache, tag, 0)
+	pyc, sums, err := readBytecodePair(dirfd, pycache, tag)
 	if err != nil {
 		return nil, err
 	}

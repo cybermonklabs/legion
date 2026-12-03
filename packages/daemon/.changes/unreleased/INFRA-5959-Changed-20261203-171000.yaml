@@ -10,8 +10,9 @@ body: |-
     stdin hand-off):
 
     - The pod launcher now builds the check's verified bytecode pair (`public-leak-check.sh
-      --build-bytecode`) in its staging copy before the install lands whenever the check's `--help`
-      names `--build-bytecode`, and passes each role the pair's cache tag and digest in
+      --build-bytecode`) whenever the check's `--help` names `--build-bytecode`, on a copy of the
+      served check in a directory only the launcher reaches, writes those same bytes into the
+      install before it lands, and passes each role the pair's cache tag and digest in
       `LEGION_LEAK_CHECKER_BYTECODE_SHA256` (`leakguard.BytecodeCheckerVar`) beside
       `LEGION_LEAK_CHECKER_MANIFEST_SHA256`. Each role's shim verifies the pair before starting the
       agent (`leakguard.Installed`), and every guarded write verifies the pair and copies it into
@@ -40,6 +41,10 @@ body: |-
     - A line whose only word is one quoted bubblewrap option now passes; `index-build` is a new
       mode word, so a push to a remote named `index-build` is refused with exit 2.
     - The check's self-test no longer draws a canary skipped by its own pattern.
+    - On each exit of a push check, refusals included, the check prints one line counting the
+      reviewed rows of other repositories in place of one line for each of them, and Legion's
+      refusal carries the lines the check printed (`reportLines`), so a refused push lists only
+      the reviewed rows of the pushed repository.
 
     A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
     `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v39`'s

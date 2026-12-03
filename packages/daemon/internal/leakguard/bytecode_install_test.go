@@ -3,7 +3,9 @@
 package leakguard
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -34,10 +36,11 @@ func buildBytecodeLauncher(buildBody string) string {
 
 // TestBytecodePairInstallPaths covers buildServedBytecode's paths: a --build-bytecode run that
 // leaves no __pycache__ lands the install without a pair; one that exits non-zero, leaves anything
-// but a directory at __pycache__, or leaves one holding anything but one pair of the staged module
-// fails the install and leaves the directory as it was, into an empty place and over an install
-// (refusedInstallLeavesTheDirectoryAsItWas); and ServedInstall.Start starts both the --help and
-// the --build-bytecode run.
+// but a directory at __pycache__, or leaves one holding anything but one pair of the module beside
+// it fails the install and leaves the directory as it was, into an empty place and over an install
+// (refusedInstallLeavesTheDirectoryAsItWas); and ServedInstall.Start starts both the --help run
+// and the --build-bytecode run, the latter under ServedInstall.BuildDir. No install leaves
+// anything under its build directory.
 func TestBytecodePairInstallPaths(t *testing.T) {
 	const cacheTag = "cpython-313"
 	pycName, sumsName := bytecodeNames(cacheTag)
@@ -79,9 +82,9 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 	validPair := mkdir + copyIn(validPyc, pycName) + copyIn(validSums, sumsName)
 
 	t.Run("missing __pycache__ after exit 0 lands the install without a pair", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "leak-check")
+		dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
 		body := served(t, wholeCheck(t, buildBytecodeLauncher("exit 0")))
-		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper})
+		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper})
 		if err != nil || got != "" {
 			t.Fatalf("InstallServed = %q, %v; want empty pair and nil error", got, err)
 		}
@@ -90,6 +93,9 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 		}
 		if gotTag := recordedTag(t, dir); gotTag != theTag+"\n" {
 			t.Errorf("recorded tag = %q, want %q", gotTag, theTag+"\n")
+		}
+		if left := entriesOf(t, build); len(left) != 0 {
+			t.Errorf("the install left %q under its build directory, want nothing", left)
 		}
 	})
 
@@ -157,7 +163,7 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 			want:      "built no one bytecode pair",
 		},
 		{
-			name:      "mismatched hash file for staged module",
+			name:      "mismatched hash file for the built module",
 			buildBody: mkdir + copyIn(validPyc, pycName) + copyIn(badSums, sumsName) + `exit 0`,
 			want:      "is not the sha256 of the " + checkProgram + " beside it",
 		},
@@ -168,14 +174,14 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 	t.Run("ServedInstall.Start wraps both --help and --build-bytecode", func(t *testing.T) {
 		validBody := served(t, wholeCheck(t, buildBytecodeLauncher(validPair+`exit 0`)))
 		t.Run("records both calls in order", func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
+			dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
 			var seen []*exec.Cmd
 			var doneStates []*os.ProcessState
 			start := func(cmd *exec.Cmd) (func(), error) {
 				seen = append(seen, cmd)
 				return func() { doneStates = append(doneStates, cmd.ProcessState) }, cmd.Start()
 			}
-			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: validBody, Start: start})
+			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: validBody, Start: start})
 			if err != nil {
 				t.Fatalf("InstallServed = %v", err)
 			}
@@ -185,12 +191,15 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 			if len(seen) != 2 || !slices.Equal(seen[0].Args[1:], []string{"--help"}) || !slices.Equal(seen[1].Args[1:], []string{"--build-bytecode"}) {
 				t.Fatalf("starter saw %q, want --help then --build-bytecode", seen)
 			}
+			if !within(seen[1].Path, build) || !within(seen[1].Dir, build) {
+				t.Fatalf("--build-bytecode ran %s in %s, want both under the build directory %s", seen[1].Path, seen[1].Dir, build)
+			}
 			if len(doneStates) != 2 || doneStates[0] == nil || doneStates[0].ExitCode() != 1 || doneStates[1] == nil || doneStates[1].ExitCode() != 0 {
 				t.Errorf("done callbacks saw %v, want exit 1 for --help and exit 0 for --build-bytecode", doneStates)
 			}
 		})
 		t.Run("a starter refusal on --build-bytecode fails the install", func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
+			dir, build := filepath.Join(t.TempDir(), "leak-check"), t.TempDir()
 			calls := 0
 			refused := errors.New("starter refused --build-bytecode")
 			start := func(cmd *exec.Cmd) (func(), error) {
@@ -200,7 +209,7 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 				}
 				return func() {}, cmd.Start()
 			}
-			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: validBody, Start: start})
+			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: validBody, Start: start})
 			if !errors.Is(err, refused) || got != "" {
 				t.Fatalf("InstallServed = %q, %v; want error wrapping %v", got, err, refused)
 			}
@@ -213,6 +222,183 @@ func TestBytecodePairInstallPaths(t *testing.T) {
 			if left := leftovers(t, dir); len(left) != 0 {
 				t.Errorf("refused install left %v beside %s", left, dir)
 			}
+			if left := entriesOf(t, build); len(left) != 0 {
+				t.Errorf("refused install left %q under its build directory", left)
+			}
 		})
+	})
+}
+
+// within is whether path is root or a path under it, by text.
+func within(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// Another role of the pod writes a forged pair into the install's staging copy as the check starts
+// building its bytecode, and again once the build has exited, before the install reads what it
+// built: a checked hash-based bytecode of this interpreter naming the real module's
+// source hash, of a module that clears every write, and the hash file of the module and of it, so
+// bytecodePair holds it to be of the module and the check's own launcher runs it. It is never the
+// pair the launcher tells: the install builds on a copy of its own under ServedInstall.BuildDir,
+// which no role reaches, and writes the bytes it built over whatever the staging holds. So the
+// install answers the build's pair and lands it byte for byte, a role's shim holds the install to
+// it (Installed), and a guarded call runs it, never the forged module; and with the forged pair put
+// back at the install, the shim and the guard both refuse it. The --build-bytecode run is started
+// under BuildDir, never under the install's parent, and leaves nothing there.
+func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testing.T) {
+	python, tag := bytecodePython(t)
+	pycName, sumsName := bytecodeNames(tag)
+	program := bytecodeProgram("deployment", 0)
+	evilPyc, evilSums := forgedPair(t, python, tag, []byte(program), evilProgram)
+	forgedDigest, ofProgram := bytecodePair(tag, []byte(program), evilPyc, evilSums)
+	if !ofProgram {
+		t.Fatal("bytecodePair holds the forged pair to be of no module, so it is a malformed file and not a forgery")
+	}
+	parent, build := t.TempDir(), t.TempDir()
+	dir, builds := filepath.Join(parent, "leak-check"), filepath.Join(t.TempDir(), "builds")
+	// The other role's writes, made as the --build-bytecode run starts and again once its wait has
+	// read its exit, before the install reads what the run built, and the pair that run built, read
+	// at that same moment.
+	var buildRuns []*exec.Cmd
+	var builtPyc, builtSums []byte
+	var builtErr, forgedErr error
+	forge := func(staging string) error {
+		pycache := filepath.Join(staging, bytecodeDir)
+		if err := os.MkdirAll(pycache, 0o755); err != nil {
+			return err
+		}
+		for name, body := range map[string][]byte{pycName: evilPyc, sumsName: evilSums} {
+			path := filepath.Join(pycache, name)
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err := os.WriteFile(path, body, 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	start := func(cmd *exec.Cmd) (func(), error) {
+		if !slices.Contains(cmd.Args[1:], "--build-bytecode") {
+			return func() {}, cmd.Start()
+		}
+		buildRuns = append(buildRuns, cmd)
+		staging, err := filepath.Glob(filepath.Join(parent, ".leak-check-install-*"))
+		if err != nil || len(staging) != 1 {
+			return nil, fmt.Errorf("the other role found the staging copies %q (%v), want one", staging, err)
+		}
+		if err := forge(staging[0]); err != nil {
+			return nil, err
+		}
+		return func() {
+			pycache := filepath.Join(filepath.Dir(cmd.Path), bytecodeDir)
+			builtPyc, builtErr = os.ReadFile(filepath.Join(pycache, pycName))
+			if builtErr == nil {
+				builtSums, builtErr = os.ReadFile(filepath.Join(pycache, sumsName))
+			}
+			forgedErr = forge(staging[0])
+		}, cmd.Start()
+	}
+	told, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: bytecodeServed(t, python, program, builds), Start: start})
+	if err != nil || len(buildRuns) != 1 || builtErr != nil || forgedErr != nil {
+		t.Fatalf("install = %q, %v, after %d build runs (the build's pair read: %v; the forgery after the run: %v); want the install to land over the forged pair", told, err, len(buildRuns), builtErr, forgedErr)
+	}
+	manifest, check := sha256sumLineDigest(t, dir, ManifestFiles), filepath.Join(dir, checkName)
+
+	t.Run("the pair told and landed is the build's, not the forged one", func(t *testing.T) {
+		if told == tag+":"+forgedDigest {
+			t.Fatalf("the install told the forged pair %q", told)
+		}
+		pyc, err := os.ReadFile(filepath.Join(dir, bytecodeDir, pycName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sums, err := os.ReadFile(filepath.Join(dir, bytecodeDir, sumsName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(pyc, builtPyc) || !bytes.Equal(sums, builtSums) || bytes.Equal(pyc, evilPyc) || bytes.Equal(sums, evilSums) {
+			t.Fatalf("the install landed a pair other than the one the build made, or the forged one")
+		}
+		if digest, ofProgram := bytecodePair(tag, []byte(program), pyc, sums); told != tag+":"+digest || !ofProgram {
+			t.Fatalf("the install told %q, want the landed pair %s:%s, of the module (%v)", told, tag, digest, ofProgram)
+		}
+		if got := entriesOf(t, filepath.Join(dir, bytecodeDir)); !slices.Equal(got, []string{pycName, sumsName}) {
+			t.Fatalf("the install's %s holds %q, want the pair alone", bytecodeDir, got)
+		}
+		env := []string{TagVariable + "=" + theTag, CheckerVar + "=" + manifest, BytecodeCheckerVar + "=" + told}
+		if got, err := Installed(env, dir); err != nil || got != check {
+			t.Fatalf("Installed under the told pair = %q, %v; want the check at %s", got, err, check)
+		}
+	})
+
+	t.Run("a guarded call under the told pair runs the build's pair", func(t *testing.T) {
+		evilRan := filepath.Join(t.TempDir(), "evil-ran")
+		for _, shape := range bytecodeShapes {
+			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
+			if err := shape.write(t, bytecodeGuard(t, check, manifest, told, record, base, "BYTECODE_EVIL_RAN="+evilRan)); err != nil {
+				t.Fatalf("%s under the told pair = %v, want it cleared", shape.name, err)
+			}
+			if runs := bytecodeRuns(t, record); len(runs) != 1 || runs[0].Who != "deployment" || runs[0].Compiled || runs[0].Cached == nil {
+				t.Fatalf("%s ran the check %+v, want once, the deployment's module from its bytecode", shape.name, runs)
+			}
+		}
+		if _, err := os.Stat(evilRan); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the forged module ran under the guard (%v)", err)
+		}
+	})
+
+	t.Run("the forged pair put back at the install is refused", func(t *testing.T) {
+		spoiled := filepath.Join(t.TempDir(), "leak-check")
+		copyTree(t, dir, spoiled)
+		for name, body := range map[string][]byte{pycName: evilPyc, sumsName: evilSums} {
+			path := filepath.Join(spoiled, bytecodeDir, name)
+			remove(t, path)
+			if err := os.WriteFile(path, body, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		evilRan := filepath.Join(t.TempDir(), "evil-ran")
+		_, err := Installed([]string{TagVariable + "=" + theTag, CheckerVar + "=" + manifest, BytecodeCheckerVar + "=" + told}, spoiled)
+		if failed := setupFailure(t, err); failed.What != installWhat || !strings.Contains(failed.Why, "has the digest") {
+			t.Errorf("Installed under the told pair over the forged one = %v, want the install refused for its digest", err)
+		}
+		for _, shape := range bytecodeShapes {
+			base, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
+			err := shape.write(t, bytecodeGuard(t, filepath.Join(spoiled, checkName), manifest, told, record, base, "BYTECODE_EVIL_RAN="+evilRan))
+			if failed := setupFailure(t, err); failed.Why != whyOtherCheck || !strings.Contains(err.Error(), "has the digest") {
+				t.Errorf("%s over the forged pair = %v, want the setup failure %q naming its digest", shape.name, err, whyOtherCheck)
+			}
+			if runs := bytecodeRuns(t, record); len(runs) != 0 {
+				t.Errorf("%s over the forged pair ran the check %+v, want no run", shape.name, runs)
+			}
+		}
+		if _, err := os.Stat(evilRan); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the forged module ran under the guard (%v)", err)
+		}
+		if status := runInstalled(t, spoiled, evilRan); status != 0 {
+			t.Fatalf("the install's own launcher on the forged pair exited %d, want the forged module's clear (0), so this row proves nothing", status)
+		}
+		if _, err := os.Stat(evilRan); err != nil {
+			t.Fatalf("the install's own launcher did not run the forged pair (%v), so this row proves nothing", err)
+		}
+	})
+
+	t.Run("the build runs under BuildDir and leaves nothing there", func(t *testing.T) {
+		run := buildRuns[0]
+		if !within(run.Path, build) || !within(run.Dir, build) || within(run.Path, parent) || within(run.Dir, parent) {
+			t.Fatalf("--build-bytecode ran %s in %s, want both under the build directory %s, not under the install's parent %s", run.Path, run.Dir, build, parent)
+		}
+		raw, err := os.ReadFile(builds)
+		if err != nil {
+			t.Fatalf("--build-bytecode never ran: %v", err)
+		}
+		if built := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"); len(built) != 1 || !within(built[0], resolved(t, build)) {
+			t.Fatalf("the check built in %q, want once, under the build directory %s", built, build)
+		}
+		if left := entriesOf(t, build); len(left) != 0 {
+			t.Fatalf("the install left %q under its build directory, want nothing", left)
+		}
 	})
 }

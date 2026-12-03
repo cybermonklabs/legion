@@ -176,25 +176,33 @@ func bytecodePython(t *testing.T) (python, cacheTag string) {
 	return python, cacheTag
 }
 
-// bytecodeInstall is a check of the stand-in launcher and program, served and installed as the
-// pod's launcher installs one (InstallServed), into a directory of its own; it answers the
-// directory, the pair the install answered, the deployment's manifest digest of the four files
-// (what sha256sum prints of them) and the file each --build-bytecode run appended its directory to.
-func bytecodeInstall(t *testing.T, python, program string) (dir, bytecode, manifest, builds string) {
+// bytecodeServed is a check of the stand-in launcher, whose --build-bytecode runs append their
+// directory to the file builds names, and of program, served as the daemon serves one
+// (PackTarballManifest).
+func bytecodeServed(t *testing.T, python, program, builds string) []byte {
 	t.Helper()
-	builds = filepath.Join(t.TempDir(), "builds")
-	body := served(t, leakguardtest.GitHubTarball(t, map[string]leakguardtest.Member{
+	return served(t, leakguardtest.GitHubTarball(t, map[string]leakguardtest.Member{
 		checkName:                  {Body: bytecodeLauncher(t, python, builds), Mode: 0o755},
 		checkProgram:               {Body: program, Mode: 0o644},
 		leakguardtest.ReadmeName:   {Body: leakguardtest.Readme, Mode: 0o644},
 		leakguardtest.MustPassName: {Body: leakguardtest.MustPass, Mode: 0o644},
 	}))
+}
+
+// bytecodeInstall is a check of the stand-in launcher and program (bytecodeServed), installed as
+// the pod's launcher installs one (InstallServed), into a directory of its own, building under
+// another; it answers the directory, the pair the install answered, the deployment's manifest
+// digest of the four files (what sha256sum prints of them), the file each --build-bytecode run
+// appended its directory to, and the build directory (ServedInstall.BuildDir).
+func bytecodeInstall(t *testing.T, python, program string) (dir, bytecode, manifest, builds, build string) {
+	t.Helper()
+	builds, build = filepath.Join(t.TempDir(), "builds"), t.TempDir()
 	dir = filepath.Join(t.TempDir(), "leak-check")
-	bytecode, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper})
+	bytecode, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: bytecodeServed(t, python, program, builds), Start: procgroup.NoReaper})
 	if err != nil {
 		t.Fatalf("install of the stand-in check: %v", err)
 	}
-	return dir, bytecode, sha256sumLineDigest(t, dir, ManifestFiles), builds
+	return dir, bytecode, sha256sumLineDigest(t, dir, ManifestFiles), builds, build
 }
 
 // bytecodeFile is one entry of a directory as the stand-in lists it.
@@ -292,10 +300,12 @@ func resolved(t *testing.T, path string) string {
 	return followed
 }
 
-// The pod's launcher builds the check's bytecode pair at install, on the staging copy before it
-// lands, each file of it 0444, and answers the pair (`<cache tag>:<digest>`, the digest being what
-// sha256sum prints of the pair's two sha256sum lines). A role's shim told that pair holds the
-// install to it before the role's first guarded call (Installed).
+// The pod's launcher builds the check's bytecode pair at install on a copy of the served check of
+// its own, under its build directory (ServedInstall.BuildDir), never on the staging copy, and
+// leaves nothing there; it writes that pair into the staging copy before it lands, each file of it
+// 0444, and answers the pair (`<cache tag>:<digest>`, the digest being what sha256sum prints of the
+// pair's two sha256sum lines). A role's shim told that pair holds the install to it before the
+// role's first guarded call (Installed).
 // A guarded call, a text and a gh call, copies both files of the pair, 0400, into its private copy
 // beside the four files of the manifest and runs the check from them: the stand-in launcher loads
 // the module's code from the copy's bytecode, with __cached__ naming it, compiles nothing, and
@@ -305,19 +315,23 @@ func resolved(t *testing.T, path string) string {
 // compiles the module from source.
 func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(t *testing.T) {
 	python, tag := bytecodePython(t)
-	dir, bytecode, manifest, builds := bytecodeInstall(t, python, bytecodeProgram("deployment", 0))
+	dir, bytecode, manifest, builds, build := bytecodeInstall(t, python, bytecodeProgram("deployment", 0))
 	pycName, sumsName := bytecodeNames(tag)
 	pairNames := []string{bytecodeDir + "/" + pycName, bytecodeDir + "/" + sumsName}
 	check := filepath.Join(dir, checkName)
 
-	t.Run("the install builds the pair on its staging copy before it lands", func(t *testing.T) {
+	t.Run("the install builds the pair on a copy under its build directory and lands it", func(t *testing.T) {
 		raw, err := os.ReadFile(builds)
 		if err != nil {
 			t.Fatalf("--build-bytecode never ran: %v", err)
 		}
 		built := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-		if len(built) != 1 || filepath.Dir(built[0]) != resolved(t, filepath.Dir(dir)) || !strings.HasPrefix(filepath.Base(built[0]), ".leak-check-install-") {
-			t.Fatalf("--build-bytecode ran in %q, want once, in the install's staging directory beside %s", built, dir)
+		if len(built) != 1 || filepath.Base(built[0]) != checkDirectory || filepath.Dir(filepath.Dir(built[0])) != resolved(t, build) ||
+			!strings.HasPrefix(filepath.Base(filepath.Dir(built[0])), ".leak-check-build-") {
+			t.Fatalf("--build-bytecode ran in %q, want once, in a copy of the check under the build directory %s", built, build)
+		}
+		if left := entriesOf(t, build); len(left) != 0 {
+			t.Fatalf("the install left %q under its build directory, want nothing", left)
 		}
 		if want := tag + ":" + sha256sumLineDigest(t, dir, pairNames); bytecode != want {
 			t.Fatalf("the install answered the pair %q, want %q: the cache tag and what sha256sum prints of the pair", bytecode, want)
@@ -550,7 +564,7 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 // the install's own launcher runs it from the swapped install.
 func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 	python, tag := bytecodePython(t)
-	pristine, bytecode, manifest, _ := bytecodeInstall(t, python, bytecodeProgram("deployment", 3))
+	pristine, bytecode, manifest, _, _ := bytecodeInstall(t, python, bytecodeProgram("deployment", 3))
 	pycName, sumsName := bytecodeNames(tag)
 	module, err := os.ReadFile(filepath.Join(pristine, checkProgram))
 	if err != nil {

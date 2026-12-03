@@ -133,13 +133,34 @@ func leftovers(t *testing.T, dir string) []string {
 	return left
 }
 
-// install is InstallServed of body at tag into dir, with every line it logs collected.
+// buildLeftovers is every entry under buildDir, an install's ServedInstall.BuildDir: an install
+// leaves none, since it builds the bytecode under a directory of its own there and removes it on
+// every return.
+func buildLeftovers(t *testing.T, buildDir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(buildDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		left = append(left, entry.Name())
+	}
+	return left
+}
+
+// install is InstallServed of body at tag into dir, with every line it logs collected, building
+// under a directory of its own that the install must leave empty whether it lands or is refused.
 func install(t *testing.T, dir, tag string, body []byte) ([]string, error) {
 	t.Helper()
 	var logged []string
-	_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper, Log: func(format string, args ...any) {
+	build := t.TempDir()
+	_, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: tag, Body: body, Start: procgroup.NoReaper, Log: func(format string, args ...any) {
 		logged = append(logged, format)
 	}})
+	if left := buildLeftovers(t, build); len(left) != 0 {
+		t.Errorf("the install (%v) left %v under its build directory %s, want nothing", err, left, build)
+	}
 	return logged, err
 }
 
@@ -463,17 +484,22 @@ func TestAServedCheckThatDoesNotAnswerLeavesTheDirectoryAsItWas(t *testing.T) {
 // tag in its help (marked). Each install must answer no pair and an error whose words match holds
 // to want (equality, or strings.Contains where the words are the test's only in part). The empty
 // place is still absent, the install that was there is still in place, its check printing theTag
-// and its tag file recording it, and neither install leaves anything beside the install path.
+// and its tag file recording it, and neither install leaves anything beside the install path or
+// under its build directory.
 func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []byte, want string, match func(said, want string) bool) {
 	t.Helper()
 	refused := func(t *testing.T, dir, tag string) {
 		t.Helper()
-		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper})
+		build := t.TempDir()
+		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: build, Tag: tag, Body: body, Start: procgroup.NoReaper})
 		if err == nil || got != "" || !match(err.Error(), want) {
 			t.Fatalf("install = %q, %v; want no pair and the error %q", got, err, want)
 		}
 		if left := leftovers(t, dir); left != nil {
 			t.Errorf("a failed install left %v beside the install path", left)
+		}
+		if left := buildLeftovers(t, build); left != nil {
+			t.Errorf("a failed install left %v under its build directory %s", left, build)
 		}
 	}
 	t.Run(name+", into an empty place", func(t *testing.T) {
@@ -508,6 +534,21 @@ func TestAnInstallNamingNoDirectoryIsRefused(t *testing.T) {
 	}
 	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
 		t.Fatalf("the refused install left %v (%v) in the working directory, want nothing", entries, err)
+	}
+}
+
+// An install that names no directory to build the check's bytecode in is refused before anything
+// is written, even for a check that builds none: the caller names a directory only it reaches,
+// and the install never falls back to one of its own choosing.
+func TestAnInstallNamingNoBuildDirectoryIsRefused(t *testing.T) {
+	parent := t.TempDir()
+	_, err := InstallServed(bound(t), ServedInstall{Dir: filepath.Join(parent, "leak-check"), Tag: theTag,
+		Body: served(t, wholeCheck(t, answersItsHelp)), Start: procgroup.NoReaper})
+	if want := "the pod's launcher named no directory to build the check's bytecode in"; err == nil || err.Error() != want {
+		t.Fatalf("install = %v, want %q", err, want)
+	}
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+		t.Fatalf("the refused install left %v (%v) in %s, want nothing", entries, err, parent)
 	}
 }
 
@@ -581,12 +622,12 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 			parent := t.TempDir()
 			pidFile := filepath.Join(parent, "help-pid")
 			body := served(t, wholeCheck(t, "#!/bin/sh\necho 'LEAK CHECK: reading the rules' >&2\necho $$ >'"+pidFile+"'\nexec sleep 30\n"))
-			dir := filepath.Join(parent, "leak-check")
+			dir, build := filepath.Join(parent, "leak-check"), t.TempDir()
 			ctx, cancel := context.WithCancel(bound(t))
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				_, err := InstallServed(ctx, ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
+				_, err := InstallServed(ctx, ServedInstall{Dir: dir, BuildDir: build, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
 				done <- err
 			}()
 			var pid int
@@ -939,7 +980,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "leak-check")
 		var started []*exec.Cmd
 		var exitAtDone *os.ProcessState
-		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
+		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
 			Start: func(cmd *exec.Cmd) (func(), error) {
 				started = append(started, cmd)
 				return func() { exitAtDone = cmd.ProcessState }, cmd.Start()
@@ -960,7 +1001,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 	t.Run("a start the starter refuses", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "leak-check")
 		refused := errors.New("the guard refused the start")
-		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
+		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
 			Start: func(*exec.Cmd) (func(), error) { return nil, refused }})
 		if want := "the served check could not be run: " + refused.Error(); err == nil || err.Error() != want || !errors.Is(err, refused) {
 			t.Fatalf("install = %v, want %q", err, want)
@@ -975,7 +1016,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 	t.Run("no starter", func(t *testing.T) {
 		parent := t.TempDir()
 		dir := filepath.Join(parent, "leak-check")
-		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp))})
+		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, BuildDir: t.TempDir(), Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp))})
 		if want := "the pod's launcher named no starter for the check's run"; err == nil || err.Error() != want {
 			t.Fatalf("install = %v, want %q", err, want)
 		}

@@ -26,6 +26,10 @@ type checkInstall struct {
 	// pin is the launcher's own pin, "" when its environment names none; dir is where the check
 	// is installed, never "" (leakguard.InstallDir unless Config.LeakCheckDir names another).
 	pin, dir string
+	// buildDir is where the install builds the check's bytecode (leakguard.ServedInstall.BuildDir):
+	// a directory only this launcher reaches, which newManagers names, so no role writes the pair
+	// the launcher then tells every role.
+	buildDir string
 	// start starts the install's run of the check (leakguard.ServedInstall.Start): the launcher's
 	// pidGuard, which holds that run out of PID 1's reaper until its own wait has read its exit.
 	start procgroup.Starter
@@ -52,16 +56,17 @@ type checkInstall struct {
 }
 
 // newCheckInstall is the install of a launcher whose environment pins tag pin ("" for none), into
-// dir ("" for leakguard.InstallDir), whose run of the check start starts. A nil start panics here,
-// at the launcher's start, rather than at the pod's first install.
-func newCheckInstall(pin, dir string, start procgroup.Starter) *checkInstall {
+// dir ("" for leakguard.InstallDir), which builds the check's bytecode under buildDir, and whose
+// run of the check start starts. A nil start panics here, at the launcher's start, rather than at
+// the pod's first install.
+func newCheckInstall(pin, dir, buildDir string, start procgroup.Starter) *checkInstall {
 	if start == nil {
 		panic("launcher: the leak-check install was given no starter")
 	}
 	if dir == "" {
 		dir = leakguard.InstallDir
 	}
-	return &checkInstall{pin: pin, dir: dir, start: start}
+	return &checkInstall{pin: pin, dir: dir, buildDir: buildDir, start: start}
 }
 
 // hello is what a hello says of the check: the launcher's pin, and whether this process has
@@ -118,7 +123,7 @@ func (c *checkInstall) receive(ctx context.Context, frame shimwire.LauncherLeakC
 			got, frame.SHA256), nil))
 	}
 	bytecode, err := leakguard.InstallServed(ctx, leakguard.ServedInstall{
-		Dir: c.dir, Tag: frame.Tag, Body: body, Start: c.start,
+		Dir: c.dir, BuildDir: c.buildDir, Tag: frame.Tag, Body: body, Start: c.start,
 		Log: func(format string, args ...any) { logf("launcher: "+format, args...) },
 	})
 	if err != nil {
