@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -434,7 +433,7 @@ func TestTakeoverRecoveryLostCreateReplyAndOverlappingProcessesKeepTwoServerCons
 	t.Logf("R17 lost-create and overlapping-process control: server-resident recovery scan consumers=%d names=%v", len(resident), resident)
 }
 
-func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testing.T) {
+func TestTakeoverRecoveryScanDoesNotCertifyAcrossAChangedStream(t *testing.T) {
 	// Not parallel: this control changes a three-server stream during its scan.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
@@ -446,6 +445,10 @@ func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testin
 	cfg := harness.config
 	cfg.machineID = "gke"
 	name := takeoverRecoveryScanNames(cfg.machineID, false)[0]
+	subject := contracts.LegacyAgentSubject("ses_recovery_changed_stream")
+	if _, err := client.PublishStoredAck(t.Context(), subject, contracts.Envelope{EventID: "evt_recovery_changed_stream", Topic: subject, DedupeKey: "recovery-changed-stream"}, "recovery-changed-stream"); err != nil {
+		t.Fatalf("store the changed-stream fixture: %v", err)
+	}
 	mutator := testnats.Connect(t, cluster.Servers[1].URL())
 	t.Cleanup(mutator.Close)
 	mutatorJS, err := mutator.JetStream()
@@ -453,17 +456,14 @@ func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testin
 		t.Fatalf("open the stream-changing JetStream client: %v", err)
 	}
 	changed := make(chan error, 1)
-	var changeOnce sync.Once
-	subscription, err := mutator.Subscribe("$JS.API.STREAM.INFO."+bus.Stream, func(*nats.Msg) {
-		changeOnce.Do(func() {
-			stream, err := mutatorJS.StreamInfo(bus.Stream)
-			if err == nil {
-				stream.Config.Metadata = maps.Clone(stream.Config.Metadata)
-				stream.Config.Metadata[bus.StreamIDMetadataKey] = "r17-stream-changed-during-scan"
-				_, err = mutatorJS.UpdateStream(&stream.Config)
-			}
-			changed <- err
-		})
+	subscription, err := mutator.Subscribe("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name, func(*nats.Msg) {
+		stream, err := mutatorJS.StreamInfo(bus.Stream)
+		if err == nil {
+			stream.Config.Metadata = maps.Clone(stream.Config.Metadata)
+			stream.Config.Metadata[bus.StreamIDMetadataKey] = "r17-stream-changed-during-scan"
+			_, err = mutatorJS.UpdateStream(&stream.Config)
+		}
+		changed <- err
 	})
 	if err != nil {
 		t.Fatalf("watch the recovery scan's consumer create: %v", err)
@@ -473,7 +473,7 @@ func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testin
 		t.Fatalf("flush the stream-change watcher: %v", err)
 	}
 	scan, scanErr := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(), name, "changed-stream",
-		[]string{contracts.LegacyAgentSubject("ses_recovery_changed_stream")})
+		[]string{subject})
 	select {
 	case err := <-changed:
 		if err != nil {
@@ -486,7 +486,7 @@ func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testin
 		t.Fatalf("scan a stream that changed during the pull: %v", scanErr)
 	}
 	if scan.complete {
-		t.Fatal("the recovery scan certified absence after the stream identity changed")
+		t.Fatal("the recovery scan certified a changed stream")
 	}
 }
 
