@@ -65,8 +65,8 @@ The pod tools in owner-walk do not gain these fields.
 Leading `agent-secrets --help`, `-h`, `help`, and `--version` allow trailing operands.
 An identity read is `agent-secrets whoami` or `self`, with no argument or just `--json` and no leading assignment.
 Both shapes must be unconditional: a top-level command or the head of an approved pipeline, at the start of the call or after `;` or a newline. A `dispatch proxy` child uses the proxy's position in the call.
-The scorer pairs the most pod rows it can without reversing the order of calls or rows.
-It orders calls by their recorded start times, using the earlier result first when two calls start together and keeping lexical order within a Bash tool call.
+The scorer pairs as many pod rows as possible, using each row and each passing transcript invocation at most once.
+It preserves lexical order within each Bash tool call. Separate tool calls have no shared order, even when they occur in the same assistant message and have identical time windows.
 It orders rows by timestamp, keeping log order when timestamps are equal.
 A pair needs a row timestamp inside the recorded start-to-result window, including both endpoints.
 Identity reads must match the full decoded argv; usage reads match only the leading usage word, since Bash can expand the other arguments.

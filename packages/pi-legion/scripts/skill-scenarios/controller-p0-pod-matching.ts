@@ -1,7 +1,11 @@
 export interface BashPodCandidate {
-  window: { started: bigint; ended: bigint };
   key: string;
   matched: boolean;
+}
+
+export interface BashPodGroup<Candidate extends BashPodCandidate = BashPodCandidate> {
+  window: { started: bigint; ended: bigint };
+  candidates: readonly Candidate[];
 }
 
 export interface TimedPodRow {
@@ -12,38 +16,33 @@ export interface TimedPodRow {
 
 const compareTime = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
 
-function fits(candidate: BashPodCandidate, row: TimedPodRow | undefined): boolean {
-  return (
-    row !== undefined &&
-    row.key === candidate.key &&
-    candidate.window.started <= row.time &&
-    row.time <= candidate.window.ended
-  );
-}
-
-/** Mark a maximum matching without reordering the evidence emitted by the caller. */
-export function matchPodRows(candidates: BashPodCandidate[], rows: TimedPodRow[]): void {
-  if (candidates.length === 0 || rows.length === 0) return;
-  // Stable ties keep lexical order within a Bash tool call and log order for equal row times.
-  candidates.sort(
-    (a, b) =>
-      compareTime(a.window.started, b.window.started) || compareTime(a.window.ended, b.window.ended)
-  );
-  rows.sort((a, b) => compareTime(a.time, b.time));
-
+function matchOrdered(
+  candidates: readonly BashPodCandidate[],
+  rows: readonly TimedPodRow[],
+  start: number,
+  end: number
+): void {
   // Hirschberg's algorithm: score prefixes and suffixes to find where an optimal
   // matching crosses the middle candidate. Reuse two arrays, not a matrix of pairs.
   // Each subdivision splits both sequences, so time is O(candidates × rows).
-  const forward = new Uint32Array(rows.length + 1);
-  const backward = new Uint32Array(rows.length + 1);
+  let forward: Uint32Array | undefined;
+  let backward: Uint32Array | undefined;
+  const capacity = end - start + 1;
   function scorePrefixes(
     callStart: number,
     callEnd: number,
     rowStart: number,
     rowEnd: number,
     reverse: boolean
-  ): void {
-    const scores = reverse ? backward : forward;
+  ): Uint32Array {
+    let scores: Uint32Array;
+    if (reverse) {
+      backward ??= new Uint32Array(capacity);
+      scores = backward;
+    } else {
+      forward ??= new Uint32Array(capacity);
+      scores = forward;
+    }
     const width = rowEnd - rowStart;
     scores.fill(0, 0, width + 1);
     for (let i = 0; i < callEnd - callStart; i++) {
@@ -53,10 +52,11 @@ export function matchPodRows(candidates: BashPodCandidate[], rows: TimedPodRow[]
       for (let j = 1; j <= width; j++) {
         const above = scores[j] ?? 0;
         const row = rows[reverse ? rowEnd - j : rowStart + j - 1];
-        scores[j] = fits(candidate, row) ? diagonal + 1 : Math.max(above, scores[j - 1] ?? 0);
+        scores[j] = row?.key === candidate.key ? diagonal + 1 : Math.max(above, scores[j - 1] ?? 0);
         diagonal = above;
       }
     }
+    return scores;
   }
 
   function mark(callStart: number, callEnd: number, rowStart: number, rowEnd: number): void {
@@ -67,7 +67,7 @@ export function matchPodRows(candidates: BashPodCandidate[], rows: TimedPodRow[]
         if (candidate === undefined) continue;
         for (let j = rowStart; j < rowEnd; j++) {
           const row = rows[j];
-          if (row === undefined || !fits(candidate, row)) continue;
+          if (row?.key !== candidate.key) continue;
           candidate.matched = true;
           row.matched = true;
           return;
@@ -77,13 +77,13 @@ export function matchPodRows(candidates: BashPodCandidate[], rows: TimedPodRow[]
     }
 
     const mid = callStart + Math.floor((callEnd - callStart) / 2);
-    scorePrefixes(callStart, mid, rowStart, rowEnd, false);
-    scorePrefixes(mid, callEnd, rowStart, rowEnd, true);
+    const prefix = scorePrefixes(callStart, mid, rowStart, rowEnd, false);
+    const suffix = scorePrefixes(mid, callEnd, rowStart, rowEnd, true);
     const width = rowEnd - rowStart;
     let best = 0;
     let split = 0;
     for (let j = 0; j <= width; j++) {
-      const score = (forward[j] ?? 0) + (backward[width - j] ?? 0);
+      const score = (prefix[j] ?? 0) + (suffix[width - j] ?? 0);
       if (score > best) {
         best = score;
         split = j;
@@ -95,5 +95,160 @@ export function matchPodRows(candidates: BashPodCandidate[], rows: TimedPodRow[]
     mark(mid, callEnd, rowMid, rowEnd);
   }
 
-  mark(0, candidates.length, 0, rows.length);
+  mark(0, candidates.length, start, end);
+}
+
+// A call containing one candidate has no local order constraint. Giving a row
+// to the earliest-ending compatible call leaves later rows the widest windows.
+function matchSingletons(
+  groups: readonly BashPodGroup[],
+  rows: readonly TimedPodRow[],
+  start: number,
+  end: number
+): void {
+  for (let i = start; i < end; i++) {
+    const row = rows[i];
+    if (row === undefined) continue;
+    let best: BashPodGroup | undefined;
+    for (const group of groups) {
+      if (group.window.started > row.time) break;
+      if (
+        group.window.ended >= row.time &&
+        group.candidates[0]?.key === row.key &&
+        !group.candidates[0].matched &&
+        (best === undefined || group.window.ended < best.window.ended)
+      )
+        best = group;
+    }
+    const candidate = best?.candidates[0];
+    if (candidate === undefined) continue;
+    candidate.matched = true;
+    row.matched = true;
+  }
+}
+
+interface PodMatch {
+  candidate: BashPodCandidate;
+  row: TimedPodRow;
+  previous: PodMatch | undefined;
+}
+
+interface MatchProgress {
+  rowIndex: number;
+  cursors: readonly number[];
+  count: number;
+  remaining: number;
+  path: PodMatch | undefined;
+}
+
+function matchOverlapping(
+  groups: readonly BashPodGroup[],
+  rows: readonly TimedPodRow[],
+  start: number,
+  end: number
+): void {
+  const candidateCount = groups.reduce((count, group) => count + group.candidates.length, 0);
+  const limit = Math.min(end - start, candidateCount);
+  const pending: MatchProgress[] = [
+    {
+      rowIndex: start,
+      cursors: Array<number>(groups.length).fill(0),
+      count: 0,
+      remaining: candidateCount,
+      path: undefined,
+    },
+  ];
+  // At the same row and group cursors, the remaining choices are identical.
+  const seen = new Map<string, number>();
+  let bestCount = 0;
+  let bestPath: PodMatch | undefined;
+  for (let progress = pending.pop(); progress !== undefined; progress = pending.pop()) {
+    const { rowIndex, cursors, count, remaining, path } = progress;
+    if (count > bestCount) {
+      bestCount = count;
+      bestPath = path;
+      if (count === limit) break;
+    }
+    if (count + Math.min(end - rowIndex, remaining) <= bestCount) continue;
+    const row = rows[rowIndex];
+    if (row === undefined) continue;
+    const state = `${rowIndex}:${cursors.join(",")}`;
+    if ((seen.get(state) ?? -1) >= count) continue;
+    seen.set(state, count);
+
+    const nextRow = rowIndex + 1;
+    if (count + Math.min(end - nextRow, remaining) > bestCount)
+      pending.push({ ...progress, rowIndex: nextRow });
+    // Push the choices in reverse so the search tries the earlier groups before skipping the row.
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const group = groups[i];
+      if (group === undefined || row.time < group.window.started || row.time > group.window.ended)
+        continue;
+      const cursor = cursors[i] ?? 0;
+      // Taking a later candidate with the same key cannot leave more candidates for later rows.
+      for (let j = cursor; j < group.candidates.length; j++) {
+        const candidate = group.candidates[j];
+        if (candidate?.key !== row.key) continue;
+        const next = cursors.slice();
+        next[i] = j + 1;
+        pending.push({
+          rowIndex: nextRow,
+          cursors: next,
+          count: count + 1,
+          remaining: remaining - (j + 1 - cursor),
+          path: { candidate, row, previous: path },
+        });
+        break;
+      }
+    }
+  }
+  for (let match = bestPath; match !== undefined; match = match.previous) {
+    match.candidate.matched = true;
+    match.row.matched = true;
+  }
+}
+
+/** Mark a maximum matching without reordering the evidence emitted by the caller. */
+export function matchPodRows(groups: BashPodGroup[], rows: TimedPodRow[]): void {
+  if (groups.length === 0 || rows.length === 0) return;
+  groups.sort(
+    (a, b) =>
+      compareTime(a.window.started, b.window.started) || compareTime(a.window.ended, b.window.ended)
+  );
+  // Stable sort keeps log order for equal row times. Call groups keep their own lexical order.
+  rows.sort((a, b) => compareTime(a.time, b.time));
+
+  // Only overlapping call windows can compete for a row, including at a shared endpoint.
+  let rowStart = 0;
+  for (let groupStart = 0; groupStart < groups.length && rowStart < rows.length; ) {
+    const first = groups[groupStart];
+    if (first === undefined) break;
+    let end = first.window.ended;
+    let groupEnd = groupStart + 1;
+    for (; groupEnd < groups.length; groupEnd++) {
+      const next = groups[groupEnd];
+      if (next === undefined || next.window.started > end) break;
+      if (next.window.ended > end) end = next.window.ended;
+    }
+    for (; rowStart < rows.length; rowStart++) {
+      const row = rows[rowStart];
+      if (row === undefined || row.time >= first.window.started) break;
+    }
+    let rowEnd = rowStart;
+    for (; rowEnd < rows.length; rowEnd++) {
+      const row = rows[rowEnd];
+      if (row === undefined || row.time > end) break;
+    }
+    if (rowStart < rowEnd) {
+      if (groupEnd === groupStart + 1) matchOrdered(first.candidates, rows, rowStart, rowEnd);
+      else {
+        const overlap = groups.slice(groupStart, groupEnd);
+        if (overlap.every(({ candidates }) => candidates.length === 1))
+          matchSingletons(overlap, rows, rowStart, rowEnd);
+        else matchOverlapping(overlap, rows, rowStart, rowEnd);
+      }
+    }
+    groupStart = groupEnd;
+    rowStart = rowEnd;
+  }
 }

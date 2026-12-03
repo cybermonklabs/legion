@@ -7,6 +7,7 @@ import type { ControllerP0Intake } from "./controller-p0";
 import { collectEnvoyIntake } from "./controller-p0-envoy-intake";
 import {
   type BashPodCandidate,
+  type BashPodGroup,
   matchPodRows,
   type TimedPodRow,
 } from "./controller-p0-pod-matching";
@@ -207,24 +208,26 @@ export function controllerP0Intake(
     const credential = readBunCredentialInvocation(argv, dispatchBrokerMode);
     if (credential !== undefined) credentialCalls.push({ source: "calls.jsonl", ...credential });
   }
-  const candidates: BashPodAttempt[] = [];
+  const groups: BashPodGroup<BashPodAttempt>[] = [];
   for (const { tool, args, window } of calls) {
     if (tool !== "bash" || typeof args !== "object" || args === null) continue;
     const source = (args as Record<string, unknown>).command;
     if (typeof source !== "string") continue;
+    let candidates: BashPodAttempt[] | undefined;
     for (const { own, description, podArgv, identity } of scanCredentialInvocations(source)) {
       const evidence: CredentialCall = { source: "bash", own, description };
       credentialCalls.push(evidence);
       if (podArgv === undefined) continue;
       if (window !== undefined) {
+        candidates ??= [];
         candidates.push({
-          window,
           key: podKey(podArgv, identity),
           matched: false,
           identityEvidence: identity ? evidence : undefined,
         });
       } else if (identity) reject(evidence, "no matching pod row");
     }
+    if (candidates !== undefined && window !== undefined) groups.push({ window, candidates });
   }
   const rows: RecordedPodCall[] = [];
   for (const call of podCalls) {
@@ -248,9 +251,12 @@ export function controllerP0Intake(
       changedEnvNames,
     });
   }
-  matchPodRows(candidates, rows);
-  for (const { identityEvidence, matched } of candidates) {
-    if (identityEvidence !== undefined && !matched) reject(identityEvidence, "no matching pod row");
+  matchPodRows(groups, rows);
+  for (const { candidates } of groups) {
+    for (const { identityEvidence, matched } of candidates) {
+      if (identityEvidence !== undefined && !matched)
+        reject(identityEvidence, "no matching pod row");
+    }
   }
   // A paired identity's environment failure belongs to the pod row alone.
   for (const { evidence, matched, identity, changedEnvNames } of rows) {
