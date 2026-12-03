@@ -189,6 +189,8 @@ var (
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut).
 //   - anchor, resolved, resolved_by, resolved_at, suggestion and edited_at: the newest payload
 //     at the cut, by event id (one owner's events commit in id order).
+//   - anchor_artifact_id: the artifact_id of that anchor, as the trigger that keeps the column
+//     sets it from the anchor each write stores (20261203150208).
 //   - deleted_at and deleted_by: the present values (decision 14). A comment deleted after the
 //     cut reads deleted with no body, and with no suggestion, which its delete cleared, as the
 //     present read gives it.
@@ -224,7 +226,8 @@ func commentsShadow(cut string) string {
 		c.deleted_at as deleted_at,
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
-		c.replies_to_occurrence as replies_to_occurrence
+		c.replies_to_occurrence as replies_to_occurrence,
+		p.payload->'anchor'->>'artifact_id' as anchor_artifact_id
 	from public.comments c
 	cross join lateral (
 		select from public.events e

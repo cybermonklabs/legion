@@ -222,9 +222,9 @@ func (s *server) loadOwnerComments(ctx context.Context, q queryer, who model.Act
 	return s.hydrateCommentSideTables(ctx, q, who, comments)
 }
 
-// readOwnerComments is every comment of owner, oldest first, its rows alone: a /api/v2 list
-// hydrates the page it answers (hydrateCommentSideTables reads the side tables of only the
-// comments it is given), and none of the rows before or after it.
+// readOwnerComments is every comment of owner, oldest first, its rows alone, which
+// loadOwnerComments hydrates for /api/v1's lists; a /api/v2 list reads one page of them in SQL
+// (commentPageV2).
 func readOwnerComments(ctx context.Context, q queryer, owner owner, artifactFilter string) ([]model.Comment, error) {
 	var ownerColumn, ownerValue string
 	switch {
@@ -440,7 +440,8 @@ const commentColumns = `id::text, issue_key, artifact_id::text, author, body, an
 // commentThreadColumns is commentColumns without the ::text casts, qualified to the comments
 // alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
 // to stay uuid inside the CTE; and a recursive union cannot take c.* because comments.search
-// is a tsvector, which has no hash operator.
+// is a tsvector, which has no hash operator. A page of a /api/v2 list reads its rows with them
+// and orders them by the uuid id, as the list's index does (commentPageQuery).
 const commentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
 		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
 		c.answers, c.deleted_at, c.deleted_by`
