@@ -50,8 +50,8 @@ export const DISPATCH_BLOCK_UNITS = 32000;
  */
 export const DISPATCH_EVENT_BODY_MAX = 32000;
 
-/** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
- *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
+/** The most mentions one comment carries, as Dispatch states it (`validateCommentMentions` in
+ *  packages/envoy/internal/dispatch/api/comment_create.go). */
 export const MAX_COMMENT_MENTIONS = 10;
 
 /**

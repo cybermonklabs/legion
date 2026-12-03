@@ -81,7 +81,8 @@ const chipColours: Record<ChipLook, string> = {
  *  `PAGE_URGENCY_ACCENT` gives an ask: blocking the failed red, high the waiting orange (in its
  *  darker `page-waiting-text`, which the page's paper words are registered on), med the
  *  questions' blue and low the hairline grey, each under words `theme/classes.ts` registers on
- *  it. No hover colour: `controlHoverBorder`'s sky is none of the page's. */
+ *  it. No hover colour: the sky border `Chip` draws outside `NoTooltips`
+ *  (`secondaryButtonHoverBorder`) is none of the page's. */
 const pageChipColours: Record<ChipLook, string> = {
   resting: `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
   warning: `${pageHairBorder} ${pagePaperBg} ${pageFailedText}`,

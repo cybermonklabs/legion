@@ -418,6 +418,8 @@ const commentOwner = documentOwnerValidation(true);
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn.";
 
+/** The refusal of a comment with more than `MAX_COMMENT_MENTIONS` mentions, as Dispatch states it
+ *  (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
 /** The two forms of a mention's target and the refusal of any other, as Dispatch reads them
