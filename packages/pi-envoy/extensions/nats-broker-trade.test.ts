@@ -8,7 +8,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { AGENT_STREAM_HISTORY_PROBE, AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { NATS_DIAL_TOKEN_DROPPED } from "@legion/envoy-client/nats-connection";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -533,9 +533,8 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_shutdown")?.({}, first);
   });
 
-  /** The frames a viewer that attaches to `session` is replayed, in the order the answer gives
-   *  them. */
-  const replayFrames = async (session: string, inbox: string) => {
+  /** The replay answer for a viewer that attaches to `session`. */
+  const replayAnswer = async (session: string, inbox: string) => {
     const control = natsState.controls.get(`agentstream.${session}.control`);
     expect(control?.active()).toBe(true);
     control?.push(JSON.stringify({ type: "watch", v: 1 }));
@@ -544,9 +543,15 @@ describe("envoy OMP extension", () => {
     await until(`the replay answer on ${inbox}`, () => answered().length > 0);
     const answer = answered().at(-1);
     return z
-      .object({ frames: z.array(z.record(z.string(), z.unknown())) })
-      .parse(JSON.parse(new TextDecoder().decode(answer?.data))).frames;
+      .object({
+        earlier: z.string().nullable().optional(),
+        frames: z.array(z.record(z.string(), z.unknown())),
+      })
+      .parse(JSON.parse(new TextDecoder().decode(answer?.data)));
   };
+
+  const replayFrames = async (session: string, inbox: string) =>
+    (await replayAnswer(session, inbox)).frames;
 
   /** What a viewer that attaches to `session` is replayed of its conversation: each message's id,
    *  role and Dispatch message, and each tool result's call, in the order the answer gives them. */
@@ -688,6 +693,153 @@ describe("envoy OMP extension", () => {
 
     expect(await viewerReplay("ses_resumed", "inbox-resumed-viewer")).toEqual(resumedTurns(sent));
     await fixture.handlers.get("session_shutdown")?.({}, resumed);
+  }, 30_000);
+
+  test("pages precompaction OMP turns on the active branch without leaking sibling or reset records", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-precompaction-history"
+    );
+    const fixture = createPi();
+    await envoyExtension(fixture.pi);
+    const session = "ses_history";
+    const base = sessionContext(session);
+    let historyBodyReads = 0;
+    let excludedBodyReads = 0;
+    const turn = (
+      id: string,
+      parentId: string | null,
+      at: number,
+      text: string,
+      read: () => void
+    ) => ({
+      id,
+      message: {
+        get content() {
+          read();
+          return [{ text, type: "text" }];
+        },
+        role: "assistant",
+        timestamp: at,
+      },
+      parentId,
+      type: "message",
+    });
+    const reset = { id: "reset", parentId: "pre-reset", type: "reset_boundary" };
+    const compacted = turn("compacted", reset.id, 30, "active branch before compaction", () => {
+      historyBodyReads += 1;
+    });
+    const kept = turn("kept", compacted.id, 40, "active replay", () => undefined);
+    const preReset = turn("pre-reset", null, 10, "private pre-reset turn", () => {
+      excludedBodyReads += 1;
+    });
+    const sibling = turn("sibling", reset.id, 20, "private sibling turn", () => {
+      excludedBodyReads += 1;
+    });
+    const compaction = {
+      firstKeptEntryId: kept.id,
+      id: "compaction",
+      parentId: kept.id,
+      type: "compaction",
+    };
+    const laterReset = { id: "later-reset", parentId: compaction.id, type: "reset_boundary" };
+    const afterClear = turn("after-clear", laterReset.id, 50, "after /clear", () => undefined);
+    let branch = [preReset, reset, compacted, kept, compaction];
+    let branchReads = 0;
+    const manager = {
+      ...base.sessionManager,
+      getBranch: () => {
+        branchReads += 1;
+        return branch;
+      },
+      getEntries: () => [...branch, sibling],
+      getEntry: (id: string) => branch.find((entry) => entry.id === id),
+      getLeafId: () => branch.at(-1)?.id ?? null,
+    };
+    const context: SessionContext = { ...base, sessionManager: manager };
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      const control = natsState.controls.get(`agentstream.${session}.control`);
+      if (control === undefined) throw new Error("Expected a live control subscription");
+      const publishHistory = (before: string, inbox: string) =>
+        control.push(JSON.stringify({ before, type: "history", v: 1 }), inbox);
+      const answerOn = (inbox: string) =>
+        natsState.published.find((entry) => entry.subject === inbox);
+
+      publishHistory(AGENT_STREAM_HISTORY_PROBE, "inbox-unwatched-history");
+      await settle();
+      expect(answerOn("inbox-unwatched-history")).toBeUndefined();
+      const replay = await replayAnswer(session, "inbox-history-replay");
+      expect(replay.frames.filter(({ kind }) => kind === "message")).toHaveLength(1);
+      expect(historyBodyReads).toBe(0);
+      const before = replay.earlier;
+      if (typeof before !== "string") throw new Error("Expected a precompaction cursor");
+
+      const readsAfterReplay = branchReads;
+      publishHistory(AGENT_STREAM_HISTORY_PROBE, "inbox-history-probe");
+      const probe = await until("the history probe answer", () => answerOn("inbox-history-probe"));
+      const decoder = new TextDecoder();
+      expect(JSON.parse(decoder.decode(probe.data))).toEqual({
+        frames: [],
+        kind: "history",
+        session_id: session,
+        v: 1,
+      });
+      expect(branchReads).toBe(readsAfterReplay);
+
+      publishHistory(before, "inbox-history-page");
+      const answer = await until("the earlier history page", () => answerOn("inbox-history-page"));
+      expect(JSON.parse(decoder.decode(answer.data))).toEqual({
+        frames: [
+          {
+            kind: "message",
+            message: {
+              at: 30,
+              id: "a30",
+              parts: [{ text: "active branch before compaction", type: "text" }],
+              role: "assistant",
+              streaming: false,
+            },
+            seq: 1,
+            v: 1,
+          },
+        ],
+        kind: "history",
+        session_id: session,
+        v: 1,
+      });
+      expect(historyBodyReads).toBe(1);
+      expect(excludedBodyReads).toBe(0);
+
+      const active = branch;
+      branch = [preReset, reset];
+      await fixture.handlers.get("session_tree")?.({ newLeafId: reset.id }, context);
+      const root = await replayAnswer(session, "inbox-history-at-reset");
+      expect(root.frames.filter(({ kind }) => kind === "message")).toHaveLength(0);
+      expect(root.earlier).toBeNull();
+
+      // Navigating forward to an existing leaf must restore it, not treat it as newly appended.
+      branch = active;
+      await fixture.handlers.get("session_tree")?.({ newLeafId: compaction.id }, context);
+      const restored = await replayAnswer(session, "inbox-history-restored");
+      const restoredBefore = restored.earlier;
+      if (typeof restoredBefore !== "string") throw new Error("Expected the restored cursor");
+      expect(restoredBefore).not.toBe(before);
+
+      // The host appends a reset without emitting a session event. The old cursor is invalid.
+      branch = [...branch, laterReset, afterClear];
+      publishHistory(restoredBefore, "inbox-cleared-history");
+      const cleared = await replayAnswer(session, "inbox-cleared-replay");
+      expect(answerOn("inbox-cleared-history")).toBeUndefined();
+      expect(cleared.earlier).toBeNull();
+      expect(cleared.frames.filter(({ kind }) => kind === "message")).toMatchObject([
+        { message: { id: "a50" } },
+      ]);
+      expect(excludedBodyReads).toBe(0);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
   }, 30_000);
 
   // Oh My Pi keeps the transcript's message objects and rewrites them in place: a prune pass blanks

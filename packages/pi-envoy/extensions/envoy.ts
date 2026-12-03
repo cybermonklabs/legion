@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AGENT_STREAM_HISTORY_PROBE,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
@@ -16,6 +17,7 @@ import {
   legacyAgentSubject,
   type OpenAsk,
   type OpenAsksResponse,
+  parseAgentStreamHistoryRequest,
   ROLE_TOPIC_PREFIX,
   slackTopicChannel,
   zodSchemaApi,
@@ -264,7 +266,13 @@ import { sideTurn } from "../src/side-turn";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
-import { transcriptMessages } from "../src/transcript-messages";
+import {
+  transcriptContinues,
+  transcriptHistoryStart,
+  transcriptLeaf,
+  transcriptMayHaveHistory,
+  transcriptMessages,
+} from "../src/transcript-messages";
 import { TypedPictures } from "../src/typed-pictures";
 import {
   MOVED_SESSION_REASON,
@@ -1208,7 +1216,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // latest compaction's cut on (`display.collapseCompacted`, on by default), and no body before
     // the cut is read (`liveContext`).
     const live = liveContext(branch);
-    restoreAgentStream(sessionID, live, entries);
+    restoreAgentStream(sessionID, context, branch, { live, entries });
     // The delivery ledger, from every entry of the session file as handled attempts are: what
     // this session was shown, on any branch, with the cards the host wrote, and the topics it
     // follows. The notices it records held and not handed, which a
@@ -3132,10 +3140,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // most the served session's, the host's live one and the rings still watched are held, and a
   // watch lapses within AGENT_STREAM_WATCH_TTL_MS of its viewer's last ping.
   const agentStreams = new Map<string, AgentStreamPublisher>();
-  /** The sessions whose ring was filled from their transcript (`restoreAgentStream`). A ring
-   *  alone does not say so: the host can record a turn under a session before a pass has taken
-   *  that session up, and that ring holds the one turn and none before it. */
-  const restoredAgentStreams = new Set<string>();
+  /** A ring with messages is not necessarily restored. Keep only the last observed branch
+   *  position for each restored ring, so a returning session can keep its live frames. */
+  const restoredAgentStreams = new Map<
+    string,
+    { leaf: string | null | undefined; readonly historyStart: number }
+  >();
   /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
   const pruneAgentStreams = (...kept: string[]): void => {
     for (const [session, ring] of agentStreams) {
@@ -3168,16 +3178,76 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // ring is held already keeps it, and records its turns as they end.
   const restoreAgentStream = (
     session: string,
-    live: readonly unknown[],
-    entries: readonly unknown[]
-  ): void => {
-    if (session === "" || restoredAgentStreams.has(session)) return;
-    restoredAgentStreams.add(session);
-    const handled = handledMessages(entries);
-    agentStreamOf(session).restore(transcriptMessages(live), (message) => {
+    context: SessionContext,
+    branch: readonly unknown[],
+    known?: { readonly live: readonly unknown[]; readonly entries: readonly unknown[] },
+    navigated = false
+  ): boolean => {
+    if (session === "") return false;
+    const manager = context.sessionManager;
+    const previous = restoredAgentStreams.get(session);
+    const leaf = transcriptLeaf(manager);
+    const historyStart = transcriptHistoryStart(branch);
+    const replace =
+      previous !== undefined &&
+      (navigated ||
+        historyStart !== previous.historyStart ||
+        (leaf !== undefined &&
+          previous.leaf !== undefined &&
+          !transcriptContinues(manager, previous.leaf, leaf)));
+    restoredAgentStreams.set(session, { leaf, historyStart });
+    if (previous !== undefined && !replace) return false;
+
+    const ring = agentStreamOf(session);
+    if (replace) ring.resetConversation();
+    const live = known?.live ?? liveContext(branch);
+    const liveStart = Math.max(historyStart, branch.length - live.length);
+    if (manager.getBranch !== undefined) {
+      ring.attachHistory(
+        session,
+        {
+          read: () => {
+            const current = activeSessionContext?.sessionManager;
+            if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
+            const active = current.getBranch();
+            let handledOnBranch: ReadonlySet<string> | undefined;
+            return {
+              messages: transcriptMessages(active, transcriptHistoryStart(active)),
+              dispatchMessageIdOf: (message) => {
+                const tag = messageTag(message);
+                if (tag === undefined) return undefined;
+                handledOnBranch ??= handledMessages(active);
+                return handledOnBranch.has(tag) ? tag : undefined;
+              },
+            };
+          },
+        },
+        transcriptMayHaveHistory(branch, historyStart, liveStart)
+      );
+    }
+    const handled = handledMessages(known?.entries ?? manager.getEntries());
+    ring.restore(transcriptMessages(branch, liveStart), (message) => {
       const tag = messageTag(message);
       return tag !== undefined && handled.has(tag) ? tag : undefined;
     });
+    return replace;
+  };
+
+  const refreshAgentStreamBranch = (context: SessionContext, navigated = false): boolean => {
+    const manager = context.sessionManager;
+    const previous = restoredAgentStreams.get(sessionID);
+    if (previous === undefined || manager.getBranch === undefined) return false;
+    const leaf = transcriptLeaf(manager);
+    if (
+      !navigated &&
+      leaf !== undefined &&
+      previous.leaf !== undefined &&
+      transcriptContinues(manager, previous.leaf, leaf)
+    ) {
+      previous.leaf = leaf;
+      return false;
+    }
+    return restoreAgentStream(sessionID, context, manager.getBranch(), undefined, navigated);
   };
   // The control subscription this session currently holds, and the id it was opened for.
   let agentStreamControl: InboundSubscription | undefined;
@@ -3374,7 +3444,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const pumpAgentStreamControl = async (
     subscription: InboundSubscription,
-    session: string
+    session: string,
+    transport: SessionInbound
   ): Promise<void> => {
     try {
       for await (const message of subscription) {
@@ -3386,11 +3457,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         try {
           const parsed: unknown = JSON.parse(codec.decode(message.data));
           if (typeof parsed !== "object" || parsed === null) continue;
+          const history = parseAgentStreamHistoryRequest(parsed);
+          if (history !== null) {
+            const reply = message.reply;
+            const context = activeSessionContext;
+            const ring = agentStreams.get(session);
+            if (
+              reply === undefined ||
+              reply === "" ||
+              context === undefined ||
+              ring?.watched !== true ||
+              shuttingDown ||
+              agentStreamControl !== subscription ||
+              !sessionOpen(session)
+            ) {
+              continue;
+            }
+            const probe = history.before === AGENT_STREAM_HISTORY_PROBE;
+            if (!probe && refreshAgentStreamBranch(context)) continue;
+            const answer = await ring.history(session, history.before);
+            if (
+              answer !== undefined &&
+              !shuttingDown &&
+              ring.watched &&
+              agentStreamControl === subscription &&
+              activeSessionContext === context &&
+              sessionOpen(session) &&
+              (probe || !refreshAgentStreamBranch(context))
+            ) {
+              transport.publish(reply, codec.encode(JSON.stringify(answer)));
+            }
+            continue;
+          }
           const request = parsed as AgentStreamControlMessage;
           if (request.type !== "replay" && request.type !== "watch") continue;
           // A message already queued when the control subject moved belongs to a session whose
           // ring was dropped: answered, it would make that ring again and arm it.
           if (agentStreamControlSession !== session) continue;
+          if (
+            request.type === "replay" &&
+            activeSessionContext !== undefined &&
+            sessionOpen(session)
+          ) {
+            refreshAgentStreamBranch(activeSessionContext);
+          }
           refreshAgentStreamSettings(session);
           const attached = agentStreamViewerAttached;
           if (
@@ -3480,7 +3590,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (agentStreamControlSession !== session || agentStreamControl !== undefined) return;
     const subscription = connected.subscribe(agentStreamControlSubject(session));
     agentStreamControl = subscription;
-    void pumpAgentStreamControl(subscription, session);
+    void pumpAgentStreamControl(subscription, session, connected);
     // A viewer's first ping is published as soon as the registration names this session, and one
     // sent before the server took this SUB would be dropped, leaving the viewer to retry. A round
     // trip this connection can still answer later does not fail the open, so only a connection
@@ -3521,7 +3631,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // A tagged message starts in the live session's transcript, so its pictures join that set.
     const shown = typedPictures.started(event.message);
     if (shown !== undefined) markPicturesShown(shownPictures(sessionID), shown);
-    recordAgentStreamMessage(event.message, true, eventSessionID(context));
+    const session = eventSessionID(context);
+    if (activeSessionContext !== undefined && sessionOpen(session)) {
+      refreshAgentStreamBranch(activeSessionContext);
+    }
+    recordAgentStreamMessage(event.message, true, session);
   });
   pi.on("message_update", async (event, context) => {
     recordAgentStreamMessage(event.message, true, eventSessionID(context));
@@ -5261,7 +5375,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const rebind = async (
     reason: SessionSwitchReason | undefined,
     context: SessionContext,
-    subagent?: boolean
+    subagent?: boolean,
+    navigated = false
   ): Promise<void> => {
     // The cards a check was armed for belong to the session the host left.
     cardWake.cancel();
@@ -5275,7 +5390,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     noteMove(host, { kind: reason });
     lastHeard = host;
     registrationState.clearRefusal(host);
-    if (sessionID !== host) restoreLocalSessionState(context);
+    if (sessionID !== host) {
+      restoreLocalSessionState(context);
+    } else {
+      activeSessionContext = context;
+      refreshAgentStreamBranch(context, navigated);
+    }
     // Ends at once a role the host session's own records rule out, so the new session never
     // takes the old role's notices while an earlier pass finishes; the pass hands the hold back.
     // Only a record this process acts on ends anything (`recordedRole`): a release another
@@ -5327,7 +5447,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
-  pi.on("session_tree", (_event, context) => rebind(undefined, context));
+  pi.on("session_tree", (_event, context) => rebind(undefined, context, undefined, true));
   // Oh My Pi emits these before it moves its session manager: the session the host leaves and
   // why, which the next pass reads once the host has moved (`noteMove`). A subagent's instance and
   // a session the host has yet to give an id have nothing to leave. A switch another extension

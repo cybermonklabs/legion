@@ -169,13 +169,15 @@ export interface AgentStreamSettingsUnreported {
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
 
 /**
- * One frame. `seq` is the session's own monotonic counter, monotonic across the session's
- * processes too: a session relaunched with `--resume` numbers its frames above every frame the
- * earlier process sent, so a page held open across the relaunch keeps applying them. The publisher
+ * One frame. Live and replay frames use the session's own monotonic `seq` counter, monotonic
+ * across the session's processes too: a session relaunched with `--resume` numbers its frames
+ * above every frame the earlier process sent so an open page still applies them. The publisher
  * seeds it from its clock (milliseconds × 1,000), so that holds while a process averages under
  * 1,000 frames a millisecond and the clock does not run back across a relaunch. Frames for one
  * message arrive in any order the host's concurrent handlers produce them, so a viewer applies a
  * frame only when its `seq` beats the one it already holds for that id.
+ * A history page may use a lower sequence for a transcript-only copy, which must not replace
+ * the version already held by a viewer.
  */
 export type AgentStreamFrame =
   | {
@@ -268,6 +270,34 @@ export interface AgentStreamControlMessage {
   readonly type: "replay" | "watch";
 }
 
+export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;
+export const AGENT_STREAM_HISTORY_CURSOR_BYTES = 256;
+
+/** A page request on the control subject. It needs a reply subject and does not arm a viewer. */
+export interface AgentStreamHistoryRequest {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "history";
+  readonly before: string;
+}
+
+const historyCursorEncoder = new TextEncoder();
+
+export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const { v, type, before } = value as Record<string, unknown>;
+  if (
+    v !== AGENT_STREAM_PROTOCOL ||
+    type !== "history" ||
+    typeof before !== "string" ||
+    before.length === 0 ||
+    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
+    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
+  ) {
+    return null;
+  }
+  return { v, type, before };
+}
+
 /**
  * Whether the session is answering the relay on its control subject, sent as the stream's
  * `responder` event whenever the answer changes and once at the start of every connection.
@@ -288,6 +318,18 @@ export interface AgentStreamReplay {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
+  /** Omitted without a history source, null at the start, or a cursor for an older page. */
+  readonly earlier?: string | null;
+}
+
+/** A session's answer on the request's reply subject, strictly before `before`, oldest first. */
+export interface AgentStreamHistoryPage {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "history";
+  readonly session_id: string;
+  readonly frames: readonly AgentStreamFrame[];
+  /** Omitted when there is nothing older to request. */
+  readonly earlier?: string;
 }
 
 /** Cuts `text` to `limit` characters, marking it when it had to. */
