@@ -7,6 +7,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
 // TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry is the part of the check that this pure
@@ -23,13 +27,13 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 		decide func([]string) (exchange.Claims, error)
 	}{
 		{"an account entry", func(p []string) (exchange.Claims, error) {
-			return set.Pod(podToken(workerAccount, podUID), "implementer-g1", p)
+			return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(workerAccount, podUID), Session: "implementer-g1", Projects: p})
 		}},
 		{"a workflow entry", func(p []string) (exchange.Claims, error) {
-			return set.Workflow(workflowToken(repository, runRef(workflow), runRef(workflow), ref), "release-bot", p)
+			return set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: workflowToken(repository, runRef(workflow), runRef(workflow), ref), Session: "release-bot", Projects: p})
 		}},
 		{"a Google entry naming a person", func(p []string) (exchange.Claims, error) {
-			return set.Google(googleToken(pinnedAccount, true, cloudProject, instanceName), "example-machine", p)
+			return set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(pinnedAccount, true, cloudProject, instanceName), Session: "example-machine", Projects: p})
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -48,13 +52,13 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 		})
 	}
 	t.Run("a fleet's service", func(t *testing.T) {
-		claims, err := set.Google(googleToken(poolAccount, true, "", ""), "example-pool-1", []string{project})
+		claims, err := set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(poolAccount, true, "", ""), Session: "example-pool-1", Projects: []string{project}})
 		if !errors.Is(err, exchange.ErrProjectsNoPerson) || !strings.Contains(err.Error(), poolAccount) {
 			t.Fatalf("a fleet's service naming %s = %+v, %v; want ErrProjectsNoPerson naming its account", project, claims, err)
 		}
 	})
 	t.Run("a read entry's service", func(t *testing.T) {
-		claims, err := set.Pod(podToken(readerAccount, podUID), "", []string{project})
+		claims, err := set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(readerAccount, podUID), Session: "", Projects: []string{project}})
 		if !errors.Is(err, exchange.ErrProjectsNoPerson) || !strings.Contains(err.Error(), readerAccount) {
 			t.Fatalf("a read entry's pod naming %s = %+v, %v; want ErrProjectsNoPerson naming its account", project, claims, err)
 		}
@@ -65,9 +69,9 @@ func TestATradeNamesOnlyProjectsItsPersonSeesUnderItsEntry(t *testing.T) {
 		if err != nil || !slices.Equal(machine.Projects, asked) {
 			t.Fatalf("Machine(%v) = %+v, %v; want exactly that list", asked, machine, err)
 		}
-		signIn, err := set.Person(personToken(person, true, signInDomain), googleToken(poolAccount, true, "", ""), "example-box", asked)
+		signIn, err := set.decide(identity.Trade{TokenType: google.PersonTokenType, Subject: personToken(person, true, signInDomain), Actor: googleToken(poolAccount, true, "", ""), Session: "example-box", Projects: asked})
 		if err != nil || !slices.Equal(signIn.Projects, asked) {
-			t.Fatalf("Person(%v) = %+v, %v; want exactly that list", asked, signIn, err)
+			t.Fatalf("decide(a sign-in's trade naming %v) = %+v, %v; want exactly that list", asked, signIn, err)
 		}
 		asked[0] = "CHANGED"
 		if machine.Projects[0] != "OTHER" || signIn.Projects[0] != "OTHER" {
@@ -100,25 +104,25 @@ func TestAJobTradeNamesOnlyProjectsOfItsEntry(t *testing.T) {
 	}{
 		{name: "named ACME", decisions: []decision{
 			{"a pod", func(p []string) (exchange.Claims, error) {
-				return set.Pod(podToken(jobAccount, podUID), "example-job-1", p)
+				return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(jobAccount, podUID), Session: "example-job-1", Projects: p})
 			}},
 			{"a workflow", func(p []string) (exchange.Claims, error) {
-				return set.Workflow(actionsToken(repository, fixedJobWorkflow, ref), "", p)
+				return set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, fixedJobWorkflow, ref), Session: "", Projects: p})
 			}},
 			{"a machine", func(p []string) (exchange.Claims, error) {
-				return set.Google(googleToken(fixedJobMachineAccount, true, cloudProject, instanceName), "", p)
+				return set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(fixedJobMachineAccount, true, cloudProject, instanceName), Session: "", Projects: p})
 			}},
 		}, scope: exchange.ProjectScopeNamed, projects: []string{project},
 			taken: [][]string{nil, {project}, nil}, refused: [][]string{{"OTHER"}, {project, "OTHER"}}},
 		{name: "public [PRIVA PRIVB]", decisions: []decision{
 			{"a pod", func(p []string) (exchange.Claims, error) {
-				return set.Pod(podToken(publicJobAccount, podUID), "example-job-2", p)
+				return set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(publicJobAccount, podUID), Session: "example-job-2", Projects: p})
 			}},
 			{"a workflow", func(p []string) (exchange.Claims, error) {
-				return set.Workflow(actionsToken(repository, jobWorkflow, ref), "example-run-1", p)
+				return set.decide(identity.Trade{TokenType: github.SubjectTokenType, Subject: actionsToken(repository, jobWorkflow, ref), Session: "example-run-1", Projects: p})
 			}},
 			{"a machine", func(p []string) (exchange.Claims, error) {
-				return set.Google(googleToken(jobMachineAccount, true, "", ""), "example-job-machine-1", p)
+				return set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(jobMachineAccount, true, "", ""), Session: "example-job-machine-1", Projects: p})
 			}},
 		}, scope: exchange.ProjectScopePublic, projects: []string{privA, privB},
 			taken: [][]string{nil, {privA}, {privA, privB}, nil}, refused: [][]string{{"PUB"}, {privA, "PUB"}}},
@@ -206,17 +210,17 @@ func TestProjectsForAccountAnswersWhatTheTokenWouldCarry(t *testing.T) {
 		{"an unlisted Google account", strangerAccount, nil, false},
 		{"a workflow's repository, which is no account", repository, nil, false},
 	} {
-		got, ok := set.ProjectsForAccount(c.account)
+		got, ok := set.registry.ProjectsForAccount(c.account)
 		if !slices.Equal(got, c.projects) || ok != c.ok {
-			t.Errorf("ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
+			t.Errorf("Registry.ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
 		}
 		if c.ok {
 			var minted exchange.Claims
 			var err error
 			if strings.HasPrefix(c.account, "system:serviceaccount:") {
-				minted, err = set.Pod(podToken(c.account, podUID), "example-session", nil)
+				minted, err = set.decide(identity.Trade{TokenType: kubernetes.SubjectTokenType, Subject: podToken(c.account, podUID), Session: "example-session", Projects: nil})
 			} else {
-				minted, err = set.Google(googleToken(c.account, true, cloudProject, instanceName), "example-session", nil)
+				minted, err = set.decide(identity.Trade{TokenType: google.SubjectTokenType, Subject: googleToken(c.account, true, cloudProject, instanceName), Session: "example-session", Projects: nil})
 			}
 			if err != nil || !slices.Equal(minted.Projects, got) {
 				t.Errorf("the token minted for %s carries %v (%v), and ProjectsForAccount answers %v: the two must agree", c.account, minted.Projects, err, got)

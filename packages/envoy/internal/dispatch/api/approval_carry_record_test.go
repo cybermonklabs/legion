@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
 // Dispatch records its own carry of an approval as a carry: the review a carry writes in a
@@ -258,19 +260,19 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			// browser edit on the open issue stales alice's approval, one inside the close margin
 			// writes the approved text back in a settlement that carries nothing, and the reopen
 			// carries her approval to that version.
-			handler, database, documentService := newClosedSettlementHandler(t)
+			handler, database, documentService, settles := newClosedSettlementHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Carried by a reopen's follow", "Context\n")
-			f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID}
-			awaitSettled(t, database, f.spec)
+			f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID, clocks: []*clocktest.Fake{settles}}
+			settleNow(t, documentService, database, f.spec, settles)
 			approved := reviewDocument(t, handler, f.spec, "alice", "approved", "")
 			f.peer = connectBrowserPeer(t, documentService, f.spec)
 			stored := storedUpdateCount(t, database, f.spec)
 			f.peer.edit(t, replaceFirstParagraph("Context", "Context, changed while open"))
 			f.peer.barrier(t)
 			awaitStoredUpdates(t, database, f.spec, stored+1)
-			awaitSettledVersionHolding(t, handler, database, f.spec, "changed while open")
-			closeIssueThroughPatch(t, handler, database, issue.Key)
-			awaitSettled(t, database, f.spec)
+			awaitSettledVersionHolding(t, handler, database, f.spec, "changed while open", settles)
+			closeArtifactIssue(t, handler, issue.Key)
+			settleNow(t, documentService, database, f.spec, settles)
 			closed := settleClosedEdit(t, f, replaceFirstParagraph("Context, changed while open", "Context"))
 			if read := readApproval(t, handler, f.spec); read.Approval == nil || read.Approval.State != "stale" || read.Approval.LatestVersion != closed {
 				t.Fatalf("approval after the closed issue's settlement = %s, want stale at version %d: such a settlement carries nothing", describeApproval(read), closed)

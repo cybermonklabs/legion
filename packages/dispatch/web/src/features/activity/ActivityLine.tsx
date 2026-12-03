@@ -4,8 +4,9 @@ import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
 import type { Artifact, DispatchEvent } from "../../api/types";
-import { linkText } from "../../theme/classes";
-import { buildIssuePath, buildReferencePath, documentRoute } from "../refs/routes";
+import { linkText } from "../../theme/shell-classes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type SentencePart, SentenceParts } from "./SentenceParts";
 
 type ArtifactVersionEvent = Extract<DispatchEvent, { type: "artifact.version" }>;
@@ -19,16 +20,19 @@ type ArtifactVersionEvent = Extract<DispatchEvent, { type: "artifact.version" }>
 function LinkedName({
   description,
   name,
+  oneLine,
   to,
 }: {
   description: readonly SentencePart[];
   name: string;
+  oneLine: boolean;
   to: string;
 }): ReactNode {
   const linked = description.findIndex((part) => typeof part === "string" && part.includes(name));
   return (
     <span>
       <SentenceParts
+        oneLine={oneLine}
         parts={description}
         text={(part, index) => {
           if (index !== linked) {
@@ -56,10 +60,12 @@ function SavedVersionLine({
   description,
   event,
   issueKey,
+  oneLine,
 }: {
   description: readonly SentencePart[];
   event: ArtifactVersionEvent;
   issueKey: string;
+  oneLine: boolean;
 }): ReactNode {
   const issue = useQuery(issueQuery(issueKey));
   const artifact: Artifact | undefined = issue.data?.artifacts?.find(
@@ -68,7 +74,7 @@ function SavedVersionLine({
   if (artifact === undefined) {
     return (
       <span>
-        <SentenceParts parts={description} />
+        <SentenceParts oneLine={oneLine} parts={description} />
       </span>
     );
   }
@@ -76,6 +82,7 @@ function SavedVersionLine({
     <LinkedName
       description={description}
       name={event.payload.name}
+      oneLine={oneLine}
       to={buildReferencePath(documentRoute(artifact, event.payload.version.number))}
     />
   );
@@ -85,10 +92,13 @@ export function ActivityLine({
   description,
   event,
   issueKey,
+  oneLine = false,
 }: {
   description: readonly SentencePart[];
   event: DispatchEvent;
   issueKey: string;
+  /** The host gives the sentence one line, as the Activity tab does (`SentenceParts`). */
+  oneLine?: boolean;
 }): ReactNode {
   switch (event.type) {
     // The slug does not move with a correction, so the new title links to the page the old one
@@ -101,16 +111,24 @@ export function ActivityLine({
         <LinkedName
           description={description}
           name={event.payload.artifact.name}
+          oneLine={oneLine}
           to={buildReferencePath(documentRoute(event.payload.artifact))}
         />
       );
     case "artifact.version":
-      return <SavedVersionLine description={description} event={event} issueKey={issueKey} />;
+      return (
+        <SavedVersionLine
+          description={description}
+          event={event}
+          issueKey={issueKey}
+          oneLine={oneLine}
+        />
+      );
     case "comment.created":
       return (
         <>
           <span>
-            <SentenceParts parts={description} />
+            <SentenceParts oneLine={oneLine} parts={description} />
           </span>
           <Link
             className={`dispatch-inline-link underline ${linkText}`}
@@ -123,7 +141,7 @@ export function ActivityLine({
     default:
       return (
         <span>
-          <SentenceParts parts={description} />
+          <SentenceParts oneLine={oneLine} parts={description} />
         </span>
       );
   }

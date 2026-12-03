@@ -213,7 +213,6 @@ func restrictedMemberEnv(t *testing.T, databaseURL string, cluster *oidctest.Iss
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
-		"BROKER_DRAIN_SECONDS=0",
 	}
 }
 
