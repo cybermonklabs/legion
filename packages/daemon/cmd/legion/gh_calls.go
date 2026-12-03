@@ -63,9 +63,11 @@ const (
 	// (ghNoteForkRead), its one request.
 	ghKindCredential
 	// ghKindCheckRead is the shared check's own visibility read, which runGh answers with a guard
-	// of its own (answerVisibilityRead): no line. That guard's gh reads count themselves as the
-	// guard's reads of the call whose check runs it, through the file the environment it inherits
-	// names (openGuardFile), and write lines of their own where it names none.
+	// of its own (answerVisibilityRead), and its fork-parent lookup, which runGh answers with one
+	// run of the real gh (answerParentLookup): no line. That guard's gh reads count themselves as
+	// the guard's reads of the call whose check runs it, through the file the environment it
+	// inherits names (openGuardFile), and write lines of their own where it names none; the
+	// lookup's gh runs with no GH_DEBUG, and its request is counted nowhere.
 	ghKindCheckRead
 	// ghKindGuardRead is one of the leak guard's own visibility reads (ghVisibilityRead): no line
 	// of the call log, since the call that ran the guard writes one naming the read's source; its

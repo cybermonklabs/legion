@@ -22,9 +22,11 @@ import (
 // them is ever taken for one (ghCallModeOf): the exact `gh api rate_limit`, which the gh api read
 // grammar would admit, is the rate-limit call, and a guard's own visibility read is that read,
 // whatever ghroute.Target.WritesNothing says of either. Nor is the shared check's own visibility
-// read, which runGh answers before it reads the command (sharedCheckVisibilityRead), or either of
-// the guard's own reads in a read grammar: each gives --hostname, and the GraphQL read is a POST
-// to `graphql` with fields, so none would be taken for a read if the order changed.
+// read, which runGh answers before it reads the command (sharedCheckVisibilityRead), nor its
+// fork-parent lookup, which runGh answers before it reads the command too
+// (sharedCheckParentLookup), or either of the guard's own reads in a read grammar: each gives
+// --hostname, and the GraphQL read is a POST to `graphql` with fields, so none would be taken for
+// a read if the order changed.
 func TestGhCallModeDecidesTheUncheckedCallsBeforeTheReadGrammar(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

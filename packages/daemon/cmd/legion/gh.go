@@ -56,8 +56,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // repository for it, keeps GH_CONFIG_DIR, as a command naming no owner does. Under a GH_TOKEN or
 // GITHUB_TOKEN, which gh sends in place of any directory's token, every command is refused the
 // same way but these: the guard's own visibility reads, which run with that token
-// (ghVisibilityRead), the shared check's visibility read (sharedCheckVisibilityRead), the exact
-// `gh api rate_limit` (ghRateLimitRead) and `gh auth git-credential`.
+// (ghVisibilityRead), the shared check's visibility read (sharedCheckVisibilityRead) and its
+// fork-parent lookup (sharedCheckParentLookup), the exact `gh api rate_limit` (ghRateLimitRead)
+// and `gh auth git-credential`.
 //
 // The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
 // once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
@@ -65,8 +66,8 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
 // each help it reads under the role's state directory and reads it from gh again only after such
-// a change (ghHelpKeep). The visibility reads named above and the rate-limit read are exact argv
-// and read no help at all.
+// a change (ghHelpKeep). The visibility reads and the fork-parent lookup named above and the
+// rate-limit read are exact argv and read no help at all.
 //
 // Before gh is handed anything, the leak guard reads the call (leakguard.GhCall): a call it
 // refuses, one whose checks could not be made to run, and one whose destination GitHub answers
@@ -77,16 +78,19 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // once that the deployment names no rule file. A call that writes nothing, by the rule ghroute
 // holds (ghroute.Target.WritesNothing) and under the shared check that rule was proven against
 // (ghroute.ReadsProvenCheckSHA256), is read by that check alone and gets no read of a
-// repository's visibility and no private-name pass. Three calls pass unchecked: `legion gh auth
+// repository's visibility and no private-name pass. Four calls pass unchecked: `legion gh auth
 // git-credential`, which answers above before any of this, the exact `gh api rate_limit`
-// (ghRateLimitRead), and the guard's own visibility reads (ghVisibilityRead). This command's own
-// guards, over a call and over the shared check's own visibility read, which this command answers
-// itself (sharedCheckVisibilityRead) before it reads anything else of the call, run those reads
-// with the real gh itself, routed as this command routes them and handed what it would hand gh
-// (ghGuardRead, ghVisibilityReadChild), so a guarded call and that read each start one `legion
-// gh`, not two; only a guard that runs `gh` from PATH, such as one a `legion` of another build
-// runs, reaches this command with them. gh runs the rate-limit read, the guard's own visibility
-// reads and each call the shared check alone read with no pager.
+// (ghRateLimitRead), the guard's own visibility reads (ghVisibilityRead), and the shared check's
+// fork-parent lookup (sharedCheckParentLookup), which this command answers with one run of the
+// real gh after the refusals of a reentry and of a gh that cannot run, before it reads the command
+// (answerParentLookup). This command's own guards, over a call and over the shared check's own
+// visibility read, which this command answers itself (sharedCheckVisibilityRead) before it reads
+// anything else of the call, run those reads with the real gh itself, routed as this command
+// routes them and handed what it would hand gh (ghGuardRead, ghVisibilityReadChild), so a guarded
+// call and that read each start one `legion gh`, not two; only a guard that runs `gh` from PATH,
+// such as one a `legion` of another build runs, reaches this command with them. gh runs the
+// rate-limit read, the guard's own visibility reads, the shared check's fork-parent lookup and
+// each call the shared check alone read with no pager.
 //
 // gh runs with an environment built from an allowlist (ghChildEnviron), never the caller's whole:
 // the proxy variables are kept, less the secrets broker's airlock proxy and ALL_PROXY where gh
@@ -126,7 +130,10 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // this command routes, are the guard's and not that gh's. Each such read runs its own real gh
 // under the variable again, whether the guard runs it itself (ghGuardRead) or it comes back
 // through this command, so a real gh that leads back is still refused one start later, with or
-// without a caller's GH_TOKEN.
+// without a caller's GH_TOKEN. The shared check's fork-parent lookup is answered only after the
+// refusal of a call under the variable, since its gh runs the call's own argv: a lookup made under
+// the variable is refused, and a real gh that leads back from the lookup meets that refusal one
+// start later rather than starting gh again.
 //
 // Everything this command starts before gh — the git reads of the repository's configuration and
 // remotes (ghRepoGitConfigRefusal, ghroute.ReadGitRemotes), the help reads (ghroute.ReadHelp), and
@@ -136,7 +143,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // SIGTERM, which cancel its context (main's signal.NotifyContext), and on a SIGHUP, which it
 // catches until it hands over to runGhChild's own forwarding (hangupCancels). Such a signal ends
 // the command with 128+<signal> (endedBySignal), and gh is never started, as for a signal that
-// came before runGhChild's forwarding.
+// came before runGhChild's forwarding. The gh of the shared check's fork-parent lookup, which this
+// command runs in place of runGhChild's (answerParentLookup), runs in a process group of its own
+// too, and such a signal stops it and ends the command the same way.
 //
 // A caller with a bound of its own, the capability report's `github` row, hands this command two
 // things of its own, and gh neither (ghChildKeeps names them not). LEGION_GH_STEP_FILE
@@ -223,6 +232,16 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		ghroute.PrintRefusal(stderr, err)
 		return 2
 	}
+	if lookup, ok := sharedCheckParentLookup(args, env); ok {
+		// The shared check's fork-parent lookup, which this command answers with one run of the
+		// real gh and no guard (answerParentLookup). It stands after the reentry refusal and
+		// ghRunnable, and before anything reads gh's help or routes the call: its gh runs the
+		// call's own argv, so a real gh that leads back to this command meets the refusal above
+		// and starts no gh again. Like the shared check's visibility read, it is not logged as a
+		// wrapped call. gh writes this process's own descriptors, as runGhChild's gh does.
+		call.kind = ghKindCheckRead
+		return answerParentLookup(beforeGh, started, env, wrapper, args, lookup, os.Stdout, os.Stderr)
+	}
 	helpEnv := ghChildEnviron(os.Environ(), map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]})
 	rateLimitRead := ghRateLimitRead(args)
 	visibilityRead, isVisibilityRead := ghVisibilityRead(args, env)
@@ -296,15 +315,20 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	// standard input goes with it, and whatever the guard read of it comes back to hand gh in
 	// this process's place (runGhChild).
 	//
-	// Three calls reach gh unchecked, each for a reason of its own. `legion gh auth
+	// Four calls reach gh unchecked, each for a reason of its own. `legion gh auth
 	// git-credential` is one: it returned above, before any of this, because it is git's
 	// credential protocol on standard input and standard output and reading that input would
 	// break it. The guard's own visibility reads (ghVisibilityRead) are another; the shared
 	// check's read returned above too, answered by this command itself (answerVisibilityRead).
 	// The exact `gh api rate_limit` GET reads no repository content and GitHub excludes it from
 	// the limit, so it is the third, answered before the command is read at all; a method or
-	// endpoint other than that exact argv stays guarded. Each is decided before a call that
-	// writes nothing: `auth git-credential` and the shared check's read return above, and
+	// endpoint other than that exact argv stays guarded. The shared check's fork-parent lookup
+	// (sharedCheckParentLookup) is the fourth: the check's own read of the repository its push
+	// goes to, made from inside its scan, where a guard would run the check again. It returned
+	// above, after the refusals of a reentry and of a gh that cannot run, run by this command
+	// with its own argv and no guard (answerParentLookup); a call that differs from it by one
+	// word or one variable stays guarded. Each is decided before a call that writes nothing:
+	// `auth git-credential`, the shared check's read and its lookup return above, and
 	// ghCallModeOf takes the rate-limit read and the guard's own reads first, so none of them is
 	// ever taken for one.
 	//
@@ -487,7 +511,9 @@ const (
 // ghCallModeOf is the mode of a call from what runGh read of it: whether it is the exact
 // rate-limit read, one of the guard's own visibility reads, and a call that writes nothing, in
 // that order. The shared check's own visibility read never reaches this: runGh answers it first
-// (sharedCheckVisibilityRead), as it answers `auth git-credential`.
+// (sharedCheckVisibilityRead), as it answers `auth git-credential`. Nor does the shared check's
+// fork-parent lookup, which runGh answers before it reads the command (sharedCheckParentLookup,
+// answerParentLookup).
 func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode {
 	switch {
 	case rateLimitRead:

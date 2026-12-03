@@ -312,9 +312,10 @@ func readThroughBothKeeps(t *testing.T, what string, paths [][]string, files int
 
 // The guard's own visibility reads run one gh process, the read itself, and read no gh help: the
 // REST read and the GraphQL read, with the repository's token and with the caller's, and the
-// shared check's own read, which `legion gh` answers through the guard's REST read. Each call has
-// a role volume of its own (legionCommand) and no state directory, so no kept help could stand in
-// for a help read.
+// shared check's own read, which `legion gh` answers through the guard's REST read. So does the
+// shared check's fork-parent lookup, which `legion gh` answers with one run of gh, the lookup
+// itself (answerParentLookup). Each call has a role volume of its own (legionCommand) and no state
+// directory, so no kept help could stand in for a help read.
 func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -322,29 +323,30 @@ func TestLegionGhReadsNoHelpForTheGuardsVisibilityReads(t *testing.T) {
 	const slug = "sjawhar/legion"
 	rest := strings.Join(leakguard.VisibilityReadWithHeadersArgs(slug), " ")
 	graphql := strings.Join(leakguard.VisibilityGraphQLArgs(slug), " ")
+	lookup := strings.Join(leakguard.ParentLookupArgs(slug), " ")
+	read := map[string]string{leakguard.VisibilityReadVar: slug}
 	for _, tc := range []struct {
-		name  string
-		args  []string
-		token string
-		want  []string
+		name string
+		args []string
+		// env is the call's variables beside the pane's, and stdout what it prints: the visibility
+		// the stand-in answers the reads with, or the line it answers any other call with.
+		env    map[string]string
+		want   []string
+		stdout string
 	}{
-		{"the guard's REST read", leakguard.VisibilityReadWithHeadersArgs(slug), "", []string{rest}},
-		{"the guard's GraphQL read", leakguard.VisibilityGraphQLArgs(slug), "", []string{graphql}},
-		{"the guard's REST read under GH_TOKEN", leakguard.VisibilityReadWithHeadersArgs(slug), "GH_TOKEN", []string{rest}},
-		{"the guard's GraphQL read under GITHUB_TOKEN", leakguard.VisibilityGraphQLArgs(slug), "GITHUB_TOKEN", []string{graphql}},
-		{"the shared check's read", leakguard.VisibilityReadArgs(slug), "", []string{rest}},
+		{"the guard's REST read", leakguard.VisibilityReadWithHeadersArgs(slug), read, []string{rest}, "public\n"},
+		{"the guard's GraphQL read", leakguard.VisibilityGraphQLArgs(slug), read, []string{graphql}, "public\n"},
+		{"the guard's REST read under GH_TOKEN", leakguard.VisibilityReadWithHeadersArgs(slug), map[string]string{leakguard.VisibilityReadVar: slug, "GH_TOKEN": "ghs_caller"}, []string{rest}, "public\n"},
+		{"the guard's GraphQL read under GITHUB_TOKEN", leakguard.VisibilityGraphQLArgs(slug), map[string]string{leakguard.VisibilityReadVar: slug, "GITHUB_TOKEN": "ghs_caller"}, []string{graphql}, "public\n"},
+		{"the shared check's read", leakguard.VisibilityReadArgs(slug), read, []string{rest}, "public\n"},
+		{"the shared check's parent lookup", leakguard.ParentLookupArgs(slug), map[string]string{"GH_HOST": "github.com"}, []string{lookup}, "gh ran\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env := map[string]string{
-				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
-				leakguard.VisibilityReadVar: slug,
-			}
-			if tc.token != "" {
-				env[tc.token] = "ghs_caller"
-			}
+			env := map[string]string{"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root}
+			maps.Copy(env, tc.env)
 			code, stdout, stderr := legionGh(t, env, tc.args...)
-			if code != 0 || stdout != "public\n" {
-				t.Fatalf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and the visibility", tc.args, code, stdout, stderr)
+			if code != 0 || stdout != tc.stdout {
+				t.Fatalf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and %q", tc.args, code, stdout, stderr, tc.stdout)
 			}
 			if got := processes(t, log); !slices.Equal(got, tc.want) {
 				t.Errorf("legion gh %q ran gh as\n%q\nwant the read alone, no help:\n%q", tc.args, got, tc.want)

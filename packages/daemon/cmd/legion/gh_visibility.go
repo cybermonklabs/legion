@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -12,16 +14,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// visibilityAnswerBound is the longest `legion gh` takes to answer the shared check's own
-// visibility read (answerVisibilityRead), from the moment runGh starts. The installed check gives
-// each of its two tries of that read 20 s (public_leak_check.py's vis_of), so the answer, or its
-// refusal, comes before the check stops waiting, and no read made for it outlives the check's
-// wait. The guard waits for a near rate-limit reset only where its caller's bound has room for
-// the wait and the reads after it, and this bound has room for none. It is a variable so that
-// this package's tests can give it their own deadline (programbound).
+// visibilityAnswerBound is the longest `legion gh` takes to answer either of the shared check's own
+// two reads, from the moment runGh starts: its visibility read (answerVisibilityRead) and its
+// fork-parent lookup (answerParentLookup). The installed check gives each of its two tries of each
+// read 20 s (public_leak_check.py's vis_of and fork_parent), so the answer, or its refusal, comes
+// before the check stops waiting, and no read made for it outlives the check's wait: for the
+// lookup, 15 s and procgroup's grace after a stop stay under those 20 s. The guard waits for a
+// near rate-limit reset only where its caller's bound has room for the wait and the reads after
+// it, and this bound has room for none. It is a variable so that this package's tests can give it
+// their own deadline (programbound).
 var visibilityAnswerBound = 15 * time.Second
 
 func init() {
@@ -51,17 +56,51 @@ func visibilityReadRepository(env map[string]string) (ghrepo.Repository, bool) {
 	return repo, err == nil
 }
 
+// parentLookupUnset are the names the shared check takes out of the environment of its
+// fork-parent lookup, so that a call is that lookup only where env sets none of them, not even
+// empty (sharedCheckParentLookup): GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN, the tokens gh
+// sends to a host other than github.com, and PUBLIC_LEAK_CHECK_VISIBILITY_READ, which names the
+// check's visibility read instead.
+var parentLookupUnset = []string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", leakguard.VisibilityReadVar}
+
+// sharedCheckParentLookup is the repository the shared public leak check's fork-parent lookup
+// names, and whether argv and env are that lookup: argv is exactly leakguard.ParentLookupArgs of a
+// name GitHub could serve (ghrepo.Parse), env's GH_HOST is exactly github.com, and env sets none
+// of parentLookupUnset. A name set to the empty string counts as set: the check takes the names
+// out, and environmentOf keeps an empty value. Every other call, one that differs from the lookup
+// by one word or one of these variables included, takes the path it takes with no lookup to
+// answer. runGh decides it after the refusals of a reentry and of a gh that cannot run, and before
+// it reads gh's help, routes the call or runs the guard (answerParentLookup).
+func sharedCheckParentLookup(argv []string, env map[string]string) (ghrepo.Repository, bool) {
+	if len(argv) < 4 || env["GH_HOST"] != "github.com" {
+		return ghrepo.Repository{}, false
+	}
+	slug, ok := strings.CutPrefix(argv[3], "repos/")
+	if !ok || !slices.Equal(argv, leakguard.ParentLookupArgs(slug)) {
+		return ghrepo.Repository{}, false
+	}
+	for _, name := range parentLookupUnset {
+		if _, set := env[name]; set {
+			return ghrepo.Repository{}, false
+		}
+	}
+	repo, err := ghrepo.Parse("the shared check's parent lookup", slug)
+	return repo, err == nil
+}
+
 // ghVisibilityReadChild is the real gh that one of the guard's own two visibility reads of repo
 // runs (ghVisibilityRead's REST and GraphQL argv), and the whole environment it runs with: what
-// `legion gh` does for such a read before it runs gh, written once for the two places that run
-// that gh, so they never part. One is runGh's ghVisibilityCall mode, the read of a guard that runs
-// `gh` from PATH, such as one a `legion` of another build runs; the other is the guard of `legion
-// gh`, the one that answers the shared check's own read among them (answerVisibilityRead), and of
+// `legion gh` does for such a read before it runs gh, written once for the places that run that
+// gh, so they never part. One is runGh's ghVisibilityCall mode, the read of a guard that runs `gh`
+// from PATH, such as one a `legion` of another build runs; another is the guard of `legion gh`,
+// the one that answers the shared check's own read among them (answerVisibilityRead), and of
 // `legion leak-check`, which runs the read with the real gh itself (ghGuardRead), so no second
-// `legion gh` starts for it. env is the read's environment by name and environ the same
-// environment whole: for runGh this process's own, for ghGuardRead the one the guard would have
-// started `gh` from PATH with (leakguard.Options.GhRead), which is the environment such a `legion
-// gh` would have had. wrapper is the wrapper first on PATH, and LEGION_GH_PATH the real gh, each
+// `legion gh` starts for it. The last is the shared check's fork-parent lookup, a read of repo's
+// own record too, which `legion gh` answers with this gh and nothing else (answerParentLookup).
+// env is the read's environment by name and environ the same environment whole: for runGh and
+// answerParentLookup this process's own, for ghGuardRead the one the guard would have started
+// `gh` from PATH with (leakguard.Options.GhRead), which is the environment such a `legion gh`
+// would have had. wrapper is the wrapper first on PATH, and LEGION_GH_PATH the real gh, each
 // refused already where it is no such program (ghRunnable).
 //
 // Its token is that of the repository, routed by the one rule (ghroute.DirFor): a configured
@@ -236,4 +275,88 @@ func answerVisibilityRead(ctx context.Context, env map[string]string, repo ghrep
 	}
 	fmt.Fprintln(stdout, visibility)
 	return 0
+}
+
+// answerParentLookup answers the shared public leak check's fork-parent lookup of repo
+// (sharedCheckParentLookup) with one run of the real gh, handed argv, the call's own, unchanged:
+// no shared check, no visibility read and no private-name pass runs for it. A guard would read it
+// whole, since no read grammar takes its --hostname (ghroute.Target.WritesNothing): it would run
+// the shared check again inside the check's own scan, and a private-name rule naming the push's
+// destination would refuse the check's own read of it. Its gh is
+// ghVisibilityReadChild's for repo, the one the guard's own visibility reads run: the directory
+// repo routes to (ghroute.DirFor), or GH_CONFIG_DIR under the caller's GH_TOKEN or GITHUB_TOKEN,
+// with GH_PAGER=cat, GH_PATH the wrapper, leakguard.RunByRealGhVar the real gh, and
+// ghChildEnviron's allowlist, which keeps no GH_HOST and no enterprise token: the argv names the
+// host. A refusal of that routing (an owner the bundle holds no directory for, with no caller
+// token; a rename to such an owner; a gh directory ghConfigShape refuses) is printed, exit 1, and
+// no gh starts. Nothing else reads the repository in its place, neither GH_CONFIG_DIR's token nor
+// curl nor a read with no credential: the check reads the exit 1 as a failed lookup.
+//
+// gh reads /dev/null on standard input and writes stdout and stderr itself, which runGh hands it
+// as this process's own descriptors, as runGhChild hands them to gh: nothing filters, parses or
+// adds to what gh prints, and gh runs with no GH_DEBUG. This exits with gh's status. Each line this
+// writes itself goes through ghroute.PrintRefusal, which holds it to the URL rule.
+//
+// gh runs in a process group of its own (procgroup.Configure), under visibilityAnswerBound
+// counted from started, the moment runGh started: the check gives a try of the lookup 20 s for the
+// whole call, the refusals and the routing before gh included. Where the bound has passed before
+// gh would start, gh does not start; where it passes while gh runs, procgroup stops the group, a
+// SIGTERM and then a SIGKILL after its grace, and what gh wrote before the stop has reached the
+// caller as gh wrote it. Either way this says so in one line on standard error, writes nothing on
+// standard output, and exits 1. A start that fails exits 1 with its error. A signal that ends ctx,
+// runGh's beforeGh, before or during the run stops the group the same way and ends this command
+// with 128+<signal> (signalled, endedBySignal). Nothing is tried again: the check owns its two
+// tries.
+func answerParentLookup(ctx context.Context, started time.Time, env map[string]string, wrapper string, argv []string, repo ghrepo.Repository, stdout, stderr io.Writer) int {
+	if status, ok := signalled(ctx); ok {
+		return status
+	}
+	read, err := ghVisibilityReadChild(env, os.Environ(), wrapper, repo)
+	if err != nil {
+		ghroute.PrintRefusal(stderr, err)
+		return 1
+	}
+	bound := programbound.Of(&visibilityAnswerBound)
+	bounded, cancel := context.WithDeadline(ctx, started.Add(bound))
+	defer cancel()
+	if bounded.Err() != nil {
+		if status, ok := signalled(ctx); ok {
+			return status
+		}
+		ghroute.PrintRefusal(stderr, parentLookupPastBound(bound, false))
+		return 1
+	}
+	child := exec.CommandContext(bounded, read.Program, argv...)
+	child.Env = read.Env
+	child.Stdout, child.Stderr = stdout, stderr
+	killed := procgroup.Configure(child)
+	err = child.Run()
+	if status, ok := signalled(ctx); ok {
+		return status
+	}
+	if killed() {
+		ghroute.PrintRefusal(stderr, parentLookupPastBound(bound, true))
+		return 1
+	}
+	var exited *exec.ExitError
+	switch {
+	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		// exec answers ErrWaitDelay only for a gh that exited 0 while something it started still
+		// held a stream exec copies: gh's own status is 0.
+		return 0
+	case errors.As(err, &exited):
+		return procgroup.ExitStatus(exited.ProcessState)
+	}
+	ghroute.PrintRefusal(stderr, err)
+	return 1
+}
+
+// parentLookupPastBound is answerParentLookup's line where bound, visibilityAnswerBound counted
+// from the start of the call, ended the lookup: before its gh started, or, where ran, while it ran.
+// It names the bound in milliseconds and no part of the call, whose repository is the caller's.
+func parentLookupPastBound(bound time.Duration, ran bool) error {
+	if ran {
+		return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, so its gh was stopped and the lookup answers nothing", bound.Milliseconds())
+	}
+	return fmt.Errorf("the shared check's parent lookup reached its bound of %d ms, counted from the start of this call, before gh started, so gh was not started and the lookup answers nothing", bound.Milliseconds())
 }
