@@ -89,7 +89,7 @@ func TestSQLOwnerFailsClosedOnARecordOrBaselineItCannotRead(t *testing.T) {
 func TestEverySQLMethodIsWatched(t *testing.T) {
 	// Use the real packages' export data, not pgx imports in the analyzer or
 	// the stand-in signatures that exercise calls in analysistest.
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes}, storePath, pgxPath, poolPath)
+	pkgs, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes}, storePath, pgxPath, poolPath, pgconnPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +103,7 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 	for _, id := range []typeName{
 		{storePath, "Pool"}, {storePath, "WriteBatch"}, {pgxPath, "Tx"}, {pgxPath, "Conn"},
 		{pgxPath, "Batch"}, {poolPath, "Pool"}, {poolPath, "Conn"},
+		{pgconnPath, "PgConn"}, {pgconnPath, "Batch"},
 	} {
 		if loaded[id.pkg] == nil {
 			t.Fatalf("package %s did not load", id.pkg)
@@ -125,7 +126,20 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 			sig := fn.Signature()
 			for j := range sig.Params().Len() {
 				p := sig.Params().At(j)
-				want, takesSQL := inventoryKind(id, fn.Name(), p)
+				var want argumentKind
+				var takesSQL bool
+				switch {
+				case id.pkg == pgconnPath && qualifiedType(p.Type()) == (typeName{pgconnPath, "Batch"}):
+					want, takesSQL = batchArg, true
+				// These parameters are keys, names, or string data, not SQL.
+				case id.pkg == pgconnPath && (fn.Name() == "ParameterStatus" && p.Name() == "key" ||
+					fn.Name() == "Deallocate" && p.Name() == "name" ||
+					fn.Name() == "EscapeString" && p.Name() == "s" ||
+					fn.Name() == "ExecPrepared" && p.Name() == "stmtName"):
+					continue
+				default:
+					want, takesSQL = inventoryKind(id, fn.Name(), p)
+				}
 				if !takesSQL {
 					continue
 				}

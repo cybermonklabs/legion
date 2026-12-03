@@ -8,9 +8,10 @@ import (
 )
 
 const (
-	pgxPath   = "github.com/jackc/pgx/v5"
-	poolPath  = pgxPath + "/pgxpool"
-	storePath = "github.com/sjawhar/envoy/internal/dispatch/store"
+	pgxPath    = "github.com/jackc/pgx/v5"
+	poolPath   = pgxPath + "/pgxpool"
+	pgconnPath = pgxPath + "/pgconn"
+	storePath  = "github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type typeName struct{ pkg, name string }
@@ -35,6 +36,7 @@ var runners = map[string]watchedArg{
 
 // Acquire and AcquireFunc don't take SQL. Calls on the *pgxpool.Conn they hand
 // out are checked in their own right, including calls inside the callback.
+// That includes SQL calls on the underlying connection reached via PgConn().
 var watchedTypes = map[typeName]map[string]watchedArg{
 	{storePath, "Pool"}:       runners,
 	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}},
@@ -43,6 +45,15 @@ var watchedTypes = map[typeName]map[string]watchedArg{
 	{pgxPath, "Batch"}:        {"Queue": {statementArg, 0}},
 	{poolPath, "Pool"}:        runners,
 	{poolPath, "Conn"}:        runners,
+	{pgconnPath, "Batch"}:     {"ExecParams": {statementArg, 0}},
+	{pgconnPath, "PgConn"}: {
+		"Exec":       {statementArg, 1},
+		"ExecParams": {statementArg, 1},
+		"Prepare":    {statementArg, 2},
+		"CopyFrom":   {statementArg, 2},
+		"CopyTo":     {statementArg, 2},
+		"ExecBatch":  {batchArg, 1},
+	},
 }
 
 func qualifiedType(typ types.Type) typeName {
