@@ -26,13 +26,15 @@ import (
 // task's copy is held from the phase that place derives for the stopped task
 // (record.HoldTaskStopped), as a failed claim's hold is written (claimFailed); the issue is written
 // where its tasks then put it (putScope): held for the stop only while no other task runs, so the
-// stop of one task of several leaves each other task standing where it stands. The hold keeps the
-// task's place (moveTask) and the slot of the phase it is from (record.KeepsSlot reads
-// record.StandsAt), and it writes no Dispatch status, since held has none (PhaseStatus). The
-// process of the step's role is stopped with its session kept (the op step_stop, whose source is
-// the daemon's, said as its reason), except for accepting, whose architect is the owner itself and
-// runs no process of Legion's for the step, and a phase no role works. The task's state is the
-// caller's to have read: a task done or left is no task to stop (StopTask refuses it).
+// stop of one task of several leaves each other task standing where it stands. A stop that puts
+// the issue in held records the moment its hold began where the issue was not held already
+// (holdBegan). The hold keeps the task's place (moveTask) and the slot of the phase it is from
+// (record.KeepsSlot reads record.StandsAt), and it writes no Dispatch status, since held has none
+// (PhaseStatus). The process of the step's role is stopped with its session kept (the op
+// step_stop, whose source is the daemon's, said as its reason), except for accepting, whose
+// architect is the owner itself and runs no process of Legion's for the step, and a phase no role
+// works. The task's state is the caller's to have read: a task done or left is no task to stop
+// (StopTask refuses it).
 func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said string, end StepEnd) (*intake.Refusal, error) {
 	if refusal := stopRefusal(s.issue, s.walk.Task); refusal != nil {
 		return refusal, nil
@@ -56,9 +58,21 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.StopTask(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, why); err != nil {
 		return nil, err
 	}
+	// Where the issue stood before the stop, which holdBegan reads: the record's own phase, not the
+	// copy's, since the copy of a task that waits stands at admitted while another task's stop
+	// holds the issue.
+	stood, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	if stood == nil {
+		return nil, fmt.Errorf("stop task %s of %s: the record holds no such issue", s.walk.Task, s.issue.Key)
+	}
+	left := stood.Phase
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
 	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldTaskStopped}
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
+	written, err := e.putScope(ctx, tx, &s)
+	if err != nil {
 		return nil, err
 	}
 	issue, w := s.issue, s.walk
@@ -67,6 +81,15 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	// runs, is a movement of the same kind: that task stopped where it stood.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return nil, err
+	}
+	// A stop that puts the issue in held is one of the three moves into held, so its hold begins
+	// now (holdBegan), unless the issue stood held already, as one a failed claim holds does: its
+	// hold keeps the moment it began. The stop of one task while another runs holds no issue and
+	// dates none.
+	if standsHeld(written) {
+		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
+			return nil, err
+		}
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)
 	role, err := StoppedStepRole(ctx, e.store, tx, issue)
