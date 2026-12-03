@@ -1,4 +1,10 @@
-import { getSentMessages, plannerMention, plannerSession, setLiveSessions } from "./agents";
+import {
+  type FakeSession,
+  getSentMessages,
+  plannerMention,
+  plannerSession,
+  setLiveSessions,
+} from "./agents";
 import { createComment, createIssue, createProject, listComments } from "./api";
 import { commentField, pickReference } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
@@ -105,12 +111,19 @@ async function expandedComment(page: Page, id: string): Promise<Locator> {
   return card;
 }
 
+/** The Planner, advertising steer as a live session does. The mention an edit adds is a steer
+ *  mention (`mentionForTarget(target, "steer")`, `api/comment_actions.go:342`), and a session
+ *  that does not advertise the mode is no target for it (`resolveDeliveryTarget`,
+ *  `api/envoy_resolve.go:156-159`, over `advertisesDelivery`, `:172-177`); the shared fixture
+ *  advertises only the two modes the rows that share it need. */
+const steerPlanner: FakeSession = { ...plannerSession, capabilities: ["aside", "btw", "steer"] };
+
 // SLOW(>=2s): two saves of one comment, each of which the page reads back, with the listener
-// watched across both.
-test("an edit adds and removes a party in its text and sends no frame for either", async ({
+// watched across both and the relay's send of the mention the first edit added waited for.
+test("an edit that adds a party delivers to it once, and one that removes the party sends nothing more", async ({
   browser,
 }) => {
-  await setLiveSessions([plannerSession]);
+  await setLiveSessions([steerPlanner]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Edited mentions" });
   const comment = await createComment(issue.key, { body: "Nobody is named here." });
@@ -130,25 +143,55 @@ test("an edit adds and removes a party in its text and sends no frame for either
       await expect(field).toHaveCount(0);
     };
 
-    // An edit that adds the party: the party is in the stored text from then on and every
-    // reader of the record sees it named, and nothing is sent. The stored `mentions` stay
-    // empty because they are the delivery ledger and an edit delivers nothing
-    // (`comment_body_mentions_test.go`'s TestCommentEditChangesWhoItNamesAndSendsNothing).
+    // An edit that adds the party: the party is in the stored text from then on, every reader of
+    // the record sees it named, and the party is delivered to. The edit writes the added
+    // mention's ledger row and its attempt 1, in the steer mode a create with no delivery member
+    // gets, and commits that mention's delivery intent in the same transaction
+    // (`api/comment_actions.go:337-342`, `:374-398` and `:430-451`); the outbox's relay sends the
+    // intent, so the party gets one attempt and one frame
+    // (`comment_body_mentions_test.go`'s
+    // TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent holds that rule on the api).
     await edit(`${plannerMention} is named now.`);
     await expect
       .poll(() => listComments(issue.key))
-      .toMatchObject([{ body: `${plannerMention} is named now.`, deliveries: [], mentions: [] }]);
+      .toMatchObject([
+        {
+          body: `${plannerMention} is named now.`,
+          deliveries: [
+            {
+              attempt: 1,
+              delivery: "steer",
+              state: "sent",
+              target: `session:${plannerSession.session_id}`,
+            },
+          ],
+          mentions: [{ delivery: "steer", target: `session:${plannerSession.session_id}` }],
+        },
+      ]);
     await expect(named).toHaveAttribute("href", `/agents/${plannerSession.session_id}/live`);
-    expect(await getSentMessages()).toEqual([]);
+    expect(await getSentMessages()).toMatchObject([{ target_session: plannerSession.session_id }]);
 
-    // And an edit that takes it out again: the text names nobody, the record shows nobody, and
-    // still nothing is sent.
+    // And an edit that takes it out again: the text names nobody, so no reader sees the party
+    // named in it, while the ledger of what was delivered stands as the edit that added the party
+    // left it. An edit writes a mention row and an intent only for a target its new body adds
+    // (`api/comment_actions.go:337-343`, which skips every target the comment already holds and
+    // removes none), so nothing more is sent
+    // (`post_corrections_party_references_test.go`'s
+    // TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge).
     await edit("Nobody is named here, after all.");
     await expect
       .poll(() => listComments(issue.key))
-      .toMatchObject([{ body: "Nobody is named here, after all.", mentions: [] }]);
+      .toMatchObject([
+        {
+          body: "Nobody is named here, after all.",
+          deliveries: [
+            { attempt: 1, state: "sent", target: `session:${plannerSession.session_id}` },
+          ],
+          mentions: [{ target: `session:${plannerSession.session_id}` }],
+        },
+      ]);
     await expect(named).toHaveCount(0);
-    expect(await getSentMessages()).toEqual([]);
+    expect(await getSentMessages()).toMatchObject([{ target_session: plannerSession.session_id }]);
   } finally {
     await alice.close();
   }

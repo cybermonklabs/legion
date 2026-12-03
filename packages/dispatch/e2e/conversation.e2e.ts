@@ -370,18 +370,23 @@ test("a reply in a session-authored comment thread pre-fills a deletable agent m
   }
 });
 
-test("an agent's answer on a failed attempt is accepted and shown as the answer", async ({
+// SLOW(>=2s): the listener refuses every send while the row reads the attempt pending, and the
+// row then waits out the relay's back-off for the try that lands it.
+test("a delivery the listener cannot take waits pending, lands once when it can, and the agent's answer on it is shown", async ({
   browser,
 }) => {
   // `setSessionSendStatus` patches the session `setLiveSessions` writes - `planner` is `s1` - so
   // it cannot share their round: a PATCH that arrives first answers
   // `404 unknown fixture session s1` and fails the row. Only the project is independent.
   await Promise.all([setLiveSessions([planner]), createProject({ key: "CORE", name: "Core" })]);
-  // The listener answers every send 503, past the take-over window too, so the attempt fails. A
-  // 404 would not do: Dispatch queues a targeted message for a session no store of the listener's
-  // holds, and a queued attempt is no failure.
+  // The listener answers every send 503. That is an outage status, which the relay tries again
+  // on the outbox's back-off for 24 hours rather than settling the attempt
+  // (dispatch://INFRA-7343, R2: `intentShouldRetry`, `api/relay_intent.go:369-381`, over the
+  // `envoy listener: ` prefix `retryableDeliveryFailure` reads, `api/envoy_resolve.go:271-283`),
+  // so the attempt stays pending while it stands. A 404 would not do: Dispatch queues a targeted
+  // message for a session no store of the listener's holds, and a queued attempt is no wait.
   await setSessionSendStatus("s1", 503);
-  const issue = await createIssue({ project: "CORE", title: "Failed receipt" });
+  const issue = await createIssue({ project: "CORE", title: "A listener that cannot take it" });
   const question = "Did you get this?";
   const message = await createMessage(issue.key, {
     body: question,
@@ -394,11 +399,31 @@ test("an agent's answer on a failed attempt is accepted and shown as the answer"
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = turn(page, question);
-    await expect(card).toContainText(
-      "Failed: envoy listener: listener returned 503: service starting"
-    );
+    // Nothing has failed: the relay holds the attempt for the next try, so the card says the
+    // message is still going out and offers no Retry of it.
+    await expect(card).toContainText("Sending to planner (BTW)");
+    await expect(card).not.toContainText("Failed:");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
 
-    // The receipt was wrong: the session did get the message and answers on that attempt.
+    // The listener takes sends again: the relay's next try lands this attempt, and makes no
+    // second attempt for it.
+    await setSessionSendStatus("s1", 200);
+    await expect
+      .poll(
+        async () =>
+          ((await getMessage(issue.key, message.id)).message.deliveries ?? []).map(
+            ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
+          ),
+        {
+          message: "the relay did not land the attempt after the listener took sends again",
+          timeout: 0,
+        }
+      )
+      .toEqual([{ attempt: 1, duplicate: false, state: "sent" }]);
+    await expect(card).toContainText("Asking planner (BTW)");
+    await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+
+    // The session got the message and answers on that attempt.
     const answer = (await replyToMessageDelivery(
       message.id,
       { attempt: 1, body: "Loud and clear." },
