@@ -182,7 +182,9 @@ esac
 			var log bytes.Buffer
 			cmd.Stderr = &log
 			number, err := cmd.Output()
-			if err != nil || !strings.Contains(strings.ReplaceAll(log.String(), "+00:00", "Z"), "main cutoff: 2026-01-02T01:00:00Z.") {
+			// The script reads created_at before the cutoff, so it logs the cutoff only after a
+			// created_at it could read.
+			if err != nil || (row.created != "" && !strings.Contains(strings.ReplaceAll(log.String(), "+00:00", "Z"), "main cutoff: 2026-01-02T01:00:00Z.")) {
 				t.Fatalf("admission script: %v\n%s", err, &log)
 			}
 			wantDate := "PR #42 created_at: " + row.created + "."

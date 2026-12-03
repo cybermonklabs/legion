@@ -32,6 +32,16 @@ if ! [[ "$pr" =~ ^[1-9][0-9]*$ ]]; then
   exit 0
 fi
 
+# The pull request's created_at is read and logged before the cutoff, so each run shows the real
+# GitHub read, its permissions included, also while main holds no rules registry yet.
+api="repos/${GITHUB_REPOSITORY:-}/pulls/$pr"
+if ! created=$(gh api "$api" --jq .created_at) ||
+   ! created_seconds=$(jq -ner --arg date "$created" '$date | fromdateiso8601'); then
+  log "PR #$pr: cannot read created_at; admitting nothing."
+  exit 0
+fi
+log "PR #$pr created_at: $created."
+
 main=refs/remotes/origin/main
 args=(--no-tags --filter=blob:none)
 if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
@@ -54,13 +64,6 @@ if [[ -z "$cutoff" ]]; then
 fi
 log "main cutoff: ${cutoff#* }."
 
-api="repos/${GITHUB_REPOSITORY:-}/pulls/$pr"
-if ! created=$(gh api "$api" --jq .created_at) ||
-   ! created_seconds=$(jq -ner --arg date "$created" '$date | fromdateiso8601'); then
-  log "PR #$pr: cannot read created_at; admitting nothing."
-  exit 0
-fi
-log "PR #$pr created_at: $created."
 if (( created_seconds >= ${cutoff%% *} )); then
   log "PR #$pr did not open before the cutoff; admitting nothing."
   exit 0
