@@ -1,0 +1,73 @@
+package api // want package:`\Q") internal/dispatch/api (declares 10, imports internal/dispatch/docs internal/dispatch/graphstore internal/dispatch/itemblocks): api.blockBoundError {}; api.refuseSpecWriter {}; api.server.idle {}; api.server.comment {pool pool.Pool.Exec "update issues set updated_at = now() where key = $1", pool pool.Pool.Exec unread, pool pool.Pool.BeginTx readonly, pool pool.Pool.Begin, pool pool.Pool.SendBatch, rawquery FormValue, rawquery Query, builds successorWriter, projection, runtime delete from table(r), runtime update "comments", storewrite Write, decisioncheck, speccheck, 0 docs.Rooms arg 2 "select id from rooms", 1 docs.API.ApplyOps -> docs.Service.ApplyOps after 0 arg 0 "spec", 2 api.server.later after 0 1}; api.server.later {0 api.server.later.func@68 go}; api.server.later.func@68 {pool pool.Pool.CopyFrom}; type api.server {comment later}; store internal/dispatch/api.routeDecl.Handler {api.server.comment} | internal/dispatch/docs (declares 2, copy lock "select pg_advisory_xact_lock($1, hashtext($2))"): docs.Service.ApplyOps {lock, pending, pool pool.Pool.Exec "select pg_advisory_xact_lock($1, hashtext($2))", pool pool.Pool.Exec "insert into doc_settlements_pending (id) values ($1)"}; docs.Rooms {pool pool.Pool.Query param 2}; type docs.Service {ApplyOps} | internal/dispatch/graphstore (declares 1) | internal/dispatch/itemblocks (declares 1): itemblocks.Check {}}\E$`
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+
+	"example.com/pool"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+)
+
+type server struct {
+	pool      *pool.Pool
+	documents docs.API
+}
+
+type routeDecl struct {
+	Method  string
+	Pattern string
+	Handler func(*server, http.ResponseWriter, *http.Request)
+}
+
+func declareRoute(route routeDecl) routeDecl { return route }
+
+type apiError struct{}
+
+// blockBoundError and refuseSpecWriter are the checks a rule names: the summary keeps them,
+// though they do nothing a rule reads.
+func blockBoundError(err error) *apiError { return nil }
+
+func refuseSpecWriter() error { return nil }
+
+// successorWriter is a writer only a /api/v1 chain builds.
+type successorWriter struct{ http.ResponseWriter }
+
+func (w *successorWriter) WriteHeader(code int) {}
+
+// idle serves a route and does nothing a rule reads: the summary keeps it as a handler.
+func (s *server) idle(w http.ResponseWriter, r *http.Request) {}
+
+// comment holds one of each effect a rule reads.
+func (s *server) comment(w http.ResponseWriter, r *http.Request) {
+	if err := blockBoundError(itemblocks.Check("body", r.FormValue("body"))); err != nil {
+		return
+	}
+	_ = r.URL.Query().Get("x")
+	ctx := r.Context()
+	_ = s.pool.Exec(ctx, "update issues set updated_at = now() where key = $1", "k")
+	_ = s.pool.Exec(ctx, statement(r))
+	_ = s.pool.BeginTx(ctx, pool.TxOptions{AccessMode: pool.ReadOnly})
+	_ = s.pool.Begin(ctx)
+	_ = s.pool.SendBatch(ctx, nil)
+	_ = docs.Rooms(ctx, s.pool, "select id from rooms")
+	_ = refuseSpecWriter()
+	_ = s.documents.ApplyOps("spec")
+	graphstore.Write(ctx)
+	_ = fmt.Sprintf("update %s set seq = 1 where id = $1", "comments")
+	_ = "delete from " + table(r) + " where id = $1"
+	_ = "delete from comments where id = $1"
+	_ = &successorWriter{ResponseWriter: w}
+	s.later(ctx)
+}
+
+// later runs on its own goroutine what it is handed.
+func (s *server) later(ctx context.Context) {
+	go func() { _ = s.pool.CopyFrom(ctx, "comments") }()
+}
+
+func statement(r *http.Request) string { return r.Header.Get("q") }
+
+func table(r *http.Request) string { return r.Header.Get("t") }

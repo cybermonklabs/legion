@@ -1,0 +1,483 @@
+package program
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// Program is the merged program of a closure: every function its summaries keep, each call
+// resolved as the deleted graph (copyLockGraph) resolved one. A call names what the type checker
+// says it names: a function or method; an interface method, which reaches the method of every
+// type of the closure that implements its interface; or the literal it calls in place. A call
+// through a variable or a field reaches every function the closure stores in it, and a function
+// passed as an argument is passed on to the rule, which decides whether the callee runs it.
+type Program struct {
+	// Packages is each package of the closure, sorted by path.
+	Packages []*Package
+	// Functions is each function of the closure, by package and then in each summary's order.
+	Functions []*Func
+
+	byRef           map[Ref]*Func
+	byName          map[string][]*Func
+	nodes           map[*Package][]*Func
+	stored          map[string][]*Func
+	types           []*concrete
+	implementations map[string][]*Func
+}
+
+// Func is one function of the program.
+type Func struct {
+	// Package is the package that declares it, and Function its summary.
+	Package  *Package
+	Function *Function
+	// Name is its name as the deleted graph names it: "<package name>.<Function.Name>" for a
+	// declared function ("docs.Service.SettleCopiesOf"), "the function literal at <file>:<line>
+	// in <declaring name>" for a literal, its declaring name "package <package name>" in a
+	// package-level declaration.
+	Name string
+	// Declaring is the declared function whose body holds a literal; nil for a declared
+	// function and for a literal of a package-level declaration.
+	Declaring *Func
+	// Calls is each call of its body, in Function.Calls' order.
+	Calls []*CallSite
+}
+
+// CallSite is one call of a function, resolved.
+type CallSite struct {
+	// Func is the function whose body holds it, and Call its summary.
+	Func *Func
+	Call *Call
+	// Callee is the function or method the call names, by its package's path and its name
+	// there, an interface method by its interface's; zero for a call that names none.
+	Callee Ref
+	// Name is the deleted graph's name of what the call names (calledFunctionName): "<package
+	// name>.<name>", an interface method by its interface's name; empty for a call that names
+	// none.
+	Name string
+	// Named is what the call names runs: the function's body, the literal's, or the method of
+	// each type of the closure that implements the interface. Stored is what the variable or
+	// field it runs through holds. Passed is each function passed to it as an argument.
+	Named  []*Func
+	Stored []*Func
+	Passed []*Func
+}
+
+// Site is where c is.
+func (c *CallSite) Site() report.Site { return c.Func.Package.Site(c.Call.At) }
+
+// Before is each call of the function that can come before c on some path.
+func (c *CallSite) Before() []*CallSite {
+	var before []*CallSite
+	after := c.Call.After
+	for index := 0; index+1 < len(after); index += 2 {
+		before = append(before, c.Func.Calls[after[index]:after[index+1]]...)
+	}
+	return before
+}
+
+// Site names p, a place in one of the package's files.
+func (p *Package) Site(at Pos) report.Site {
+	if at.File < 0 || at.File >= len(p.Files) {
+		return report.Site{}
+	}
+	return report.Site{Path: p.Files[at.File], Line: at.Line, Column: at.Column}
+}
+
+// concrete is one type of the closure that is no interface, as an interface call is resolved to
+// it: each method of its pointer's method set by Id, with its signature and what runs it.
+type concrete struct {
+	pkg     *Package
+	methods map[string]concreteMethod
+}
+
+type concreteMethod struct {
+	sig string
+	fn  int
+}
+
+// newProgram merges packages and resolves each call of each function they keep.
+func newProgram(packages []*Package) *Program {
+	p := &Program{
+		Packages:        packages,
+		byRef:           map[Ref]*Func{},
+		byName:          map[string][]*Func{},
+		nodes:           map[*Package][]*Func{},
+		stored:          map[string][]*Func{},
+		implementations: map[string][]*Func{},
+	}
+	for _, pkg := range packages {
+		nodes := make([]*Func, len(pkg.Functions))
+		for index := range pkg.Functions {
+			nodes[index] = &Func{Package: pkg, Function: &pkg.Functions[index]}
+		}
+		p.nodes[pkg] = nodes
+		for index, fn := range nodes {
+			fn.Name = p.name(fn, nodes)
+			if declaring := fn.Function.Declaring; declaring > 0 && declaring <= len(nodes) {
+				fn.Declaring = nodes[declaring-1]
+			}
+			if fn.Function.Name != "" {
+				ref := Ref{Path: pkg.Path, Name: fn.Function.Name}
+				if _, held := p.byRef[ref]; !held {
+					p.byRef[ref] = fn
+				}
+			}
+			p.byName[fn.Name] = append(p.byName[fn.Name], fn)
+			p.Functions = append(p.Functions, nodes[index])
+		}
+		for _, t := range pkg.Types {
+			c := &concrete{pkg: pkg, methods: make(map[string]concreteMethod, len(t.Methods))}
+			for _, method := range t.Methods {
+				c.methods[method.ID] = concreteMethod{sig: pkg.Strings[method.Sig], fn: method.Func}
+			}
+			p.types = append(p.types, c)
+		}
+	}
+	for _, pkg := range packages {
+		for _, store := range pkg.Stores {
+			key := pkg.Strings[store.Var]
+			for _, value := range store.Values {
+				p.stored[key] = appendNew(p.stored[key], p.resolve(pkg, value)...)
+			}
+		}
+	}
+	for _, fn := range p.Functions {
+		pkg := fn.Package
+		fn.Calls = make([]*CallSite, len(fn.Function.Calls))
+		for index := range fn.Function.Calls {
+			c := &fn.Function.Calls[index]
+			site := &CallSite{Func: fn, Call: c}
+			site.Callee, site.Name = p.callee(pkg, c.Names)
+			site.Named = p.resolve(pkg, c.Names)
+			if c.Var > 0 {
+				site.Stored = p.stored[pkg.Strings[c.Var-1]]
+			}
+			for _, passed := range c.Passed {
+				site.Passed = appendNew(site.Passed, p.resolve(pkg, passed)...)
+			}
+			fn.Calls[index] = site
+		}
+	}
+	return p
+}
+
+// name is fn's name as the deleted graph names it.
+func (p *Program) name(fn *Func, nodes []*Func) string {
+	pkg := fn.Package
+	if fn.Function.Name != "" {
+		return pkg.Name + "." + fn.Function.Name
+	}
+	where := "package " + pkg.Name
+	if declaring := fn.Function.Declaring; declaring > 0 && declaring <= len(nodes) {
+		where = pkg.Name + "." + nodes[declaring-1].Function.Name
+	}
+	site := pkg.Site(fn.Function.At)
+	return fmt.Sprintf("the function literal at %s:%d in %s", site.Path, site.Line, where)
+}
+
+// Func is the declared function of the package at path named name ("F", "Recv.M"), or nil where
+// the closure holds none it keeps.
+func (p *Program) Func(path, name string) *Func {
+	return p.byRef[Ref{Path: path, Name: name}]
+}
+
+// Named is each function the deleted graph names name ("docs.Service.SettleCopiesOf"): more than
+// one where two packages of one name declare it.
+func (p *Program) Named(name string) []*Func {
+	return p.byName[name]
+}
+
+// Stored is each function the closure stores in the variable or field key names (Strings).
+func (p *Program) Stored(key string) []*Func {
+	return p.stored[key]
+}
+
+// Package is the package of the closure at path, or nil.
+func (p *Program) Package(path string) *Package {
+	index, found := slices.BinarySearchFunc(p.Packages, path, func(pkg *Package, path string) int { return strings.Compare(pkg.Path, path) })
+	if !found {
+		return nil
+	}
+	return p.Packages[index]
+}
+
+// callee is what value names, by path and name, and its deleted graph's name.
+func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
+	switch {
+	case value.Func > 0 && value.Func <= len(pkg.Functions):
+		fn := p.nodes[pkg][value.Func-1]
+		if fn.Function.Name == "" {
+			return Ref{}, ""
+		}
+		return Ref{Path: pkg.Path, Name: fn.Function.Name}, fn.Name
+	case value.Func < 0 && -value.Func <= len(pkg.Refs):
+		ref := pkg.Refs[-value.Func-1]
+		name := ref.Name
+		if held := p.Package(ref.Path); held != nil {
+			name = held.Name + "." + name
+		} else {
+			name = ref.Path[strings.LastIndex(ref.Path, "/")+1:] + "." + name
+		}
+		return ref, name
+	case value.Interface > 0 && value.Interface <= len(pkg.Interfaces):
+		iface := pkg.Interfaces[value.Interface-1]
+		method := iface.Methods[value.Method].ID
+		method = method[strings.LastIndex(method, ".")+1:]
+		if iface.Name == "" {
+			return Ref{Name: method}, method
+		}
+		typeName := iface.Name[strings.Index(iface.Name, ".")+1:]
+		path, _, _ := strings.Cut(iface.Key, "[")
+		path = strings.TrimSuffix(strings.TrimSuffix(path, typeName), ".")
+		return Ref{Path: path, Name: typeName + "." + method}, iface.Name + "." + method
+	}
+	return Ref{}, ""
+}
+
+// sortPackages sorts packages by path.
+func sortPackages(packages []*Package) {
+	slices.SortFunc(packages, func(a, b *Package) int { return strings.Compare(a.Path, b.Path) })
+}
+
+// resolve is what value runs: the function it names, or the implementations of the interface
+// method it names.
+func (p *Program) resolve(pkg *Package, value Value) []*Func {
+	switch {
+	case value.Func != 0:
+		if fn := p.function(pkg, value.Func); fn != nil {
+			return []*Func{fn}
+		}
+	case value.Interface > 0 && value.Interface <= len(pkg.Interfaces):
+		return p.implementing(pkg, pkg.Interfaces[value.Interface-1], value.Method)
+	}
+	return nil
+}
+
+// function is the function a Value's Func names in pkg, or nil.
+func (p *Program) function(pkg *Package, index int) *Func {
+	switch {
+	case index > 0 && index <= len(pkg.Functions):
+		return p.nodes[pkg][index-1]
+	case index < 0 && -index <= len(pkg.Refs):
+		return p.byRef[pkg.Refs[-index-1]]
+	}
+	return nil
+}
+
+// implementing is the method of each type of the closure that implements iface, for its method
+// at index: a type whose pointer's method set holds every method of the interface, by Id and
+// signature.
+func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func {
+	if index < 0 || index >= len(iface.Methods) {
+		return nil
+	}
+	id := iface.Methods[index].ID
+	key := iface.Key + "\x00" + id
+	if found, ok := p.implementations[key]; ok {
+		return found
+	}
+	var found []*Func
+	for _, candidate := range p.types {
+		method, ok := candidate.methods[id]
+		if !ok || method.fn == 0 {
+			continue
+		}
+		if !slices.ContainsFunc(iface.Methods, func(m Method) bool {
+			held, ok := candidate.methods[m.ID]
+			return !ok || held.sig != pkg.Strings[m.Sig]
+		}) {
+			if fn := p.function(candidate.pkg, method.fn); fn != nil {
+				found = appendNew(found, fn)
+			}
+		}
+	}
+	p.implementations[key] = found
+	return found
+}
+
+// appendNew appends each of more that list does not hold yet.
+func appendNew(list []*Func, more ...*Func) []*Func {
+	for _, fn := range more {
+		if !slices.Contains(list, fn) {
+			list = append(list, fn)
+		}
+	}
+	return list
+}
+
+// String renders the program, one package after another, " | " between two: "<path in the
+// module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>):
+// <function>; …", then each type of Types as "type <name> {<the names of the methods a call runs
+// something through>}" and each store as "store <variable or field> {<what it holds>}". A
+// function is "<name> {<effects and calls>}", a literal named "<declaring name>.func@<line>". A
+// call is "<index> <what it names>"; then, for a call of an interface method or through a
+// variable or field, "-> <what it runs>"; then "after <the calls that can come before it>",
+// "passes <what it is passed>", "go" or "defer", and "arg <index> <text>" for each argument Args
+// reads, where they apply.
+func (p *Program) String() string {
+	parts := make([]string, 0, len(p.Packages))
+	for _, pkg := range p.Packages {
+		var functions []string
+		for _, fn := range p.nodes[pkg] {
+			functions = append(functions, p.render(fn))
+		}
+		for _, t := range pkg.Types {
+			var methods []string
+			for _, method := range t.Methods {
+				if method.Func != 0 {
+					methods = append(methods, method.ID[strings.LastIndex(method.ID, ".")+1:])
+				}
+			}
+			functions = append(functions, "type "+pkg.Name+"."+t.Name+" {"+strings.Join(methods, " ")+"}")
+		}
+		for _, store := range pkg.Stores {
+			var values []string
+			for _, value := range store.Values {
+				for _, fn := range p.resolve(pkg, value) {
+					values = append(values, short(fn))
+				}
+			}
+			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], modulePath+"/")+" {"+strings.Join(values, " ")+"}")
+		}
+		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, modulePath), "/"), pkg.Declared)
+		if len(pkg.Imports) > 0 {
+			var imports []string
+			for _, imported := range pkg.Imports {
+				imports = append(imports, strings.TrimPrefix(imported.Path, modulePath+"/"))
+			}
+			header += ", imports " + strings.Join(imports, " ")
+		}
+		if pkg.CopyLock != "" {
+			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
+		}
+		header += ")"
+		if len(functions) > 0 {
+			header += ": " + strings.Join(functions, "; ")
+		}
+		parts = append(parts, header)
+	}
+	return strings.Join(parts, " | ")
+}
+
+// short is fn's name in a rendering: its deleted graph's name, a literal's as
+// "<declaring name>.func@<line>".
+func short(fn *Func) string {
+	if fn.Function.Name != "" {
+		return fn.Name
+	}
+	where := fn.Package.Name
+	if fn.Declaring != nil {
+		where = fn.Declaring.Name
+	}
+	return fmt.Sprintf("%s.func@%d", where, fn.Function.At.Line)
+}
+
+// render is one function of String.
+func (p *Program) render(fn *Func) string {
+	f := fn.Function
+	var items []string
+	for _, statement := range f.Statements {
+		for _, kind := range []struct {
+			kind StatementKind
+			name string
+		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}} {
+			if statement.Kinds&kind.kind != 0 {
+				items = append(items, kind.name)
+			}
+		}
+	}
+	for _, pool := range f.Pools {
+		item := "pool " + pool.Receiver[strings.LastIndex(pool.Receiver, "/")+1:] + "." + pool.Method
+		if pool.ReadOnly {
+			item += " readonly"
+		}
+		switch {
+		case pool.SQL == nil:
+		case pool.SQL.Param >= 0:
+			item += fmt.Sprintf(" param %d", pool.SQL.Param)
+		case pool.SQL.Known:
+			item += " " + strconv.Quote(pool.SQL.Text)
+		default:
+			item += " unread"
+		}
+		items = append(items, item)
+	}
+	for _, read := range f.RawQueries {
+		items = append(items, "rawquery "+read.Name)
+	}
+	for _, build := range f.Builds {
+		items = append(items, "builds "+build.Name)
+	}
+	for range f.Projections {
+		items = append(items, "projection")
+	}
+	for _, write := range f.RuntimeWrites {
+		items = append(items, "runtime "+write.Verb+" "+write.Table)
+	}
+	for _, write := range f.StoreWrites {
+		items = append(items, "storewrite "+write.Name)
+	}
+	for range f.DecisionChecks {
+		items = append(items, "decisioncheck")
+	}
+	for range f.SpecChecks {
+		items = append(items, "speccheck")
+	}
+	for index, site := range fn.Calls {
+		name := site.Name
+		switch {
+		case name != "":
+		case site.Call.Names.Func > 0 && len(site.Named) == 1:
+			// A literal called in place.
+			name = short(site.Named[0])
+		default:
+			name = site.Call.Expr
+		}
+		item := fmt.Sprintf("%d %s", index, name)
+		if site.Call.Names.Interface > 0 || site.Call.Var > 0 {
+			// What a call of an interface method or through a variable runs is the closure's to
+			// say; what a call of a function runs is that function.
+			runs := []string{}
+			for _, target := range slices.Concat(site.Named, site.Stored) {
+				runs = append(runs, short(target))
+			}
+			if len(runs) == 0 {
+				runs = append(runs, "nothing")
+			}
+			item += " -> " + strings.Join(runs, " ")
+		}
+		if len(site.Call.After) > 0 {
+			var before []string
+			for _, earlier := range site.Before() {
+				before = append(before, fmt.Sprint(slices.Index(fn.Calls, earlier)))
+			}
+			item += " after " + strings.Join(before, " ")
+		}
+		if len(site.Passed) > 0 {
+			var passed []string
+			for _, target := range site.Passed {
+				passed = append(passed, short(target))
+			}
+			item += " passes " + strings.Join(passed, " ")
+		}
+		if site.Call.Flags&InGo != 0 {
+			item += " go"
+		}
+		if site.Call.Flags&InDefer != 0 {
+			item += " defer"
+		}
+		for _, argument := range site.Call.Args {
+			text := "unread"
+			if argument.Known {
+				text = strconv.Quote(argument.Text)
+			}
+			item += fmt.Sprintf(" arg %d %s", argument.Index, text)
+		}
+		items = append(items, item)
+	}
+	return short(fn) + " {" + strings.Join(items, ", ") + "}"
+}

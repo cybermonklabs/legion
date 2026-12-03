@@ -1,0 +1,429 @@
+// Package program summarises the Dispatch server's program for the code rules that are about it
+// as a whole: the order the copy lock is taken in, the writes a keyed route reaches, the raw
+// query a /api/v2 handler reads, the decision-block and spec-writer checks a route reaches, the
+// projected tables a store write covers, and the fixture writers the server imports. Those rules
+// were tests that built one call graph of the server from its source (copyLockGraph in
+// internal/dispatch/api/copy_lock_order_test.go): every function, method and function literal of
+// the module's packages that `go list -deps ./cmd/dispatch` lists, read from their non-test
+// files; each call resolved to what the type checker says it names, an interface method call to
+// the method of every type of the module that implements it, and a call through a variable or a
+// field to every function the module stores in it; and each function body read in path order.
+//
+// A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
+// package of the module exports a Summary of its own non-test files and of every package the
+// facts of its imports carry. A package fact reaches only the direct importers of its package, so
+// each package carries its whole closure forward. A summary keeps a function only where it holds
+// an effect a rule reads, calls a function a summary keeps, calls an interface method or a
+// function value, or serves a route, so it grows with what the rules read rather than with the
+// package; it keeps besides the checks a rule names (api's blockBoundError and refuseSpecWriter,
+// itemblocks.Check), so a rule can tell one gone, and the declared function whose body holds a
+// literal it keeps, which names the literal. A file whose name ends _test.go adds nothing to a
+// summary, since the tests the rules replace read non-test files alone
+// (copy_lock_order_test.go parses GoFiles), and a package of another module has none.
+//
+// The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
+// whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A
+// root reads the merged program of its closure from the Result (Result.Program), with each
+// interface call and each call through a variable or field resolved as the deleted graph
+// resolved it, to what that closure holds.
+//
+// Analyzer holds no rule and reports nothing. It stays out of lint.Analyzers: the multichecker
+// runs it because the rules about the program require it.
+package program
+
+import (
+	"reflect"
+	"strings"
+	"sync"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
+)
+
+// modulePath is the import path of the module whose program the summaries hold, packages/envoy.
+const modulePath = "github.com/sjawhar/envoy"
+
+// Analyzer summarises each package of the module and carries the summaries of its closure to the
+// packages that import it.
+var Analyzer = &analysis.Analyzer{
+	Name:       "program",
+	Doc:        "summarises the server program's functions, calls and effects for the code rules about the program as a whole; it holds no rule and reports nothing",
+	Requires:   []*analysis.Analyzer{sqltext.Analyzer, routes.Analyzer},
+	Run:        run,
+	FactTypes:  []analysis.Fact{new(Summary)},
+	ResultType: reflect.TypeFor[*Result](),
+}
+
+// IsRoot reports whether the pass is a root of the program rules: the pass of a main package, or
+// a pass whose files hold a _test.go file. go vet runs a package's diagnostics on its test
+// variant (the package with its internal test files) and on its external test package, each of
+// which holds a _test.go file, and on a package that has no test file, and it runs every other
+// variant for its facts alone.
+func IsRoot(pass *analysis.Pass) bool {
+	if pass.Pkg.Name() == "main" {
+		return true
+	}
+	for _, file := range pass.Files {
+		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			return true
+		}
+	}
+	return false
+}
+
+// Result is what the summary gives the rules of one pass.
+type Result struct {
+	// Root is IsRoot of the pass.
+	Root bool
+	// Summary is the pass's package and every package of the module its closure holds: the
+	// fact the pass exports, or, for a pass that holds no non-test file of the module (an
+	// external test package), the packages its imports carry. It is empty for a package of
+	// another module.
+	Summary *Summary
+	// Routes is the route table of package api the pass sees (routes.Result.Table); nil where
+	// the pass's closure holds no api.
+	Routes *routes.Table
+
+	once    sync.Once
+	program *Program
+}
+
+// Program is the merged program of the pass's closure, its calls resolved, built on the first
+// call. A root pass reads it; any other pass need not build it.
+func (r *Result) Program() *Program {
+	r.once.Do(func() { r.program = newProgram(r.Summary.Packages) })
+	return r.program
+}
+
+// Summary is the package fact: the summary of the package whose pass exports it and of every
+// package of the module the facts of its imports carry. It holds no map, so it encodes to the
+// same bytes on every run, which the vet driver's cached fact files and the analysis checker's
+// check of a fact's encoding both need.
+type Summary struct {
+	// Packages is each package, sorted by path.
+	Packages []*Package
+}
+
+func (*Summary) AFact() {}
+
+// String renders the merged program the summary holds (Program.String), so a fact row of a test
+// names what each function calls, what each call reaches through the packages the fact carries,
+// and what each function does.
+func (s *Summary) String() string {
+	return newProgram(s.Packages).String()
+}
+
+// Package is the summary of one package of the module, read from its non-test files.
+type Package struct {
+	// Path and Name are the package's import path and its name.
+	Path string
+	Name string
+	// Files are the paths, relative to the module directory, of the files a Pos names.
+	Files []string
+	// Refs are the functions of other packages, and the functions of this one the summary does
+	// not keep, that a Value names.
+	Refs []Ref
+	// Strings are the keys of the variables and fields a call or a store names, and the
+	// signatures of the methods of Types and Interfaces, each once.
+	Strings []string
+	// Imports is each import of a package of the module by the package's non-test files, in the
+	// order of its files.
+	Imports []Import
+	// Declared is the number of function bodies the package's non-test files declare: its
+	// functions and methods with a body, and every function literal.
+	Declared int
+	// CopyLock is the statement the copy lock is taken with, the value of docs'
+	// projectCopiesLock, lower-cased with its whitespace collapsed, in the summary of package
+	// docs; empty in every other.
+	CopyLock string
+	// Functions is each function the summary keeps, in the order of the files and of each
+	// file's source, a function literal after the function whose body holds it.
+	Functions []Function
+	// Types is the method set of each package-level named type that is no interface and has no
+	// type parameter, and whose method set holds a function the summaries keep: the candidates
+	// an interface method call is resolved to.
+	Types []Type
+	// Interfaces are the interfaces whose methods a Value names.
+	Interfaces []Interface
+	// Stores is each variable or field the package's non-test files store a function in, and the
+	// functions stored there that the summaries keep.
+	Stores []Store
+}
+
+// Pos is a place in one of the package's files, Files[File], its line and its column as
+// token.Position counts them. Package.Site names it as a report.Site.
+type Pos struct {
+	File, Line, Column int
+}
+
+// Ref is a function of a package by its package's path and its name in that package: "F", or
+// "Recv.M" for a method, Recv its receiver's type name.
+type Ref struct {
+	Path, Name string
+}
+
+// Import is one import of a package of the module.
+type Import struct {
+	Path string
+	At   Pos
+}
+
+// Function is one function the summary keeps: a function or method with a body, or a function
+// literal.
+type Function struct {
+	// Name is a declared function's name in its package, "F" or "Recv.M"; empty for a literal.
+	Name string
+	// Receiver is a method's receiver type as its declaration writes it, "*server" or "Service",
+	// and "?" for a form other than a name, a pointer to a name or an instantiated name; empty
+	// for a function and a literal.
+	Receiver string
+	// Declaring is, for a literal, the index + 1 in Functions of the declared function whose body
+	// holds it, which the summary keeps with it; 0 for a literal of a package-level declaration
+	// and for a declared function.
+	Declaring int
+	// At is the declaration's func keyword, or the literal's.
+	At Pos
+	// Calls is each call of the function's own body (not of a literal inside it, a function of
+	// its own) that can run a function the summaries keep: first the calls the path walk reads,
+	// in the order it first reads them, then the calls of go and defer statements and any other
+	// it does not read, in source order.
+	Calls []Call
+	// Statements is each statement of the body whose text an effect is read from.
+	Statements []Statement
+	// Pools is each call of a statement method on a pool or a connection: a method Exec, Query,
+	// QueryRow, SendBatch, CopyFrom, Begin, BeginTx or BeginFunc of a named type that is no
+	// interface, whose first parameter is a context.Context.
+	Pools []Pool
+	// RawQueries is each read of the raw query: the URL's Query method or RawQuery field, or the
+	// http.Request's FormValue, Form and ParseForm.
+	RawQueries []Selector
+	// Builds is each composite literal of a response writer of the package (a named type whose
+	// pointer has methods Header, Write and WriteHeader, net/http's ResponseWriter's), by the
+	// name its type is written with.
+	Builds []Selector
+	// Projections is each string literal that writes a projected table: an insert into, a
+	// delete from or an update of one of the tables censustest.ProjectedColumns names. A
+	// function of a package-level declaration has none, since the scan of those writes read
+	// function declarations alone.
+	Projections []Literal
+	// RuntimeWrites is each write whose table is built at run time: the part of a + chain after
+	// a literal ending at a write's head, or the argument of a fmt.Sprintf format verb at one. A
+	// function of a package-level declaration has none.
+	RuntimeWrites []RuntimeWrite
+	// StoreWrites is each call of one of graphstore's writers (graphstoretest.WriteFunctions),
+	// by the writer's name.
+	StoreWrites []Selector
+	// DecisionChecks is each call of api's blockBoundError over a call of itemblocks.Check, the
+	// shared check of a body's decision block.
+	DecisionChecks []Pos
+	// SpecChecks is each call of api's refuseSpecWriter, the check of a spec's writer.
+	SpecChecks []Pos
+}
+
+// Value is what a call names or a value is: a function (Func), or an interface method
+// (Interface and Method).
+type Value struct {
+	// Func > 0 is Functions[Func-1] of the package; Func < 0 is Refs[-Func-1]; 0 is none.
+	Func int
+	// Interface > 0 is Interfaces[Interface-1], and Method the index of the method in its
+	// Methods.
+	Interface int
+	Method    int
+}
+
+// Call is one call of a function's body.
+type Call struct {
+	At Pos
+	// Names is the function or the interface method the call names, or the literal it calls in
+	// place; zero for a call through a variable or a field, a conversion, a builtin.
+	Names Value
+	// Var > 0 is the variable or field the call runs, Strings[Var-1] its key.
+	Var int
+	// Expr is the call's function as the source writes it, where Names names no function or
+	// method (a call through a variable or a field, a literal called in place).
+	Expr string
+	// Passed is each function passed as an argument, which the call may run.
+	Passed []Value
+	// Flags mark a call of a go or a defer statement, and a call the path walk does not read.
+	Flags Flags
+	// After is each call of the function that can come before this one on some path, as the
+	// path walk reads the body: runs [After[0], After[1]), [After[2], After[3]) … of indices
+	// into the function's Calls.
+	After []int
+	// Args is each string argument whose text a statement may be read from: on a call of a
+	// function that runs a pool statement whose SQL is one of its parameters, of a method of an
+	// interface of the module, or through a variable or field.
+	Args []Arg
+}
+
+// Flags are the marks of a call.
+type Flags uint8
+
+const (
+	// InGo marks a call of a go statement: the go'd call, and every call in its arguments.
+	InGo Flags = 1 << iota
+	// InDefer marks a call of a defer statement, likewise.
+	InDefer
+	// Unordered marks a call the path walk does not read: one of a go or a defer statement, or
+	// one in a range statement's key or value.
+	Unordered
+)
+
+// Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
+// whitespace collapsed; Known is false for an argument the fold cannot read.
+type Arg struct {
+	Index int
+	Text  string
+	Known bool
+}
+
+// StatementKind marks what a statement does.
+type StatementKind uint8
+
+const (
+	// AdvisoryLock is a statement that takes an advisory lock (pg_advisory…), which the copy
+	// lock is one of: a rule tells it by Package.CopyLock of docs.
+	AdvisoryLock StatementKind = 1 << iota
+	// PendingRow is an insert into, an update of or a delete from doc_settlements_pending.
+	PendingRow
+	// EventInsert is an insert into events.
+	EventInsert
+)
+
+// Statement is one statement of a function, as package sqltext folds it.
+type Statement struct {
+	At    Pos
+	Kinds StatementKind
+	// Text is the statement's text for an advisory lock, lower-cased with its whitespace
+	// collapsed; empty for any other.
+	Text string
+}
+
+// Pool is one call of a statement method on a pool or a connection.
+type Pool struct {
+	At Pos
+	// Receiver is the method's receiver type, "github.com/jackc/pgx/v5/pgxpool.Pool".
+	Receiver string
+	Method   string
+	// ReadOnly marks a Begin, BeginTx or BeginFunc whose arguments name ReadOnly.
+	ReadOnly bool
+	// SQL is the statement of an Exec, a Query or a QueryRow that has one, its second argument;
+	// nil for any other call.
+	SQL *SQL
+}
+
+// SQL is the statement a pool call runs: one of its function's parameters (Param, counted from
+// 0, of a declared function), or its text as package sqltext folds it, lower-cased with its
+// whitespace collapsed; Known is false where the fold cannot read it.
+type SQL struct {
+	Param int
+	Text  string
+	Known bool
+}
+
+// Selector is a place and a name read there.
+type Selector struct {
+	At   Pos
+	Name string
+}
+
+// Literal is one string literal, its text unquoted; Raw marks a raw literal, whose text spans
+// lines from At.
+type Literal struct {
+	At   Pos
+	Text string
+	Raw  bool
+}
+
+// RuntimeWrite is one write whose table is built at run time: its verb ("insert into", "delete
+// from", "update"), the expression its table is named by, and the text after that table, each
+// runtime part of it written as {expression}. At is the line of the write's head.
+type RuntimeWrite struct {
+	At    Pos
+	Verb  string
+	Table string
+	Rest  string
+}
+
+// Type is one named type of the package and its pointer's method set.
+type Type struct {
+	Name    string
+	Methods []Method
+}
+
+// Method is one method of a method set, by its Id (its name, qualified by its package's path
+// where it is not exported) and its signature, Strings[Sig]. Func is the declared function that
+// implements it on a Type, a Value's Func; 0 for a method of an Interface, and for one no
+// summary keeps.
+type Method struct {
+	ID   string
+	Sig  int
+	Func int
+}
+
+// Interface is one interface whose methods a Value names.
+type Interface struct {
+	// Key is the interface type as types.TypeString writes it, each package by its path.
+	Key string
+	// Name is a named interface's name, "<package name>.<type name>"; empty for an interface
+	// literal.
+	Name string
+	// Methods is its method set, sorted by ID.
+	Methods []Method
+}
+
+// Store is one variable or field, Strings[Var] its key, and each function the package stores in
+// it.
+type Store struct {
+	Var    int
+	Values []Value
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	result := &Result{Root: IsRoot(pass), Summary: &Summary{}}
+	if read, ok := pass.ResultOf[routes.Analyzer].(*routes.Result); ok {
+		result.Routes = read.Table
+	}
+	if !inModule(pass.Pkg.Path()) {
+		return result, nil
+	}
+	closure := carried(pass)
+	own := summarise(pass, closure)
+	packages := make([]*Package, 0, len(closure)+1)
+	for _, carried := range closure {
+		packages = append(packages, carried)
+	}
+	if own != nil {
+		packages = append(packages, own)
+	}
+	sortPackages(packages)
+	result.Summary = &Summary{Packages: packages}
+	if own != nil {
+		pass.ExportPackageFact(result.Summary)
+	}
+	return result, nil
+}
+
+// inModule is whether path is the path of a package of the module.
+func inModule(path string) bool {
+	return path == modulePath || strings.HasPrefix(path, modulePath+"/")
+}
+
+// carried is every package the facts of the pass's imports carry, by path.
+func carried(pass *analysis.Pass) map[string]*Package {
+	closure := map[string]*Package{}
+	for _, imported := range pass.Pkg.Imports() {
+		var summary Summary
+		if !pass.ImportPackageFact(imported, &summary) {
+			continue
+		}
+		for _, pkg := range summary.Packages {
+			if _, held := closure[pkg.Path]; !held {
+				closure[pkg.Path] = pkg
+			}
+		}
+	}
+	return closure
+}

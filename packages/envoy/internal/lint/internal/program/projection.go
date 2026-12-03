@@ -1,0 +1,178 @@
+package program
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
+)
+
+// The writes of a projected table a function's body holds, read as the scan of
+// TestNoProjectionRowIsWrittenWithoutTheStore read them (projection_store_test.go): each string
+// literal that writes one of the tables censustest.ProjectedColumns names, and each write whose
+// table is built at run time, the part of a + chain after a literal ending at a write's head or
+// the argument of a fmt.Sprintf verb at one. What such a write sets, and whether a store write
+// must cover it, is the rule's to read from the text kept here.
+
+// projectionWriteHead matches the head of every statement that writes a projected table: an
+// insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
+// that is already there.
+var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
+	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+
+// literalAlternation is a regular expression matching any one of words, each read literally.
+func literalAlternation(words []string) string {
+	quoted := make([]string, len(words))
+	for index, word := range words {
+		quoted[index] = regexp.QuoteMeta(word)
+	}
+	return strings.Join(quoted, "|")
+}
+
+// runtimeTableHead matches a literal that ends where a write's table begins, the expression after
+// it in a concatenation naming that table; formattedTableHead matches the head of a write whose
+// table a format's verb names.
+var (
+	runtimeTableHead   = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
+	formattedTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?%[sv]`)
+)
+
+// How a statement's text goes on past its table, by its verb's first word: an update's alias and
+// set, a delete's alias and where, using or returning or nothing more, an insert's column list or
+// rows. A head followed by anything else (`update %s: %w`, or a write step's description,
+// `"update " + table + " anchor"`) is prose and no statement.
+var (
+	updateGoesOn = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
+	deleteGoesOn = regexp.MustCompile(`(?is)^(?:\s+(?:as\s+)?\w+)?\s*(?:$|;|\b(?:where|using|returning)\b)`)
+	insertGoesOn = regexp.MustCompile(`(?is)^(?:\s+as\s+\w+)?\s*(?:\(|\b(?:select|values|default\s+values|overriding|with)\b)`)
+)
+
+// goesOn is whether rest, the text after a write's table, goes on as a statement of verb does.
+func goesOn(verb, rest string) bool {
+	switch strings.Fields(verb)[0] {
+	case "update":
+		return updateGoesOn.MatchString(rest)
+	case "delete":
+		return deleteGoesOn.MatchString(rest)
+	case "insert":
+		return insertGoesOn.MatchString(rest)
+	}
+	return false
+}
+
+// verbOf is the verb a head's match spells, lower-cased, its words one space apart.
+func verbOf(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
+// concatenation flattens the + chain at expression into its parts, marking each inner + of it.
+func concatenation(expression ast.Expr, inner map[*ast.BinaryExpr]bool) []ast.Expr {
+	binary, ok := expression.(*ast.BinaryExpr)
+	if !ok || binary.Op != token.ADD {
+		return []ast.Expr{expression}
+	}
+	inner[binary] = true
+	return append(concatenation(binary.X, inner), concatenation(binary.Y, inner)...)
+}
+
+// stringLiteral is a string literal and its text, and false for any other expression.
+func stringLiteral(expression ast.Expr) (*ast.BasicLit, string, bool) {
+	literal, ok := expression.(*ast.BasicLit)
+	if !ok || literal.Kind != token.STRING {
+		return nil, "", false
+	}
+	text, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		text = literal.Value
+	}
+	return literal, text, true
+}
+
+// literalAt is the place of the text at offset in literal: a raw literal spans lines.
+func (b *builder) literalAt(literal *ast.BasicLit, text string, offset int) Pos {
+	at := b.pos(literal.Pos())
+	if strings.HasPrefix(literal.Value, "`") {
+		at.Line += strings.Count(text[:offset], "\n")
+	}
+	return at
+}
+
+// concatenatedTableWrites finds each write in a concatenation whose table is the part after a
+// literal ending at a write's head: `update ` + tables.state + ` set ...`.
+func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
+	var found []RuntimeWrite
+	for index := range len(parts) - 1 {
+		literal, text, ok := stringLiteral(parts[index])
+		if !ok {
+			continue
+		}
+		head := runtimeTableHead.FindStringSubmatchIndex(text)
+		if head == nil {
+			continue
+		}
+		var rest strings.Builder
+		for _, part := range parts[index+2:] {
+			if _, text, ok := stringLiteral(part); ok {
+				rest.WriteString(text)
+			} else {
+				rest.WriteString("{" + types.ExprString(part) + "}")
+			}
+		}
+		verb := verbOf(text[head[2]:head[3]])
+		if !goesOn(verb, rest.String()) {
+			continue
+		}
+		found = append(found, RuntimeWrite{
+			At: b.literalAt(literal, text, head[0]), Verb: verb, Table: types.ExprString(parts[index+1]), Rest: rest.String(),
+		})
+	}
+	return found
+}
+
+// formattedTableWrites finds each write in a fmt.Sprintf format whose table one of the format's
+// verbs names: `update %s set ...`, the table being the argument that verb takes.
+func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
+	if len(call.Args) == 0 {
+		return nil
+	}
+	literal, format, ok := stringLiteral(call.Args[0])
+	if !ok {
+		return nil
+	}
+	var found []RuntimeWrite
+	for _, head := range formattedTableHead.FindAllStringSubmatchIndex(format, -1) {
+		rest := format[head[1]:]
+		verb := verbOf(format[head[2]:head[3]])
+		if !goesOn(verb, rest) {
+			continue
+		}
+		table := "an argument the call does not pass"
+		if argument := 1 + formatVerbs(format[:head[1]-2]); argument < len(call.Args) {
+			table = types.ExprString(call.Args[argument])
+		}
+		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: table, Rest: rest})
+	}
+	return found
+}
+
+// formatVerbs counts the verbs of a format, each of which takes one argument; %% takes none.
+func formatVerbs(format string) int {
+	verbs := 0
+	for index := 0; index < len(format); index++ {
+		if format[index] != '%' {
+			continue
+		}
+		if index+1 < len(format) && format[index+1] == '%' {
+			index++
+			continue
+		}
+		verbs++
+	}
+	return verbs
+}

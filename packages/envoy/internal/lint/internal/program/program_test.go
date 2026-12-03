@@ -1,0 +1,116 @@
+package program_test
+
+import (
+	"go/token"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+// An interface method called in store is implemented in events, a package that imports store:
+// store's own summary resolves the call to nothing, and the summary of events, and of the root
+// main package that holds both, resolves it to events' method, whose event append a rule reads
+// at the root. A function that calls nothing a rule reads and holds no effect is left out.
+func TestAnInterfaceCallReachesAnImplementationDownstream(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
+		"github.com/sjawhar/envoy/internal/store",
+		"github.com/sjawhar/envoy/internal/events",
+		"github.com/sjawhar/envoy/cmd/server")
+}
+
+// A function stored in another package's variable, and a literal stored in its struct field,
+// are reached by the calls through them wherever a summary holds both the call and the store.
+func TestAStoredFunctionIsReached(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
+		"github.com/sjawhar/envoy/internal/hooks",
+		"github.com/sjawhar/envoy/internal/rooms")
+}
+
+// The path order of each call: an if's, a for's, a range's, a switch's and a select's branches
+// merged, a path ended at a return and at a panic, a loop's body read twice, a go and a defer
+// statement passed over, and an argument's call before the call it is passed to.
+func TestThePathOrderMergesBranchesAndEndsAtReturn(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/order")
+}
+
+// A _test.go file adds no function, call, store, method or effect: the package and its test
+// variant export the same summary, the one of its non-test file.
+func TestATestFileAddsNothingToASummary(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/tested")
+}
+
+// A package of another module has an empty summary, so it exports no fact.
+func TestAPackageOfAnotherModuleHasNoSummary(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "example.com/other")
+}
+
+// Each effect a rule reads is read at its own place: in docs the copy lock's statement, an
+// advisory lock, a pending row and a pool statement whose SQL is its function's parameter; in
+// api a decision-block check, the raw query read twice, a write and an unreadable statement on
+// the pool, a read-only and a plain begin, a batch, the SQL named to the parameter, the
+// spec-writer check, a call of an interface method its implementation in docs answers, a call of
+// a store writer, writes whose table is built at run time, a write of a projected table, a
+// writer built, and a go statement's copy. A route handler that does nothing a rule reads, and
+// the two checks, are kept all the same.
+func TestEachEffectIsReadAtItsPlace(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer,
+		"github.com/sjawhar/envoy/internal/dispatch/docs",
+		"github.com/sjawhar/envoy/internal/dispatch/itemblocks",
+		"github.com/sjawhar/envoy/internal/dispatch/api")
+}
+
+// roots reports each root pass (program.IsRoot) and the packages its merged program holds, at
+// the package clause of its first _test.go file, or of its first file where it has none.
+var roots = &analysis.Analyzer{
+	Name:     "roots",
+	Doc:      "reports each root of the program rules and the packages its program holds",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		if !result.Root {
+			return nil, nil
+		}
+		// The pass's first file, or its first _test.go file where it has one; a file outside
+		// the module directory (a test binary's generated main) is none.
+		at, atName := token.NoPos, ""
+		for _, file := range pass.Files {
+			name := pass.Fset.File(file.Pos()).Name()
+			if _, ok := report.SiteOf(pass, file.Package); !ok {
+				continue
+			}
+			if !at.IsValid() || (strings.HasSuffix(name, "_test.go") && !strings.HasSuffix(atName, "_test.go")) {
+				at, atName = file.Package, name
+			}
+		}
+		if !at.IsValid() {
+			return nil, nil
+		}
+		var held []string
+		for _, pkg := range result.Program().Packages {
+			held = append(held, strings.TrimPrefix(pkg.Path, "github.com/sjawhar/envoy/"))
+		}
+		report.Reportf(pass, at, "root holding %s", strings.Join(held, " "))
+		return nil, nil
+	},
+}
+
+// A main package is a root, and so is each pass whose files hold a _test.go file: a package's
+// test variant and its external test package. The package itself, with no test file, is none.
+func TestARootIsAMainPackageOrATestPass(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "roots"), roots,
+		"github.com/sjawhar/envoy/cmd/tool",
+		"github.com/sjawhar/envoy/internal/lib")
+}
