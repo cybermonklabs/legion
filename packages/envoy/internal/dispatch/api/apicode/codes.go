@@ -397,6 +397,7 @@ var (
 	SearchCoverageTimeout          = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy                     = both("SEARCH_BUSY", http.StatusServiceUnavailable)
 	SearchTimeout                  = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionGroupHoldsUnseen        = both("SESSION_GROUP_HOLDS_UNSEEN", http.StatusConflict)
 	SessionGroupIDInput            = both("SESSION_GROUP_ID_INPUT", http.StatusBadRequest)
 	SessionGroupInput              = both("SESSION_GROUP_INPUT", http.StatusBadRequest)
 	SessionGroupNameIsSessionTitle = both("SESSION_GROUP_NAME_IS_SESSION_TITLE", http.StatusConflict)

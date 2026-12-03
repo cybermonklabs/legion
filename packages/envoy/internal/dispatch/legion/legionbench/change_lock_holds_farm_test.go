@@ -511,7 +511,7 @@ func (p *farmPlan) driveGroups(ctx context.Context, r *farmReport, writer *farmW
 			if index%farmDeleteEvery == farmDeleteEvery-1 {
 				id := p.groups[0]
 				p.groups = p.groups[1:]
-				return delivery.DeleteSessionGroup(ctx, tx, id)
+				return delivery.DeleteSessionGroup(ctx, tx, id, actor)
 			}
 			id := p.groups[index%len(p.groups)]
 			name := "Bench crew " + id

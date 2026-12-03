@@ -152,7 +152,8 @@ func (s *server) deleteDeliverySessionGroup(w http.ResponseWriter, r *http.Reque
 // deleteDeliverySessionGroupAs deletes the path's group for the actor input names, the delete both
 // versions of the route make once each has read its body.
 func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Request, input actorInput) {
-	if _, ok := s.requireActor(w, r, input.Actor); !ok {
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
 		return
 	}
 	id, ok := sessionGroupID(w, r)
@@ -165,7 +166,7 @@ func (s *server) deleteDeliverySessionGroupAs(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := delivery.DeleteSessionGroup(r.Context(), tx, id); err != nil {
+	if err := delivery.DeleteSessionGroup(r.Context(), tx, id, actor); err != nil {
 		s.writeSessionGroupError(w, r, err)
 		return
 	}
@@ -219,6 +220,8 @@ func (s *server) writeSessionGroupError(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, apicode.SessionGroupNotFound, err.Error())
 	case errors.Is(err, delivery.ErrSessionGroupEmpty):
 		writeError(w, r, apicode.SessionGroupInput, err.Error())
+	case errors.Is(err, delivery.ErrSessionGroupHoldsUnseen):
+		writeError(w, r, apicode.SessionGroupHoldsUnseen, err.Error())
 	case errors.As(err, &inGroup):
 		writeError(w, r, apicode.SessionInGroup, err.Error())
 	case errors.As(err, &taken):

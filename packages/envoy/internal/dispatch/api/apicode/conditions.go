@@ -255,6 +255,9 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRepositoryUnknown is a deploy of a repository no project the caller sees holds, which
+	// answers alike whether a project the caller may not see holds it or none does.
+	DeployRepositoryUnknown = Condition{"deploy repository held by no project the caller sees"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -545,6 +548,9 @@ var (
 	// SessionGroupNameTitled is a session group's name that is the title of a session outside
 	// the group.
 	SessionGroupNameTitled = Condition{"session group name is a session title"}
+	// SessionGroupHoldsSessionUnseen is a session group that holds a session the writer may not
+	// see, whose membership the write would change or delete.
+	SessionGroupHoldsSessionUnseen = Condition{"session group holds a session unseen"}
 	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
 	// repository the write refuses, or a patch that names none of them.
 	ProjectInputInvalid = Condition{"project input invalid"}

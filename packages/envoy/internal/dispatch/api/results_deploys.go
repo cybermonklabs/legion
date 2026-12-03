@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -116,7 +117,8 @@ func deployStatus(created bool) int {
 // recordDeploy records input as a program's deployed build, writer the credential's own identity
 // (deployWriterOf), and answers the deploy and whether it is new. Both versions of POST deploys
 // make it. It refuses 400 DEPLOY_INPUT for a repository, program, commit or deployed_at it does not
-// take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409
+// take, 404 NOT_FOUND for a repository no project the caller sees holds (deployRepositoryKnown),
+// 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409
 // DEPLOY_NOT_NEWEST for a deploy older than the program's current one.
 func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input deployInput) (model.Deploy, bool, error) {
 	repo, err := s.deployRepository(input.Repo)
@@ -133,6 +135,15 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 	}
 	if deployedAt.After(now.Add(5 * time.Minute)) {
 		return model.Deploy{}, false, errorf(apicode.DeployInput, "deployed_at must not be more than five minutes in the future")
+	}
+	if s.deps.Store != nil && s.deps.Store.Pool != nil {
+		known, err := deployRepositoryKnown(ctx, s.deps.Store.Pool, repo)
+		if err != nil {
+			return model.Deploy{}, false, err
+		}
+		if !known {
+			return model.Deploy{}, false, errorf(apicode.NotFound, "not found")
+		}
 	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
@@ -153,6 +164,24 @@ func (s *server) recordDeploy(ctx context.Context, actor model.Actor, input depl
 		return model.Deploy{}, false, errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	return deploy, created, err
+}
+
+// deployRepositoryKnown reports whether a project the request's viewer sees holds repo: as its
+// default repository, or as the repository of one of its issues, read under the viewer's row
+// security. A repository only a project the caller may not see holds, and one no project holds,
+// answer alike, 404, which is what row security answered the deploy of the first before
+// (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472): a deploy of the second was
+// recorded, 201, and so told the caller the repository was nobody's, which the first's 404 then
+// told apart. It is read before GitHub is asked about the commit, so a repository the caller may
+// not see is never read from GitHub on its behalf.
+func deployRepositoryKnown(ctx context.Context, q queryer, repo string) (bool, error) {
+	var known bool
+	err := q.QueryRow(ctx, `select exists (select 1 from projects where default_repo = $1)
+		or exists (select 1 from issues where repo = $1)`, repo).Scan(&known)
+	if err != nil {
+		return false, fmt.Errorf("read whether a project holds %s: %w", repo, err)
+	}
+	return known, nil
 }
 
 // listDeploys is GET /api/v1/deploys: every program's current deploy in the repository ?repo=

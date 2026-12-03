@@ -921,7 +921,7 @@ type crossProject struct {
 // document and a block of each document, an architecture source, a spec source, and the Legion
 // daemon it names with a read of it; a second project with an issue, which the cross-project probe
 // addresses them under; one priority, which belongs to neither project and is read at its own id;
-// and one deploy of a repository, which belongs to no project and is read by its repository. Under
+// and one deploy of a repository, which a third project holds and which is read by its repository. Under
 // the second project's key the probe sends each route the object of the first its path names
 // (crossProjectPath): design.md to a route of an issue document, the project document to a route
 // of a project document, the message to the message read, the run of a step to the step write,
@@ -1005,8 +1005,10 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	owned.priority = createTestPriority(t, handler, map[string]any{"title": "A priority of the deployment"}, "alice").ID
 	// A deploy is written through its route, as a person writes one, because the read of a
 	// repository's deploys answers an empty list for a repository Dispatch holds none of, and its
-	// traversal probe would read nothing.
+	// traversal probe would read nothing. Its repository is one a project holds, since a deploy of
+	// a repository no project the caller sees holds answers 404 (deployRepositoryKnown).
 	owned.deployRepo = "acme/widgets"
+	holdDeployRepository(t, database, owned.deployRepo)
 	postDeploy(t, handler, map[string]any{"repo": owned.deployRepo, "program": "worker", "commit": headCommit}, http.StatusCreated)
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record

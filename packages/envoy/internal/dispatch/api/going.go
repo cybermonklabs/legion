@@ -35,8 +35,10 @@ import (
 // the run read for its model is a going_request_posts row (recordGoingPosts), so a reader on any
 // pod ends the stream at the delete of one of them (goingWithdrawal).
 
-// goingRequestColumns is the going_requests select list scanGoingRequest reads, in scan order.
-const goingRequestColumns = `id::text, author, project, words, created_at, ends_at`
+// goingRequestColumns is the going_requests select list scanGoingRequest reads, in scan order. A
+// question's project is the key it asked of: asked_project where the record holds one
+// (recordGoingRequest), its project otherwise.
+const goingRequestColumns = `id::text, author, coalesce(asked_project, project), words, created_at, ends_at`
 
 // goingEventColumns is the going_events select list scanGoingEvent reads, in scan order.
 const goingEventColumns = `sequence, name, data`
@@ -92,6 +94,13 @@ type goingRunState struct {
 // and answers the stored row. ends_at is created_at plus contracts.GoingRunWindow: both come
 // from one now(), the transaction's own, so the window is exactly that long.
 //
+// A question of a key no project its asker sees holds - one only a project the asker may not see
+// holds, or one no project holds - is recorded alike: of no project, which going_requests' policy
+// gives to its asker alone, with the key in asked_project, which every read answers as its
+// project. So the asker is answered the same for both, and no row of a project the asker may not
+// see is written (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472). Whether the
+// asker sees the project is read under the request's viewer, in the insert itself.
+//
 // The insert is made in a transaction of the shared pool rather than as a bare statement, because
 // the POST that calls it is a keyed write: the commit step marks the request's Idempotency-Key
 // committed with the write itself, which is what answers a repeat after a crash KEY_COMMITTED
@@ -107,8 +116,11 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 	}
 	defer tx.Rollback(ctx)
 	request, err := scanGoingRequest(tx.QueryRow(ctx, `
-		insert into going_requests (author, project, words, ends_at)
-		values ($1::jsonb, $2::text, $3::text, now() + make_interval(secs => $4))
+		with seen as (select $2::text = '' or exists (select 1 from projects where key = $2::text) as seen)
+		insert into going_requests (author, project, asked_project, words, ends_at)
+		select $1::jsonb, case when seen.seen then $2::text else '' end, case when seen.seen then null else $2::text end,
+			$3::text, now() + make_interval(secs => $4)
+		from seen
 		returning `+goingRequestColumns, stored, project, words, contracts.GoingRunWindow.Seconds()))
 	if err != nil {
 		return goingRequest{}, err

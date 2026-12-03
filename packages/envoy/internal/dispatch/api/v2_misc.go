@@ -55,6 +55,7 @@ var (
 	sessionAlreadyGroupedRefusal    = apicode.Refusal{Condition: apicode.SessionAlreadyGrouped, Code: apicode.SessionInGroup}
 	sessionGroupNameHeldRefusal     = apicode.Refusal{Condition: apicode.SessionGroupNameHeld, Code: apicode.SessionGroupNameTaken}
 	sessionGroupNameTitledRefusal   = apicode.Refusal{Condition: apicode.SessionGroupNameTitled, Code: apicode.SessionGroupNameIsSessionTitle}
+	sessionGroupHoldsUnseenRefusal  = apicode.Refusal{Condition: apicode.SessionGroupHoldsSessionUnseen, Code: apicode.SessionGroupHoldsUnseen}
 )
 
 // sessionGroupWriteRefusals are the refusals of a session group's create and of its edit, which

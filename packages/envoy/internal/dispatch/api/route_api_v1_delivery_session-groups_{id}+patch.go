@@ -12,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/delivery/session-groups/{id}",
 	Caller:      callerRule{Kind: callerSignedIn},
 	OwnerRules:  []store.OwnerRule{store.OwnerActorSessionTitle, store.OwnerGroupMembership, store.OwnerGroupMembershipRead},
-	Description: "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty.",
+	Description: "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty; 409 SESSION_GROUP_HOLDS_UNSEEN for a group that holds a session the caller may not see, whose membership the write would change, and nothing is written.",
 	Handler:     (*server).updateDeliverySessionGroup,
 	Successor:   successorIs(http.MethodPatch, "/session-groups/{id}"),
 	WriteClass:  scopeDeployment,

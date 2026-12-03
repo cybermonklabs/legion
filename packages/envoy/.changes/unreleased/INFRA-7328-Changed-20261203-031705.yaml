@@ -8,10 +8,24 @@ body: |-
   to start with a route that declares none. A caller the rule does not admit is refused before its
   request's query, body or path ids are read, except the checks that judge a session or an actor
   the body names, and the results and follower rules, which run after the project check. Every
-  answer to a valid request stays the one it was. Each route also names the owner operations its
-  handler may make, and an owner read or lookup its route does not name fails the request. The
-  kept answers of the issue event feeds and the comment lists, and their ETags, carry the reader's
+  answer to a valid request stays the one it was, but the answers below, which showed a reader
+  something of a project it may not read. Each route also names the owner operations its handler
+  may make, and an owner read or lookup its route does not name fails the request. The kept
+  answers of the issue event feeds and the comment lists, and their ETags, carry the reader's
   sight, so no reader is served the bytes or a `304` of a list read under another reader's sight.
+
+  A reader is answered as if an issue, a session or a repository it may not read did not exist:
+  an event that names such an issue reads as it would where that issue did not exist, in the event
+  logs, the issue feeds and the live socket (a `child.*` or `result.*` event about it is not
+  served; a `parent` reads `null`, and its key leaves `ancestors`, `blocked_by` and `forced.past`);
+  the App's installation on a repository the caller may not see reads `installed: false`; and a
+  person no `people` row holds reads as a full member in every arm of the access rule. A write of
+  a session group that holds a session its writer may not see, its delete included, answers `409
+  SESSION_GROUP_HOLDS_UNSEEN` and writes nothing. `POST /api/v1/deploys` and `POST
+  /api/v2/deploys` answer `404 NOT_FOUND` for a repository no project the caller sees holds, which
+  includes a repository no project holds at all, where they recorded the deploy before. A going
+  question of a project its asker may not see is recorded as one of a key no project holds: of no
+  project, with the key in the new nullable column `going_requests.asked_project`.
 time: 2026-12-03T03:17:05Z
 custom:
     Issue: INFRA-7328

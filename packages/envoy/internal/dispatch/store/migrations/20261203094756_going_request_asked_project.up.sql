@@ -1,0 +1,22 @@
+-- 20261203094756_going_request_asked_project.up.sql
+--
+-- The project a question of the going route asked of, where its asker sees no project of that key.
+--
+--   going_requests.asked_project  the key the question named, on a question whose asker sees no
+--                                 project of that key: one only a project the asker may not see
+--                                 holds, or one no project holds. Its project is then '', so
+--                                 going_requests' policy (dispatch_going_request_visible) keeps the
+--                                 row its asker's alone, and no row of a project the asker may not
+--                                 see is written. Null on each other row, and on every row stored
+--                                 before this migration.
+--
+-- The API answers and reads the question's project as coalesce(asked_project, project), so a
+-- question of a project its asker may not see is answered as a question of a key no project holds
+-- (INFRA-7328, dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472).
+--
+-- No stored row can fail the statement: the column is nullable with no default, so the statement
+-- writes the catalog alone, and the census answers 0. The release before this migration reads and
+-- writes going_requests' other columns alone, and reads a row this release wrote as a question of
+-- no project, which only its asker reads. Rolling back past this migration is an image rollback
+-- alone.
+alter table going_requests add column asked_project text;

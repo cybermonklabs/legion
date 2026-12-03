@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,7 +22,11 @@ type appInstallationResponse struct {
 // the Legion daemon asks it for every repository it serves, since on a repository the App is not
 // installed on GitHub sends Legion none of its events and nothing redelivers them. A path that
 // names no repository GitHub allows is 400 INVALID_REPOSITORY before GitHub is asked anything
-// (githubRepoPath), since its halves go into the lookup's path as they are. Dispatch with no App
+// (githubRepoPath), since its halves go into the lookup's path as they are. A repository the
+// caller may not see, by the rule row security holds a repository's rows to and the GitHub proxy's
+// gate reads (dispatch_repo_visible), answers as one the App is not installed on, and GitHub is
+// not asked: whether the App is installed on a repository only a private project holds is that
+// project's to know (INFRA-7328). Dispatch with no App
 // key answers 503 GITHUB_APP_UNCONFIGURED; any other failed lookup 502 GITHUB_UNREADABLE, naming
 // the repository and GitHub's error, worded and cut to its bound as every such 502 words it
 // (gitHubReason): an error GitHub answered with a page that is no JSON carries the page as
@@ -30,6 +35,15 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	owner, name, err := githubRepoPath(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	visible, err := s.repositoryVisible(r.Context(), owner+"/"+name)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !visible {
+		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: false})
 		return
 	}
 	installed, err := s.deps.GitHub.Installed(r.Context(), owner, name)
@@ -41,6 +55,20 @@ func (s *server) getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	default:
 		WriteJSON(w, http.StatusOK, appInstallationResponse{Installed: installed})
 	}
+}
+
+// repositoryVisible reports whether the request's viewer reads repository by the repository rule
+// (dispatch_repo_visible), read under that viewer's row security settings. A server with no store
+// reads no rule, and answers true.
+func (s *server) repositoryVisible(ctx context.Context, repository string) (bool, error) {
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return true, nil
+	}
+	var visible bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select dispatch_repo_visible($1)`, repository).Scan(&visible); err != nil {
+		return false, fmt.Errorf("read whether the caller sees %s: %w", repository, err)
+	}
+	return visible, nil
 }
 
 // githubRepoPath reads the {owner}/{repo} path of the App's installation read as parseSourceRepo

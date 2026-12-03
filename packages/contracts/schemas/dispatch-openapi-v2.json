@@ -8548,7 +8548,7 @@
         }
       },
       "post": {
-        "description": "Record a program's deployed build: repo is the owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the 40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the time of the request where the body names none). Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's current deploy where the body names that build again. 400 DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's current one. A deploy is a deployment-wide fact, so a credential scoped to one project is refused it.",
+        "description": "Record a program's deployed build: repo is the owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the 40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the time of the request where the body names none). Answers 201 the new deploy, its writer the credential's own identity, and 200 the program's current deploy where the body names that build again. 400 DEPLOY_INPUT for a value the record does not take, 404 NOT_FOUND for a repository no project the caller sees holds (one a project the caller may not see holds answers alike), 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's current one. A deploy is a deployment-wide fact, so a credential scoped to one project is refused it.",
         "operationId": "postApiV2Deploys",
         "parameters": [
           {
@@ -8643,6 +8643,7 @@
           "KEY_IN_FLIGHT": 409,
           "KEY_REUSED": 422,
           "LOGIN_CHANGED": 409,
+          "NOT_FOUND": 404,
           "NO_IDENTITY": 401,
           "NUL_CHARACTER": 400,
           "OIDC_ISSUER_UNAVAILABLE": 503,
@@ -21208,7 +21209,7 @@
     },
     "/api/v2/repositories/{owner}/{repo}/app-installation": {
       "get": {
-        "description": "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is installed on the repository, read from GitHub on every call: installed, false when GitHub answers 404, for a repository no mapping names too. 400 INVALID_REPOSITORY, before GitHub is asked anything, when the path's owner or name has a character GitHub does not allow or the name is . or .. or empty or longer than 100 characters (a trailing .git trimmed). 503 GITHUB_APP_UNCONFIGURED when Dispatch holds no App key, 502 GITHUB_UNREADABLE naming the repository and GitHub's error on any other failure.",
+        "description": "Whether Dispatch's GitHub App, which GitHub sends the repository's webhook events through, is installed on the repository, read from GitHub on every call: installed, false when GitHub answers 404, for a repository no mapping names too, and, without asking GitHub, for a repository the caller may not see. 400 INVALID_REPOSITORY, before GitHub is asked anything, when the path's owner or name has a character GitHub does not allow or the name is . or .. or empty or longer than 100 characters (a trailing .git trimmed). 503 GITHUB_APP_UNCONFIGURED when Dispatch holds no App key, 502 GITHUB_UNREADABLE naming the repository and GitHub's error on any other failure.",
         "operationId": "getApiV2RepositoriesByOwnerByRepoAppInstallation",
         "parameters": [
           {
@@ -22167,7 +22168,7 @@
     },
     "/api/v2/session-groups/{id}": {
       "delete": {
-        "description": "Delete a Delivery session group: the group and its memberships go, and its sessions show as themselves again. 204. The Delivery page shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to one project is refused, since a group belongs to none. 404 SESSION_GROUP_NOT_FOUND for an id no group carries.",
+        "description": "Delete a Delivery session group: the group and its memberships go, and its sessions show as themselves again. 204. The Delivery page shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to one project is refused, since a group belongs to none. 404 SESSION_GROUP_NOT_FOUND for an id no group carries; 409 SESSION_GROUP_HOLDS_UNSEEN for a group that holds a session the caller may not see, whose membership the write would change, and nothing is written.",
         "operationId": "deleteApiV2SessionGroupsById",
         "parameters": [
           {
@@ -22261,6 +22262,7 @@
           "REQUEST_BODY_UNREADABLE": 400,
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
+          "SESSION_GROUP_HOLDS_UNSEEN": 409,
           "SESSION_GROUP_NOT_FOUND": 404,
           "SIGNIN_UNAVAILABLE": 503,
           "SIGN_IN_REQUIRED": 403,
@@ -22270,7 +22272,7 @@
         "x-write-scope": "deployment"
       },
       "patch": {
-        "description": "Rename a Delivery session group, add sessions to it and remove sessions from it, answering the group, with the create's refusals; 400 SESSION_GROUP_INPUT for a blank name or an edit that would leave it empty. The Delivery page shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to one project is refused, since a group belongs to none. 404 SESSION_GROUP_NOT_FOUND for an id no group carries.",
+        "description": "Rename a Delivery session group, add sessions to it and remove sessions from it, answering the group, with the create's refusals; 400 SESSION_GROUP_INPUT for a blank name or an edit that would leave it empty. The Delivery page shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to one project is refused, since a group belongs to none. 404 SESSION_GROUP_NOT_FOUND for an id no group carries; 409 SESSION_GROUP_HOLDS_UNSEEN for a group that holds a session the caller may not see, whose membership the write would change, and nothing is written.",
         "operationId": "patchApiV2SessionGroupsById",
         "parameters": [
           {
@@ -22372,6 +22374,7 @@
           "REQUEST_BODY_UNREADABLE": 400,
           "REQUEST_TOO_LARGE": 413,
           "RESULTS_ONLY_TOKEN": 403,
+          "SESSION_GROUP_HOLDS_UNSEEN": 409,
           "SESSION_GROUP_INPUT": 400,
           "SESSION_GROUP_NAME_IS_SESSION_TITLE": 409,
           "SESSION_GROUP_NAME_TAKEN": 409,
@@ -44495,6 +44498,7 @@
       "SEARCH_RECORD_NOT_YOURS": 403,
       "SEARCH_TIMEOUT": 503,
       "SERVICE_LOGS_IN_WITH_TOKEN": 400,
+      "SESSION_GROUP_HOLDS_UNSEEN": 409,
       "SESSION_GROUP_ID_INPUT": 400,
       "SESSION_GROUP_INPUT": 400,
       "SESSION_GROUP_NAME_IS_SESSION_TITLE": 409,

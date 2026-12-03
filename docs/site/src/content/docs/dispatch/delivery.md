@@ -264,7 +264,10 @@ serves them as `/api/v1/delivery/session-groups` until it ends, where such an id
 agent token may write them. A session another group holds is `409
 SESSION_IN_GROUP`, a name another group has `409 SESSION_GROUP_NAME_TAKEN`, and a name that is the
 title of a session outside the group `409 SESSION_GROUP_NAME_IS_SESSION_TITLE`, each naming what it
-refers to. The [HTTP API reference](/legion/dispatch/reference/api/) lists them with every other
+refers to. A `PATCH` or `DELETE` of a group that holds a session its writer may not see answers
+`409 SESSION_GROUP_HOLDS_UNSEEN` and writes nothing, since it would change that session's
+membership; a writer who sees every session of the group writes it. The
+[HTTP API reference](/legion/dispatch/reference/api/) lists them with every other
 route.
 
 ## Pipeline
