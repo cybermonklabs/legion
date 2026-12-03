@@ -173,12 +173,13 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 			name: "retry",
 			run: func(t *testing.T, rig *crashRig, _ *sessionStandIn, role, previous string) {
 				storedAt := time.Now()
+				keptAt := storedAt.UnixMilli()
 				frame := contracts.Envelope{
 					EventID:   "evt_recovery_retry_losing_preparation",
 					Topic:     contracts.RoleTopicPrefix + role,
 					DedupeKey: contracts.RoleForwardDedupePrefix + "retry-losing-preparation",
 					IssuedAt:  storedAt.UnixMilli(),
-					KeptAt:    &storedAt,
+					KeptAt:    &keptAt,
 				}
 				withdrawn, err := lateFrameWithdrawn(t.Context(), rig.cfg(), frame, 1, storedAt, role, previous)
 				if err != nil || withdrawn {
