@@ -777,6 +777,101 @@ check "nor the job with both" "$(is "$(contains "$out" 'job safe ')" false)"
 check "nor the job with no Postgres service" "$(is "$(contains "$out" 'job nats-only ')" false)"
 check "refuses those six and nothing else" "$(contains "$out" '^6 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
+echo "case: a Postgres service whose command: is a needed job's output passes only where that output is the script's --command line"
+root=$(fixture service-needs)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Build
+on: push
+jobs:
+  settings:
+    runs-on: ubuntu-latest
+    outputs:
+      command: ${{ steps.command.outputs.command }}
+      other: ${{ steps.other.outputs.command }}
+      wrong: ${{ steps.wrong.outputs.command }}
+      plain: postgres -c fsync=off
+    steps:
+      - id: command
+        run: |
+          command=$(.github/scripts/postgres-service-settings.sh --command)
+          echo "command=$command" >> "$GITHUB_OUTPUT"
+      - id: other
+        run: |
+          # command=$(.github/scripts/postgres-service-settings.sh --command)
+          echo "command=postgres" >> "$GITHUB_OUTPUT"
+      - id: wrong
+        run: |
+          command=$(.github/scripts/postgres-service-settings.sh --command)
+          echo "line=$command" >> "$GITHUB_OUTPUT"
+  taken:
+    needs: settings
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: ${{ needs.settings.outputs.command }}
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+  not-needed:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: ${{ needs.settings.outputs.command }}
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+  commented:
+    needs: [settings]
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: ${{ needs.settings.outputs.other }}
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+  misnamed:
+    needs: settings
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: ${{ needs.settings.outputs.wrong }}
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+  literal:
+    needs: settings
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: ${{ needs.settings.outputs.plain }}
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+  absent:
+    needs: [settings, missing]
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: ghcr.io/example/ci@sha256:aaaa
+        command: ${{ needs.missing.outputs.command }}
+    steps:
+      - run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "passes the service whose command: is the needed job's step running --command" \
+  "$(is "$(contains "$out" 'job taken ')" false)"
+check "names the job that does not need the job whose output it takes" \
+  "$(contains "$out" "job not-needed runs the Postgres service 'postgres' on the command: line '\${{ needs.settings.outputs.command }}', a job's output that nothing shows is the line .* its job does not need job settings")"
+check "names the step whose --command is only in a comment" \
+  "$(contains "$out" "job commented runs .*: step other of job settings does not run .github/scripts/postgres-service-settings.sh --command")"
+check "names the step that writes another name to GITHUB_OUTPUT" \
+  "$(contains "$out" "job misnamed runs .*: step wrong of job settings writes no command= to \\\$GITHUB_OUTPUT")"
+check "names the output that is no step's output" \
+  "$(contains "$out" "job literal runs .*: job settings has no output plain that is one step's output")"
+check "names the job the file does not hold" "$(contains "$out" "job absent runs .*: the file has no job missing")"
+check "refuses those five and nothing else" "$(contains "$out" '^5 problem(s) across the 1 workflow file(s) under .github/workflows$')"
+
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"
 mkdir -p "$broken"

@@ -10,10 +10,13 @@
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
 # `command:` with it (21 services in 15 files at this writing; the check names each one it
-# refuses). The second form reads each setting back from the server in the container and fails
-# unless each is what the command line asks for. Every job with a Postgres service runs it in its
-# step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
-# step for each of its Postgres services.
+# refuses). One more service takes the line at run time: go-checks of
+# .github/workflows/ci-results.yaml, whose job postgres-command runs this form on the checkout and
+# passes its line through needs, since a branch's push runs main's copy of that file. The second
+# form reads each setting back from the server in the container and fails unless each is what the
+# command line asks for. Every job with a Postgres service runs it in its step "Read the service's
+# settings back", and check-workflow-files.sh refuses a job with no such step for each of its
+# Postgres services.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",

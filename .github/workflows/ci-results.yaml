@@ -43,6 +43,31 @@ permissions:
   contents: read
 
 jobs:
+  # The Postgres service's command line for go-checks, which takes it through needs: the line
+  # .github/scripts/postgres-service-settings.sh --command prints at the pushed commit. A push runs
+  # main's copy of this file on the branch's checkout (the header), so a command: written here would
+  # be main's settings, and go-checks' read-back, which runs the checkout's script, would refuse a
+  # branch that changes one of them until it merged, and every other branch after it, until each
+  # merged main. This way the server starts on what the checkout's script and tests ask for. The job
+  # reports nothing, at the depth ci alone, as go-checks.
+  postgres-command:
+    if: (inputs.depth || 'deep') == 'ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      command: ${{ steps.command.outputs.command }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/postgres-service-settings.sh
+          sparse-checkout-cone-mode: false
+      - id: command
+        run: |
+          command=$(.github/scripts/postgres-service-settings.sh --command)
+          echo "command=$command" >> "$GITHUB_OUTPUT"
   # The checks whose test is a Go test, at the depth ci, a push's, so the schedule starts no run of
   # it. The job has no name: its check run is named by its id, `ci-results / go-checks` on a push
   # run, and Dispatch reads that name as the job of each result it writes, from the report of
@@ -50,6 +75,7 @@ jobs:
   # legs, which the envoy module's database tests read.
   go-checks:
     if: (inputs.depth || 'deep') == 'ci'
+    needs: postgres-command
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -61,8 +87,9 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's
+        # header; its command line is job postgres-command's, the checkout's script's.
+        command: ${{ needs.postgres-command.outputs.command }}
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
