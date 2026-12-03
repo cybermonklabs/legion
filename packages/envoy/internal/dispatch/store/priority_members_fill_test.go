@@ -30,10 +30,7 @@ func setPriorityMembersFillProgressEvery(t *testing.T, every time.Duration) {
 // and logs its single nothing-to-do line when called again after done is true.
 func TestThePriorityMembersFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 	ctx := context.Background()
-	database := openEmptyTestStore(t)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	database := migratedEmptyStore(t)
 
 	const issueCount = 12
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PMFL', 'Priority Fill', 'alice@d.example')`); err != nil {

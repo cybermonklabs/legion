@@ -11,10 +11,11 @@
 -- links above it along `issues.parent_key` (`inherited`). A row exists if and only if
 -- `own or inherited`.
 --
--- Live and gone priorities are both kept here: reads join `priority_nodes` where `state = 'live'`,
--- so restoring a priority needs no recompute and deleting one touches no row here. No foreign key
--- is declared to `issues` or `priority_nodes`: a `references` clause would make the pre-deploy
--- census size those tables and would lock them on every projection write.
+-- Live and gone priorities are both kept here: reads narrow to the live priorities' ids
+-- (`prioritystore.List`), so restoring a priority needs no recompute and deleting one touches no
+-- row here. No foreign key is declared to `issues` or `priority_nodes`: a `references` clause
+-- would make the pre-deploy census size those tables and would lock them on every projection
+-- write.
 --
 -- `priority_members_recompute` is the table's one writer, for the triggers and for the boot fill
 -- (store.FillPriorityMembers); no Go code writes a row and no script reconciles it. The triggers

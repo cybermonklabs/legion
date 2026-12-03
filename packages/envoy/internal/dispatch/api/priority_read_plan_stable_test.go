@@ -167,7 +167,7 @@ func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 			mains:     {"main's newest event", mainPriorityNewestEventQuery, seeded},
 			statement: {"the priorities read's walking statement", priorityReadWalkQuery, []any{ids, scope.projects}},
 			keyed:     {"the newest event with its walk keyed", priorityNewestEventKeyedWalkQuery, seeded},
-			probed:    {"the statement with member_issue probed", probedQuery, []any{ids, scope.projects}},
+			probed:    {"the walking statement with member_issue probed", probedQuery, []any{ids, scope.projects}},
 		}
 		plans := []struct {
 			name  string

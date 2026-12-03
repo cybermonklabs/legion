@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -356,9 +357,7 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 	fillPriorityMembers(t, database)
 	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
-	if !storedServer.priorityMembersFilled(context.Background()) {
-		t.Fatal("a server over the filled store reads the fill of priority_members as not done, so its reads would walk the issues")
-	}
+	requirePriorityMembersRead(t, storedServer, true, "the filled store")
 	for index, query := range targets {
 		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
 			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
@@ -383,6 +382,20 @@ func TestPrioritiesRead(t *testing.T) {
 // readPriorities reads GET /api/v1/priorities with the query the caller names.
 func readPriorities(t *testing.T, handler http.Handler, query string) model.Priorities {
 	t.Helper()
+	return decodeBody[model.Priorities](t, readPrioritiesResponse(t, handler, query))
+}
+
+// readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
+// the bytes the route wrote.
+func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
+	t.Helper()
+	return readPrioritiesResponse(t, handler, query).Body.Bytes()
+}
+
+// readPrioritiesResponse reads GET /api/v1/priorities as alice with the query the caller names, and
+// stops the test unless the route answers 200 OK.
+func readPrioritiesResponse(t *testing.T, handler http.Handler, query string) *httptest.ResponseRecorder {
+	t.Helper()
 	target := "/api/v1/priorities"
 	if query != "" {
 		target += "?" + query
@@ -391,18 +404,7 @@ func readPriorities(t *testing.T, handler http.Handler, query string) model.Prio
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	return decodeBody[model.Priorities](t, response)
-}
-
-// readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
-// the bytes the route wrote.
-func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read /api/v1/priorities?%s: status=%d body=%s", query, response.Code, response.Body.String())
-	}
-	return response.Body.Bytes()
+	return response
 }
 
 // priorityIDsOf is the ids a body draws, in the order it draws them.

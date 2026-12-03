@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // ErrPriorityMembersProgressGone is the progress row 20261203101734 creates for the
@@ -32,7 +36,7 @@ var priorityMembersProgressEvery = 30 * time.Second
 
 // priorityMembersXidPoll is how often the fill checks whether every transaction older than
 // migration 20261203101734 has ended before running its first batch.
-var priorityMembersXidPoll = 50 * time.Millisecond
+const priorityMembersXidPoll = 50 * time.Millisecond
 
 const (
 	priorityMembersFillBeganLine    = "dispatch: the priority_members fill began"
@@ -62,7 +66,7 @@ const fillPriorityMembersNextKeysQuery = `
 	limit $2`
 
 // PriorityMembersFillDone answers whether the priority_members boot fill has recorded itself
-// finished. It reads one row of a one-row table by its only key and takes no lock.
+// finished. It reads the table's one row and takes no lock.
 func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, "select done from priority_members_fill").Scan(&done); err != nil {
@@ -86,18 +90,7 @@ func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
 // migrations committed), so every transaction that could have written a source row without firing
 // the triggers has already ended and its rows are visible to the fill.
 func (s *Store) FillPriorityMembers(ctx context.Context) (int64, error) {
-	var fromKey string
-	var done bool
-	if err := s.Pool.QueryRow(ctx, "select cursor, done from priority_members_fill").
-		Scan(&fromKey, &done); err != nil {
-		return 0, fmt.Errorf("read the priority_members fill's progress: %w",
-			progressRowGone(ErrPriorityMembersProgressGone, err))
-	}
-	if done {
-		slog.Info(priorityMembersFillNothingLine)
-		return 0, nil
-	}
-	alreadyDone, err := s.waitForPriorityMembersMigrationXid(ctx)
+	fromKey, alreadyDone, err := s.waitForPriorityMembersMigrationXid(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -133,34 +126,32 @@ func (s *Store) FillPriorityMembers(ctx context.Context) (int64, error) {
 
 // waitForPriorityMembersMigrationXid waits until every transaction with an xid at or below
 // priority_members_fill.migration_xid has ended (pg_snapshot_xmin(pg_current_snapshot()) >
-// migration_xid), or until another process records done = true.
-func (s *Store) waitForPriorityMembersMigrationXid(ctx context.Context) (alreadyDone bool, err error) {
+// migration_xid), or until another process records done = true. It answers the cursor its last
+// read of the row found, which is where the first batch starts unless another process's batch
+// moves it first.
+func (s *Store) waitForPriorityMembersMigrationXid(ctx context.Context) (cursor string, alreadyDone bool, err error) {
 	loggedWait := false
 	for {
 		var past, done bool
 		if err := s.Pool.QueryRow(ctx, `
-			select pg_snapshot_xmin(pg_current_snapshot()) > migration_xid, done
+			select cursor, pg_snapshot_xmin(pg_current_snapshot()) > migration_xid, done
 			from priority_members_fill
-		`).Scan(&past, &done); err != nil {
-			return false, fmt.Errorf("check whether transactions older than the priority_members migration have ended: %w",
+		`).Scan(&cursor, &past, &done); err != nil {
+			return "", false, fmt.Errorf("check whether transactions older than the priority_members migration have ended: %w",
 				progressRowGone(ErrPriorityMembersProgressGone, err))
 		}
 		if done {
-			return true, nil
+			return cursor, true, nil
 		}
 		if past {
-			return false, nil
+			return cursor, false, nil
 		}
 		if !loggedWait {
 			loggedWait = true
 			slog.Info(priorityMembersFillWaitingLine)
 		}
-		timer := time.NewTimer(priorityMembersXidPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return false, ctx.Err()
-		case <-timer.C:
+		if err := clock.Real().Sleep(ctx, priorityMembersXidPoll); err != nil {
+			return "", false, err
 		}
 	}
 }
@@ -195,28 +186,17 @@ func (s *Store) fillPriorityMembersBatch(ctx context.Context, batchSize int) (in
 	if err != nil {
 		return 0, false, fmt.Errorf("read the next batch of issues for priority_members: %w", err)
 	}
-	var keys []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			rows.Close()
-			return 0, false, fmt.Errorf("scan an issue key for priority_members: %w", err)
-		}
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil {
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return 0, false, fmt.Errorf("read the issue keys for priority_members: %w", err)
-	}
-
-	if len(keys) > 0 {
-		if _, err := tx.Exec(ctx, `select public.priority_members_recompute($1::text[], null, false)`, keys); err != nil {
-			return 0, false, fmt.Errorf("recompute priority_members for a batch of %d issues: %w", len(keys), err)
-		}
 	}
 
 	finished := len(keys) == 0
 	nextCursor := cursor
 	if len(keys) > 0 {
+		if _, err := tx.Exec(ctx, `select public.priority_members_recompute($1::text[], null, false)`, keys); err != nil {
+			return 0, false, fmt.Errorf("recompute priority_members for a batch of %d issues: %w", len(keys), err)
+		}
 		nextCursor = keys[len(keys)-1]
 	}
 	if _, err := tx.Exec(ctx, `

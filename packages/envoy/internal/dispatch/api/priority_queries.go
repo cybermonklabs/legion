@@ -412,8 +412,8 @@ func priorityNewestEventTerms(member string) string {
 // unplaced, and their one select: the second fault and the four columns. Each reads member_issue's
 // member rows alone, joined to `members`, members_seed or backlog_origins, whose keys are member
 // issues; the open-ask read's `in` reads every key of member_issue, and the counts join its rows
-// to `members`, so in the stored read an issue under no priority's asks are read and joined to
-// nothing.
+// to `members`, so in the stored read the asks of an open in-flight issue under no priority are
+// read too, and joined to nothing.
 var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
 		from member_issue p

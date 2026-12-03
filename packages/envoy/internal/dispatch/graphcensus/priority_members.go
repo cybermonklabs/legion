@@ -44,11 +44,13 @@ func (r *PriorityMembersReport) Differences() int64 {
 	return r.OnlyInTable + r.OnlyInWalk
 }
 
-// Equal answers whether priority_members matches the walk with zero differences, equal counts,
-// and identical digests.
+// Equal answers whether priority_members matches the walk: zero differences in either direction.
+// That alone makes the two counts and the two digests equal. Each side holds one row per
+// (priority_id, issue_key), the table by its primary key and the walk by its group by, so two
+// sides of which neither holds a row the other lacks hold the same rows, and both digests read
+// them in the same order. Write still prints both counts and both digests.
 func (r *PriorityMembersReport) Equal() bool {
-	return r.OnlyInTable == 0 && r.OnlyInWalk == 0 &&
-		r.TableCount == r.WalkCount && r.TableDigest == r.WalkDigest
+	return r.Differences() == 0
 }
 
 // Write prints the census summary and up to reportedDifferences disagreements per direction.
@@ -57,26 +59,25 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 		pgmigrate.Thousands(r.TableCount), pgmigrate.Thousands(r.WalkCount),
 		r.TableDigest, r.WalkDigest,
 		pgmigrate.Thousands(r.OnlyInTable), pgmigrate.Thousands(r.OnlyInWalk))
-	for _, d := range r.ReportedOnlyInTable {
-		fmt.Fprintf(w, "census: priority_members only_in_table priority=%s issue=%s own=%t inherited=%t\n",
-			d.PriorityID, d.IssueKey, d.Own, d.Inherited)
-	}
-	if r.OnlyInTable > int64(len(r.ReportedOnlyInTable)) {
-		fmt.Fprintf(w, "census: priority_members and %s more only_in_table not printed\n",
-			pgmigrate.Thousands(r.OnlyInTable-int64(len(r.ReportedOnlyInTable))))
-	}
-	for _, d := range r.ReportedOnlyInWalk {
-		fmt.Fprintf(w, "census: priority_members only_in_walk priority=%s issue=%s own=%t inherited=%t\n",
-			d.PriorityID, d.IssueKey, d.Own, d.Inherited)
-	}
-	if r.OnlyInWalk > int64(len(r.ReportedOnlyInWalk)) {
-		fmt.Fprintf(w, "census: priority_members and %s more only_in_walk not printed\n",
-			pgmigrate.Thousands(r.OnlyInWalk-int64(len(r.ReportedOnlyInWalk))))
-	}
+	writePriorityMemberDifferences(w, "only_in_table", r.OnlyInTable, r.ReportedOnlyInTable)
+	writePriorityMemberDifferences(w, "only_in_walk", r.OnlyInWalk, r.ReportedOnlyInWalk)
 	if r.Equal() {
 		fmt.Fprintln(w, "census: priority_members ok")
 	} else {
 		fmt.Fprintf(w, "census: priority_members REFUSED (%s difference(s))\n", pgmigrate.Thousands(r.Differences()))
+	}
+}
+
+// writePriorityMemberDifferences prints the differences found of one side, and how many more of
+// that side's total it does not print.
+func writePriorityMemberDifferences(w io.Writer, side string, total int64, found []PriorityMemberDifference) {
+	for _, d := range found {
+		fmt.Fprintf(w, "census: priority_members %s priority=%s issue=%s own=%t inherited=%t\n",
+			side, d.PriorityID, d.IssueKey, d.Own, d.Inherited)
+	}
+	if total > int64(len(found)) {
+		fmt.Fprintf(w, "census: priority_members and %s more %s not printed\n",
+			pgmigrate.Thousands(total-int64(len(found))), side)
 	}
 }
 
@@ -145,39 +146,10 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 		return nil, fmt.Errorf("begin priority_members census transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	return CensusPriorityMembersTx(ctx, tx)
-}
-
-// CensusPriorityMembersTx runs the priority_members census inside an existing read-only
-// repeatable-read transaction so a caller (such as a combined store census Job) can read it in
-// the same snapshot as other projections.
-func CensusPriorityMembersTx(ctx context.Context, tx pgx.Tx) (*PriorityMembersReport, error) {
 	var report PriorityMembersReport
 	if err := tx.QueryRow(ctx, priorityMembersWalkCTE+priorityMembersDifferenceTerms+`,
-		tbl_summary as (
-			select count(*) as cnt,
-			       coalesce(
-			         md5(string_agg(
-			           md5(priority_id || E'\x1f' || issue_key || E'\x1f' || own::text || E'\x1f' || inherited::text),
-			           ','
-			           order by priority_id collate "C", issue_key collate "C"
-			         )),
-			         md5('')
-			       ) as digest
-			from tbl
-		),
-		walk_summary as (
-			select count(*) as cnt,
-			       coalesce(
-			         md5(string_agg(
-			           md5(priority_id || E'\x1f' || issue_key || E'\x1f' || own::text || E'\x1f' || inherited::text),
-			           ','
-			           order by priority_id collate "C", issue_key collate "C"
-			         )),
-			         md5('')
-			       ) as digest
-			from walk
-		)
+		`+priorityMembersSummary("tbl_summary", "tbl")+`,
+		`+priorityMembersSummary("walk_summary", "walk")+`
 		select (select cnt from tbl_summary),
 		       (select digest from tbl_summary),
 		       (select cnt from walk_summary),
@@ -212,6 +184,24 @@ func CensusPriorityMembersTx(ctx context.Context, tx pgx.Tx) (*PriorityMembersRe
 	return &report, nil
 }
 
+// priorityMembersSummary is the term name, which counts the rows of the term from, one of the two
+// sides, and digests them in one order: the md5 of each row's fields, joined in (priority_id,
+// issue_key) order under collate "C".
+func priorityMembersSummary(name, from string) string {
+	return name + ` as (
+			select count(*) as cnt,
+			       coalesce(
+			         md5(string_agg(
+			           md5(priority_id || E'\x1f' || issue_key || E'\x1f' || own::text || E'\x1f' || inherited::text),
+			           ','
+			           order by priority_id collate "C", issue_key collate "C"
+			         )),
+			         md5('')
+			       ) as digest
+			from ` + from + `
+		)`
+}
+
 // readPriorityMemberDiffs reads the first reportedDifferences rows of term, one of the two
 // difference terms of priorityMembersDifferenceTerms, in the order the report prints them.
 func readPriorityMemberDiffs(ctx context.Context, tx pgx.Tx, term string) ([]PriorityMemberDifference, error) {
@@ -223,14 +213,5 @@ func readPriorityMemberDiffs(ctx context.Context, tx pgx.Tx, term string) ([]Pri
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var diffs []PriorityMemberDifference
-	for rows.Next() {
-		var d PriorityMemberDifference
-		if err := rows.Scan(&d.PriorityID, &d.IssueKey, &d.Own, &d.Inherited); err != nil {
-			return nil, err
-		}
-		diffs = append(diffs, d)
-	}
-	return diffs, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PriorityMemberDifference])
 }

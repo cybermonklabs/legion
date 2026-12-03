@@ -33,6 +33,16 @@ func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 // runPriorityMembersFillOn is RunPriorityMembersFill with its retry wait on c, so a test can
 // advance a fake clock without waiting wall time.
 func runPriorityMembersFillOn(ctx context.Context, c clock.Clock, database *store.Store) {
+	// gone answers whether err is the fill's progress row not being there to read, and writes the
+	// line that says so when it is, as leasedFill.progressRowGone does for the leased fills.
+	gone := func(err error) bool {
+		if !errors.Is(err, store.ErrPriorityMembersProgressGone) {
+			return false
+		}
+		slog.Error("dispatch: the priority_members fill has no progress row to record its place in, so this process will not try to fill again",
+			"error", err, "table", "priority_members_fill")
+		return true
+	}
 	for {
 		issues, err := database.FillPriorityMembers(ctx)
 		if err == nil {
@@ -41,9 +51,7 @@ func runPriorityMembersFillOn(ctx context.Context, c clock.Clock, database *stor
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, store.ErrPriorityMembersProgressGone) {
-			slog.Error("dispatch: the priority_members fill has no progress row to record its place in, so this process will not try to fill again",
-				"error", err, "table", "priority_members_fill")
+		if gone(err) {
 			return
 		}
 		slog.Error("dispatch: the priority_members fill failed", "error", err, "issues", issues)
@@ -55,9 +63,7 @@ func runPriorityMembersFillOn(ctx context.Context, c clock.Clock, database *stor
 			if ctx.Err() != nil {
 				return
 			}
-			if errors.Is(err, store.ErrPriorityMembersProgressGone) {
-				slog.Error("dispatch: the priority_members fill has no progress row to record its place in, so this process will not try to fill again",
-					"error", err, "table", "priority_members_fill")
+			if gone(err) {
 				return
 			}
 			slog.Error("dispatch: reading whether the priority_members fill is finished failed", "error", err)

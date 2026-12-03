@@ -62,7 +62,6 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 
 	// Part 1: read the migration session's locks while a reader holds the tables it touches.
 	db := openMigratedTestStore(t, beforeVersion)
-	existingTables := map[string]bool{}
 	rows, err := db.Pool.Query(ctx, `
 		select relname from pg_class
 		where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')
@@ -70,16 +69,13 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 	if err != nil {
 		t.Fatalf("list tables before priority_members migrations: %v", err)
 	}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			t.Fatalf("scan existing table name: %v", err)
-		}
-		existingTables[name] = true
-	}
-	if err := rows.Err(); err != nil {
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatalf("read existing tables: %v", err)
+	}
+	existingTables := make(map[string]bool, len(names))
+	for _, name := range names {
+		existingTables[name] = true
 	}
 
 	runner, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
@@ -177,16 +173,15 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 			t.Fatalf("iterate lock rows during %s: %v", spec.file, err)
 		}
 
-		if len(aboveAccessShare) > 1 {
-			t.Errorf("%s locks %d existing tables above ACCESS SHARE (%v), want one at most", spec.file, len(aboveAccessShare), aboveAccessShare)
-		}
 		for rel, modes := range aboveAccessShare {
 			if want := spec.wantAboveAccessShare[rel]; !slices.Equal(modes, want) {
 				t.Errorf("%s locked existing table %s with %v, want %v", spec.file, rel, modes, want)
 			}
 		}
+		// The loop above reports each table the migration locked with modes its spec does not
+		// want; this one, each table the spec wants locked that it did not lock above ACCESS SHARE.
 		for rel, want := range spec.wantAboveAccessShare {
-			if got := aboveAccessShare[rel]; !slices.Equal(got, want) {
+			if got, locked := aboveAccessShare[rel]; !locked {
 				t.Errorf("%s locked existing table %s with %v, want %v", spec.file, rel, got, want)
 			}
 		}
@@ -294,10 +289,10 @@ const priorityWriteWaitBound = 400 * time.Millisecond
 // It stays serial: it holds a wall-clock bound, the span from a write's statement to its commit,
 // which other tests' load on the same server could stretch.
 //
-// Negative control: 86fe097c's 20261203101732, which created the triggers on issues and on
-// priority_tuples in one migration, in place of 20261203101732 and 20261203101733: its attempt
-// takes SHARE ROW EXCLUSIVE on issues and then waits for priority_tuples behind the priority
-// write, which waits for issues behind it, and the attempt gives up after 500 ms with 55P03.
+// Negative control: a single migration that creates both triggers, the one on issues and the one on
+// priority_tuples, in place of 20261203101732 and 20261203101733: its attempt takes SHARE ROW
+// EXCLUSIVE on issues and then waits for priority_tuples behind the priority write, which waits
+// for issues behind it, and the attempt gives up after 500 ms with 55P03.
 func TestThePriorityMembersMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedTestStore(t, migrationBefore(t, priorityMembersTableVersion))
