@@ -844,9 +844,9 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		keptReleased(t, writes.api, name)
 		holds(t, rig, rt)
 
-		// The issue's next launch keeps the Sandbox. The test API runs no controller, so the
-		// launch fails at its wait for the new pod, once it has written its Secrets and its
-		// Running patch, and it sets the Sandbox Suspended again.
+		// The issue's next launch keeps the Sandbox. The controller acknowledges suspension but
+		// creates no pod. The launch fails at its wait for the new pod, once it has written its
+		// Secrets and its Running patch, and it sets the Sandbox Suspended again.
 		prompt := filepath.Join(t.TempDir(), "role.md")
 		if err := os.WriteFile(prompt, []byte("You are the role.\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -858,9 +858,11 @@ func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 		spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = rig.token, "legion", rig.issue.Tree, rig.issue.Key, claim.RoleImplementer
 		spec.Generation, spec.BootToken = 2, "boot-"+string(rig.token)+"-g2"
 		from = writes.count()
+		stopController := writes.api.runSuspensionOnly(t)
 		if _, err := rt.Spawn(ctx, spec); err == nil || !strings.Contains(err.Error(), "wait for its new pod") {
 			t.Fatalf("the launch = %v, want it to fail at its wait for the new pod", err)
 		}
+		stopController()
 		launch := writes.since(from)
 		removed := slices.IndexFunc(launch, func(w apiWrite) bool { return w.removesRecord(name) })
 		written := slices.IndexFunc(launch, func(w apiWrite) bool { return w.resource == "secrets" })

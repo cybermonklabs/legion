@@ -31,20 +31,20 @@ const sandboxNamespace = "legion"
 // packages/daemon/internal/runtime/sandbox/rig_test.go (its `rig` type, its `control` loop and
 // its `createPod`) rebuilt over HTTP rather than over client-go's object trackers.
 //
-// The controller stand-in is opt-in: a test that calls run gets pods, and one that does not —
-// every close test — sees a Sandbox's operatingMode as the daemon's request to the real
-// controller and no pod at all. Each Sandbox stands for the disk of the pod it would have, since
-// an issue pod's disk is its own generic ephemeral volume whose claim the pod owns: only a
-// foreground delete, which garbage collection carries through the pod to the claim, takes it.
+// The controller stand-in is opt-in. run reconciles pods and Services. runSuspensionOnly
+// acknowledges Suspended Sandboxes with no pod, but changes no pods or Services. With neither,
+// the API serves the daemon's requests without reconciling. Each Sandbox stands for the disk
+// of the pod it would have, since an issue pod's disk is its own generic ephemeral volume
+// whose claim the pod owns: only a foreground delete, which garbage collection carries
+// through the pod to the claim, takes it.
 //
 // What it serves is the subset the runtime uses: the Sandboxes, pods, Services and Secrets of one
 // namespace, each resource listable, watchable (with client-go's watch-list semantics: the initial
 // ADDED events and the `k8s.io/initial-events-end` bookmark), readable, writable and deletable.
 // Every PersistentVolumeClaim request is refused, as the restricted daemon identity's is.
 //
-// The controller stand-in reconciles every Sandbox a few times a second, as the real one does: a
-// Running Sandbox with no pod gets the pod its podTemplate describes, Ready, with the owner
-// reference and labels the controller gives it; a Suspended Sandbox's pod is deleted and a pass
+// In full mode a Running Sandbox with no pod gets a Ready pod from its podTemplate, with the
+// controller's owner reference and labels. A Suspended Sandbox's pod is deleted, and a pass
 // that finds no pod reports it Suspended. A Sandbox's Service is made when it asks for one and
 // removed with it. Each pod it reports Ready starts the pod's processes through onPodReady —
 // in this rig, a real `legion launcher` per role.
@@ -191,8 +191,18 @@ func keptIssueSandbox(name, uid, tree, issue, mode string) map[string]any {
 	return object
 }
 
-// run reconciles every Sandbox until t ends: the controller stand-in.
+// run starts the full controller stand-in until t ends.
 func (a *issueSandboxAPI) run(t *testing.T) {
+	a.runController(t, false)
+}
+
+// runSuspensionOnly acknowledges suspension without creating pods. Its stop function also
+// waits for the last pass, so a test can stop the controller before editing the template.
+func (a *issueSandboxAPI) runSuspensionOnly(t *testing.T) func() {
+	return a.runController(t, true)
+}
+
+func (a *issueSandboxAPI) runController(t *testing.T, suspensionOnly bool) func() {
 	t.Helper()
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -205,18 +215,24 @@ func (a *issueSandboxAPI) run(t *testing.T) {
 			case <-stop:
 				return
 			case <-tick.C:
-				a.reconcile()
+				a.reconcileController(suspensionOnly)
 			}
 		}
 	}()
-	t.Cleanup(func() {
+	stopController := sync.OnceFunc(func() {
 		close(stop)
 		<-done
 	})
+	t.Cleanup(stopController)
+	return stopController
 }
 
-// reconcile is one pass of the controller stand-in.
+// reconcile is one full pass of the controller stand-in.
 func (a *issueSandboxAPI) reconcile() {
+	a.reconcileController(false)
+}
+
+func (a *issueSandboxAPI) reconcileController(suspensionOnly bool) {
 	type work struct {
 		pod   string
 		uid   string
@@ -232,6 +248,12 @@ func (a *issueSandboxAPI) reconcile() {
 			mode = "Running"
 		}
 		_, hasPod := a.objects["pods"][name]
+		if mode == "Suspended" && !hasPod {
+			a.reportSuspendedLocked(name, object)
+		}
+		if suspensionOnly {
+			continue
+		}
 		switch {
 		case mode == "Running" && !hasPod:
 			uid := a.createPodLocked(name, object)
@@ -239,8 +261,6 @@ func (a *issueSandboxAPI) reconcile() {
 		case mode != "Running" && hasPod:
 			a.deleteLocked("pods", name)
 			todo = append(todo, work{pod: name, gone: true})
-		case mode == "Suspended" && !hasPod:
-			a.reportSuspendedLocked(name, object)
 		}
 		if service, _ := spec["service"].(bool); service {
 			if _, made := a.objects["services"][name]; !made {
@@ -248,6 +268,10 @@ func (a *issueSandboxAPI) reconcile() {
 				a.putLocked("services", name, controllerService(name, uid))
 			}
 		}
+	}
+	if suspensionOnly {
+		a.mu.Unlock()
+		return
 	}
 	for name := range a.objects["services"] {
 		if _, live := a.objects["sandboxes"][name]; !live {
