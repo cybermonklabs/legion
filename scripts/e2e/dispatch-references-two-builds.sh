@@ -597,8 +597,10 @@ sample_manifest() {
 # mode each sampled issue's.
 # MODE is one of:
 #   compare          compare base vs head
-#   initial          compare base vs head, assert non-vacuity, and save snapshot to SNAPSHOT_FILE
-#   check-unchanged  compare base vs head AND assert both equal SNAPSHOT_FILE
+#   initial          compare base vs head, assert non-vacuity, and save SNAPSHOT_FILE: one JSON
+#                    line per item, {key, status, body}, the answer both builds gave
+#   check-unchanged  compare base vs head AND assert both equal the answer SNAPSHOT_FILE holds
+#                    for each item, read back one line at a time
 compare_all() {
   local stage=$1 mode=${2:-compare} snapshot=${3:-} manifest
   manifest=$(mktemp "$work/manifest.XXXXXX.json")
@@ -612,7 +614,7 @@ compare_all() {
   # environment (never argv).
   local out rc=0
   out=$(COMPARE_MANIFEST="$manifest" COMPARE_AGENT_TOKEN="$agent_token" bun -e '
-    import { readFileSync, writeFileSync } from "node:fs";
+    import { closeSync, openSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
 
     const cfg = JSON.parse(readFileSync(process.env.COMPARE_MANIFEST, "utf8"));
     const agentToken = process.env.COMPARE_AGENT_TOKEN;
@@ -779,16 +781,49 @@ compare_all() {
       return res;
     }
 
-    const before = cfg.mode === "check-unchanged"
-      ? JSON.parse(readFileSync(cfg.snapshot, "utf8"))
-      : null;
-    const saved = cfg.mode === "initial" ? {} : null;
+    // writeAll writes all of text to fd, however many writes the kernel takes for it.
+    function writeAll(fd, text) {
+      const bytes = Buffer.from(text);
+      for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at);
+    }
+
+    // saveAnswer writes one JSON line of the snapshot: the item key and the answer both builds
+    // gave, which are equal by then.
+    function saveAnswer(fd, key, res) {
+      writeAll(fd, JSON.stringify({ key, status: res.status, body: res.body }) + "\n");
+    }
+
+    // snapshotLines yields the lines of the file at path one at a time, reading it a MiB at a
+    // time, so no string of the whole file is ever built.
+    function* snapshotLines(path) {
+      const fd = openSync(path, "r");
+      try {
+        const chunk = Buffer.alloc(1 << 20);
+        let pending = [];
+        for (let n; (n = readSync(fd, chunk, 0, chunk.length, null)) > 0; ) {
+          const data = chunk.subarray(0, n);
+          let start = 0;
+          for (let nl; (nl = data.indexOf(10, start)) !== -1; start = nl + 1) {
+            pending.push(data.subarray(start, nl));
+            const line = Buffer.concat(pending).toString("utf8");
+            pending = [];
+            yield line;
+          }
+          if (start < n) pending.push(Buffer.from(data.subarray(start)));
+        }
+        if (pending.length > 0) yield Buffer.concat(pending).toString("utf8");
+      } finally {
+        closeSync(fd);
+      }
+    }
+
+    const initial = cfg.mode === "initial";
 
     // Build work list in deterministic order so the first mismatch reported is deterministic.
     const work = [];
     for (const reader of readers) {
       for (const req of requests) {
-        work.push({ reader, req });
+        work.push({ reader, req, key: `${reader.name}\t${req.route}\t${req.form}` });
       }
     }
 
@@ -835,6 +870,32 @@ compare_all() {
       if (!timedOut(baseRes) && !timedOut(headRes)) idleAnswered++;
     }
 
+    // check-unchanged holds this stage against the answers the initial stage saved, reading the
+    // snapshot back one line at a time. Of the items whose answer changed, it keeps only the first
+    // in work order, with its saved answer, which the comparison below reports in work order.
+    let snapshotSeen = null;
+    let changedAt = work.length;
+    let changed = null;
+    if (cfg.mode === "check-unchanged") {
+      const index = new Map(work.map((item, i) => [item.key, i]));
+      snapshotSeen = new Uint8Array(work.length);
+      for (const line of snapshotLines(cfg.snapshot)) {
+        const prev = JSON.parse(line);
+        const i = index.get(prev.key);
+        if (i === undefined) continue;
+        snapshotSeen[i] = 1;
+        if (i > changedAt) continue;
+        const { baseRes, headRes } = results[i];
+        const res = baseRes.status !== prev.status || baseRes.body !== prev.body ? baseRes
+          : headRes.status !== prev.status || headRes.body !== prev.body ? headRes
+          : null;
+        if (res !== null) {
+          changedAt = i;
+          changed = { side: res === baseRes ? "base" : "head", prev, res };
+        }
+      }
+    }
+
     const nonVacuous = {
       pub2Links: 0,
       pub2LinkedFrom: 0,
@@ -853,10 +914,13 @@ compare_all() {
       }
     }
 
+    // The initial mode writes the snapshot under a .partial name and renames it once the stage
+    // passes, so the file exists only for a stage that passed.
+    const snapshotFd = initial ? openSync(`${cfg.snapshot}.partial`, "w") : null;
+
     for (let i = 0; i < work.length; i++) {
-      const { reader, req } = work[i];
+      const { reader, req, key } = work[i];
       const { baseRes, headRes } = results[i];
-      const key = `${reader.name}\t${req.route}\t${req.form}`;
 
       if (baseRes.status >= 500 || headRes.status >= 500) {
         const baseTimedOut = timedOut(baseRes);
@@ -891,32 +955,24 @@ compare_all() {
         process.exit(1);
       }
 
-      if (before !== null) {
-        const prev = before[key];
-        if (!prev) {
+      if (snapshotSeen !== null) {
+        if (!snapshotSeen[i]) {
           console.error(`stage=${cfg.stage}: missing baseline snapshot for ${key}`);
           process.exit(1);
         }
-        if (baseRes.status !== prev.base.status || baseRes.body !== prev.base.body) {
+        if (i === changedAt) {
+          const { side, prev, res } = changed;
           console.error(
             `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-            `base answer changed after planting reserved links (before=${prev.base.status} after=${baseRes.status})\n` +
-            firstDiff("before", prev.base.body, "after", baseRes.body)
-          );
-          process.exit(1);
-        }
-        if (headRes.status !== prev.head.status || headRes.body !== prev.head.body) {
-          console.error(
-            `stage=${cfg.stage} reader="${reader.name}" route="${req.route}" form="${req.form}": ` +
-            `head answer changed after planting reserved links (before=${prev.head.status} after=${headRes.status})\n` +
-            firstDiff("before", prev.head.body, "after", headRes.body)
+            `${side} answer changed after planting reserved links (before=${prev.status} after=${res.status})\n` +
+            firstDiff("before", prev.body, "after", res.body)
           );
           process.exit(1);
         }
       }
 
-      if (saved !== null) {
-        saved[key] = { base: baseRes, head: headRes };
+      if (initial) {
+        saveAnswer(snapshotFd, key, headRes);
         if (sample) tallySample(reader, req, headRes);
         if (!sample && reader.name.startsWith("alice@example.com")) {
           if (req.route === "GET /api/v1/issues/{key}/references" && req.form === "PUB-2 versions absent") {
@@ -942,7 +998,7 @@ compare_all() {
       }
     }
 
-    if (saved !== null && !sample) {
+    if (initial && !sample) {
       if (nonVacuous.pub2Links === 0 || nonVacuous.pub2LinkedFrom === 0 || nonVacuous.pub2Members === 0) {
         console.error(`stage=${cfg.stage}: vacuous PUB-2 closure: ${JSON.stringify(nonVacuous)}`);
         process.exit(1);
@@ -960,15 +1016,16 @@ compare_all() {
       }
     }
     let sampleNote = "";
-    if (saved !== null && sample) {
+    if (initial && sample) {
       if (aliceEdges === 0) {
         console.error(`stage=${cfg.stage}: vacuous sample: alice@example.com reads no edge of any sampled issue`);
         process.exit(1);
       }
       sampleNote = `; alice@example.com reads ${aliceEdges} edges of GET /api/v1/references`;
     }
-    if (saved !== null) {
-      writeFileSync(cfg.snapshot, JSON.stringify(saved));
+    if (initial) {
+      closeSync(snapshotFd);
+      renameSync(`${cfg.snapshot}.partial`, cfg.snapshot);
     }
 
     const retryNote = idleItems > 0
@@ -1096,7 +1153,7 @@ if [ -n "$sample_file" ]; then
   head_build_stage
 
   begin initial-comparison
-  before_planted="$work/before-planted.json"
+  before_planted="$work/before-planted.jsonl"
   compare_all "initial sample" initial "$before_planted"
   pass
 
@@ -1266,7 +1323,7 @@ pass
 head_build_stage
 
 begin initial-comparison
-before_planted="$work/before-planted.json"
+before_planted="$work/before-planted.jsonl"
 compare_all "initial fixture" initial "$before_planted"
 pass
 
