@@ -123,9 +123,31 @@ func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 	return issue.BranchRefused
 }
 
+// branchRefusal is LEGION-208's refusal as the record holds it (record.Store.BranchRefusals), read
+// directly rather than through the state (projection.Project), and nil when the record holds none.
+func (r *nextBranchRig) branchRefusal() *record.BranchRefusal {
+	r.t.Helper()
+	var refusals []record.BranchRefusal
+	if err := store.TransactWith(context.Background(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly},
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			refusals, err = r.runner.records.BranchRefusals(ctx, tx, "LEGION")
+			return err
+		}); err != nil {
+		r.t.Fatalf("read the refused branches: %v", err)
+	}
+	for i := range refusals {
+		if refusals[i].Issue == "LEGION-208" {
+			return &refusals[i]
+		}
+	}
+	return nil
+}
+
 // wantRefusedOnce fails the test unless branch row id is gone from the outbox, the issue's
-// architect holds exactly one branch-refused notice, and the state names row id with write and
-// kind and a reason that carries carries.
+// architect holds exactly one branch-refused notice, and the record names row id with write and
+// kind and a reason that carries carries. It reads the refusal from the record directly
+// (record.Store.BranchRefusals), so each check costs no projection of the whole state.
 func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind ghbranch.RefusalKind, carries string) {
 	r.t.Helper()
 	if attempts, lastError, held := r.branchRow(id); held {
@@ -134,12 +156,12 @@ func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind
 	if told := r.noticesTo(); len(told) != 1 || told[0] != [2]string{string(record.BranchRefusedNotice), string(claim.RoleArchitect)} {
 		r.t.Fatalf("the notices queued are %v, want one %s notice to the architect", told, record.BranchRefusedNotice)
 	}
-	refused := r.refusedInState()
+	refused := r.branchRefusal()
 	if refused == nil {
-		r.t.Fatal("the state names no branchRefused of LEGION-208, want the refused row")
+		r.t.Fatal("the record names no branchRefusal of LEGION-208, want the refused row")
 	}
-	if refused.Row != id || refused.Write != write || refused.Kind != string(kind) || refused.At.IsZero() || !strings.Contains(refused.Reason, carries) {
-		r.t.Fatalf("the state's branchRefused = %+v, want row %d, write %s, kind %s and a reason carrying %q", refused, id, write, kind, carries)
+	if refused.Row != id || refused.Write != write || refused.Kind != string(kind) || refused.RefusedAt.IsZero() || !strings.Contains(refused.Reason, carries) {
+		r.t.Fatalf("the record's branchRefusal = %+v, want row %d, write %s, kind %s and a reason carrying %q", refused, id, write, kind, carries)
 	}
 }
 
@@ -149,7 +171,8 @@ func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind
 // refusals the create and the move meet that a retry meets again: an App the GraphQL endpoint
 // forbids, a GitHub with no GraphQL endpoint, a repository read that names no node id, updateRefs
 // refused as forbidden or as not found, a create GitHub forbids or cannot process, a repository
-// with no commit, and a move with neither its base nor the default branch on GitHub.
+// with no commit, a base GitHub does not have, a base ref that names no commit, and a move with
+// neither its base nor the default branch on GitHub.
 func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	atMerge := func() map[string]string { return map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead} }
@@ -178,6 +201,9 @@ func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 			answer: scripted(http.MethodPost, "/repos/acme/widgets/git/refs", http.StatusUnprocessableEntity, `{"message":"bad-ref-90fe","status":"422"}`), carries: "bad-ref-90fe"},
 		{name: "a repository with no commit", refs: map[string]string{"main": nextBaseHead}, write: record.BranchWriteCreate, kind: ghbranch.RefusedConflict,
 			answer: scripted(http.MethodGet, "/repos/acme/widgets/git/ref/heads/main", http.StatusConflict, `{"message":"empty-6d07","status":"409"}`), carries: "empty-6d07"},
+		{name: "a base GitHub does not have", refs: map[string]string{}, write: record.BranchWriteCreate, kind: ghbranch.RefusedNotFound, carries: "refs/heads/main"},
+		{name: "a base ref that names no commit", refs: map[string]string{"main": nextBaseHead}, write: record.BranchWriteCreate, kind: ghbranch.RefusedNoCommit,
+			answer: scripted(http.MethodGet, "/repos/acme/widgets/git/ref/heads/main", http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`), carries: "GitHub named no commit"},
 		{name: "a move with neither its base nor the default branch", refs: map[string]string{nextBranch: nextMergedHead}, from: mergedFrom("release/v7"),
 			write: record.BranchWriteMove, kind: ghbranch.RefusedNoBase, carries: "refs/heads/main"},
 	} {

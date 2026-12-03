@@ -341,10 +341,11 @@ func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
 }
 
-// architectEnded says why nobody will hold the role of the owning architect, in state, for a
-// notice of tree, or "" when its claim can hold the role again: a lingering tree's architects are
-// suspended, and a closed tree's retired, until re-admission, which starts each with the tree's
-// record rather than the notices of its close.
+// architectEnded says why the owning architect's claim, in state, has ended for a notice of tree,
+// or "" when its claim can hold the role again: a lingering tree's architects are suspended, and a
+// closed tree's retired, until re-admission, which starts each with the tree's record rather than
+// the notices of its close. The caller then asks architectComing whether the architect is coming
+// all the same.
 func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	if tree.root.Lingers() {
 		return "its tree lingers or has closed"
@@ -355,22 +356,30 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 	return ""
 }
 
-// architectComing says whether the owning architect named by token, which holds no claim this
-// daemon supervises, is coming all the same: its tree does not linger, and a start of it that
-// brings work is still queued (workflow.ArchitectStartPending, read with no claim, which asks the
-// same question of the sweep: is the addressee coming, not is it here), or has made its claim
-// since the caller read none. A notice for such an architect is held until its claim exists
-// (noticeAnswered): finished, it would be recorded as delivered to nobody, and a record that tells
-// once a generation (the branch-refused notice) would then silence every later row. The
-// architect's issue is the tree issue token names; a token that names none of them is not coming.
+// architectComing says whether the owning architect named by token, whose claim has ended at
+// state (record.ClaimEnded: this daemon supervises none, or it failed or retired), is coming all
+// the same: its tree does not linger, and a start of it that brings work is still queued
+// (workflow.ArchitectStartPending, read with no claim, which asks the same question of the sweep:
+// is the addressee coming, not is it here). A failed child architect is such a case: its child's
+// next phase start brings it back (workflow's reviveArchitect). For a claim this daemon supervises
+// none of, it is coming too once it has made its claim since the caller read none. A notice for
+// such an architect is held until it comes (noticeAnswered): finished, it would be recorded as
+// delivered to nobody, and a record that tells once a generation (the branch-refused notice) would
+// then silence every later row. The architect's issue is the tree issue token names; a token that
+// names none of them is not coming.
 //
-// The claim is read again after the start rows, the order a role run is read in
-// (record.Postgres.RoleRuns): a start makes its claim (supervisor.Create) before the outbox
-// finishes its row, so a start the rows no longer show has its claim by the second read. Read
-// before the rows alone, as the caller reads it, a start that ran between the two reads would
-// show in neither, and the notice would finish undelivered to an architect that had just come.
-func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token) (bool, error) {
-	if tree.root.Lingers() || r.claimState(token) != "" || r.pool == nil || r.records == nil {
+// state is the claim the caller read once, for architectEnded too, so both checks read one claim:
+// a start that made its claim between two reads would be gone to architectEnded and here to the
+// first check, and the notice would finish undelivered to an architect that had just come. For a
+// claim this daemon supervises none of, the claim is read again after the start rows, the order a
+// role run is read in (record.Postgres.RoleRuns): a start makes its claim (supervisor.Create)
+// before the outbox finishes its row, so a start the rows no longer show has its claim by the
+// second read. Read before the rows alone, a start that ran between the two reads would show in
+// neither, and the notice would finish undelivered to an architect that had just come. A failed or
+// retired claim is read no second time: it is never empty, so the second read would hold the
+// notice for ever; it is coming only while a start that brings it work is queued.
+func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
+	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil {
 		return false, nil
 	}
 	for _, issue := range tree.issues {
@@ -391,7 +400,7 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 		if err != nil {
 			return false, err
 		}
-		return coming || r.claimState(token) != "", nil
+		return coming || (state == "" && r.claimState(token) != ""), nil
 	}
 	return false, nil
 }

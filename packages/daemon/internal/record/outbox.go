@@ -4395,11 +4395,17 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
 // private-name rules, refused in a way a retry meets again, so the row ended rather than retried
-// (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice). The owning architect is
-// told once for each generation of the issue (Store.RefuseBranch). The reason names the branch,
-// whether the row created or moved it, the refusal's kind and the row's error, and that the roles
-// start without it. No earlier release decodes it, so the way back of migration 20261201223439
-// deletes its unsent rows.
+// (internal/daemon's permanentRefusal, finishRefused, branchRefusedNotice): its Role is the
+// issue's architect, and its Reason names the branch, whether the row created or moved it, the
+// refusal's kind and the write's error, with GitHub's answer quoted as data. It is told once for
+// each generation of the issue, the generation the refused row served (Store.RefuseBranch): a
+// second refused row of the generation, and one run again after a restart, tell nobody. The
+// issue's roles start without the write (for a create, their first push must create the branch),
+// and a later create that ends with no error — the branch made or found standing — or a move
+// whose write GitHub takes clears the refusal (Store.ClearBranchRefusals). No architect inside
+// the tree acts on it; the owning architect reads it and asks a person to fix the refusal, which
+// the notice names by its kind. No earlier release decodes it, so the way back of migration
+// 20261202160500 deletes its unsent rows.
 //
 // `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
 // architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
@@ -4459,10 +4465,9 @@ const BaseMergedNotice NoticeKind = "base-merged"
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
-// BranchRefusedNotice is the architect's notice of a branch row refused for good: the branch, the
-// write, the refusal's kind and the row's error, told once for each generation of the issue
-// (Store.RefuseBranch). No earlier release decodes it, so the way back of migration
-// 20261201223439 deletes its unsent rows.
+// BranchRefusedNotice is the architect's notice of a branch row refused for good (validNoticeKinds
+// says every meaning it carries). No earlier release decodes it, so the way back of migration
+// 20261202160500 deletes its unsent rows.
 const BranchRefusedNotice NoticeKind = "branch-refused"
 
 // VolumeNearFullNotice is the architect's notice of a sweep of its issue pod's volume that left

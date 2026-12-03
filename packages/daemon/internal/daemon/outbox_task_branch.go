@@ -178,7 +178,7 @@ func (r *outbox) joinBranch(ctx context.Context, issue record.Issue, branch stri
 	if len(needs) > 0 {
 		base = needs[0].BranchOf(issue.Key)
 	}
-	if _, err := ghbranch.Create(ctx, github, repo, branch, base, r.privateNameRules); err != nil {
+	if err := ghbranch.Create(ctx, github, repo, branch, base, r.privateNameRules); err != nil {
 		return nil, err
 	}
 	var conflicts []string

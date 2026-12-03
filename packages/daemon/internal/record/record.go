@@ -3693,7 +3693,9 @@ type Store interface {
 	// recorded: a second refused row of the generation finds the first, so its architect is told
 	// once (internal/daemon's finishRefused).
 	RefuseBranch(ctx context.Context, tx pgx.Tx, refusal BranchRefusal) (bool, error)
-	// ClearBranchRefusals deletes every refusal issue records: a later row wrote its branch.
+	// ClearBranchRefusals deletes every refusal issue records: a later row's create of its branch
+	// ended with no error (so GitHub holds the branch under the issue's name), or a next change's
+	// move took a write on GitHub.
 	ClearBranchRefusals(ctx context.Context, tx pgx.Tx, issue string) error
 	// BranchRefusals is the refusal of each issue of project at the generation it stands in now,
 	// by issue key: what the state names (api.Issue.BranchRefused).

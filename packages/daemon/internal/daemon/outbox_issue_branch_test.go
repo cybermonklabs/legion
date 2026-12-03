@@ -249,14 +249,11 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	}
 }
 
-// A refusal of the branch's write stands until a write of that branch GitHub takes: a move or a
-// create (Moved, Made, and the create of a row that is no next change's) clears it, and a row that
-// wrote nothing leaves it, whether the branch was left as someone's work (Left), already stood at
-// the base (Stands), or already existed when a row that is no next change's asked GitHub to create
-// it, which GitHub answers "Reference already exists" and takes no write of. Cleared after every
-// row, `legion state` stopped naming a refusal no write had answered, as the state's own words
-// promise ("no refusal of a branch Legion wrote since"). The controls are the move and the two
-// creates, which each clear it.
+// A refusal of the branch's write is cleared by every create that ends with no error — the branch
+// made or found already standing ("Reference already exists", since GitHub then holds the branch
+// under the issue's name) — and, for a next change's move, by a write GitHub took (Moved, Made)
+// alone: a move row that wrote nothing leaves it, whether the branch was left as someone's work
+// (Left) or already stood at the base (Stands).
 func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -271,7 +268,7 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 		{name: "left as someone's work", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater},
 			compared: map[string]string{nextBaseHead + "..." + nextLater: "diverged"}},
 		{name: "already at the base", refs: map[string]string{"main": nextBaseHead, nextBranch: nextBaseHead}},
-		{name: "a create of a branch GitHub has", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater}, create: true},
+		{name: "a create of a branch GitHub has", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater}, create: true, clears: true},
 		{name: "control: moved", refs: map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, clears: true},
 		{name: "control: made", refs: map[string]string{"main": nextBaseHead}, clears: true},
 		{name: "control: created", refs: map[string]string{"main": nextBaseHead}, create: true, clears: true},
