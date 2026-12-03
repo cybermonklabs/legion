@@ -1771,6 +1771,20 @@ done
 [ ! -s "$fake/kubectl.log" ] || fail "a subcommand without --namespace called kubectl"
 pass "every subcommand refuses a missing --namespace before any kubectl call"
 
+# Help does not need --namespace, a run-job separator or valid settings for a cluster run.
+local sub flag
+for sub in up run-job; do
+  for flag in --help -h; do
+    LOADTEST_PG_DISK_MIN_FREE_PCT=invalid \
+      "$cluster" "$sub" "$flag" >"$tmp/help.out" 2>"$tmp/help.err" ||
+      fail "cluster.sh $sub $flag failed: $(cat "$tmp/help.err")"
+    [ -s "$tmp/help.out" ] && [ ! -s "$tmp/help.err" ] ||
+      fail "cluster.sh $sub $flag did not print clean help"
+  done
+done
+[ ! -s "$fake/kubectl.log" ] || fail "cluster subcommand help called kubectl"
+pass "cluster subcommand help needs no namespace, run-job separator or valid cluster settings"
+
 # ---- (b) up's refusals -----------------------------------------------------------------------------
 
 reset_fake

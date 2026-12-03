@@ -4,6 +4,9 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
+#   cluster.sh -h | --help | help
+#   cluster.sh <subcommand> -h | --help
+#
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 16|18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
@@ -165,10 +168,10 @@
 #                     [--typing-rate 5] [--typing-docs 20]]
 #       The reset from dispatch_replay (refused without it), the bundle into the runner, then
 #       loadgen run -allow-foreign -source replay at rate 1 over the sub-window, then the step's
-#       after-work and loadgen codepaths beside the outage (11.1-13.8 cores, 13.8 GiB, the
-#       residual <run>/replay-residual.md: replay-residual.md's lines, then the seed check's anchors
-#       by placement rule and sign-flipped versions from <run>/replay-manifest.json). --typing
-#       adds browser typing (below).
+#       after-work and loadgen codepaths beside the outage (see the historical readings below).
+#       The residual <run>/replay-residual.md combines replay-residual.md's lines with the seed
+#       check's anchors by placement rule and sign-flipped versions from <run>/replay-manifest.json.
+#       --typing adds browser typing (below).
 #   cluster.sh collect --namespace NS [--upload-issue KEY]
 #       Every step in the order the steps ran (meta.json start): the cross-step STORED-ORDER.md
 #       (with each step's browser typing) and TABLES.md, loadgen curves into <run>/curves over
@@ -189,12 +192,15 @@
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
-#   cluster.sh all --namespace NS <up's flags> --profile quick|full [--manifest FILE]
+#   cluster.sh all --namespace NS <up's flags except --dispatch-image> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
-#       quick: 2 min steps, a 5 min hour, replays over 0-5m; full: 10 and 60 min, replays over
-#       0-39m. A manifest whose seed is null or fails its check skips the replay phases, one
+#       Profiles: quick runs 2 min steps, a 5 min soak and 5 min replays without refinement.
+#       full runs 10 min steps, a 60 min soak and 39 min replays, refining until refine.txt
+#       is empty. For measured timings see
+#       dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md.
+#       A manifest whose seed is null or fails its check skips the replay phases, one
 #       line each. all runs no browser typing; with --browsertype-commit and --keep, the run
 #       stays up for typing steps and replays named by the caller, held (--keep-for, default 2h,
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
@@ -206,10 +212,12 @@
 #       (loadgen copy -check-complete, which refuses a foreign or unfinished copy-id), and only
 #       then scales Dispatch up (one replica). A refused check scales nothing, so the replay-mix or
 #       tenfold that follows runs only on this run's own finished copy.
-#   cluster.sh tenfold --namespace NS <up's flags> (--multiple M --private-projects KEYS|none
-#                  --rank-dsn-secret NAME --recovery-point RFC3339 | --reuse-copy copy.json)
+#   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
+#                  (--multiple M --private-projects KEYS|none --rank-dsn-secret NAME
+#                   --recovery-point RFC3339 | --reuse-copy copy.json)
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--name tenfold]
+#                  [replay-mix fault, rollout, fleet or rollback flags]
 #       The ten-times run as one Job (dispatch://INFRA-7159): up (--database cloudsql), then copy
 #       (or start --reuse-copy), replay-mix and down, in one process. It leaves the judge's input
 #       and the final metrics lines in the Job's log and runs no judge: loadgen judge, in the issue
@@ -220,8 +228,21 @@
 #       from a comment (dispatch://INFRA-7159): serviceAccountName dispatch-scratch-runner (the one
 #       manifest that names a ServiceAccount) with its token mounted, backoffLimit 0, restartPolicy
 #       Never, activeDeadlineSeconds N, the --image (the loadtest image, loadtest:<sha> by digest)
-#       carrying cluster.sh, kubectl, jq and a static loadgen, resources for cluster.sh alone, and the command cluster.sh <args...> in in-cluster
-#       mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret value.
+#       carrying cluster.sh, kubectl, jq and a static loadgen, and the command
+#       cluster.sh <args...> in in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1).
+#       The output is plain YAML with no secret value.
+#
+# An image for a commit
+# Outside in-cluster mode, up resolves --dispatch-commit to
+# ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest. A push to main that changes the image's
+# inputs builds and publishes it. For a branch head, run:
+#   gh workflow run release-envoy-listener.yaml --ref <branch>
+# The release run builds and smoke-tests the images. After it succeeds,
+# .github/workflows/image-candidate.yaml publishes the candidate envoy image without attestation
+# and ghcr.io/cybermonklabs/legion/loadtest:<full sha>. The latter contains cluster.sh, its
+# manifests, kubectl, jq and a static loadgen; pass its digest to `cluster.sh run-job --image`.
+# If the envoy image is unavailable, up refuses before creating anything and looks for the newest
+# first-parent ancestor with an image.
 #
 # In-cluster mode (the run's Job in dispatch-scratch, LOADTEST_CLUSTER_IN_CLUSTER=1): cluster.sh
 # runs kubectl on the pod's own ServiceAccount token -- the in-cluster config kubectl reads from
@@ -278,7 +299,8 @@
 # The stored-order check (INFRA-707's oracle): after each step's and each replay's loadgen run,
 # while Dispatch still runs, the runner runs the checker's `stored-order --since <meta.json
 # window_start>`, with the copy's DATABASE_URL on its standard input (never on a command line),
-# within STORED_ORDER_SECONDS. A step that typed runs it twice inside that bound: first over the
+# with a timeout of LOADTEST_STORED_ORDER_SECONDS (default 7200, in whole seconds).
+# A step that typed runs it twice inside that bound: first over the
 # typed documents alone (one --artifact of each), into <step>/stored-order-typed.txt and
 # stored-order-typed.json, so their result stands even when the run that follows times out; then
 # over every document, into <step>/stored-order.txt and <step>/stored-order.json (the checker's
@@ -350,6 +372,36 @@
 # size_bytes, used_before, used_after, used_peak, free_min, samples (each reading with its time)
 # and threshold_pct; a read that failed is a sample with error and no number.
 #
+# Output files
+# The worker keeps each run under LOADTEST_CLUSTER_ROOT/<run id>/ (root defaults to
+# ${TMPDIR:-/tmp}/dispatch-loadtest-cluster). state.json (mode 600) records the namespace, build,
+# image digests, Postgres settings, checker and browser binaries' origins, and run credentials.
+# The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
+# and browsertype), seed.json and seed.meta.json, Postgres's settings and version, and logs/.
+# cgroup.jsonl holds each container's samples every 5 s: at, role, pod, container, usage_usec,
+# throttled_usec, cpu_max, memory_current and inactive_file, or an error with no numbers.
+# phases/<phase> lists steps in starting order; steps/<name>/ holds each step. replay/ holds the
+# parts and unpacked bundle; replay-prepared.json records the template, input digests, build,
+# migrations, checksum and phase timings. commands/<pid> and hold-until keep the heartbeat
+# active; heartbeat.pid and sampler.pid identify the daemons in the run's PID namespace.
+#
+# A step directory holds the `loadgen run` files (see `loadgen run -h`), including cpu.pprof for
+# the window and goroutines.txt, heap.pprof and heap.txt taken at its end. The runner streams
+# heap.txt separately; if that alone is missing, heap-missing.txt says what happened and the
+# step is not marked failed for it. cgroup.json supplies cores, throttling and working set for
+# TABLES.md (see `loadgen cgroup-merge -h`). copy-meta.json describes the copy and its resources;
+# meta.json includes it and the offset between Postgres and loadgen clocks. reset.json describes
+# the database template and NATS replicas (and the reset checksum for a replay). A step also keeps
+# Postgres settings and before/after write counters, disk samples, before/after container restarts,
+# container logs and loadgen.out. step-failed.json records failures with kind, role and detail.
+# Replay steps also keep replay-prepared.json, last-reset.json and envoy-dispatch.json; stored-order
+# and browser typing files are described above.
+#
+# collect writes TABLES.md and STORED-ORDER.md across steps, CODEPATHS.md and codepaths.json per
+# step, and curves/{CURVES.md,curves.csv,KNEES.md,refine.txt}, plus TREND.md for an hour step.
+# See `loadgen tables -h`, `loadgen codepaths -h` and `loadgen curves -h` for what they report.
+# upload/ holds 24 MiB-or-smaller archive parts by phase and the .packed and .uploaded markers.
+#
 # A read-only kubectl exec (psql reads, nats-box reads, the runner's file reads) that fails on a
 # transient API server error (error dialing backend, a refused or reset connection to the API
 # server) is retried once, 5 s later; a write is never retried.
@@ -363,6 +415,14 @@
 # registers anything or starts a daemon, because the pids of one namespace mean nothing in
 # another (a Legion pod gives each role its own over one CLUSTER_ROOT). status and down are not
 # refused: neither registers a command, and down deletes the run's objects and the lock.
+#
+# Clean up after a killed run
+# A killed run leaves the copy and the lock when it cannot run down. Once the last heartbeat is
+# more than 15 minutes old, up reports a stale holder; that alone does not prove abandonment.
+# Ask the issue's holder to confirm before deleting the copy:
+#   cluster.sh down --namespace <ns> --run <id>
+# down removes the run's labelled objects and lock. To keep a copy, use `cluster.sh hold` instead.
+#
 # The daemons stop on their own; a step's runner jobs do not. A step whose command is killed
 # (SIGKILL, an OOM, an interrupted worker turn) leaves loadgen run (job step-NAME, or
 # replay-NAME) and, with --typing, browsertype (typing-NAME) running in the runner pod until they
@@ -370,8 +430,8 @@
 # them with the runner pod; to keep the copy, stop each by the pid it recorded before the next
 # step, in the runner Job's pod (its generated name is state.json's runner_pod):
 #   kubectl -n NS exec RUNNER_POD -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
-# (README.md, "Clean up after a killed run"). What the killed step leaves on this pod ends on its
-# own and stops no job: its disk watcher (pg_disk_watch) and the wait on its runner job
+# /work/logs in that pod lists the jobs; a job with a .rc file has ended. On the worker pod, the
+# killed step's disk watcher (pg_disk_watch) and wait on its runner job
 # (runner_wait, a command substitution the kill does not reach either) are given the step shell's
 # pid and start time, and each ends at its next poll once that shell is gone, recording nothing
 # and stopping nothing -- step names, job names and pods repeat across runs, so an orphan of one
@@ -430,15 +490,16 @@
 # standard input (render_manifest), the stored-order check takes its URL on standard input too
 # (STORED_ORDER_SCRIPT), and browser typing is given none.
 #
-# Every subcommand needs --namespace (no default; a Legion pod's own namespace is builds), and
-# every kubectl call names it. Subcommands after up find the run from the lock's `run` and its
-# directory ${LOADTEST_CLUSTER_ROOT:-$TMPDIR/dispatch-loadtest-cluster}/<run id>/ (state.json, mode
-# 600, holds the digests and the run's random credentials; cgroup.jsonl; steps/; logs/); --run ID
-# names the run instead. Needs kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64,
-# sha256sum, uv (collect), git (up), dispatch (collect --upload-issue), and LOADTEST_REPLAY_ISSUE
-# with DISPATCH_URL and DISPATCH_TOKEN_FILE (replay-prepare's downloads; the issue even with
-# --from-dir, since the manifest names none). In-cluster mode needs no gh, go or git, and run-job
-# needs only jq.
+# Commands against a copy need --namespace (no default; a Legion pod's own namespace is builds).
+# Every kubectl call names it. Subcommands after up find the run from the lock's `run`; --run ID
+# names the run instead. up reads POD_UID and LEGION_ISSUE to identify the lock holder; a Legion
+# pod sets both. run-job passes LEGION_ISSUE to the printed Job, which reads POD_UID from Kubernetes.
+#
+# Operator tools: kubectl, jq, curl, gh, go, setsid, timeout, tar, gzip, base64, sha256sum,
+# uv (collect), git (up) and dispatch (collect --upload-issue). For replay-prepare downloads,
+# set DISPATCH_URL and DISPATCH_TOKEN_FILE. Set LOADTEST_REPLAY_ISSUE even with --from-dir, since
+# the manifest does not name the issue. In-cluster mode needs no gh, go or git; run-job needs
+# only jq.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -448,6 +509,18 @@ ENVOY_DIR=$(cd -- "$here/../.." && pwd)
 REPO_DIR=$(cd -- "$ENVOY_DIR/../.." && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/../common.sh"
+
+# Help needs no run or valid environment. Check the command's own flags and the slot right
+# after a subcommand, before loading settings or parsing required options such as --namespace.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help | help) help_text ;;
+  esac
+  case ${2:-} in
+    -h | --help) help_text ;;
+  esac
+fi
+
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
@@ -766,7 +839,7 @@ parse() {
           OPT[$flag]=1
           shift
         else
-          die "$CMD takes no $1 (cluster.sh with no arguments prints the usage)"
+          die "$CMD takes no $1 (see cluster.sh --help)"
         fi
         ;;
       *)
