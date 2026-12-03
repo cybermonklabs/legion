@@ -1,9 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { loopbackHost } from "@legion/test-fixtures/loopback-host";
+import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { captureDispatch, RebuildCase, rebuild, runStagedCase, scanWithLeakGuard } from "./rebuild";
+import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+
+const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
+setDefaultTimeout(fileRowLimit(agentStandIn));
 
 const fresh = temporaryDirectories("rebuild");
 const servers: Server<undefined>[] = [];
@@ -12,7 +18,7 @@ afterEach(() => {
 });
 
 function listen(fetch: (request: Request) => Response | Promise<Response>): string {
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
+  const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });
   servers.push(server);
   return server.url.origin;
 }
@@ -33,16 +39,16 @@ const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
 function fixture(task = "Decide the next action.") {
   const dir = fresh();
   const objects = new Map<string, string>();
-  const checkouts: string[] = [];
+  const fetches: string[] = [];
   const uploads: string[] = [];
   return {
     dir,
     objects,
-    checkouts,
+    fetches,
     uploads,
     deps: {
-      async checkout(commit: string, directory: string) {
-        checkouts.push(commit);
+      async fetchCommit(commit: string, directory: string) {
+        fetches.push(commit);
         await mkdir(directory);
       },
       async dispatch(_: unknown, paths: readonly string[]) {
@@ -58,7 +64,8 @@ function fixture(task = "Decide the next action.") {
         return JSON.stringify({
           type: "message",
           id: kase.session.entry,
-          timestamp: kase.at,
+          // The task and the cut denote the same instant with different precision.
+          timestamp: "2026-01-01T00:00:00.000Z",
           message: { role: "user", content: [{ type: "text", text: task }] },
         });
       },
@@ -93,13 +100,17 @@ function stagedObject(objects: Map<string, string>, object: string): string {
   return value;
 }
 
+async function checkout(_commit: string, directory: string): Promise<void> {
+  await mkdir(directory);
+}
+
 test("rebuild refuses a case of another repository", async () => {
-  const { dir, deps, checkouts } = fixture();
+  const { dir, deps, fetches } = fixture();
   const repository = "example-org/other-repo";
   await expect(
     rebuild({ ...kase, issue: { ...kase.issue, repository } }, dir, {}, deps)
   ).rejects.toThrow(repository);
-  expect(checkouts).toEqual([]);
+  expect(fetches).toEqual([]);
 });
 
 test("rebuild reads Dispatch as of the case's time", async () => {
@@ -154,7 +165,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
           expect(response.status).toBe(200);
           comments = await response.json();
         },
-        deps.checkout
+        checkout
       );
     },
   });
@@ -190,7 +201,8 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
         run,
         env,
         async (cwd, agent) => {
-          const proc = Bun.spawn(
+          const proc = await spawnWithinAsync(
+            agentStandIn,
             [
               process.execPath,
               "-e",
@@ -204,11 +216,11 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
           if (await gh.exited !== 97) process.exit(1);
         `,
             ],
-            { cwd, env: agent, stderr: "inherit", stdout: "inherit" }
+            { cwd, env: agent }
           );
-          expect(await proc.exited).toBe(0);
+          expect(proc.exitCode, proc.stderr).toBe(0);
         },
-        deps.checkout
+        checkout
       );
     },
   });
@@ -260,6 +272,18 @@ test("rebuild deletes each staged case when its runs end", async () => {
     {},
     {
       ...deps,
+      staging: {
+        ...deps.staging,
+        async put(object, file) {
+          expect((await jsonl(path.join(dir, "rebuild.jsonl"))).at(-1)).toEqual({
+            case: kase.id,
+            event: "staging",
+            object,
+            sha256: expect.any(String),
+          });
+          await deps.staging.put(object, file);
+        },
+      },
       async runJobs(object) {
         for (const id of [1, 2]) {
           const run = path.join(dir, `run-${id}`);
@@ -272,7 +296,7 @@ test("rebuild deletes each staged case when its runs end", async () => {
               finished.push(id);
               if (id === 2) throw runError;
             },
-            deps.checkout
+            checkout
           );
         }
       },
@@ -284,6 +308,7 @@ test("rebuild deletes each staged case when its runs end", async () => {
   expect(uploads).toHaveLength(1);
   expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
     { case: kase.id, event: "scan", result: "clean" },
+    { case: kase.id, event: "staging", object: uploads[0], sha256: expect.any(String) },
     { case: kase.id, event: "staged", object: uploads[0], sha256: expect.any(String) },
     { case: kase.id, event: "deleted", object: uploads[0], sha256: expect.any(String) },
   ]);

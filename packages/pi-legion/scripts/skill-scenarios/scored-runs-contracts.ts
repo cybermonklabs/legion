@@ -23,9 +23,9 @@ const count = z.number().int().nonnegative();
 const positive = z.number().int().positive();
 const httpStatus = z.number().int().min(100).max(599);
 /** A whole git commit id, as `git rev-parse` prints it. */
-const commitId = z.string().regex(/^[0-9a-f]{40}$/);
+export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>`. */
-const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
+export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 /** A GitHub repository, `<owner>/<name>`. */
 const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */

@@ -34,11 +34,14 @@ A Job does not contact production Dispatch; requests for uncaptured paths return
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
-The staging command fetches the case commit without GitHub credentials, reads Dispatch and the named session entry, and scans the exact bundle it will upload with `legion leak-check text`.
+The staging command checks that both session-store file variables are set before fetching the case commit.
+It fetches without GitHub credentials and does not check out a working tree.
+It then reads Dispatch and the named session entry, and scans the exact bundle it will upload with `legion leak-check text`.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
+Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
 The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.
 The staging command then deletes that one object and records its deletion.
-If the staging process is forcibly killed, delete the object recorded in `rebuild.jsonl` after confirming that its Jobs have ended.
+If the staging process is forcibly killed, check whether that object exists and delete it after confirming that its Jobs have ended.
 
 In the build Job, download the object in the trusted setup step, then run:
 
