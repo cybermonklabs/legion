@@ -291,6 +291,7 @@ export interface ChannelDelivery {
     readonly subject: string
     readonly raw: string
     readonly late?: boolean
+    readonly frame?: ConsumerFrame
   }): Promise<boolean>
   /** Latest inbound metadata, most recent first; no envelope body is retained. */
   inbox(): readonly ChannelInboxEntry[]
@@ -703,7 +704,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late }) {
+    enqueue({ subject, raw, late, frame }) {
       const rendered = renderInbound(raw, input.identity.id, subject)
       if (rendered.skip) return tail.then(() => false)
       // A targeted Dispatch delivery the shared renderer could not validate is
@@ -739,7 +740,7 @@ export function createChannelDelivery(input: {
         // A message Dispatch accepted as this session's own turn is never also a card. A failure
         // after that acceptance throws, so the frame is not answered and the listener sends it
         // again, rather than a person's message vanishing into a delivery nobody kept.
-        const routed = await input.router?.()?.route(rendered)
+        const routed = await input.router?.()?.route(rendered, frame)
         if (routed === true) {
           list(rendered)
           return true
@@ -1197,7 +1198,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     let shown: boolean
     try {
-      const queued = delivery.enqueue({ subject: frame.subject, raw: frame.data, late: frame.late })
+      const queued = delivery.enqueue({
+        subject: frame.subject,
+        raw: frame.data,
+        late: frame.late,
+        frame,
+      })
       frame.release()
       shown = await queued
     } catch (error) {

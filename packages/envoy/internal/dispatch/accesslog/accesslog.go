@@ -109,8 +109,11 @@ type recorder struct {
 	// credential is the owner or subject a bearer's credential proved, kept when the bearer then
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
-	credential string
-	messageID  string
+	credential            string
+	messageID             string
+	envoyEnvelopeID       string
+	envoyStoredAt         time.Time
+	pluginReceiptAcceptMS float64
 	// Search fields record the request hash, the primary statement and any fallback.
 	searchKey      string
 	searchShape    string
@@ -317,12 +320,25 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
-// NoteMessageID names the stored message on a direct Send's request line. The id is assigned
-// by the server; no message content is recorded.
-func NoteMessageID(ctx context.Context, id string) {
+// NoteDirectSend records the message and, when present, its settled attempt's Envoy envelope.
+// Both IDs are assigned by the servers. No message content is recorded.
+func NoteDirectSend(ctx context.Context, id, envelopeID string) {
 	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
 		rec.mu.Lock()
 		rec.messageID = id
+		rec.envoyEnvelopeID = envelopeID
+		rec.mu.Unlock()
+	}
+}
+
+// NoteDeliveryAccept records a fresh accept's message ID. A zero storedAt omits both optional
+// fields. The handler supplies only a parsed store time and a validated elapsed duration.
+func NoteDeliveryAccept(ctx context.Context, id string, storedAt time.Time, elapsedMs float64) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.mu.Lock()
+		rec.messageID = id
+		rec.envoyStoredAt = storedAt
+		rec.pluginReceiptAcceptMS = elapsedMs
 		rec.mu.Unlock()
 	}
 }
@@ -463,6 +479,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	messageID := rec.messageID
+	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -504,6 +521,12 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if messageID != "" {
 		attrs = append(attrs, "message_id", messageID)
+	}
+	if envelopeID != "" {
+		attrs = append(attrs, "envoy_envelope_id", envelopeID)
+	}
+	if !storedAt.IsZero() {
+		attrs = append(attrs, "envoy_stored_at", storedAt.Format(time.RFC3339Nano), "plugin_receipt_to_accept_ms", elapsedMs)
 	}
 	if searchKey != "" {
 		attrs = append(attrs, "search_key", searchKey)

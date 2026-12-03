@@ -2131,13 +2131,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the record's limit (`packages/pi-envoy/README.md`, "A person's message from Dispatch").
   const acceptedUserTurn = (
     rendered: RenderInboundResult,
-    acceptedSessionID: string
+    acceptedSessionID: string,
+    frame: ConsumerFrame
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: acceptedSessionID,
       // Asked as the session the accept names as its actor, never as the session open here: the
       // two halves of one accept must not name two sessions.
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => acceptedSessionID),
+      frame,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
@@ -2430,7 +2432,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       } else if (rendered.delivery !== undefined && !addressedSessionOpen()) {
         goBack();
       } else {
-        const accepted = await acceptedUserTurn(rendered, session);
+        const accepted = await acceptedUserTurn(rendered, session, relayed);
         // The pictures the delivered text embeds reach the model beside it, read with the
         // addressed session's own Dispatch bearer, each picture once in this session. They count
         // as shown only once the host took the send: one that throws releases the claim, and the

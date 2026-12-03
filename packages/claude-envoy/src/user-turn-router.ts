@@ -27,7 +27,11 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
+import {
+  type AcceptedUserTurnDelivery,
+  acceptUserTurn,
+  type UserTurnAcceptFrame,
+} from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
@@ -245,7 +249,7 @@ export interface UserTurnRouter {
    * Dispatch has accepted could not be put into the session, so the frame is not answered and the
    * listener sends it again.
    */
-  route(rendered: RenderInboundResult): Promise<boolean>
+  route(rendered: RenderInboundResult, frame?: UserTurnAcceptFrame): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -322,10 +326,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * the steps is the rule itself, and it is stated where the step is written; the comment at
    * the top of this file says what this host puts into it.
    */
-  const accepted = (rendered: RenderInboundResult): Promise<AcceptedUserTurnDelivery | undefined> =>
+  const accepted = (
+    rendered: RenderInboundResult,
+    frame: UserTurnAcceptFrame | undefined,
+  ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
       dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      frame,
       handle: state.handle,
       handled: state.handled,
       rendered,
@@ -537,13 +545,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async route(rendered) {
+    async route(rendered, frame) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         runBtw(btw)
         return true
       }
-      const accept = await accepted(rendered)
+      const accept = await accepted(rendered, frame)
       if (accept === undefined) return false
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {

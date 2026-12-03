@@ -10842,7 +10842,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ActorInput"
+                "$ref": "#/components/schemas/AcceptDeliveryInput"
               }
             }
           },
@@ -15123,6 +15123,32 @@
   },
   "components": {
     "schemas": {
+      "AcceptDeliveryInput": {
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "envoy_stored_at": {
+            "description": "an RFC3339 timestamp",
+            "format": "date-time",
+            "type": "string"
+          },
+          "plugin_receipt_to_accept_ms": {
+            "description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
+            "maximum": 60000,
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
       "AcceptSuggestionResponse": {
         "properties": {
           "anchor": {

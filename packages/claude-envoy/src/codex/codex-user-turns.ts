@@ -1,4 +1,4 @@
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { acceptUserTurn } from "@legion/pi-shared/accept-user-turn"
@@ -60,7 +60,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   }
 
   return {
-    async route(rendered: RenderInboundResult) {
+    async route(rendered, frame) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         runBtw(btw)
@@ -69,6 +69,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const accepted = await acceptUserTurn({
         actorId: options.sessionId(),
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        frame,
         handle: state.handle,
         handled: state.handled,
         rendered,

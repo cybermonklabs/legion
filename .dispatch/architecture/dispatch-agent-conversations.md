@@ -7,3 +7,8 @@ Built (LEGION-232): the live view at `/agents/<session>/live`, `packages/dispatc
 A live output frame can carry two times in epoch milliseconds: the session plugin's `publishedAt` and Dispatch's `relayedAt`.
 Neither is the time of the original message, which the reader still uses for conversation order.
 Replay carries no new publication or relay time.
+
+For an inbound Send, `message_id` links the Send and its fresh accept in the request log.
+The Send log's `envoy_envelope_id` matches `event_id` on the listener's `listener send` line.
+That line records when the listener finished the send, not when its stream stored the frame.
+Oh My Pi, Claude Code and Codex send the frame's store time and their monotonic receipt-to-accept duration with the accept.

@@ -156,8 +156,21 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	accesslog.NoteMessageID(r.Context(), message.ID)
+	noteAgentSend(r.Context(), &message)
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+}
+
+// noteAgentSend uses the settled first attempt already hydrated for the response. A failed,
+// pending or duplicate delivery supplies no envelope for joining the listener's request log.
+func noteAgentSend(ctx context.Context, message *model.Message) {
+	for i := range message.Deliveries {
+		attempt := &message.Deliveries[i]
+		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
+			accesslog.NoteDirectSend(ctx, message.ID, *attempt.EnvelopeID)
+			return
+		}
+	}
+	accesslog.NoteDirectSend(ctx, message.ID, "")
 }
 
 // messageRecovery is the recovery point a keyed message write commits with its message
@@ -207,7 +220,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	accesslog.NoteMessageID(r.Context(), message.ID)
+	noteAgentSend(r.Context(), &message)
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
 
