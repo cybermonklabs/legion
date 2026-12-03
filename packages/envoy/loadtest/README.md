@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-asks`, `refs-shape`, `refs-fetch`, `refs-census`, `server-latency`, `read-limits-verdict`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `listener-census`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seed_asks.go` | `loadgen seed-asks`: plan the ask, comment, reader and inbound-reference populations, write them through Dispatch and verify them through their read routes |
@@ -1115,12 +1115,12 @@ separate distributions to choose body lengths; their interpolation does not also
 aggregate distribution exactly. It writes one byte where the census counted a legacy empty
 comment the API can no longer create.
 
-The `references` field must contain `ordinary` (the same distribution shape) and `largest`
-(exactly twenty `{"edges":[{"kind":"comment","count":123}]}` rows) sorted by total inbound edge
-count, greatest first. Use the source kind from the API's `edges[].node.kind`, not the relation
-name in `edges[].kind`. The committed census contains `null` until these counts are measured;
-the writer and `--plan-only --require-references` refuse it. A plain `--plan-only` can report
-the measured portion and says explicitly that its request total does not include references.
+The committed census's `references` field contains `ordinary` (the same distribution shape) and
+`largest` (exactly twenty `{"edges":[{"kind":"comment","count":123}]}` rows), sorted by total inbound
+edge count, greatest first. Use the source kind from the API's `edges[].node.kind`, not the relation
+name in `edges[].kind`. An unmeasured census can set `references` to `null`; the writer and
+`--plan-only --require-references` refuse it. With `references` set to `null`, a plain
+`--plan-only` reports the measured portion and says its request total does not include references.
 If a combination of source kinds needs edges to different target types, the planner reports it
 instead of substituting a different kind.
 
@@ -1141,8 +1141,9 @@ same harness for both Dispatch commits but a fresh root for each. GNU `dd` must 
 packages/envoy/loadtest/read-limits.sh <commit> [--subscribers-commit <INFRA-7347-merge>]
 ```
 
-Run from `packages/envoy`. `--dry-run` with a commit prints both steps and their commands without
-starting a stack. `--subscribers-commit` leaves the four subscriber routes report-only if omitted,
+Run the command above from the repository root.
+`--dry-run` with a commit prints both steps and their commands without starting a stack.
+`--subscribers-commit` leaves the four subscriber routes report-only if omitted,
 empty, or not an ancestor of the tested commit. It does not change their load.
 
 1. The wrapper builds Dispatch at the given commit and the listener and load generator from the
@@ -1186,7 +1187,8 @@ empty, or not an ancestor of the tested commit. It does not change their load.
 7. The supplemental step resets again, repeats the preflight and uses the same readers. For 30
    minutes it sends one request per second to each route with fewer than 1,000 expected requests
    in the judged run, using `routes-read-limits-rare.txt`. It writes and prints `supplemental.md`
-   separately; no supplemental number affects the judged verdict.
+   separately. Its latency and error counts do not affect the judged verdict, but a missing
+   supplemental report makes the wrapper exit nonzero.
 
 ## The references census
 
