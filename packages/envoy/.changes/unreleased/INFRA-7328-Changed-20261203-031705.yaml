@@ -42,6 +42,9 @@ body: |-
   `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` count the items of no project (a
   conversation's files, a message on no issue) only for a reader who sees every project while a
   project is private.
+  A change of a person's member kind is announced as every other change of what someone sees is, so
+  a full member made limited stops receiving, at once, the events a public project sends on an open
+  `/ws/live` subscription.
 time: 2026-12-03T03:17:05Z
 custom:
     Issue: INFRA-7328

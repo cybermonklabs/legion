@@ -506,6 +506,11 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issues_search_items_queue":   invoker,
 	"messages_search_items_queue": invoker,
 	"search_items_queue_by_id":    invoker,
+
+	// people's statement trigger (migration 20261203201347): it notifies dispatch_access_changed
+	// after a statement that inserts, deletes or changes a person's member kind, and reads and
+	// writes no row, so it passes under any role.
+	"announce_member_kind_changed": invoker,
 }
 
 // heldFunction is one function of schema public as the catalog holds it.
