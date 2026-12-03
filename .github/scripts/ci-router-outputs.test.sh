@@ -186,27 +186,6 @@ got=$(outputs --event pull_request --label lane:dispatch_browser --verdict dispa
 check "neither lane runs when neither filter matches" "$(is "$(value "$got" dispatch_browser)" false)"
 check "nor does the subset" "$(is "$(value "$got" dispatch_browser_pr)" false)"
 
-echo "case: an Envoy API source change selects the CPU record harness without selecting test"
-api_verdicts=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$filters" <<'PY'
-import sys
-from pathlib import Path
-
-import yaml
-
-from ci_filter_coverage import flatten
-from workflow_paths import PathsFilter, UniqueKeyLoader
-
-filters = yaml.load(Path(sys.argv[1]).read_text(), Loader=UniqueKeyLoader)
-path = "packages/envoy/internal/dispatch/api/api.go"
-for name in ("go_cpu_record", "test"):
-    print(f"{name}={str(PathsFilter(flatten(filters[name]), 'some-with-excludes').covers(path)).lower()}")
-PY
-)
-mapfile -t api_verdicts <<<"$api_verdicts"
-got=$(outputs --event merge_group --verdicts false --verdict "${api_verdicts[0]}" --verdict "${api_verdicts[1]}")
-check "the source selects go_cpu_record" "$(is "$(value "$got" go_cpu_record)" true)"
-check "the source does not select test even on a merge group" "$(is "$(value "$got" test)" false)"
-
 echo "case: a verdict for a filter the computed filters do not hold is refused, naming their file"
 set +e
 err=$("$script_dir/ci_router_outputs.py" "$repo/.github/workflows/ci.yaml" --filters "$filters" \

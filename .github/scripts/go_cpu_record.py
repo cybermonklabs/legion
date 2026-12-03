@@ -2375,7 +2375,7 @@ def kept_shell_reports(run: int, cache: KeptCache, verdicts: KeptVerdicts) -> di
     by_harness = defaultdict(list)
     for name, job in cache.jobs[run].items():
         if not kept_job_ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, RACE_LEG_SIX) or any(
-            step.get("name") in (POOL_WAIT_STEP, GO_CPU_RECORD_STEP) or ".test.sh" in step.get("name", "")
+            step.get("name") == POOL_WAIT_STEP or ".test.sh" in step.get("name", "")
             for step in job.get("steps", ())
         )):
             continue

@@ -1247,7 +1247,7 @@ their comment blocks stood in it.
 
 The first job, `changes`, reads the changed paths and uses one dorny/paths-filter filter per job to select the jobs that read them.
 `lint` and `priority-conflicts` run on every change.
-`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `go-cpu-record`, `sessions-script` and `text-checks` also run when `changes` fails.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
 Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 `ci-ok` fails when a job `changes` selected did not succeed.
@@ -2981,7 +2981,7 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `go-cpu-record`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
 When `changes` fails, those jobs still run; `lint` runs on every change anyway.
 `ci-ok` still fails, so the extra runs tell us whether anything else is broken.
 `typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
@@ -3007,6 +3007,8 @@ dispatch-browser-run-reads.test.sh, whose waits of a few seconds are judged agai
 clock, and harness-pool.test.sh, which tests the pool itself, stay steps of their own, run
 before the pool queues any. Every harness step has its own gate, so a change can reach none of
 them; the wait passes `--allow-none` for that run.
+
+The Go CPU record reader's harness reads captured CI records and follows Go imports in fixture modules, so changing the live Envoy module does not select `test` for this harness.
 
 ## Two jobs that call one file
 
@@ -3189,16 +3191,6 @@ whole closure of that build, and a change to any package of the daemon ran thirt
 harnesses and the Bun suites of scripts/ that could not see it. Fail-open with typecheck,
 test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
 ran while it was one of the test job's.
-
-## The go-cpu-record job, and the Envoy reads it took off the test filter
-
-The reader harness compares the nine jobs read by `roundtrips` with the Postgres jobs in `ci-job-envoy-go.yaml` and follows Go imports in the live Envoy module.
-When it was a step of `test`, the step gate's reads made the whole job run for Envoy files that the other harnesses never read.
-Now `go_cpu_record` selects the harness's own job from its gate's reads, including the Envoy source and module files.
-The steps live in `ci.yaml`, already an input to every job, so moving them adds no reusable workflow and does not tie this job's filter to another job's steps.
-It runs on pull requests and merge groups when selected, and still runs when `changes` fails, as it did in `test`.
-The job runs the harness directly with the runner's Bash, Python (including `tarfile` and `lzma`), jq, yq and git.
-It does not compile or run Go code, install dependencies, or start a database.
 
 ## What the docs job builds, and why it declares no timeout-minutes
 

@@ -95,8 +95,6 @@ jobs:
       step_models_chain: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:step_models_chain')) && steps.filter.outputs.step_models_chain || 'false' }}
       # why: .github/ci-notes/ci.md#why-the-private-name-port-harness-has-an-output-of-its-own
       private_names_port: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.private_names_port }}
-      # why: .github/ci-notes/ci.md#the-go-cpu-record-job-and-the-envoy-reads-it-took-off-the-test-filter
-      go_cpu_record: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.go_cpu_record }}
       # why: .github/ci-notes/ci.md#why-the-session-message-wait-suite-has-an-output-of-its-own
       sessions_script: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.sessions_script }}
       # The step gates of the test and tooling-checks jobs, all in one: the paths filter's own list
@@ -461,34 +459,6 @@ jobs:
     uses: ./.github/workflows/ci-job-private-names-port.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-
-  # why: .github/ci-notes/ci.md#the-go-cpu-record-job-and-the-envoy-reads-it-took-off-the-test-filter
-  go-cpu-record:
-    needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.go_cpu_record == 'true') }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Test the Go CPU record's reader
-        run: .github/scripts/go_cpu_record.test.sh
-
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: go-cpu-record
-          changes: ${{ toJSON(needs.changes) }}
-          job-status: ${{ job.status }}
 
   # why: .github/ci-notes/ci.md#what-the-docs-job-builds-and-why-it-declares-no-timeout-minutes
   docs:
@@ -1136,7 +1106,6 @@ jobs:
       - plugin-pack
       - step-models-chain
       - private-names-port
-      - go-cpu-record
       - docs
       - contracts
       - test-fixtures

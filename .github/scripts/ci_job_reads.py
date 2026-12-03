@@ -2856,10 +2856,6 @@ PRIVATE_NAMES_PORT_BUILD = script_run(
     at(PRIVATE_NAMES_PORT_JOB, PRIVATE_NAMES_PORT_STEP), DAEMON, [LEGION_BUILD], mode="build")
 
 
-GO_CPU_RECORD_JOB = "go-cpu-record"
-GO_CPU_RECORD_STEP = "Test the Go CPU record's reader"
-
-
 # The guide-layout step's own reads, declared once, for its gate
 # (.github/ci-gates/tooling-checks.guide_layout.py). The tooling-checks job's filter takes them
 # too, as it takes every step gate's reads: a job's `if:` may test one changes output only

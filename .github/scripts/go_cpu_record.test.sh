@@ -117,8 +117,8 @@
 # job id raised by 10^12 for each place the run stands after the first, and each serves leg 5's
 # artifact as its own. The copy in the second run has the wall_s of its rows of the Postgres
 # packages raised by half, by hand and their CPU left as it was, as a wait on Postgres would.
-# These cases use their own module named as packages/envoy/go.mod is, with five Postgres
-# packages and four others in leg 5, so a change to packages/envoy changes none of them.
+# These cases use a fixture with five Postgres packages and four others in leg 5.
+# F5's package check and the roundtrips and invocation CPU cases use a separate fixture below.
 #
 # The roundtrips cases serve separate jobs pages for `jobs?filter=all&per_page=30&page=<n>`.
 # roundtrips-walls.hand-made.tsv supplies the invocation, plain, half-delay and both full-delay
@@ -347,9 +347,10 @@ run1_fixture "$work/run1"
 # Each of these five Postgres packages reaches storetest through a local bridge.
 # The factors ratios therefore check that indirect imports count as well as direct imports.
 module="$work/module"
+modpath=github.com/sjawhar/envoy
 postgres=(internal/pgmigrate loadtest internal/pglisten internal/dispatch/asof internal/testpg/testdb)
 mkdir -p "$module"
-printf 'module github.com/sjawhar/envoy\n\ngo 1.27.3\n' > "$module/go.mod"
+printf 'module %s\n\ngo 1.27.3\n' "$modpath" > "$module/go.mod"
 for package in "${postgres[@]}" internal/testnats internal/cistore clitest internal/bus/kvrecords; do
   mkdir -p "$module/$package"
   printf 'package p\n\nimport "testing"\n\nfunc TestP(t *testing.T) {}\n' > "$module/$package/p_test.go"
@@ -478,7 +479,7 @@ check "it exits 1" "$(is "$status" 1)"
 check "it names only the skip counter, not the former aggregator" \
   "$(is "$err" "go_cpu_record.py spread: fewer than five successful job-runs, too few for a spread to compare a change against: $skips (0)")"
 
-read_run factors --runs "${six[@]}"
+read_run factors --runs "${six[@]}" --root "$module"
 factors_status=$status
 
 echo "case F1: factors reads the Region, the Worker ID and the image's Version from the captured log excerpts"
@@ -721,8 +722,47 @@ check "an external test also links the package's non-test files" \
 check "a Postgres import in a package with no test file does not count" \
   "$(is "$(pick packages package=no_tests postgres why)" $'no\t-')"
 
-echo "case F5 Envoy: the cipher helper's tests reach the broker harness through ciphertest"
-read_run postgres-packages --root "$script_dir/../../packages/envoy"
+# Keep the package paths and import edges of the captured rows without reading the live module.
+captured_module="$work/captured-module"
+mkdir -p "$captured_module"
+cp "$module/go.mod" "$captured_module/go.mod"
+capture_source() {
+  local file=$1 target=${2:-}
+  local package=${file%/*}
+  mkdir -p "$captured_module/$package"
+  {
+    printf 'package fixture\n'
+    if [[ -n $target ]]; then
+      printf '\nimport _ "%s/%s"\n' "$modpath" "$target"
+    fi
+  } > "$captured_module/$file"
+}
+for file in cmd/cipher/pod_concurrent_e2e_test.go cmd/cipherd/account_powers_test.go \
+  internal/cipher/api/api_test.go internal/cipher/natscallout/hold_budget_test.go \
+  internal/cipher/requests/airlock_test.go internal/cipher/ciphertest/ciphertest.go \
+  internal/holdrecord/holdrecordtest/holdrecordtest.go; do
+  capture_source "$file" internal/cipher/store/storetest
+done
+for file in internal/dispatch/api/agent_activity_test.go internal/dispatch/architecture/importer_record_test.go \
+  internal/dispatch/legion/intake_test.go internal/dispatch/legionfacts/changes_test.go \
+  internal/dispatch/outbox/answer_parties_test.go; do
+  capture_source "$file" internal/dispatch/store/storetest
+done
+capture_source internal/cipher/helper/contract_brokercall_test.go internal/cipher/ciphertest
+capture_source internal/holdrecord/journal_clock_test.go internal/holdrecord/holdrecordtest
+for package in cmd/dispatch-route-adopt internal/cipherclient internal/fold; do
+  capture_source "$package/plain_test.go"
+done
+
+# read_captured <fixture records> <command> <arguments>...: use the captured rows' source fixture.
+read_captured() {
+  local records=$1 command=$2
+  shift 2
+  read_with "$records" "$command" --root "$captured_module" "$@"
+}
+
+echo "case F5 fixture: the cipher helper's tests reach Postgres through ciphertest"
+read_run postgres-packages --root "$captured_module"
 check "it exits 0" "$(is "$status" 0)"
 check "the helper shows its path to the broker harness" "$(contains "$(pick packages package=internal/cipher/helper postgres why)" $'^yes\tinternal/cipher/helper/[^ ][^ ]*_test[.]go imports github[.]com/sjawhar/envoy/internal/cipher/ciphertest, which imports github[.]com/sjawhar/envoy/internal/cipher/store/storetest$')"
 
@@ -881,7 +921,7 @@ def step(symbol, files, match="exact"):
 
 step("SKIP_COUNTER_STEP", "ci-job-envoy-go.yaml")
 step("POOL_WAIT_STEP", "ci-job-test.yaml")
-step("GO_CPU_RECORD_STEP", "ci.yaml ci-job-test.yaml")
+step("GO_CPU_RECORD_STEP", "ci-job-test.yaml")
 step("FORCED_ORDER_STEP", "ci-job-envoy-go-race.yaml")
 step("UPLOAD_EVENTS_STEP", "ci-job-envoy-go.yaml")
 step("CHECK_EVENTS_STEP", "ci-job-envoy-go.yaml")
@@ -933,7 +973,6 @@ route_cpu=1796207787269220657-36569
 api_cpu=1796235115901761990-4018
 stat_cpu=1796235205626365009-9098
 solo="$alone:solo:internal/cipher/helper"
-modpath=github.com/sjawhar/envoy
 rt_start=1796207600
 rt_time=2026-12-02T10:33:20
 
@@ -1116,7 +1155,7 @@ jq -cs --arg summary $'storetest clones: n=12 wait_s=1.250 wait_max_s=0.500 crea
   "$clone_art/$default_inv.jsonl" > "$clone_events"
 cp "$clone_events" "$clone_art/$default_inv.jsonl"
 
-read_with "$rt" roundtrips --runs 91001
+read_captured "$rt" roundtrips --runs 91001
 check "one plain run exits 0, prints no error and removes downloads" "$(is "$status:$err:$left" 0::)"
 check "leg 2 uses the real rerun job; the carried-over leg 1 uses the original job and artifact" \
   "$(is "$(pick 'roundtrips jobs' "job=$leg2" id attempt conclusion)|$(pick 'roundtrips jobs' "job=$leg1" id attempt)" \
@@ -1148,9 +1187,9 @@ check "a short control keeps its CPU window and the before/after sample times" \
   "$(is "$(pick 'roundtrips rows' "key=$control1" start end wall_s localhost_sampling localhost_bracket)" \
     $'1796207600.000000\t1796207600.046000\t0.046\tbracketed\t1796207599.990000,1796207600.200000')"
 
-read_with "$rt" roundtrips --runs 91009
+read_captured "$rt" roundtrips --runs 91009
 check "one default run passes" "$(is "$status" 0)"
-read_with "$rt" roundtrips "${full[@]}" --alone-runs 91007 91008
+read_captured "$rt" roundtrips "${full[@]}" --alone-runs 91007 91008
 check "the eight hand-made runs pass with plain, half-delay, full-delay and alone arms" "$(is "$status:$err" 0:)"
 verdict() { pick 'roundtrips estimates' "key=$leg2:$1:internal/cipher/helper" N bound_s estimate_s verdict t3; }
 check "half the wall names; 0.49 of wall does not" \
@@ -1191,7 +1230,7 @@ probe="$rt/artifacts/go-test-events-$guard_job/pg/roundtrips-postgres.tsv"
 mv "$probe" "$work/guard-load"
 awk -F '\t' -v OFS='\t' -v at="$((rt_start+4)).000001" \
   '$1 == at && $2 == "load" && $3 == "localhost" { $5 -= 100 } { print }' "$work/guard-load" > "$probe"
-read_with "$rt" roundtrips "${full[@]}" --guard-job "$guard_job" --guard-job "$guard_leg1"
+read_captured "$rt" roundtrips "${full[@]}" --guard-job "$guard_job" --guard-job "$guard_leg1"
 check "a row both full-delay arms name remains named, and each guard applies to its own job name" \
   "$(is "$status:$(verdict half-bound)|$(pick 'roundtrips guarded estimates' "key=$helper" guard_job full_delay_arm N bound_s)|$(pick 'roundtrips guarded estimates' "key=$leg1:same:internal/cipher/helper" guard_job | sort -u)" \
     "0:"$'5000\t5\t3.5\tnamed\tno|'"$guard_job"$'\tall\t5000\t5\n'"$guard_job"$'\twithout guarded job\t5000\t5|'"$guard_leg1")"
@@ -1207,10 +1246,10 @@ for run in 91003 91004; do
   mv "$work/guard-binding-$run" "$art/binding.jsonl"
 done
 
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "without an alone arm its estimate is not sampled, but the bound remains" \
   "$(is "$status:$(pick 'roundtrips estimates' "key=$solo" N basis bound_s estimate_s)" $'0:10000\tidle-added\t10\tnot sampled (alone)')"
-read_with "$rt" roundtrips --runs 91001 91002 --delay-runs 91003 91004
+read_captured "$rt" roundtrips --runs 91001 91002 --delay-runs 91003 91004
 check "without a half-delay arm all estimates are not judged" \
   "$(is "$status:$(pick 'roundtrips estimates' basis=load-added verdict | sort -u):$(pick 'roundtrips estimates' basis=idle-added verdict | sort -u)" \
     '0:not judged:not judged')"
@@ -1244,7 +1283,7 @@ for run in 91003 91004 91005 91006; do
   jq -c --argjson elapsed "$elapsed" 'if .Action == "pass" then .Elapsed=$elapsed else . end' \
     "$work/binding-$run.jsonl" > "$events"
 done
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "the package binds at the serial mean growth of 525 and 1020 us, not at the nominal delay" \
   "$(is "$status:$(pick 'roundtrips estimates' "key=$leg2:binding:internal/cipher/helper" half_added_us full_added_us verdict)" \
     $'0:525\t1020\tnamed')"
@@ -1265,7 +1304,7 @@ for run in 91001 91002; do
   awk -F '\t' -v OFS='\t' '$2 == "idle" && $3 == "localhost" && $4 == "serial" && ++trip % 2 == 0 { $5 += 300 } { print }' \
     "$work/chain-wait-$run.tsv" > "$probe"
 done
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "a fixed wait outlasting the plain even chain fails its binding check" \
   "$(is "$status:$(pick 'roundtrips method' "where=$leg2_localhost" check figures result | grep -F $'chain-binding\t')" \
     $'1:chain-binding\thalf_added_ms_per_trip=0.5 full_added_ms_per_trip=1 plain_ms=2.5 half_ms=2.9 full_ms=3.9 line_at_zero_ms=1.9 range_ms=0\tfails')"
@@ -1276,7 +1315,7 @@ done
 rt_refuses() {
   local reason=$1
   shift
-  read_with "$rt" roundtrips "$@"
+  read_captured "$rt" roundtrips "$@"
   check "$reason is refused on stderr before any table" "$(is "$status:$(contains "$err" "$reason"):$out" 1:true:)"
 }
 echo "case R2: invalid inputs, inventories and calibration"
@@ -1288,7 +1327,7 @@ rt_refuses 'different modes' --runs 91001 91007
 rt_refuses 'not allowed in --runs' --runs 91003
 plain_job=$(rt_job 91001 1)
 rt_refuses "--guard-job $plain_job: no such job in --delay-runs" "${full[@]}" --guard-job "$plain_job"
-read_with "$rt" roundtrips --runs 91001 --guard-job not-a-job
+read_captured "$rt" roundtrips --runs 91001 --guard-job not-a-job
 check "an invalid guard job id exits 2 before downloading anything" \
   "$(is "$status:$calls:$(contains "$err" "argument --guard-job: 'not-a-job' is no job id")" 2::true)"
 cp "$rt/run-91003.json" "$work/other-sha"
@@ -1315,7 +1354,7 @@ cp "$page" "$work/one-page"
 jq -c '.jobs[:-1] as $jobs | {total_count:31,jobs:($jobs+[range(($jobs|length);30)|{id:.,name:("unrelated "+tostring)}])}' \
   "$work/one-page" > "$page"
 jq -c '{total_count:31,jobs:[.jobs[-1]]}' "$work/one-page" > "$rt/jobs-91001-all-p2.json"
-read_with "$rt" roundtrips --runs 91001
+read_captured "$rt" roundtrips --runs 91001
 check "all-attempt jobs finds natslive on the second page and reads no third page" \
   "$(is "$status:$(count_calls '/jobs[?]filter=all&per_page=30&page=[12]$'):$(count_calls '/jobs[?]filter=all&per_page=30&page=3$')" 0:2:0)"
 rm "$rt/jobs-91001-all-p2.json"
@@ -1338,7 +1377,7 @@ mv "$work/removed-invocation" "$race_art/race-impossible-internal-dispatch-api-p
 printf '%s\t%s\n' half-bound private > "$art/pg/services.tsv"
 rt_load "$art/pg/roundtrips-private.tsv" "$rt_start.100000" 7200 4800
 sed '/load/d' "$art/pg/roundtrips-postgres.tsv" >> "$art/pg/roundtrips-private.tsv"
-read_with "$rt" roundtrips --runs 91001
+read_captured "$rt" roundtrips --runs 91001
 check "the declared second service uses its own samples and does not share with another service" \
   "$(is "$status:$(pick 'roundtrips rows' "key=$helper" service localhost_p50_us shared)" $'0:private\t7200\talone')"
 rm "$art/pg/roundtrips-private.tsv"
@@ -1351,7 +1390,7 @@ sed '/load/d' "$work/with-load" > "$skip_art/pg/roundtrips-postgres.tsv"
 rt_load "$skip_art/pg/roundtrips-postgres.tsv" 1796207580.000000 500
 rt_refuses 'control:internal/dispatch/api:test:1.*UNKNOWN' --runs 91001
 rt_load "$skip_art/pg/roundtrips-postgres.tsv" 1796207600.200000 600
-read_with "$rt" roundtrips --runs 91001
+read_captured "$rt" roundtrips --runs 91001
 check "with a sample within 10 s, the bracket gives both neighbors' times even if one is farther away" \
   "$(is "$status:$(pick 'roundtrips rows' "key=$control1" localhost_sampling localhost_bracket)" \
     $'0:bracketed\t1796207580.000000,1796207600.200000')"
@@ -1376,7 +1415,7 @@ art="$rt/artifacts/go-test-events-$(rt_job 91003 0)"
 probe="$art/pg/roundtrips-postgres.tsv"
 mv "$probe" "$work/valid-tsv"
 sed $'s/delayed\tlocalhost\tconcurrent\t2000/delayed\tlocalhost\tconcurrent\t1000/' "$work/valid-tsv" > "$probe"
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "a bad concurrent calibration invalidates the method and every verdict" \
   "$(is "$status:$(pick 'roundtrips method' check=concurrent-delay result | sort -u | paste -sd ,):$(pick 'roundtrips estimates' basis=load-added verdict | sort -u)" \
     '1:fails,holds:method invalid')"
@@ -1404,7 +1443,7 @@ for run in 91003 91004; do
     { print }
   ' "$work/batch-$run.tsv" > "$probe"
 done
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "batch growth of 0.99% holds, 1.01% fails, 6,462 us of 1,019,000 us holds, and exactly 1% holds" \
   "$(is "$status:$(for run in 91003 91004; do
     for path in localhost container; do
@@ -1431,7 +1470,7 @@ for run in 91002 91003 91004 91005 91006; do
   mv "$probe" "$work/sleep-$run.tsv"
   sed -E "/$kind"$'\tlocalhost\tsleep\t'"/s/1000000$/$slept/" "$work/sleep-$run.tsv" > "$probe"
 done
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "a sleep 4.9 ms longer holds; 5.1 ms and 5 ms fail; a shorter sleep holds" \
   "$(is "$status:$(for run in 91003 91004 91005 91006; do
     pick 'roundtrips method' "where=$leg1 ($(rt_job "$run" 0)) / postgres / localhost" check figures result |
@@ -1450,7 +1489,7 @@ for run in 91003 91004 91005 91006; do
   jq -c --argjson elapsed "$elapsed" 'if .Action == "pass" then .Elapsed=$elapsed else . end' \
     "$rt/legion-$run" > "$events"
 done
-read_with "$rt" roundtrips "${full[@]}"
+read_captured "$rt" roundtrips "${full[@]}"
 check "naming the NATS negative control invalidates every verdict, even with the calibrations intact" \
   "$(is "$status:$(pick 'roundtrips method' check=negative-control result | sort | paste -sd ,):$(pick 'roundtrips estimates' basis=load-added verdict | sort -u)" \
     '1:fails,holds:method invalid')"
@@ -1465,7 +1504,7 @@ for run in 91001 91002 91003 91004 91005 91006; do
   # Keep the job's CPU and probe evidence but remove the control from every arm.
   rt_binary "$art" same internal/fold 0 10 1
 done
-read_with "$rt_missing" roundtrips "${full[@]}"
+read_captured "$rt_missing" roundtrips "${full[@]}"
 check "a missing negative control invalidates the method and names internal/dispatch/legion" \
   "$(is "$status:$(contains "$out" '^method invalid$'):$(pick 'roundtrips method' where=internal/dispatch/legion check figures result)" \
     $'1:true:negative-control\tno estimate rows\tfails')"
@@ -1504,7 +1543,7 @@ for old_id in "$skip_b" "$skip_shared"; do
       rt_load "$skip_art/pg/roundtrips-postgres.tsv" "$after" 600
     done < <(jq -r 'select((.binary | endswith(".test")) and (.args|all(startswith("-test.list")|not))) |
       [(.start*1000000|round), ((.start+.wall_s)*1000000|round)] | @tsv' "$skip_art"/cpu/*.json)
-    read_with "$rt" roundtrips --runs 91009
+    read_captured "$rt" roundtrips --runs 91009
     check "the captured first and second API controls keep their ranked keys" \
       "$(is "$status:$(pick 'roundtrips rows' "key=$control1" row_id)|$(pick 'roundtrips rows' "key=$control2" row_id)" "0:$first_control|$second_control")"
     check "the first captured API control has the real window; the hand-made samples bracket it" \
@@ -1518,7 +1557,7 @@ for old_id in "$skip_b" "$skip_shared"; do
     jq -c --slurpfile first "$first" '.start=$first[0].start' "$second" > "$work/swapped-second"
     mv "$work/swapped-first" "$first"
     mv "$work/swapped-second" "$second"
-    read_with "$rt" roundtrips --runs 91009
+    read_captured "$rt" roundtrips --runs 91009
     check "swapping those starts reverses the rank-to-row mapping without renaming selectors" \
       "$(is "$status:$(pick 'roundtrips rows' "key=$control1" row_id)|$(pick 'roundtrips rows' "key=$control2" row_id)" \
         "0:$second_control|$first_control")"
@@ -1530,13 +1569,13 @@ import json
 from pathlib import Path
 import sys
 
-artifact, history = map(Path, sys.argv[1:])
+artifact, history, root = map(Path, sys.argv[1:])
 job = json.loads(history.read_text())["jobs"][1]
 binaries = r.invocation_rows({"name":job["name"], "job":job}, r.read_rows(artifact / "cpu")[0],
-                             r.artifact_invocations(artifact), "github.com/sjawhar/envoy", lambda _: True)
+                             r.artifact_invocations(artifact), r.module_of(root), lambda _: True)
 row, = [row for row in binaries if row.package == "cmd/dispatch-route-adopt"]
 print(row.key, r.unix_us(row.start), row.wall_s, sep="\t")
-' "$skip_art" "$fixtures/jobs-skip-history.excerpt.json")
+' "$skip_art" "$fixtures/jobs-skip-history.excerpt.json" "$captured_module")
     check "events win when two widened job steps both hold the captured route adopter's start" \
       "$(is "$overlap" "$skips:route-adopter:cmd/dispatch-route-adopt"$'\t1796207292.710921\t11.802')"
   fi
@@ -1560,7 +1599,7 @@ capture_solo="$alone:alone-cmd-cipher:cmd/cipher"
 first_api=1796235164376027266-4981
 second_api=1796235167533844451-5105
 
-read_with "$captured" roundtrips --runs "$default"
+read_captured "$captured" roundtrips --runs "$default"
 check "the captured default command exits 0" "$(is "$status:$err" 0:)"
 check "the carried-over leg 2 reads attempt 1 and the rerun alone reads attempt 2" \
   "$(is "$(pick 'roundtrips jobs' "job=$leg2" id attempt)|$(pick 'roundtrips jobs' "job=$alone" id attempt)" \
@@ -1599,7 +1638,7 @@ jq -c --slurpfile cpu "$capture_skip/cpu/$second_api.json" '.start=$cpu[0].start
   "$capture_skip/cpu/$first_api.json" > "$changed_skip/cpu/$first_api.json"
 jq -c --slurpfile cpu "$capture_skip/cpu/$first_api.json" '.start=$cpu[0].start' \
   "$capture_skip/cpu/$second_api.json" > "$changed_skip/cpu/$second_api.json"
-read_with "$capture_variant" roundtrips --runs "$default"
+read_captured "$capture_variant" roundtrips --runs "$default"
 check "swapping the two captured starts makes the exact selector check fail" \
   "$(is "$status:$(is "$(api_rank_signature)" "$signature"):$(pick 'roundtrips rows' "key=$control1" row_id)" "0:false:$second_api")"
 
@@ -1608,11 +1647,11 @@ cp -R "$captured" "$capture_variant"
 changed_skip="$capture_variant/artifacts/go-test-events-$skip_h"
 awk -F '\t' '$2!="load" || $1<1796235154.376027 || $1>1796235174.428611' \
   "$capture_skip/pg/roundtrips-postgres.tsv" > "$changed_skip/pg/roundtrips-postgres.tsv"
-read_with "$capture_variant" roundtrips --runs "$default"
+read_captured "$capture_variant" roundtrips --runs "$default"
 check "erasing the captured first control's neighboring 10 s refuses the run by row key" \
   "$(is "$status:$(contains "$err" "$control1:.*UNKNOWN"):$out" 1:true:)"
 
-read_with "$captured" coverage --run "$default"
+read_captured "$captured" coverage --run "$default"
 check "coverage also reports the carried-over leg's original artifact id and attempt" \
   "$(is "$status:$(pick 'coverage: run' "job=$leg2" id attempt)" $'0:143658482392\t1')"
 with_controls="$status:$out"
@@ -1620,7 +1659,7 @@ capture_variant="$work/captured-without-non-top-level"
 cp -R "$captured" "$capture_variant"
 changed_skip="$capture_variant/artifacts/go-test-events-$skip_h"
 rm -r -- "$changed_skip/controls" "$changed_skip/pg"
-read_with "$capture_variant" coverage --run "$default"
+read_captured "$capture_variant" coverage --run "$default"
 check "coverage ignores the real artifact's nested controls and pg/" \
   "$(is "$with_controls" "0:$out")"
 
@@ -1628,11 +1667,11 @@ capture_variant="$work/captured-missing-5433"
 cp -R "$captured" "$capture_variant"
 changed_race="$capture_variant/artifacts/go-test-events-$race_id"
 rm "$changed_race/cpu/$stat_cpu.json" "$changed_race/$stat_inv.jsonl"
-read_with "$capture_variant" roundtrips --runs "$default"
+read_captured "$capture_variant" roundtrips --runs "$default"
 check "losing the real 5433 event and CPU record refuses the declared invocation" \
   "$(is "$status:$(contains "$err" 'race-impossible-internal-dispatch-api-pg-stat.*no CPU row'):$out" 1:true:)"
 
-read_with "$captured" roundtrips --runs "${captured_plain[0]}"
+read_captured "$captured" roundtrips --runs "${captured_plain[0]}"
 check "the captured plain alone artifact passes and has no sampler" \
   "$(is "$status:$(pick 'roundtrips rows' "key=$capture_solo" localhost_sampling)" '0:not sampled (alone)')"
 for service_and_job in 'pg-stat-statements 143658663258' 'postgres 143658663231'; do
@@ -1640,12 +1679,12 @@ for service_and_job in 'pg-stat-statements 143658663258' 'postgres 143658663231'
   capture_variant="$work/captured-missing-delay-$job"
   cp -R "$captured" "$capture_variant"
   sed "/service=$service /d" "$captured/logs/$job.txt" > "$capture_variant/logs/$job.txt"
-  read_with "$capture_variant" roundtrips --runs "${captured_plain[0]}" --delay-runs "${captured_full[0]}"
+  read_captured "$capture_variant" roundtrips --runs "${captured_plain[0]}" --delay-runs "${captured_full[0]}"
   check "removing the captured $job netem line for $service is refused" \
     "$(is "$status:$(contains "$err" "no netem delay 1ms for $service"):$out" 1:true:)"
 done
 
-read_with "$captured" roundtrips "${captured_judge[@]}" --alone-runs "${captured_alone[@]}"
+read_captured "$captured" roundtrips "${captured_judge[@]}" --alone-runs "${captured_alone[@]}"
 check "the captured plain, half-delay, full-delay and alone runs pass the method checks" \
   "$(is "$status:$err:$(contains "$out" '^method invalid$')" '0::false')"
 method_results() {
@@ -1664,11 +1703,11 @@ check "the real alone row uses the measured idle addition, but its estimate uses
   "$(is "$(pick 'roundtrips estimates' "key=$capture_solo" plain_wall_s full_wall_s added_us N basis bound_s estimate_s)" \
     $'7.6915\t8.0795\t998\t388.7775551\tidle-added\t0.05345691383\t0.1584268537')"
 
-read_with "$captured" roundtrips "${captured_judge[@]}"
+read_captured "$captured" roundtrips "${captured_judge[@]}"
 check "without the captured alone arm, the idle-added bound still prints, without an estimate" \
   "$(is "$status:$(pick 'roundtrips estimates' "key=$capture_solo" basis bound_s estimate_s)" \
     $'0:idle-added\t0.05345691383\tnot sampled (alone)')"
-read_with "$captured" roundtrips "${captured_delay[@]}" --alone-runs "${captured_alone[@]}"
+read_captured "$captured" roundtrips "${captured_delay[@]}" --alone-runs "${captured_alone[@]}"
 check "without the captured half-delay arm every row is not judged" \
   "$(is "$status:$(pick 'roundtrips estimates' basis=load-added verdict | sort -u):$(pick 'roundtrips estimates' basis=idle-added verdict | sort -u)" \
     '0:not judged:not judged')"
@@ -1786,7 +1825,7 @@ k_wall "$race_h" 92102 230
 for dir in "$race_b" "$race_h"; do
   run=92101
   [[ $dir != "$race_h" ]] || run=92102
-  read_with "$dir" cpu --by-invocation --run "$run"
+  read_captured "$dir" cpu --by-invocation --run "$run"
   title="invocations: $race"
   check "both API CPU and wall pairs stay separate in run $run" \
     "$(is "$status:$(pick "$title" "key=$default_key" cpu_s wall_s):$(pick "$title" "key=$pg_stat" cpu_s wall_s)" \
@@ -1798,7 +1837,7 @@ check "a matched outside binary is subtotalled separately under the package afte
 outside="$k/race-row-outside-windows"
 cp -R "$race_b" "$outside"
 k_change "$outside/artifacts/go-test-events-$race_id/cpu/$api_cpu.json" '.start=1'
-read_with "$outside" cpu --by-invocation --run 92101
+read_captured "$outside" cpu --by-invocation --run 92101
 check "a CPU row outside both invocation windows exits 1 and is named" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: no invocation window holds start")" '1:true')"
 overlapping="$k/race-overlapping-api-windows"
@@ -1807,7 +1846,7 @@ art="$overlapping/artifacts/go-test-events-$race_id"
 jq -c -s '.[0]' "$art/$default_inv.jsonl" > "$art/overlap"
 cat "$art/$stat_inv.jsonl" >> "$art/overlap"
 mv "$art/overlap" "$art/$stat_inv.jsonl"
-read_with "$overlapping" cpu --by-invocation --run 92101
+read_captured "$overlapping" cpu --by-invocation --run 92101
 check "a CPU row held by both invocation windows exits 1 and is named" \
   "$(is "$status:$(contains "$err" "CPU row $api_cpu: multiple invocation windows")" '1:true')"
 
@@ -1819,7 +1858,7 @@ k_captured "$skip_base" 46861406433 "$skip_b" jobs-46861406433-p1.json
 k_captured "$skip_second" 46858948632 "$skip_shared" jobs-46858948632-p1.json
 k_captured "$skip_head" 46936024858 "$skip_h" jobs-46936024858.envoy-go.excerpt.json
 skip_title="invocations: $skips"
-read_with "$skip_base" cpu --by-invocation --run 46861406433
+read_captured "$skip_base" cpu --by-invocation --run 46861406433
 base_cases=$(pick "$skip_title" invocation=control key test_run)
 base_subtotals=$(pick "invocation subtotals: $skips" 'package=<job total>' test_cpu_s outside_cpu_s control_cpu_s total_cpu_s)
 check "the B artifact's route adopter is matched and the API control rows keep their exact keys" \
@@ -1839,25 +1878,25 @@ check "the job total includes list but not run rows and agrees with the log" \
 skip_missing="$k/skip-route-events-deleted"
 cp -R "$skip_base" "$skip_missing"
 rm "$skip_missing/artifacts/go-test-events-$skip_b/route-adopter.jsonl"
-read_with "$skip_missing" cpu --by-invocation --run 46861406433
+read_captured "$skip_missing" cpu --by-invocation --run 46861406433
 check "deleting the route adopter's events fails and names its CPU row" \
   "$(is "$status:$(contains "$err" "CPU row $route_cpu: no invocation window")" '1:true')"
 skip_outside="$k/skip-route-start-outside-events"
 cp -R "$skip_base" "$skip_outside"
 k_change "$skip_outside/artifacts/go-test-events-$skip_b/cpu/$route_cpu.json" '.start=1796207786.1'
-read_with "$skip_outside" cpu --by-invocation --run 46861406433
+read_captured "$skip_outside" cpu --by-invocation --run 46861406433
 check "the route step alone cannot match its row outside the events window" \
   "$(is "$status:$(contains "$err" "CPU row $route_cpu: no invocation window")" '1:true')"
 skip_overlap="$k/skip-control-shares-step-second"
 cp -R "$skip_base" "$skip_overlap"
 k_change "$skip_overlap/artifacts/go-test-events-$skip_b/cpu/$first_control.json" '.start=1796207545.25'
-read_with "$skip_overlap" cpu --by-invocation --run 46861406433
+read_captured "$skip_overlap" cpu --by-invocation --run 46861406433
 check "an unmatched control in the second shared with another step fails, named" \
   "$(is "$status:$(contains "$err" "CPU row $first_control: no invocation window")" '1:true')"
-read_with "$skip_second" cpu --by-invocation --run 46858948632
+read_captured "$skip_second" cpu --by-invocation --run 46858948632
 check "the other B artifact's route adopter matches events at 10:28:12.71Z despite the shared second" \
   "$(is "$status:$(pick "$skip_title" "key=$route" start)" '0:1796207292.710921')"
-read_with "$skip_head" cpu --by-invocation --run 46936024858
+read_captured "$skip_head" cpu --by-invocation --run 46936024858
 head_cases=$(pick "$skip_title" invocation=control key test_run)
 check "nested control events create no invocation, and the control keys match the earlier capture" \
   "$(is "$status:$(sort <<< "$head_cases")" "0:$(sort <<< "$base_cases")")"
@@ -2381,13 +2420,10 @@ mv "$log.new" "$log"
 kept_read "$kept_variant" "$kept_changed_shell"
 kept_expect "a changed harness not run at head fails by name" 1 'no job ran harness .github/scripts/go_cpu_record.test.sh'
 
-# Leave the router harness in test and serve the CPU reader's same verdicts as a direct step.
+# Serve the CPU reader's verdicts as a direct step of test, with the router still in its pool.
 k_change "$kept_variant/jobs-93002-all-p1.json" \
-  '.jobs += [{id: 93026, run_id: 93002, run_attempt: 1, name: "go-cpu-record",
-              status: "completed", conclusion: "success",
-              steps: [{name: "Test the Go CPU record\u0027s reader", conclusion: "success"}]}] |
-    .total_count=(.jobs|length)'
-direct_log="$kept_variant/logs/93026.txt"
+  '.jobs[0].steps += [{name: "Test the Go CPU record\u0027s reader", conclusion: "success"}]'
+direct_log="$log"
 awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
     print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
     print $1 " ##[endgroup]"
@@ -2395,11 +2431,10 @@ awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
     next
   }
   keep && /##\[endgroup\]/ { exit }
-  keep { print }' "$kept_shell/logs/$shell_job.txt" > "$direct_log"
+  keep { print }' "$kept_shell/logs/$shell_job.txt" >> "$direct_log"
 kept_read "$kept_variant" "$kept_changed_shell"
-check "the CPU reader can move from test's pool to a direct step in go-cpu-record" \
-  "$(is "$status:$(pick 'kept jobs' "id=$shell_job" job):$(pick 'kept jobs' id=93026 job)" \
-    '0:test / test:go-cpu-record')"
+check "kept reads the CPU reader's direct step in test alongside the pooled router harness" \
+  "$(is "$status:$(pick 'kept jobs' run=93002 job)" '0:test / test')"
 grep -vF 'PASS: four runs exit 2' "$direct_log" > "$direct_log.new"
 mv "$direct_log.new" "$direct_log"
 kept_read "$kept_variant" "$kept_changed_shell"
