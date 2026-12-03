@@ -314,8 +314,6 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	// The implementer's row is read on the scope of the task whose branch the pull request is on
-	// (pullRequestScope), as every fact of a pull request reads it.
 	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
 	if err != nil {
 		return intake.Result{}, err
