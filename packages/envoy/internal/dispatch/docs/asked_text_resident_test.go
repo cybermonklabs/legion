@@ -378,3 +378,16 @@ func (room askedTextRoom) read(t *testing.T, service, cold *Service, artifactID,
 	}
 	return withBlocks
 }
+
+func residentReadBuildsMethod(t *testing.T, service *Service) func() int64 {
+	t.Helper()
+	method := reflect.ValueOf(service).MethodByName("ResidentReadBuildsForTest")
+	if !method.IsValid() {
+		t.Fatalf("ResidentReadBuildsForTest: no such method on *Service")
+	}
+	read, ok := method.Interface().(func() int64)
+	if !ok {
+		t.Fatalf("ResidentReadBuildsForTest has type %v, want func() int64", method.Type())
+	}
+	return read
+}
