@@ -17,20 +17,26 @@ import (
 )
 
 // The tests here drive a service's admission of settles and evictions and its shutdown's waits for
-// them (settles, evictions, stopAccepting, waitSettles, waitEvictions) on a service of the parts
-// those use: a ygo server, which a failed room's eviction closes the room on, and the settlement
-// timers' register on a fake clock, which only the test moves. No New built it and no database is
-// open: the settle is a settlement timer armed through the service's own admission
-// (scheduleSettleAfterLocked) on a record the service does not hold, so its callback, once the
-// fake reaches it, finds the record gone and settles nothing.
+// them (settles, evictions, stopAccepting, admit, waitSettles, waitEvictions) on a service of the
+// parts those use: a ygo server, which a failed room's eviction closes the room on, and the
+// settlement timers' register on a fake clock, which only the test moves. No New built it and no
+// database is open: the settle admitted before the stop is a settlement timer armed through the
+// service's own admission (scheduleSettleAfterLocked) on a record the service does not hold, so its
+// callback, once the fake reaches it, finds the record gone and settles nothing; and the settle
+// asked for after the stop asks the gate itself (admit on settles), the call settleOwedNow makes,
+// since settleOwedNow reads the pending-settlement row before it asks and no database holds one.
 
 // A settle and an eviction admitted before the stop keep the shutdown's waits waiting until each
-// is let go, and the stop admits neither a settle nor the gated eviction a replaced history
-// starts (closeRoomOnReplacedHistory): stopAccepting stops both groups at one moment, under
-// gateMu. The settle is held by its timer, which only the fake's move fires; the eviction by its
-// stand-in (beforeFailedEviction). A close of the replaced history, had the stop admitted one,
-// would wait at its stand-in (beforeCloseBehindHeadLock) on the room the test keeps resident,
-// counted, and the wait for evictions would never return.
+// is let go, and the gate refuses a settle and an eviction asked for after the stop: stopAccepting
+// stops both groups at one moment, under gateMu. The settle asked for is the count settleOwedNow
+// asks admit for on settles, with no read of stopping before it, so only settles' stop refuses it;
+// the eviction is the gated one a replaced history starts (closeRoomOnReplacedHistory), which asks
+// admit on evictions the same way. A settle scheduled after the stop (scheduleSettleAfterLocked)
+// arms no timer either, but it returns at its advisory read of stopping before it asks the gate.
+// The admitted settle is held by its timer, which only the fake's move fires; the admitted
+// eviction by its stand-in (beforeFailedEviction). A close of the replaced history, had the stop
+// admitted one, would wait at its stand-in (beforeCloseBehindHeadLock) on the room the test keeps
+// resident, counted, and the wait for evictions would never return.
 func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmittedOnes(t *testing.T) {
 	t.Parallel()
 	settleClock := clocktest.New(time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC))
@@ -87,12 +93,22 @@ func TestAServiceThatStoppedAcceptingAdmitsNoSettleOrEvictionAndWaitsForTheAdmit
 
 	service.stopAccepting()
 
+	// settleOwedNow asks the gate for a settle count of its own with no read of stopping before
+	// it, so settles' stop alone refuses it. A count the gate gave is released before the test
+	// fails, so no wait of the test's or of its cleanups holds on a count nobody releases.
+	if service.admit(&service.settles) {
+		service.settles.Done()
+		t.Fatal("the gate admitted a settle asked for after the stop, want settles to refuse it")
+	}
+	// A settle scheduled after the stop returns at scheduleSettleAfterLocked's advisory read of
+	// stopping, which stopAccepting stored, and never asks the gate: this shows that read arms no
+	// timer, and would pass were settles not stopped.
 	late := newRoomState()
 	late.mu.Lock()
 	service.scheduleSettleAfterLocked("late", late, time.Hour)
 	late.mu.Unlock()
 	if late.settle != nil || len(settleClock.Armed()) != 1 {
-		t.Fatalf("a settle begun after the stop armed a timer (%d armed on the fake), want none", len(settleClock.Armed()))
+		t.Fatalf("a settle scheduled after the stop armed a timer (%d armed on the fake), want none", len(settleClock.Armed()))
 	}
 	service.closeRoomOnReplacedHistory("replaced", nil)
 
