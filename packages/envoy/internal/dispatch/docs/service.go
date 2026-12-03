@@ -106,6 +106,13 @@ type Deps struct {
 	UnrecordedMarkTTL time.Duration
 	MaxLiveRooms      int
 	MaxDocConnections int
+	// RoomQueryWait is how long a room query waits for the other processes' answers, and how long
+	// a flush this process answers waits for its room's updates to be stored (roomQueries.wait,
+	// answerWait); zero means roomQueryWait, 500 ms, and a deployment leaves it zero. Only a test
+	// sets another (cmd/dispatch's DISPATCH_TEST_ROOM_QUERY_WAIT): one whose verdict reads what
+	// another process stored hands what is left of its own deadline, since roomQueryWait is a
+	// latency budget a loaded machine overruns.
+	RoomQueryWait time.Duration
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
 	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
@@ -1148,7 +1155,7 @@ func New(deps Deps) *Service {
 	service.catchUps = newRoomCatchUps(service)
 	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service)
+	service.roomQueries = newRoomQueries(service, deps.RoomQueryWait)
 	switch hostname, err := os.Hostname(); {
 	case err != nil:
 		service.log().Warn("dispatch: read the host name the document sockets name their process by", "error", err)

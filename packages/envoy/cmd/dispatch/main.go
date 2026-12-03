@@ -194,6 +194,12 @@ type bootConfig struct {
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
 	MarkWait time.Duration
+	// RoomQueryWait is how long a document room query waits for the other processes' answers,
+	// and how long a flush this process answers waits for its room's updates to be stored, zero
+	// for the document service's own 500 ms; only DISPATCH_TEST_ROOM_QUERY_WAIT, under the test
+	// hooks, sets it, so a test whose verdict reads what another process stored waits for that
+	// process's answer rather than a latency budget a loaded machine overruns.
+	RoomQueryWait time.Duration
 	// UnrecordedMarkTTL is how long a mark no row records is kept before the settlement sweep
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
@@ -2098,6 +2104,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}{
 		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
+		{"DISPATCH_TEST_ROOM_QUERY_WAIT", &boot.RoomQueryWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
@@ -2506,6 +2513,7 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
 	built.MarkWait = boot.MarkWait
+	built.RoomQueryWait = boot.RoomQueryWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.EditNoticeQuiet = boot.EditNoticeQuiet
 	built.MaxLiveRooms = boot.MaxLiveRooms

@@ -217,6 +217,8 @@ var settings = []setting{
 		Description: "Document settlement delay for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",
 		Description: "How long a mark a browser says it wrote is waited for before the server answers that the document does not hold it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
+	{Name: "DISPATCH_TEST_ROOM_QUERY_WAIT", Default: "`500ms`", Required: "no",
+		Description: "How long a test process's document room query waits for the other processes' answers, and how long a flush it answers for another process waits for its own room's updates to be stored, in place of the 500 ms a deployment waits; a positive Go duration, for an end-to-end test whose verdict reads what the other process stored and so must not go on without its answer. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_UNRECORDED_MARK_TTL", Default: "`1m0s`", Required: "no",
 		Description: "How long a mark no comment, ask or suggestion records is kept before the settlement sweep expires it, for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_ROUTE_ROSTER_TTL", Default: "`5s`", Required: "no",

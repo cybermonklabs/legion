@@ -6474,7 +6474,13 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	// Each process's room queries wait for the other's answers, and each flush it answers waits
+	// for its room's appends, for what the test has left before its own waits give up (testwait's
+	// 30 s margin), not production's 500 ms latency budget (roomQueryWait). The first and the last
+	// case judge A's write on what B stored by the time it answered A's flush, and B stores bob's
+	// delete only once its held append is let go: on a loaded machine that append and B's answer
+	// can take longer than 500 ms to cross Postgres, and A would then judge without the delete.
+	pair := startPair(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_WAIT": testwait.Remaining(t, 30*time.Second).String()})
 	project := uniqueProjectKey(t, "AGNT")
 	pair.b.createProject(t, project, "Agent writes across processes")
 

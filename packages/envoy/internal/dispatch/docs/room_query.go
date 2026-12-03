@@ -106,9 +106,10 @@ type roomAnswer struct {
 
 type roomQueries struct {
 	service *Service
-	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production. A test
-	// of what an answer holds sets a bound of its own: roomQueryWait is a latency budget, and on a
-	// loaded machine an answer can take longer than that to cross Postgres twice.
+	// wait is answerWait's bound, roomQueryWait where it is zero, as it is in production; New
+	// copies Deps.RoomQueryWait into it. A test of what an answer holds sets a bound of its own:
+	// roomQueryWait is a latency budget, and on a loaded machine an answer can take longer than
+	// that to cross Postgres twice.
 	wait time.Duration
 	// waitEach, where a test sets it, answers answerWait's bound in place of wait each time it is
 	// read - at each ask, and at each flush this process answers: a bound read then, such as what
@@ -136,8 +137,8 @@ type roomAnswerParts struct {
 	last  int
 }
 
-func newRoomQueries(service *Service) *roomQueries {
-	return &roomQueries{service: service, pending: make(map[string]*pendingRoomQuery)}
+func newRoomQueries(service *Service, wait time.Duration) *roomQueries {
+	return &roomQueries{service: service, wait: wait, pending: make(map[string]*pendingRoomQuery)}
 }
 
 // roomQueryMembersStatement reads the members (roomSyncMembersStatement), each once: a process
