@@ -508,10 +508,15 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		} else {
 			// The stopped worker is read once, before anything of the move is written, and both rows
 			// of the move name it where it is not the role's own token (claimNamed, EndedClaim): this
-			// retirement and the phase-ended message, since a row naming none reaches that token.
-			worker, err := e.workerClaim(ctx, tx, issue, role)
-			if err != nil {
-				return false, err
+			// retirement and the phase-ended message, since a row naming none reaches that token. An
+			// issue whose key names no claim (recordsSteps) has no worker token, and both rows name
+			// none, as workerNamed reads it.
+			var worker claim.Token
+			if recordsSteps(issue) {
+				var err error
+				if worker, err = e.workerClaim(ctx, tx, issue, role); err != nil {
+					return false, err
+				}
 			}
 			named, err := claimNamed(issue, role, worker)
 			if err != nil {
