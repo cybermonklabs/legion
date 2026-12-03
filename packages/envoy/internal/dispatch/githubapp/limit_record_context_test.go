@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // A client built without WithRateLimitClock bounds the write of a limit to the shared ledger on
 // the real clock, which the synctest bubble fakes, as a deployment's does.
 func TestLimitRecordContextEndsABlockedWriteOnItsOwnDeadline(t *testing.T) {
 	t.Parallel()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, "")
 	if err != nil {
 		t.Fatalf("new client: %v", err)

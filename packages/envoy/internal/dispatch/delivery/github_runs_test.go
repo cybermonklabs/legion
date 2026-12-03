@@ -228,9 +228,7 @@ func TestListWorkflowRunsPaginatesAcrossPages(t *testing.T) {
 }
 
 func linkDeliveryPage(w http.ResponseWriter, r *http.Request, next int) {
-	q := r.URL.Query()
-	q.Set("page", strconv.Itoa(next))
-	w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.EscapedPath(), q.Encode()))
+	githubtest.LinkNextPage(w, r, next)
 }
 
 func repeatRunItems(n int, startID int64) []map[string]any {

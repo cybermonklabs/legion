@@ -1,10 +1,7 @@
 package githubapp
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -33,17 +30,8 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 		{"plain-403", 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, wire, _ := bytes.Cut(githubtest.ReadFixture(t, "rate-limit-"+row.name+".txt"), []byte("\n"))
-			answer, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(wire)), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, err := io.ReadAll(answer.Body)
-			_ = answer.Body.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-			now, err := http.ParseTime(answer.Header.Get("Date"))
+			status, header, body := githubtest.ReadHTTPFixture(t, "rate-limit-"+row.name+".txt")
+			now, err := http.ParseTime(header.Get("Date"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,14 +43,14 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				for key, values := range answer.Header {
+				for key, values := range header {
 					w.Header()[key] = values
 				}
-				w.WriteHeader(answer.StatusCode)
+				w.WriteHeader(status)
 				_, _ = w.Write(body)
 			}})
 			database := storetest.Open(t)
-			_, pem := testKeyPEM(t)
+			_, pem := githubtest.Key(t)
 			client, err := New(&auth.AppConfig{ClientID: "Iv1.limits", PEM: pem}, base,
 				WithLimits(ratelimit.New(database.Pool)), WithRateLimitClock(clocktest.New(now)))
 			if err != nil {
@@ -81,8 +69,8 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 				}
 				return
 			}
-			if !ok || limited.Held || limited.Status != answer.StatusCode || limited.Wait != row.wait {
-				t.Fatalf("first redelivery: got %v, want GitHub's %d rate limit with a wait of %s", err, answer.StatusCode, row.wait)
+			if !ok || limited.Held || limited.Status != status || limited.Wait != row.wait {
+				t.Fatalf("first redelivery: got %v, want GitHub's %d rate limit with a wait of %s", err, status, row.wait)
 			}
 			if wait := ratelimittest.RecordedWait(t, database, AppScope); wait != row.wait {
 				t.Fatalf("github_rate_limits recorded %s, want %s", wait, row.wait)

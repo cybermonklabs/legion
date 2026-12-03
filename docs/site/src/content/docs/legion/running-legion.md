@@ -319,10 +319,10 @@ where it read the core counter before it failed, so the pass before them still r
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub
-answered one of the daemon's calls with that installation's token with one, is sent nothing until
-the end GitHub asked for (its `Retry-After`, else a minute, at most an hour), and its line carries
-the hold as its `error`; a primary limit holds no reading, since its refusal still names the spent
-counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
+answered one of the daemon's calls with that installation's token with one, is sent nothing for
+the full wait GitHub names in `Retry-After`, or for one minute if GitHub names no wait.
+Its line carries the hold as its `error`. A primary limit holds no reading, since its refusal still
+names the spent counter. A line's `error` holds at most 1,024 bytes: a longer one, such as a refusal carrying
 GitHub's whole body, is cut at a whole character and ends with the length it was cut from. Each
 pass lists every App before it reads any installation, then reads the installations of every App
 in a counter's last minute first, the soonest reset first, then the rest. When the daemon holds an

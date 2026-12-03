@@ -1,7 +1,6 @@
 package githubapi
 
 import (
-	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -9,14 +8,7 @@ import (
 )
 
 func TestTheProxyRefusesEveryNameTheSharedRuleRefusesBeforeAnyTokenLookup(t *testing.T) {
-	var names []struct {
-		Raw     string `json:"raw"`
-		Refused bool   `json:"refused"`
-	}
-	if err := json.Unmarshal(githubtest.ReadFixture(t, "github-names.json"), &names); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
+	for _, name := range githubtest.NameCases(t) {
 		if !name.Refused {
 			continue
 		}

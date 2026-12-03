@@ -27,6 +27,15 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		err := json.Unmarshal(body, &answer)
 		return len(answer.Items), answer.Total, err
 	}
+	countActionsItems := func(list func(ActionsPageDecode) error) (int, error) {
+		var items int
+		err := list(func(body []byte) (int, int, error) {
+			count, total, err := actions(body)
+			items += count
+			return count, total, err
+		})
+		return items, err
+	}
 	for _, row := range []struct {
 		name, path, first, second string
 		list                      func(*Client) (int, error)
@@ -55,13 +64,19 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			return c.ListWorkflowRuns(ctx, "acme", "widgets", "deploy.yml", now, now, -1, nil, actions)
 		}},
 		{"run jobs", runPath + "/jobs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRunJobs(ctx, "acme", "widgets", 7, 40, nil, actions)
+			return countActionsItems(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunJobs(ctx, "acme", "widgets", 7, 40, nil, decode)
+			})
 		}},
 		{"attempt jobs", runPath + "/attempts/2/jobs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "widgets", 7, 2, 40, nil, actions)
+			return countActionsItems(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunAttemptJobs(ctx, "acme", "widgets", 7, 2, 40, nil, decode)
+			})
 		}},
 		{"run artifacts", runPath + "/artifacts", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
-			return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, actions)
+			return countActionsItems(func(decode ActionsPageDecode) error {
+				return c.ListWorkflowRunArtifacts(ctx, "acme", "widgets", 7, "", 100, nil, decode)
+			})
 		}},
 		{"pull request commits", repoPath + "/pulls/7/commits", `[{"commit":{"message":"one"}}]`, `[{"commit":{"message":"two"}}]`, func(c *Client) (int, error) {
 			items, _, err := c.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
@@ -93,16 +108,16 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 						if page := q.Get("page"); page != "" && page != "1" {
 							t.Errorf("first request page = %q", page)
 						}
-						key, value := "page", "7"
-						if cursor {
-							key, value = "cursor", "v1_7+next"
+						switch {
+						case cursor:
+							q.Set("cursor", "v1_7+next")
+							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, row.path, q.Encode()))
+						case row.name == "check runs":
+							q.Set("page", "7")
+							w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/123/commits/c0ffee/check-runs?%s>; rel="next"`, r.Host, q.Encode()))
+						default:
+							githubtest.LinkNextPage(w, r, 7)
 						}
-						q.Set(key, value)
-						linkPath := row.path
-						if row.name == "check runs" {
-							linkPath = "/repositories/123/commits/c0ffee/check-runs"
-						}
-						w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, linkPath, q.Encode()))
 						_, _ = fmt.Fprint(w, row.first)
 					case 2:
 						if cursor && q.Get("cursor") != "v1_7+next" || !cursor && q.Get("page") != "7" {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // stalledLimits is the shared rate-limit ledger (Limits) on a database connection that stopped
@@ -66,15 +67,16 @@ func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // A read of the shared rate limit that never answers, as on a database connection that stopped
-// answering, ends at LimitRecordTimeout (limitWait), and the call it stood before is still sent:
-// a REST request (send), here a repository's installation lookup, and a GraphQL query, which
-// reads the GraphQL limit itself. The query has no other deadline, and the lookup's only other is
-// its shared fetch's outer bound, so the read's bound is what ends each wait first. The rows run in
-// a synctest bubble, whose clock moves only while every goroutine in it waits, so the bound is
+// answering, ends at LimitRecordTimeout (limitWait), and the call is still sent.
+// The REST transport (buildREST, heldLimit) sends the repository installation
+// lookup. GraphQL reads its own scope before send. The query has no other
+// deadline, and the lookup has only its shared fetch's outer bound. The read's
+// bound ends each wait first. The rows run in a synctest bubble, whose clock
+// moves only while every goroutine in it waits, so the bound is
 // exact and no row sleeps it.
 func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing.T) {
 	t.Parallel()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name   string
 		scope  string
@@ -146,7 +148,7 @@ func TestARateLimitReadThatNeverAnswersEndsAtItsBoundAndTheCallIsSent(t *testing
 // caller of the key runs a fresh fetch. The rows run in a synctest bubble, so each deadline is exact.
 func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 	t.Parallel()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name  string
 		calls int
@@ -252,7 +254,7 @@ func TestASharedFetchThatNeverAnswersEndsAtItsOwnDeadline(t *testing.T) {
 // whose fetch then looks up the grant, a fetch of its own, by one.
 func TestEachCachedLookupSizesItsDeadlineByItsOwnCalls(t *testing.T) {
 	t.Parallel()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name   string
 		lookup func(context.Context, *Client) error
@@ -318,10 +320,8 @@ func (p *pagingGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	p.requests.Add(1)
 	recorder := httptest.NewRecorder()
 	if r.URL.Path == "/app/installations" || r.URL.Path == "/installation/repositories" {
-		q := r.URL.Query()
-		page, _ := strconv.Atoi(q.Get("page"))
-		q.Set("page", strconv.Itoa(page+1))
-		recorder.Header().Set("Link", fmt.Sprintf(`<https://%s%s?%s>; rel="next"`, r.URL.Host, r.URL.Path, q.Encode()))
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		githubtest.LinkNextPage(recorder, r, page+1)
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
@@ -351,7 +351,7 @@ func (p *pagingGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 // the deadline's call budget, but not the entry cap.
 func TestAPaginatedLookupHasAnEntryCapDistinctFromItsDeadline(t *testing.T) {
 	t.Parallel()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name    string
 		want    int64

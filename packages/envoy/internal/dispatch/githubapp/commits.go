@@ -324,7 +324,7 @@ func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, r
 	}
 	path := repoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + endpoint
 	repoFull := owner + "/" + repo
-	return c.walkPages(path, objectsPerPage, maxPages, PageLimitError(maxPages), false, func(target string, _ int) (*github.Response, bool, error) {
+	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			before()
 		}

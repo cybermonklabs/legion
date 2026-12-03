@@ -644,8 +644,8 @@ the counter in a refusal too: about 6 + 2N core calls an hour of each such insta
 server, N being the App's installations. A secondary limit is different: GitHub asks a client to
 send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
 of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
-at most an hour), and the line carries the hold as its `error`. A reading that fails carries
+installation's reading nothing for the full wait GitHub names in `Retry-After`, or for one minute
+if GitHub names no wait. The line carries the hold as its `error`. A reading that fails carries
 `error` in place of the counters: for example, when GitHub refuses the installation's token, does
 not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
 is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset

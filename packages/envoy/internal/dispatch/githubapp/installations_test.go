@@ -74,8 +74,12 @@ func TestASuspendedInstallationIsNotLive(t *testing.T) {
 
 func installationListing(t *testing.T, total int) *Client {
 	t.Helper()
-	active := bytesWithoutNewline(githubtest.ReadFixture(t, "installations-active.json"))
-	repository := bytesWithoutNewline(githubtest.ReadFixture(t, "installations-repository.json"))
+	var active, repository string
+	capTest := total > maxInstallationEntries
+	if !capTest {
+		active = bytesWithoutNewline(githubtest.ReadFixture(t, "installations-active.json"))
+		repository = bytesWithoutNewline(githubtest.ReadFixture(t, "installations-repository.json"))
+	}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app/installations/7":
@@ -84,19 +88,26 @@ func installationListing(t *testing.T, total int) *Client {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 		case "/app/installations", "/installation/repositories":
-			q := r.URL.Query()
-			page, _ := strconv.Atoi(q.Get("page"))
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 			page = max(1, page)
 			const size = 100
 			start, end := (page-1)*size+1, min(page*size, total)
 			if end < total {
-				q.Set("page", strconv.Itoa(page+1))
-				w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+				githubtest.LinkNextPage(w, r, page+1)
 			}
 			entries := make([]json.RawMessage, 0, max(0, end-start+1))
 			isRepo := r.URL.Path == "/installation/repositories"
-			for id := start; id <= end; id++ {
+			var minimal json.RawMessage
+			if capTest {
+				minimal = json.RawMessage(`{"id":1}`)
 				if isRepo {
+					minimal = json.RawMessage(`{"full_name":"acme/repo-001"}`)
+				}
+			}
+			for id := start; id <= end; id++ {
+				if capTest {
+					entries = append(entries, minimal)
+				} else if isRepo {
 					entries = append(entries, json.RawMessage(strings.Replace(repository, `"full_name":"acme/repo-001"`, fmt.Sprintf(`"full_name":"acme/repo-%03d"`, id), 1)))
 				} else {
 					entries = append(entries, json.RawMessage(strings.Replace(active, `"id":1`, fmt.Sprintf(`"id":%d`, id), 1)))

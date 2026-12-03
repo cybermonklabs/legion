@@ -14,12 +14,12 @@ func TestNextLinkStaysOnTheAPIOrigin(t *testing.T) {
 		`<https://api.github.com/app/hook/deliveries?cursor=v1_2&per_page=100>; rel="next"`,
 		`<https://collector.example/app/hook/deliveries?cursor=v1_2>; rel="first"`,
 	} {
-		if err := checkPageLinks(http.Header{"Link": {value}}, base, client.isAPIOrigin); err != nil {
+		if err := client.checkPageLinks(http.Header{"Link": {value}}); err != nil {
 			t.Errorf("link %s: %v, want no refusal", value, err)
 		}
 	}
 	foreign := `<https://collector.example/app/hook/deliveries?cursor=v1_2>; rel="next"`
-	if err := checkPageLinks(http.Header{"Link": {foreign}}, base, client.isAPIOrigin); err == nil || !strings.Contains(err.Error(), "leaves the API origin") {
+	if err := client.checkPageLinks(http.Header{"Link": {foreign}}); err == nil || !strings.Contains(err.Error(), "leaves the API origin") {
 		t.Fatalf("foreign next page: got %v, want a refusal", err)
 	}
 }
@@ -31,7 +31,7 @@ func TestANextLinkPastItsBoundIsRefusedAndShownToABound(t *testing.T) {
 	client := pageTestClient(t, base)
 	start := base + "/app/hook/deliveries?per_page=100&cursor="
 	long := start + strings.Repeat("v", 1<<20)
-	err := checkPageLinks(http.Header{"Link": {"<" + long + `>; rel="next"`}}, base, client.isAPIOrigin)
+	err := client.checkPageLinks(http.Header{"Link": {"<" + long + `>; rel="next"`}})
 	if err == nil {
 		t.Fatalf("a next page link of %d bytes was accepted, want a refusal", len(long))
 	}
@@ -41,7 +41,7 @@ func TestANextLinkPastItsBoundIsRefusedAndShownToABound(t *testing.T) {
 		t.Errorf("the refusal of a next page link of %d bytes is %d bytes and begins %.160q, want at most 1,024 that keep the start of the link and its size", len(long), len(text), text)
 	}
 	atBound := start + strings.Repeat("v", nextLinkMaxBytes-len(start))
-	if err := checkPageLinks(http.Header{"Link": {"<" + atBound + `>; rel="next"`}}, base, client.isAPIOrigin); err != nil {
+	if err := client.checkPageLinks(http.Header{"Link": {"<" + atBound + `>; rel="next"`}}); err != nil {
 		t.Errorf("a next page link of %d bytes, the bound: %v, want it accepted", len(atBound), err)
 	}
 }

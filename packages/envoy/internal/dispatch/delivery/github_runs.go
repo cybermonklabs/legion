@@ -232,12 +232,7 @@ func nonEmpty(s string) *string {
 func ListWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, visit func(windowUntil time.Time, runs []FetchedRun) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", workflowPath, owner, repo)
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
-		// Split a window above maxRuns if it can be narrowed; otherwise only
-		// GitHub's hard cap prevents reading the remaining pages.
-		splitAt := githubResultCap
-		if until.Sub(since) >= 2*minimumSearchWindow {
-			splitAt = min(splitAt, maxRuns)
-		}
+		splitAt := wholeWindowLimit(since, until, maxRuns)
 		consumed := false
 		return func() ([]FetchedRun, int, error) {
 			if consumed {
@@ -336,7 +331,7 @@ type stepItem struct {
 // /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest. A short listing
 // is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub.
 func ListWorkflowRunJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
-	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) (int, error) {
+	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, askGitHubPage, decode)
 	})
 }
@@ -346,14 +341,14 @@ func ListWorkflowRunJobs(ctx context.Context, client *githubapp.Client, owner, r
 // each with its check run's id and commit. A listing that ends short of the total
 // GitHub names, or whose total changes between pages, is an error.
 func ListWorkflowRunAttemptJobs(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
-	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) (int, error) {
+	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunAttemptJobs(ctx, owner, repo, runID, attempt, runJobsPageSize, askGitHubPage, decode)
 	})
 }
 
-func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list func(githubapp.ActionsPageDecode) (int, error)) ([]Item, error) {
+func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list func(githubapp.ActionsPageDecode) error) ([]Item, error) {
 	var items []Item
-	_, err := list(func(body []byte) (int, int, error) {
+	err := list(func(body []byte) (int, int, error) {
 		page, total, err := decode(body)
 		if err != nil {
 			return 0, 0, err
@@ -447,7 +442,7 @@ type artifactsPayload struct {
 // artifact is listed as GitHub lists it, with Expired set. A listing that ends short of the total
 // GitHub names, or whose total changes between its pages, is an error.
 func ListWorkflowRunArtifacts(ctx context.Context, client *githubapp.Client, owner, repo string, runID int64, name string) ([]FetchedArtifact, error) {
-	return readActionsItems(decodeArtifactsPage, func(decode githubapp.ActionsPageDecode) (int, error) {
+	return readActionsItems(decodeArtifactsPage, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunArtifacts(ctx, owner, repo, runID, name, artifactsPageSize, askGitHubPage, decode)
 	})
 }

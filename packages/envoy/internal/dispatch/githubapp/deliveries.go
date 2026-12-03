@@ -47,7 +47,7 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 		return nil, ErrNoAppKey
 	}
 	var listed []Delivery
-	err := c.walkPages("/app/hook/deliveries", 100, 0, nil, true, func(target string, _ int) (*github.Response, bool, error) {
+	err := c.walkPages("/app/hook/deliveries", pageWalk{perPage: 100, cursor: true}, func(target string, _ int) (*github.Response, bool, error) {
 		if before != nil {
 			if err := before(); err != nil {
 				return nil, false, err
@@ -324,19 +324,19 @@ type limitEntry struct {
 }
 
 // spent is whether the entry says the App's GraphQL budget is spent: its type is RATE_LIMITED.
-func (e limitEntry) spent() bool { return e.Type == "RATE_LIMITED" }
+func (e limitEntry) spent() bool { return e.Type == graphQLRateLimitedType }
 
 // secondaryWording is whether message, an entry's or the envelope's own, holds GitHub's wording of
 // a secondary limit.
 func secondaryWording(message string) bool {
-	return containsFold([]byte(message), secondaryRateLimitPhrase)
+	return githubrate.ContainsFold([]byte(message), secondaryRateLimitPhrase)
 }
 
 // readLimitEnvelope parses body's envelope when GitHub's RATE_LIMITED type or its secondary-limit
 // phrase is anywhere in it (graphQLLimitErrors), and answers false for a body that holds neither
 // or is no JSON.
 func readLimitEnvelope(body []byte) (limitEnvelope, bool) {
-	if !bytes.Contains(body, graphQLRateLimitedType) && !containsFold(body, secondaryRateLimitPhrase) {
+	if !bytes.Contains(body, []byte(graphQLRateLimitedType)) && !githubrate.ContainsFold(body, secondaryRateLimitPhrase) {
 		return limitEnvelope{}, false
 	}
 	var answer limitEnvelope
@@ -393,34 +393,10 @@ func graphQLLimitWording(header http.Header, body []byte) string {
 // them.
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
 
-// What the readers above look for: the two phrases GitHub writes in a sentence of its own
-// wording, each lower case and each matched in whatever case it is spelled, and the enum an
-// errors entry carries verbatim.
-var (
-	secondaryRateLimitPhrase = []byte("secondary rate limit")
-	graphQLRateLimitedType   = []byte("RATE_LIMITED")
+const (
+	secondaryRateLimitPhrase = "secondary rate limit"
+	graphQLRateLimitedType   = "RATE_LIMITED"
 )
-
-// containsFold reports whether body holds phrase, which must be lower-case ASCII, in whatever
-// case it is written, and copies nothing. Every answer a limit is read from runs through it,
-// most of them good ones of up to this client's megabyte, and bytes.ToLower over such a body
-// allocated and copied the whole of it to find a phrase that is almost never there. The body is
-// scanned for the phrase's first byte in either case instead and only those windows compared,
-// which on a megabyte of answer measured about half the time the copy alone took.
-func containsFold(body, phrase []byte) bool {
-	first := string([]byte{phrase[0], phrase[0] - 'a' + 'A'})
-	for from := 0; from+len(phrase) <= len(body); from++ {
-		at := bytes.IndexAny(body[from:len(body)-len(phrase)+1], first)
-		if at < 0 {
-			return false
-		}
-		from += at
-		if bytes.EqualFold(body[from:from+len(phrase)], phrase) {
-			return true
-		}
-	}
-	return false
-}
 
 // rateLimitWait reads the wait for a GraphQL envelope, where an exhausted budget is
 // signaled by the same header as for REST even on a 200 answer.

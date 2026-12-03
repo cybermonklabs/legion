@@ -117,7 +117,7 @@ func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	t.Helper()
 	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.serve})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -293,7 +293,7 @@ func TestAListedInstallationHoldsEveryPermissionGitHubNamed(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(w, listed)
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -334,7 +334,7 @@ func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 			githubtest.Unexpected(t, w, r)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("build the client: %v", err)
@@ -480,7 +480,7 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 		}
 		fake.serve(w, r)
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, WithLimits(limits),
 		WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {

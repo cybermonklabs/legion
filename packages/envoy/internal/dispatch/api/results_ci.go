@@ -518,16 +518,13 @@ func withGitHubMessage(reason, body, message string) string {
 // ciRunOf keeps the parts of a typed GitHub check run a result uses. An
 // unfinished run may have no conclusion or completion time.
 func ciRunOf(object *github.CheckRun) *ciRun {
-	run := &ciRun{
+	return &ciRun{
 		id: object.GetID(), name: object.GetName(), status: object.GetStatus(),
 		conclusion: object.GetConclusion(), htmlURL: object.GetHTMLURL(),
-		title: object.Output.GetTitle(), summary: object.Output.GetSummary(),
+		completedAt: object.GetCompletedAt().Time,
+		title:       object.Output.GetTitle(), summary: object.Output.GetSummary(),
 		appSlug: object.App.GetSlug(), appID: object.App.GetID(),
 	}
-	if object.CompletedAt != nil {
-		run.completedAt = object.CompletedAt.Time
-	}
-	return run
 }
 
 // ciAnswerOf decides one check CI proves from run, the run named name at head, nil where head

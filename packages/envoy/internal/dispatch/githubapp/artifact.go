@@ -43,13 +43,12 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	}
 	target := c.base + repoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
 	_, call, err := c.newRESTRequest(ctx, http.MethodGet, target, token, restOptions{
-		scope: c.TokenScope(token), limit: responseLimit, raw: true,
+		scope: c.TokenScope(token), limit: responseLimit, raw: true, oneTrip: true,
 	}, nil)
 	if err != nil {
 		return nil, 0, nil, err
 	}
 	defer call.close()
-	call.oneTrip = true
 	response, err := c.http.Transport.RoundTrip(call.request)
 	var data []byte
 	if response != nil {

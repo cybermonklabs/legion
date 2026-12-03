@@ -3,13 +3,10 @@ package githubapp
 import (
 	"context"
 	"crypto"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -32,16 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
-
-func testKeyPEM(t *testing.T) (*rsa.PrivateKey, string) {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	encoded := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	return key, string(encoded)
-}
 
 // fakeGitHub is an httptest GitHub App API: one installation per seeded
 // repository, token minting, the repository read the minted token proves, and
@@ -219,9 +206,7 @@ func (f *fakeGitHub) handler() http.Handler {
 			end = len(f.appInstallations)
 		}
 		if end < len(f.appInstallations) {
-			q := r.URL.Query()
-			q.Set("page", strconv.Itoa(page+1))
-			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.Path, q.Encode()))
+			githubtest.LinkNextPage(w, r, page+1)
 		}
 		if err := json.NewEncoder(w).Encode(f.appInstallations[start:end]); err != nil {
 			f.t.Errorf("encode installations: %v", err)
@@ -456,7 +441,7 @@ func (f *fakeGitHub) verifyAppJWT(r *http.Request) {
 
 func newTestClient(t *testing.T, fake *fakeGitHub) *Client {
 	t.Helper()
-	key, pemText := testKeyPEM(t)
+	key, pemText := githubtest.Key(t)
 	fake.publicKey = &key.PublicKey
 	fake.clientID = "Iv1.testclient"
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler().ServeHTTP})
@@ -475,7 +460,7 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 		fmt.Fprint(w, strings.Repeat("x", responseLimit+1))
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -543,7 +528,7 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 		fmt.Fprint(w, want)
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -611,7 +596,7 @@ func answeringGitHub(t *testing.T) (*Client, string) {
 			fmt.Fprintf(w, `{"message":"answered %d"}`, status)
 		}
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)
@@ -818,7 +803,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 						githubtest.Unexpected(t, w, r)
 					}
 				}})
-				_, pemText := testKeyPEM(t)
+				_, pemText := githubtest.Key(t)
 				client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 				if err != nil {
 					t.Fatalf("new client: %v", err)
@@ -845,7 +830,7 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		// A port the test holds and nothing listens on: a closed server's port is any process's
 		// to take, and one that takes it answers the read.
 		base := "http://" + testport.Refused(t)
-		_, pemText := testKeyPEM(t)
+		_, pemText := githubtest.Key(t)
 		client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 		if err != nil {
 			t.Fatalf("new client: %v", err)
@@ -910,7 +895,7 @@ func hangingGitHub(t *testing.T, arrived chan<- struct{}, options ...Option) *Cl
 		}
 		<-r.Context().Done()
 	}})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -935,7 +920,7 @@ func (d *deadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // with it. The read runs in a synctest bubble, whose clock stands still while nothing waits, so the
 // deadline the transport sees is that bound past the moment the read began.
 func TestEachCallIsBoundedByTheClientsRequestTimeout(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	for _, row := range []struct {
 		name    string
 		options []Option
@@ -986,7 +971,7 @@ func (l limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // The clock is a fake standing at a moment years before any run, so a wait read against the wall
 // clock reads the reset as long past, no wait at all, and the row fails.
 func TestAClientReadsARateLimitsWaitAgainstItsRateLimitClock(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	start := time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)
 	const wait = 90 * time.Second
 	limits := &holdingLimits{}

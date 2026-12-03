@@ -1,9 +1,6 @@
 package githubrate
 
 import (
-	"bufio"
-	"bytes"
-	"io"
 	"math"
 	"net/http"
 	"testing"
@@ -26,21 +23,12 @@ func TestTheCounterNotesEachSecondaryLimitAsTheClassifierWaitsIt(t *testing.T) {
 		{"plain-403", 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, wire, _ := bytes.Cut(githubtest.ReadFixture(t, "rate-limit-"+row.name+".txt"), []byte("\n"))
-			answer, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(wire)), nil)
+			status, header, body := githubtest.ReadHTTPFixture(t, "rate-limit-"+row.name+".txt")
+			now, err := http.ParseTime(header.Get("Date"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, err := io.ReadAll(answer.Body)
-			_ = answer.Body.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-			now, err := http.ParseTime(answer.Header.Get("Date"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			base := refusingServer(t, answer.StatusCode, answer.Header, string(body))
+			base := refusingServer(t, status, header, string(body))
 			counter := NewCounterWithClock(func() time.Time { return now })
 			counter.Register("ghs_first", "7")
 			client := &http.Client{Transport: counter.Transport(nil)}

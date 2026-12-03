@@ -730,7 +730,7 @@ func TestANextLinkRefusalShowsTheLinkToABound(t *testing.T) {
 				t.Fatalf("the link is %d bytes; the test needs one that ShownBody cuts, of at most nextLinkMaxBytes (%d)", len(row.link), nextLinkMaxBytes)
 			}
 
-			err := checkPageLinks(http.Header{"Link": {"<" + row.link + `>; rel="next"`}}, base, client.isAPIOrigin)
+			err := client.checkPageLinks(http.Header{"Link": {"<" + row.link + `>; rel="next"`}})
 			if err == nil {
 				t.Fatalf("the %d-byte link was accepted; want a refusal", len(row.link))
 			}

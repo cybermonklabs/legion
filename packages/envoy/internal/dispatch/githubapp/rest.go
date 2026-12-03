@@ -26,10 +26,10 @@ const (
 // restOptions defaults to a 1 MiB JSON read under scope. Raw readers leave a limit
 // GitHub answers in the status/body/headers; a hold always returns an error.
 type restOptions struct {
-	scope, accept, etag string
-	limit               int64
-	pastHold, raw       bool
-	wantStatus          int // A JSON destination decodes only this status when set.
+	scope, accept, etag    string
+	limit                  int64
+	pastHold, raw, oneTrip bool
+	wantStatus             int // A JSON destination decodes only this status when set.
 }
 
 type restCallKey struct{}
@@ -40,7 +40,6 @@ type restCall struct {
 	bounded context.Context
 	cancel  context.CancelFunc
 	request *http.Request
-	oneTrip bool
 
 	answer   *restAnswer // An answer go-github does not pass to its destination.
 	readErr  error
@@ -371,17 +370,24 @@ func (call *restCall) close() {
 }
 
 func (c *Client) readREST(ctx context.Context, method, target, token string, options restOptions) ([]byte, int, http.Header, error) {
+	body, status, header, _, err := c.readRESTResponse(ctx, method, target, token, options)
+	return body, status, header, err
+}
+
+func (c *Client) readRESTResponse(ctx context.Context, method, target, token string, options restOptions) ([]byte, int, http.Header, *github.Response, error) {
 	sdk, call, err := c.newRESTRequest(ctx, method, target, token, options, nil)
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, nil, err
 	}
 	defer call.close()
-	var body bytes.Buffer
-	response, err := sdk.Do(call.request, &body)
-	if response == nil {
-		return call.result(nil, body.Bytes(), err)
+	var buffer bytes.Buffer
+	response, err := sdk.Do(call.request, &buffer)
+	var httpResponse *http.Response
+	if response != nil {
+		httpResponse = response.Response
 	}
-	return call.result(response.Response, body.Bytes(), err)
+	body, status, header, err := call.result(httpResponse, buffer.Bytes(), err)
+	return body, status, header, response, err
 }
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {

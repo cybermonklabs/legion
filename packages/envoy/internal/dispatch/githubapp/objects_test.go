@@ -97,10 +97,7 @@ func TestAnObjectWithARenamedFieldFailsItsDecode(t *testing.T) {
 
 func recordedPageBody(t *testing.T, fixture string) []byte {
 	t.Helper()
-	_, body, ok := bytes.Cut(githubtest.ReadFixture(t, fixture), []byte("\n\n"))
-	if !ok {
-		t.Fatalf("fixture %s has no HTTP body", fixture)
-	}
+	_, _, body := githubtest.ReadHTTPFixture(t, fixture)
 	return body
 }
 

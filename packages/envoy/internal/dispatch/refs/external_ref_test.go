@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -81,14 +80,7 @@ func TestParseExternalRefReadsItsRepositoryAsParseExternalRepoDoes(t *testing.T)
 // refuses `acme/<100 characters>.git`, and a reading refusal that wraps ErrNotGitHubRepo.
 func TestParseGitHubRepoHoldsTheStoredFormToGitHubsNames(t *testing.T) {
 	t.Parallel()
-	var names []struct {
-		Raw     string `json:"raw"`
-		Refused bool   `json:"refused"`
-	}
-	if err := json.Unmarshal(githubtest.ReadFixture(t, "github-names.json"), &names); err != nil {
-		t.Fatal(err)
-	}
-	for _, row := range names {
+	for _, row := range githubtest.NameCases(t) {
 		owner, name, err := ParseGitHubRepo(row.Raw)
 		if row.Refused {
 			if !errors.Is(err, ErrNotGitHubRepo) {

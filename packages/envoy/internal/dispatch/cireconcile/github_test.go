@@ -460,9 +460,7 @@ func onePage[T any](w http.ResponseWriter, r *http.Request, items []T) []T {
 		return nil
 	}
 	if from+perPage < len(items) {
-		q := r.URL.Query()
-		q.Set("page", strconv.Itoa(page+1))
-		w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?%s>; rel="next"`, r.Host, r.URL.EscapedPath(), q.Encode()))
+		githubtest.LinkNextPage(w, r, page+1)
 	}
 	return items[from:min(from+perPage, len(items))]
 }

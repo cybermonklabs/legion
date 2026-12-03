@@ -270,7 +270,7 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 }
 
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
-// githubapp.Client.request records GitHub's own limit in the shared ledger itself, so the pass
+// githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
 // records nothing here; scope is what the request was budgeted under, which a limit GitHub
 // answered with rather than one already held does not carry.
 func stopAt(err error, scope string) *stop {

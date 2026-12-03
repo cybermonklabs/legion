@@ -126,8 +126,9 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
 }
 
-// limitWait reads the limit in force on scope from the shared ledger (Limits.Wait), as send and
-// GraphQL do before each call, bounded by LimitRecordTimeout. On a database connection that stopped
+// limitWait reads the limit in force on scope from the shared ledger (Limits.Wait),
+// bounded by LimitRecordTimeout. The REST transport and send (GraphQL) read it
+// through heldLimit. GraphQL also reads its own scope. On a database connection that stopped
 // answering only its context ends the read, and the caller's context can carry no deadline: a
 // browser request's does not, and neither does a cached lookup's shared fetch, short of its own
 // outer bound (ttlCache.get). A read past the bound fails, and the caller sends its call, as it
@@ -409,11 +410,11 @@ func WithRateLimitClock(c clock.Clock) Option {
 	return func(client *Client) { client.limitClock = c }
 }
 
-// WithRequestTimeout sets the bound on each API call the client sends (send) to timeout; a timeout
-// that is not positive keeps the default. Without it the client takes RequestTimeout as it stands
-// at each call, which is what a deployment does; a test whose stand-in for GitHub holds a call
-// while the test stages its next step passes one past any run, so only the test's release or the
-// caller's own context ends that call.
+// WithRequestTimeout bounds each API call in the REST transport (buildREST) and
+// in send (GraphQL). A timeout that is not positive keeps the default. Without it
+// the client reads RequestTimeout at each call. A test whose stand-in holds a
+// call while the test stages its next step sets a longer timeout. Only the
+// test's release or the caller's context then ends that call.
 func WithRequestTimeout(timeout time.Duration) Option {
 	return func(c *Client) { c.requestTimeout = timeout }
 }
@@ -452,8 +453,8 @@ type Client struct {
 	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
 	// AbsentAppRecheck.
 	limitClock clock.Clock
-	// requestTimeout bounds each API call the client sends (send, callTimeout): zero, which reads
-	// RequestTimeout at each call, unless WithRequestTimeout gives it a timeout of its own.
+	// requestTimeout bounds each API call (callTimeout). Zero uses RequestTimeout
+	// at each call unless WithRequestTimeout sets a different bound.
 	requestTimeout time.Duration
 	// requestDeadline is the end a test gave each call (WithRequestDeadline) in place of the
 	// client's own bounds (callTimeout, sharedFetchTimeout); its zero value, production's, keeps
@@ -502,8 +503,8 @@ func (c *Client) RequestDeadline() clock.Deadline {
 	return c.requestDeadline
 }
 
-// callTimeout is the client's own bound on one API call it sends (send): the timeout
-// WithRequestTimeout gave it, else RequestTimeout as it stands when the call is sent.
+// callTimeout is the bound on one API call in the REST transport (buildREST) or
+// send (GraphQL). It uses WithRequestTimeout, or RequestTimeout when the call is sent.
 func (c *Client) callTimeout() time.Duration {
 	if c.requestTimeout > 0 {
 		return c.requestTimeout
@@ -515,17 +516,20 @@ func (c *Client) callTimeout() time.Duration {
 // increase how long every caller waits for the shared fetch.
 const (
 	// A repository's installation (installation) and an installation's grant (installationGrant).
-	installationLookupCalls       = 1
-	installationListCalls         = 21
+	installationLookupCalls = 1
+	// The former 2,000-entry cap at 100 per page allowed 2,000/100 + 1 calls.
+	installationListCalls = 21
+	// One grant lookup, one mint, and 2,000/100 + 1 calls under the former cap.
 	installationRepositoriesCalls = 23
 )
 
 // sharedFetchTimeout is the deadline of one cached lookup's shared fetch (ttlCache.get) that
 // sends at most calls API calls one after another: the most such a fetch takes while each of its
-// steps ends within its own bound. Before each call, send reads the shared rate limit within
-// LimitRecordTimeout (limitWait); the call itself is bounded by callTimeout; and a limit GitHub
-// answers is written once, within LimitRecordTimeout, and ends the fetch. So only a step that
-// outlives its own bound meets this deadline. One call is 30 seconds at the default
+// steps ends within its own bound. Before each REST call, the transport (buildREST)
+// reads the shared rate limit (heldLimit) within LimitRecordTimeout. The call itself
+// is bounded by callTimeout. A limit GitHub answers is written once, within
+// LimitRecordTimeout, and ends the fetch. So only a step that outlives its own bound
+// meets this deadline. One call is 30 seconds at the default
 // RequestTimeout; the App's installations, 530; an installation's repositories, 580.
 func (c *Client) sharedFetchTimeout(calls int) time.Duration {
 	return time.Duration(calls)*(LimitRecordTimeout+c.callTimeout()) + LimitRecordTimeout
@@ -533,7 +537,7 @@ func (c *Client) sharedFetchTimeout(calls int) time.Duration {
 
 // sharedFetchContext is ctx under the deadline of a cached lookup's shared fetch that sends at
 // most calls API calls (ttlCache.get): sharedFetchTimeout on the real clock, read as the fetch
-// starts, as send reads callTimeout, or the end a test gave each call (WithRequestDeadline).
+// starts, as buildREST and send read callTimeout, or the end a test gave each call (WithRequestDeadline).
 func (c *Client) sharedFetchContext(ctx context.Context, calls int) (context.Context, context.CancelFunc) {
 	return c.requestDeadline.WithTimeout(clock.Real(), ctx, c.sharedFetchTimeout(calls))
 }
@@ -566,8 +570,8 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		app:  *app,
 		key:  key,
 		base: strings.TrimSuffix(base, "/"),
-		// No Timeout here: send applies callTimeout to each call's own context instead,
-		// so a caller that needs a shorter one sets it on the context it passes.
+		// No Timeout here: the REST transport and send apply callTimeout to the
+		// call's context. A caller can set a shorter bound on the context it passes.
 		http:           &http.Client{},
 		now:            time.Now,
 		limitClock:     clock.Real(),
@@ -674,7 +678,6 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 		return Installation{}, fmt.Errorf("decode installation: %w", ShownErr(err))
 	}
 	installation := payload.installation()
-	installation.AccountLogin = ""
 	if !installation.Live() {
 		return Installation{}, fmt.Errorf("%w on %s/%s", ErrInstallationSuspended, owner, repo)
 	}
@@ -700,7 +703,7 @@ type installationPayload struct {
 func (p installationPayload) installation() Installation {
 	return Installation{
 		ID: p.ID, AppID: p.AppID, AppSlug: p.AppSlug, Permissions: p.Permissions.read,
-		Granted: p.Permissions.granted(), AccountLogin: p.Account.Login, SuspendedAt: p.SuspendedAt,
+		Granted: p.Permissions.granted(), SuspendedAt: p.SuspendedAt,
 	}
 }
 
@@ -783,7 +786,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 		return nil, err
 	}
 	var installations []Installation
-	err = c.walkPages("/app/installations", installationsPerPage, 0, nil, false, func(target string, page int) (*github.Response, bool, error) {
+	err = c.walkPages("/app/installations", pageWalk{perPage: installationsPerPage}, func(target string, page int) (*github.Response, bool, error) {
 		body, status, header, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
 		if err == nil {
 			err = checkResponseAt(status, header, body, c.limitNow())
@@ -799,7 +802,9 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 			return nil, false, fmt.Errorf("%w: the App has more than %d installations", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
 		for _, entry := range payload {
-			installations = append(installations, entry.installation())
+			installation := entry.installation()
+			installation.AccountLogin = entry.Account.Login
+			installations = append(installations, installation)
 		}
 		return response, false, nil
 	})
@@ -827,12 +832,13 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 		return 0, "", err
 	}
 	target := c.base + "/app"
-	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+	body, status, header, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 	if err != nil {
 		return 0, "", err
 	}
-	if status != http.StatusOK {
-		return 0, "", fmt.Errorf("GET %s: %w", target, &StatusError{Status: status, Body: string(body)})
+	// The REST transport has already classified any rate limit.
+	if err := checkResponseAt(status, header, body, time.Time{}); err != nil {
+		return 0, "", fmt.Errorf("GET %s: %w", target, err)
 	}
 	var payload struct {
 		ID   int64  `json:"id"`
@@ -916,7 +922,7 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
 	var names []string
-	err := c.walkPages("/installation/repositories", installationRepositoriesPerPage, 0, nil, false, func(target string, page int) (*github.Response, bool, error) {
+	err := c.walkPages("/installation/repositories", pageWalk{perPage: installationRepositoriesPerPage}, func(target string, page int) (*github.Response, bool, error) {
 		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
 		if err == nil {
 			err = checkResponseAt(status, header, body, c.limitNow())
@@ -1088,12 +1094,13 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return c.grants.get(ctx, id, installationLookupCalls, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
-		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+		body, status, header, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 		if err != nil {
 			return nil, err
 		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		// The REST transport has already classified any rate limit.
+		if err := checkResponseAt(status, header, body, time.Time{}); err != nil {
+			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), err)
 		}
 		var payload installationPayload
 		if err := json.Unmarshal(body, &payload); err != nil {
@@ -1389,10 +1396,10 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	return responseBody, response.StatusCode, response.Header, nil
 }
 
-// noteFailure notes err on the attempt ctx carries (githubreads) while ctx, the caller's own
-// context, is live. A request its caller's context ended is no failure of GitHub's: the pass's
-// own bound or this process's shutdown cut it off. The client's own request timeout is not the
-// caller's, so a request it ends is noted.
+// noteFailure notes err on the attempt ctx carries (githubreads) while the
+// caller's context is live. A caller's deadline or cancellation is not a GitHub
+// failure. A timeout applied by the REST transport (buildREST) or send (GraphQL)
+// is the client's own bound, so a request it ends is noted.
 func noteFailure(ctx context.Context, err error) {
 	if ctx.Err() == nil {
 		githubreads.NoteFailure(ctx, err)
@@ -1402,19 +1409,21 @@ func noteFailure(ctx context.Context, err error) {
 // failedAnswer records an answered failure in the same words as the client's errors:
 // "<METHOD> <target>: status <n>: <body>" (StatusText) for a 408, a 5xx or a 401,
 // and "<METHOD> <target>: rate-limited by GitHub (status <n>), next request in <wait>: <body>" for
-// a limit GitHub answered (limitNoted, RateLimitError), each with target as ShownBody shows it, as
-// send shows it, and each ending at its head where there is no body (withBody). Its text is made
+// a limit GitHub answered (limitNoted, RateLimitError). The REST transport (buildREST)
+// and send (GraphQL) show the target as ShownBody does. The note ends at its head
+// where there is no body (withBody). Its text is made
 // only where the note can still become a cause (githubreads.NoteFailure), so a request outside the
 // leased passes formats nothing. The target carries no token: every token travels in the
 // Authorization header.
 //
 // Its text carries a body only as StatusText and RateLimitError word one, never at a 2xx status:
-// for a 408, a 5xx or a 401 detail, the body send read, kept as the bytes it read, and for a limit
+// for a 408, a 5xx or a 401 detail, the bytes the REST transport or send read, and for a limit
 // its Body, or at a 2xx GitHub's wording of the limit (answeredLimit) and never Body. So no
 // failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
-// held *RateLimitError (send, GraphQL), and a loop that a limit stops notes words of its own: the
+// held *RateLimitError (heldLimit in the REST transport and send, or GraphQL's own scope).
+// A loop that a limit stops notes words of its own:
 // CI reconcile's stop.ended, and the redelivery sweep's "a GitHub rate limit stopped the webhook
 // redelivery sweep" (Sweeper.sweepAndReport).
 type failedAnswer[Detail string | []byte] struct {

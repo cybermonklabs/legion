@@ -21,9 +21,9 @@ const githubPageAttempts = 3
 // just made (1 s, then 2 s). A var rather than a const so a test can shrink it; nothing outside
 // a test writes it.
 //
-// One attempt's own deadline is githubapp.RequestTimeout, which githubapp.Client.request applies
-// to every call it makes. This file adds none of its own, so a page has one deadline however it
-// is read.
+// The REST transport (githubapp.Client.buildREST) applies the attempt's deadline
+// from callTimeout. This file adds none of its own, so a page has one deadline
+// however it is read.
 var githubPageRetryWait = time.Second
 
 // readGitHubPage performs one GET of a list page, retrying a timeout or one of GitHub's own

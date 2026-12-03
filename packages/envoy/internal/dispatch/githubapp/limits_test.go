@@ -183,7 +183,7 @@ func (f *limitGitHub) count(parts ...string) int {
 
 func (f *limitGitHub) newClient(t *testing.T, options ...Option) *Client {
 	t.Helper()
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.limits", PEM: pemText}, f.server.URL, options...)
 	if err != nil || client == nil {
 		t.Fatalf("new client: %v", err)

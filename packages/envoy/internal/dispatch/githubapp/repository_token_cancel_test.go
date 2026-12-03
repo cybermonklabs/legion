@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // heldLookupTransport answers the client's GitHub calls in memory from a limitGitHub, holding
@@ -40,7 +41,7 @@ func (h *heldLookupTransport) RoundTrip(r *http.Request) (*http.Response, error)
 // GitHub is still answering the installation lookup. The second caller, still waiting, gets its
 // token: one caller's cancellation is never another caller's failure.
 func TestOneCallersCancellationDoesNotFailAnotherCallersRepositoryToken(t *testing.T) {
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	synctest.Test(t, func(t *testing.T) {
 		fake := &limitGitHub{installationID: 7}
 		transport := &heldLookupTransport{fake: fake, held: make(chan struct{}, 4), release: make(chan struct{})}
