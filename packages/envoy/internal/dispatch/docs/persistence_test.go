@@ -130,17 +130,29 @@ func TestAProcessStartedAsAHeapPeerStartsNoCopy(t *testing.T) {
 }
 
 // A copy started with heapPeerChildEnv=1 runs as a heap peer: with no server configuration in its
-// environment it says so and exits 1. The peer does not read -h. In a build without TestMain, the
-// testing package reads -h before any test runs, prints its own flag usage and exits 0, so this
-// test fails there by name and its copy starts no copy of its own.
+// environment it says so on a line of stderr and exits 1. Its stderr may hold lines the Go runtime
+// writes as well (GODEBUG=checkfinalizers=1 writes its queue there first), so the test looks for
+// that line among them. The peer does not read -h. In a build without TestMain, the testing package
+// reads -h before any test runs, prints its own flag usage and exits 0, so this test fails there by
+// name and its copy starts no copy of its own.
 func TestACopyStartedAsAHeapPeerRunsAsThePeer(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command(heapPeerCopy(t), "-h")
 	cmd.Env = append(withoutEnvKeys(os.Environ(), heapPeerURLEnv, heapPeerRoomEnv, heapPeerUserEnv), heapPeerChildEnv+"=1")
-	out, err := cmd.CombinedOutput()
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	const want = "heap peer: "
+	saidSo := false
+	for line := range strings.SplitSeq(stderr.String(), "\n") {
+		if strings.HasPrefix(line, want) {
+			saidSo = true
+			break
+		}
+	}
 	var exit *exec.ExitError
-	if want := "heap peer: "; !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.HasPrefix(string(out), want) {
-		t.Fatalf("a copy started as a heap peer with -h: %v, printed %q, want exit 1 and prefix %q", err, out, want)
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !saidSo {
+		t.Fatalf("a copy started as a heap peer with -h: %v, stdout %q, stderr %q, want exit 1 and a line of stderr that starts with %q", err, stdout.String(), stderr.String(), want)
 	}
 }
 
