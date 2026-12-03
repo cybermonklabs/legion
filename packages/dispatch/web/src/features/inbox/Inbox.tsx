@@ -1193,11 +1193,21 @@ export function Inbox({
     rows: byId,
     showDismissed,
   });
+  const dismissedRowIndex = (id: string) =>
+    presented.current.findIndex(({ row }) => rowId(row) === id);
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
     columns,
     filter,
+    focusUndrawnRow: (id) => {
+      const handle = dismissedWindow.current;
+      if (handle === null) return false;
+      const index = dismissedRowIndex(id);
+      if (index === -1) return false;
+      handle.focusRow(id, index, "center");
+      return true;
+    },
     leftByReader: (id) =>
       writtenHere.current.has(id) ||
       bulkSnoozing > 0 ||
@@ -1367,8 +1377,7 @@ export function Inbox({
     }
     const placed = presented.current;
     const currentId = current?.dataset.inboxRow;
-    const at =
-      currentId === undefined ? -1 : placed.findIndex(({ row }) => rowId(row) === currentId);
+    const at = currentId === undefined ? -1 : dismissedRowIndex(currentId);
     const next = roveIndex(placed.length, at, delta);
     const target = placed[next];
     if (target !== undefined) dismissedWindow.current?.focusRow(rowId(target.row), next);
@@ -1503,12 +1512,21 @@ export function Inbox({
       paneReturn.current = null;
     }
   };
-  /** The row Escape returns the focus to from inside the column: the row `l` recorded, else the
-   *  row the column is showing, and null where the list holds neither. The one reader of the
-   *  record - the binding's `when` tests it against null, its `run` focuses it, and there is no
-   *  second spelling of the way back for the two of them to disagree over. */
-  const paneWayBack = (): HTMLElement | null =>
-    originRow(paneReturn.current) ?? paneSelection.selectedRow();
+  /** One way back for both halves of Escape: the recorded origin, else the pane's selected row.
+   * In Dismissed, either row can still be loaded without being drawn. */
+  const paneWayBack = (): (() => void) | null => {
+    const handle = dismissedWindow.current;
+    if (handle === null) {
+      const row = originRow(paneReturn.current) ?? paneSelection.selectedRow();
+      return row === null ? null : () => row.focus();
+    }
+    const returnTo = (id: string | null | undefined) => {
+      if (id == null) return null;
+      const index = dismissedRowIndex(id);
+      return index === -1 ? null : () => handle.focusRow(id, index);
+    };
+    return returnTo(paneReturn.current) ?? returnTo(paneSelection.id);
+  };
   /** One step of the reader's, in whichever mode the Inbox is in: the selection the column or
    *  the reading view follows, or the focus roving the rows. Chosen once, so no binding below
    *  asks again. */
@@ -1737,7 +1755,7 @@ export function Inbox({
         // those, and the `when` below asks it the same question, so the key never fires on a way
         // back the run then cannot find.
         if (mode === "columns" && focusInPane()) {
-          paneWayBack()?.focus();
+          paneWayBack()?.();
           return;
         }
         const row = rowAround(document.activeElement);

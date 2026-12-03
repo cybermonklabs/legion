@@ -68,6 +68,11 @@ Scrolling near the end requests the next cursor once; **Show 200 more** requests
 
 The scroller is the window, the list column, or the Inbox drawer.
 Keyboard steps follow the loaded row order and scroll to a target before focusing it if it was not drawn.
+Escape from the reading column returns focus to the recorded origin if it is still loaded, or to the selected loaded row.
+Below the column's width, returning from a deep link scrolls to its row and focuses it if it is loaded but not yet drawn.
+Both returns use the same window focus handle as keyboard steps.
+While an undrawn row is coming into view, focusing another control or losing the target from the loaded list cancels the request.
+The request can still finish if the window itself removed the focused origin row without placing focus elsewhere.
 Scrolling a focused row out of the window does not focus another row or scroll back; the modal drawer takes focus without scrolling.
 A row restored elsewhere stays in place while the reader's pointer or focus still holds it, using the Inbox's existing row hold.
 

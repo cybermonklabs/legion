@@ -46,6 +46,8 @@ export interface PaneSelectionOptions {
   columns: boolean;
   /** The address this list is on. The selection is written into its `?item=`. */
   filter: InboxRoute;
+  /** Reaches a loaded Dismissed row outside the drawn window, if the row is still listed. */
+  focusUndrawnRow: (id: string) => boolean;
   /** Whether the reader's own write took the row with this id out of the list - their answer,
    *  snooze, dismiss, Assign to me or hand-on - rather than the server on its own. */
   leftByReader: (id: string) => boolean;
@@ -132,6 +134,7 @@ export function usePaneSelection({
   candidates,
   columns,
   filter,
+  focusUndrawnRow,
   leftByReader,
   listRef,
   onOpenRowLeft,
@@ -520,12 +523,14 @@ export function usePaneSelection({
     }
     const back = returnTo.current;
     returnTo.current = undefined;
-    const row = rowElement(left) ?? (back === undefined ? null : rowElement(back));
-    if (row === null) {
-      return;
-    }
-    row.focus({ preventScroll: true });
-    placeInView(row, { block: "center" });
+    const focusReturningRow = (id: string): boolean => {
+      const row = rowElement(id);
+      if (row === null) return focusUndrawnRow(id);
+      row.focus({ preventScroll: true });
+      placeInView(row, { block: "center" });
+      return true;
+    };
+    if (!focusReturningRow(left) && back !== undefined) focusReturningRow(back);
   });
 
   return {

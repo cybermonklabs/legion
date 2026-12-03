@@ -470,14 +470,19 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("Inbox | - | form | if (!columns || !focusLost()) return …", {
     reason: REASONS[16],
   }),
-  ...answers("Inbox | - | form | if (paneSelection.id !== from)", { reason: REASONS[16] }),
+  ...answers("Inbox | - | form | if (paneSelection.id !== from && stop !== null)", {
+    reason: REASONS[16],
+  }),
+  ...answers(
+    "Inbox | - | form | if (presented.current.length === 0 || (paneSelection.id === from && stop !== null && inInbox(from) && !ownSendLanded(from)))",
+    { reason: REASONS[16] }
+  ),
   ...answers("Inbox | - | form | (columns && subject !== undefined) ? …", {
     reason: REASONS[16],
   }),
   ...answers("DismissedWindow | ThreadCardRow | form | (props.box === undefined) ? …", {
     reason: REASONS[15],
   }),
-  ...answers("DismissedRows | - | form | (scroller === null) ? …", { reason: REASONS[15] }),
   ...answers(
     "DismissedRows | - | form | if (Math.abs(start - virtualizer.options.scrollMargin) >= 1)",
     { reason: REASONS[15] }

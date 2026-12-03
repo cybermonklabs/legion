@@ -6045,6 +6045,67 @@ describe("the Dismissed window", () => {
     }
   });
 
+  test.each([
+    "focus moves to search",
+    "the target leaves",
+    "the origin leaves the window",
+  ] as const)("an undrawn drawer step when %s", async (change) => {
+    const loaded = dismissedThreads(60);
+    let held = loaded;
+    const view = openDismissed(() => [held], "drawer");
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      const drawn = rowIds();
+      const originId = drawn.at(-1) ?? "";
+      const target = dismissedId(drawn.length + 1);
+      const origin = shortRow(originId);
+      const box = view.box();
+      const queryKey = dismissedThreadsQuery().queryKey;
+      expect(rowIds()).not.toContain(target);
+      act(() => origin.focus());
+      await user.keyboard("j");
+      const assigned = box.scrollTop;
+      // happy-dom does not deliver the scroll event until this test sends it.
+      expect(assigned).toBeGreaterThan(0);
+      expect(rowIds()).not.toContain(target);
+      expect(origin).toHaveFocus();
+
+      const search = screen.getByRole("searchbox", { name: "Search asks" });
+      if (change === "focus moves to search") {
+        act(() => search.focus());
+        expect(search).toHaveFocus();
+      } else if (change === "the target leaves") {
+        held = loaded.filter((item) => `reply:${item.thread_id}` !== target);
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() => expect(origin).toHaveAttribute("aria-setsize", "59"));
+        held = loaded;
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() => expect(origin).toHaveAttribute("aria-setsize", "60"));
+      } else {
+        // A live read moves the focused row down, outside the window but still loaded.
+        const moved = loaded[drawn.length - 1];
+        if (moved === undefined) throw new Error("the origin must be in the loaded rows");
+        held = [...loaded.filter((item) => item !== moved), moved];
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() => expect(rowIds()).not.toContain(originId));
+      }
+
+      await scrollDismissedBox(box, assigned);
+      if (change === "the origin leaves the window") {
+        expect(shortRow(target)).toHaveAttribute("aria-setsize", "60");
+        expect(shortRow(target)).toHaveFocus();
+      } else {
+        expect(rowIds()).toContain(target);
+        expect(shortRow(target)).not.toHaveFocus();
+        expect(change === "focus moves to search" ? search : origin).toHaveFocus();
+      }
+    } finally {
+      view.close();
+    }
+  });
+
   test("a scroll that brings the window to the end of the loaded rows reads the next page once, with the first page's cursor", async () => {
     const view = openDismissed(() => [dismissedThreads(40), dismissedThreads(40, 41)]);
     try {

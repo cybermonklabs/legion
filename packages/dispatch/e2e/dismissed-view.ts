@@ -40,39 +40,59 @@ export function row(within: Page | Locator, id: string): Locator {
   return inboxList(within).locator(`[data-inbox-row="${id}"]`);
 }
 
-/** Drawn row ids, the loaded count on their ARIA attribute, and the count inside the scroller.
- *  An even partly visible row counts as shown. */
+/** Drawn row IDs, loaded size, and the three counts relative to the actual scrollport.
+ * A row with any pixels inside the scrollport counts as shown. */
 export function readWindow(
-  box: Locator
-): Promise<{ drawn: string[]; loaded: number; shown: number }> {
-  return box.evaluate((scroller) => {
-    const sight = scroller.getBoundingClientRect();
-    const top = Math.max(sight.top, 0);
-    const bottom = Math.min(sight.bottom, window.innerHeight);
-    const rows = [...scroller.querySelectorAll<HTMLElement>("[data-inbox-row]")];
-    const shown = rows.filter((each) => {
-      const drawn = each.getBoundingClientRect();
-      return drawn.bottom > top && drawn.top < bottom;
-    });
+  box: Locator,
+  scroller: "box" | "page" = "box"
+): Promise<{ above: number; below: number; drawn: string[]; loaded: number; shown: number }> {
+  return box.evaluate((list, scroller) => {
+    const boxTop = list.getBoundingClientRect().top + list.clientTop;
+    const top = scroller === "page" ? 0 : Math.max(0, boxTop);
+    const bottom =
+      scroller === "page"
+        ? window.innerHeight
+        : Math.min(window.innerHeight, boxTop + list.clientHeight);
+    const rows = [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")];
+    let above = 0;
+    let below = 0;
+    let shown = 0;
+    for (const row of rows) {
+      const { bottom: rowBottom, top: rowTop } = row.getBoundingClientRect();
+      if (rowBottom <= top) above += 1;
+      else if (rowTop >= bottom) below += 1;
+      else shown += 1;
+    }
     return {
+      above,
+      below,
       drawn: rows.map((each) => each.dataset.inboxRow ?? ""),
       loaded: Number(rows[0]?.getAttribute("aria-setsize") ?? 0),
-      shown: shown.length,
+      shown,
     };
-  });
+  }, scroller);
 }
 
-/** Both browser proofs count the DOM after TanStack Virtual measures the first drawn rows. */
-export async function expectWindowBounds(page: Page, box: Locator, ids: readonly string[]) {
+/** Both browser proofs count the DOM after TanStack Virtual measures the window. */
+export async function expectWindowBounds(
+  page: Page,
+  box: Locator,
+  ids: readonly string[],
+  { middle = false, scroller = "box" }: { middle?: boolean; scroller?: "box" | "page" } = {}
+) {
   const overscanPerEdge = 12;
   await frameAndTask(page);
   await frameAndTask(page);
-  const first = await readWindow(box);
-  expect(
-    first.drawn.length,
-    `the list draws ${first.drawn.length} rows, and shows ${first.shown}`
-  ).toBeLessThanOrEqual(first.shown + 2 * overscanPerEdge);
-  expect(first.drawn.length).toBeLessThan(ids.length);
-  expect(first.loaded).toBe(ids.length);
-  expect(first.drawn).toEqual(ids.slice(0, first.drawn.length));
+  const { above, below, drawn, loaded, shown } = await readWindow(box, scroller);
+  expect(above, "rows drawn entirely above the scrollport").toBeLessThanOrEqual(overscanPerEdge);
+  expect(below, "rows drawn entirely below the scrollport").toBeLessThanOrEqual(overscanPerEdge);
+  if (middle) expect(above).toBeGreaterThan(0);
+  else expect(above).toBe(0);
+  expect(below).toBeGreaterThan(0);
+  expect(shown).toBeGreaterThan(0);
+  expect(drawn.length).toBeLessThan(ids.length);
+  expect(loaded).toBe(ids.length);
+  const first = middle ? ids.indexOf(drawn[0] ?? "") : 0;
+  if (middle) expect(first).toBeGreaterThan(0);
+  expect(drawn).toEqual(ids.slice(first, first + drawn.length));
 }

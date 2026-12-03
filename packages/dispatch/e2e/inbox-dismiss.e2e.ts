@@ -12,6 +12,7 @@ import {
   patchIssue,
 } from "./api";
 import { isDismissedPage } from "./dismissed-seed";
+import { row } from "./dismissed-view";
 import { typeFilterCount } from "./inbox-filter";
 import {
   backToList,
@@ -551,6 +552,35 @@ test("Select all dismisses every row of the group in one request that names each
     await next;
     await expect(rows.first()).toHaveAttribute("aria-setsize", String(THREADS));
     await expect(more).toHaveCount(0);
+
+    const box = inboxList(page);
+    const firstId = (await rows.first().getAttribute("data-inbox-row")) ?? "";
+    const firstRow = row(page, firstId);
+    await firstRow.getByRole("checkbox").check();
+    await expect(bar).toContainText("1 selected");
+    await box.evaluate((scroller) => {
+      scroller.scrollTop = scroller.scrollHeight / 3;
+    });
+    await expect(firstRow).toHaveCount(0);
+    await expect(bar).toContainText("1 selected");
+
+    // A marked row that left the DOM still counts and goes in the same named restore.
+    const secondId = (await rows.first().getAttribute("data-inbox-row")) ?? "";
+    expect(secondId).not.toBe(firstId);
+    await row(page, secondId).getByRole("checkbox").check();
+    await expect(firstRow).toHaveCount(0);
+    await expect(bar).toContainText("2 selected");
+    const restoring = nextDismiss(page);
+    await bar.getByRole("button", { name: "Move to Inbox selected threads" }).click();
+    const restore = (await restoring).postDataJSON() as { restore: boolean; threads: string[] };
+    expect(Object.keys(restore).sort()).toEqual(["restore", "threads"]);
+    expect(restore.restore).toBe(true);
+    expect([...restore.threads].sort()).toEqual([firstId, secondId].sort());
+    await expect.poll(async () => dismissedThreads()).toBe(THREADS - 2);
+    expect(await inboxThreads()).toBe(2);
+    await chooseShow(page, "Inbox");
+    await expect(firstRow).toBeVisible();
+    await expect(row(page, secondId)).toBeVisible();
   } finally {
     await alice.close();
   }

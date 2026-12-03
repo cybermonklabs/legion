@@ -3,6 +3,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -34,7 +35,7 @@ export const DISMISSED_CARD_ROW_PX = 120;
 
 export interface DismissedWindowHandle {
   /** Focuses a loaded row, scrolling to it first if it is not drawn yet. */
-  focusRow: (id: string, index: number) => void;
+  focusRow: (id: string, index: number, align?: "auto" | "center") => void;
 }
 
 interface DismissedWindowProps {
@@ -61,23 +62,30 @@ export function DismissedWindow(props: DismissedWindowProps): ReactNode {
   );
 }
 
-function dismissedWindowOptions(props: DismissedWindowProps, margin: number) {
-  return {
-    count: props.rows.length,
-    estimateSize: () => props.rowHeight,
-    gap: DISMISSED_ROW_GAP,
-    getItemKey: (index: number) => {
-      const row = props.rows[index];
+function useDismissedWindowOptions({ rowHeight, rows }: DismissedWindowProps, margin: number) {
+  // TanStack remeasures the loaded list when this callback's identity changes.
+  const getItemKey = useCallback(
+    (index: number) => {
+      const row = rows[index];
       return row === undefined ? index : rowId(row);
     },
-    overscan: WINDOW_OVERSCAN,
+    [rows]
+  );
+  return {
+    count: rows.length,
+    estimateSize: () => rowHeight,
+    gap: DISMISSED_ROW_GAP,
+    getItemKey,
+    // TanStack's visible range already includes one offscreen row at an edge in a row gap.
+    overscan: WINDOW_OVERSCAN - 1,
     scrollMargin: margin,
   };
 }
 
 function DismissedPageWindow(props: DismissedWindowProps): ReactNode {
   const [margin, setMargin] = useState(0);
-  const virtualizer = useWindowVirtualizer(dismissedWindowOptions(props, margin));
+  const options = useDismissedWindowOptions(props, margin);
+  const virtualizer = useWindowVirtualizer(options);
   return <DismissedRows {...props} onMargin={setMargin} virtualizer={virtualizer} />;
 }
 
@@ -85,8 +93,9 @@ function DismissedBoxWindow(
   props: DismissedWindowProps & { readonly box: RefObject<HTMLElement | null> }
 ): ReactNode {
   const [margin, setMargin] = useState(0);
+  const options = useDismissedWindowOptions(props, margin);
   const virtualizer = useVirtualizer({
-    ...dismissedWindowOptions(props, margin),
+    ...options,
     getScrollElement: () => props.box.current,
   });
   return <DismissedRows {...props} onMargin={setMargin} virtualizer={virtualizer} />;
@@ -107,22 +116,32 @@ function DismissedRows({
   readonly virtualizer: Virtualizer<HTMLElement, Element> | Virtualizer<Window, Element>;
 }): ReactNode {
   const list = useRef<HTMLUListElement>(null);
-  const pendingFocus = useRef<string | null>(null);
+  const pendingFocus = useRef<{
+    readonly id: string;
+    readonly origin: Element | null;
+    readonly originId: string | undefined;
+  } | null>(null);
   const askedCursor = useRef<string | undefined>(undefined);
   const focusedIn = useRef<{ readonly element: Element; readonly id: string } | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
 
   useImperativeHandle(handle, () => ({
-    focusRow: (id, index) => {
+    focusRow: (id, index, align = "auto") => {
       const row = drawnRow(id);
       if (row !== null) {
         pendingFocus.current = null;
         row.focus();
         return;
       }
-      pendingFocus.current = id;
-      virtualizer.scrollToIndex(index, { align: "auto" });
+      const origin = document.activeElement;
+      const fromRow = origin?.closest(`[${ROW_ATTRIBUTE}]`);
+      const originId =
+        fromRow != null && list.current?.contains(fromRow)
+          ? (fromRow.getAttribute(ROW_ATTRIBUTE) ?? undefined)
+          : undefined;
+      pendingFocus.current = { id, origin, originId };
+      virtualizer.scrollToIndex(index, { align });
     },
   }));
 
@@ -138,10 +157,33 @@ function DismissedRows({
     if (Math.abs(start - virtualizer.options.scrollMargin) >= 1) onMargin(start);
   });
 
-  // The keyboard step already scrolled. The new row takes focus without a second scroll.
+  // A different control taking focus spends the request, even if it leaves again before a redraw.
   useLayoutEffect(() => {
-    const id = pendingFocus.current;
-    if (id === null) return;
+    const cancelOnFocus = (event: FocusEvent) => {
+      const pending = pendingFocus.current;
+      if (pending !== null && event.target !== pending.origin) pendingFocus.current = null;
+    };
+    document.addEventListener("focusin", cancelOnFocus, true);
+    return () => document.removeEventListener("focusin", cancelOnFocus, true);
+  }, []);
+
+  // The press already scrolled. Allow focus to fall to the body if the window moved past its
+  // origin, but not if the reader blurred a still-drawn control or that origin row was removed.
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (pending === null) return;
+    const { id, origin, originId } = pending;
+    const stillOwnsFocus =
+      (origin?.isConnected !== false && document.activeElement === origin) ||
+      (origin?.isConnected === false &&
+        originId !== undefined &&
+        focusLost() &&
+        drawnRow(originId) === null &&
+        rows.some((row) => rowId(row) === originId));
+    if (!stillOwnsFocus || !rows.some((row) => rowId(row) === id)) {
+      pendingFocus.current = null;
+      return;
+    }
     const row = drawnRow(id);
     if (row === null) return;
     pendingFocus.current = null;
@@ -161,7 +203,7 @@ function DismissedRows({
   // Do not pull the reader back to it. In a modal drawer, focus the drawer itself, not the page.
   useLayoutEffect(() => {
     const noted = focusedIn.current;
-    if (noted === null || noted.element.isConnected) return;
+    if (noted === null || noted.element.isConnected || pendingFocus.current !== null) return;
     focusedIn.current = null;
     if (!focusLost() || !rows.some((row) => rowId(row) === noted.id)) return;
     const modal = list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
