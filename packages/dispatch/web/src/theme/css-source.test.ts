@@ -264,7 +264,12 @@ test("the bar stylesheet separates drawn height from the coarse hit target", () 
   for (const [rule, expected] of [
     [
       base,
-      { "--bar-control-height": "28px", height: "var(--bar-control-height)", "min-height": "0" },
+      {
+        "--bar-control-height": "28px",
+        "--bar-control-target": "var(--bar-control-height)",
+        height: "var(--bar-control-height)",
+        "min-height": "0",
+      },
     ],
     [primarySize, { "--bar-control-height": "36px" }],
     [touchSize, { "--bar-control-target": "44px", "min-width": "var(--bar-control-target)" }],

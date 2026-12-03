@@ -15,6 +15,7 @@ import type { Ask } from "../../api/types";
 import { type AskPress, useAskWrites } from "./ask-writes";
 import { issueAsk } from "./inbox-fixture";
 import {
+  type OutstandingAnswerWrite,
   type OutstandingAnswerWrites,
   useInboxAnswerWrite,
   useOutstandingAnswerWrites,
@@ -138,5 +139,45 @@ test("an answer that lands with no surface drawn for its ask leaves no entry beh
     expect(seen.writes?.of(ASK.id).submittedAt).toBe(0);
   } finally {
     view.unmount();
+  }
+});
+
+test("switching answer surfaces keeps the write state without handing its payload to a different scope", async () => {
+  const result = Promise.withResolvers<Ask>();
+  const landed: string[] = [];
+  const seen: { write: OutstandingAnswerWrite<AskPress> | undefined } = { write: undefined };
+
+  function Surface({ scope, writes }: { scope: string; writes: OutstandingAnswerWrites }) {
+    seen.write = useInboxAnswerWrite(writes, ASK.id, {
+      label: () => "Answer",
+      method: "POST",
+      onSuccess: () => {
+        landed.push(scope);
+      },
+      scope,
+      write: () => result.promise,
+    });
+    return null;
+  }
+
+  function Store({ scope }: { scope: string }) {
+    const writes = useOutstandingAnswerWrites();
+    return <Surface key={scope} scope={scope} writes={writes} />;
+  }
+
+  const view = render(<Store scope="request-approval" />, { wrapper: signedIn() });
+  const press = { ask: ASK };
+  try {
+    act(() => seen.write?.mutate(press));
+    expect(seen.write?.variables).toBe(press);
+    view.rerender(<Store scope="card" />);
+    expect(seen.write?.isPending).toBe(true);
+    expect(seen.write?.variables).toBeUndefined();
+    await act(async () => result.resolve(ASK));
+    await waitFor(() => expect(seen.write?.isSuccess).toBe(true));
+    expect(landed).toEqual(["request-approval"]);
+  } finally {
+    view.unmount();
+    result.resolve(ASK);
   }
 });

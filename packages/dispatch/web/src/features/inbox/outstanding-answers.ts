@@ -172,15 +172,18 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
   const [drawn] = useState(() => new Map<string, Set<PressSurface>>());
   const surfaceOf = (press: AskPress): OutstandingAnswerWriteOptions<unknown, AskPress> => {
     const maker = made.get(press);
-    if (maker === undefined) throw new Error("An ask write was pressed with no surface to write it");
+    if (maker === undefined) {
+      throw new Error("An ask write was pressed with no surface to write it");
+    }
+    const options = maker.current;
     const shown = drawn.get(press.ask.id);
-    if (shown?.has(maker)) return maker.current;
+    if (shown?.has(maker)) return options;
     if (shown !== undefined) {
       for (const surface of shown) {
-        if (surface.current.scope === maker.current.scope) return surface.current;
+        if (surface.current.scope === options.scope) return surface.current;
       }
     }
-    return maker.current;
+    return options;
   };
   const writes = useAskWrites(pressAsk, outstandingAnswerWrite(queryClient, surfaceOf), (askId) =>
     drawn.has(askId)

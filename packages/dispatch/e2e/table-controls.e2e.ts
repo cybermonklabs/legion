@@ -3940,9 +3940,9 @@ function priorityAtTheHead(parts: string): string {
 // (`linedHeights`). It holds an ask card's "Asked of" line and the issue header's Assignee badge
 // to their heights at the base too, and the Repository row's value in the header's Details to the
 // box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
-// between `md` and `xl`, the widths where every button is 44 px tall. The Delivery list draws its
-// clock times in the browser's own zone and words, so both are pinned to the ones the base was
-// read in.
+// between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
+// The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
+// those used to measure the base.
 test.describe("R8's rows and cards", () => {
   test.use({ locale: "en-US", timezoneId: "UTC" });
 

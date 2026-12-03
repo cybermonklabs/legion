@@ -9,6 +9,8 @@ The React single-page application. Its new-issue dialog lists the related items 
 `components/ControlRow.tsx` draws one line that never wraps or gets taller when a reader filters or selects rows.
 Pages pass typed slots for search, the switch (`SegmentedControl`), Filter and Clear filters, chips, actions, a hint, columns, the display menu, More and the main action, in that order.
 `BarAction`, `MoreMenu` and `ViewPanel` share the button styles in `bar-look.tsx`: controls are quiet at rest, except the selected part of the switch and the filled main action.
+`styles.css` draws controls at 28 px for a fine primary pointer and 36 px for a coarse primary pointer.
+A coarse pointer, including a secondary one, gets a 44 px target without changing the bar's height.
 The bar measures its own width, not the window's.
 Below 640 px, actions move into More and the main action keeps its accessible name but shows only its icon.
 Filter shows a count and lists the active chips in its panel instead of the line; without Filter, one `+N more` chip lists them.
@@ -40,6 +42,9 @@ The Go API enforces the same limit through the generated `contracts.MaxCommentMe
 The dialog stays open until the send settles.
 After a reload, the shell's pending-write indicator shows a resumed multi-recipient send and offers its draft and Retry if it fails.
 The send's answer shows each recipient's outcome, which the dialog updates from the stored message, broadcast or comment when the delivery changes.
+
+`features/inbox/ApprovalRequestReview.tsx` approves the whole request at the revision the pane drew.
+The Inbox holds that write while the reader moves between rows, but a different answer screen cannot retry it with that screen's own payload.
 
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).
 Each `ResultRow` carries the `search_id` and the rank of the answer the list shows (`search.data` of `useTieredSearch`, the keystroke tier's or the full one's), the rank being the hit's 1-based place in that answer's `results` plus its `offset`, not its place on screen, where the groups by owner reorder hits.

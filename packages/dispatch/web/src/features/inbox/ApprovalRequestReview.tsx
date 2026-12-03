@@ -218,9 +218,9 @@ export function ApprovalRequestReview({
   const chipRead = approvalRefusalRead(artifact);
   const chipShowsFormRefusal = chipRead.key === formRefusalKey && chipRead.versions === versions;
   const approve = useOutstandingAnswerWrite<Ask, ApprovePress>(AskAnswerWritesContext, ask.id, {
-    scope: "request-approval",
     label: (press) => `Approval of ${press.names}`,
     method: "POST",
+    scope: "request-approval",
     write: (press, bounds) =>
       api.answerAsk(press.ask.id, answerAskInput(press.ask, ["Approve"], ""), bounds),
     onError: (error, press) => {
@@ -228,8 +228,7 @@ export function ApprovalRequestReview({
         setFormRefusal(requestRefusalKey(press.ask.id), { error, press: press.at });
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        // The Inbox read holds the request at its new revision and versions, and each document
-        // its new state; the useOutstandingAnswerWrite above has read the Inbox again already.
+        // The write restores and refreshes the Inbox. Refresh the documents' approval states too.
         for (const { artifact_id } of approvalDocuments(press.ask.approval)) {
           void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
         }

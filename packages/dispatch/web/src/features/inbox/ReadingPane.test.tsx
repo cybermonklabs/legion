@@ -331,7 +331,9 @@ function PhoneSlots({
     };
   }, [mark, menu]);
   return (
-    <ReadingViewSlotsContext value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}>
+    <ReadingViewSlotsContext
+      value={{ closeMenu: () => {}, holdPanels: () => () => {}, mark, menu }}
+    >
       {children}
     </ReadingViewSlotsContext>
   );
@@ -397,7 +399,11 @@ function renderPane({
                 <HandOnWrites onOut={recordHandOnsOut}>
                   <SnoozeWrites onOut={recordOut}>
                     <AskAssignWritesProvider>
-                      {targets === undefined ? pane : <PhoneSlots slots={targets}>{pane}</PhoneSlots>}
+                      {targets === undefined ? (
+                        pane
+                      ) : (
+                        <PhoneSlots slots={targets}>{pane}</PhoneSlots>
+                      )}
                     </AskAssignWritesProvider>
                   </SnoozeWrites>
                 </HandOnWrites>
@@ -1308,6 +1314,44 @@ test("a same-tick double click on Approve sends only one answer", async () => {
   } finally {
     view.unmount();
     answer.resolve({} as Ask);
+    answerAsk.mockRestore();
+  }
+});
+
+test("a whole-request approval stays pending when the reader leaves its pane and comes back", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const next = approvalAsk(undefined, SECOND_REQUEST);
+  const { answered, client, rerender, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      client.setQueryData(["inbox"], [ask, next]);
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([next]);
+
+    rerender(next);
+    expect(screen.queryByRole("button", { name: "Approving…" })).not.toBeInTheDocument();
+    rerender(ask);
+    expect(await screen.findByRole("button", { name: "Approving…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await act(async () => {
+      answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." }));
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not a reviewer.");
+    expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([ask, next]);
+    expect(answered).toEqual([]);
+  } finally {
+    view.unmount();
+    answer.resolve(ask);
     answerAsk.mockRestore();
   }
 });

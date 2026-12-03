@@ -10,15 +10,15 @@
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
  *   `py-px` and a 1 px border, 24 px tall at every width;
  * - each item of the view row's menu, which stands for the row of seven below 1280 px
- *   (`IssuePresets.tsx`): `pageMenuItem`, whose `md:min-h-0` leaves `py-[7px]` and `text-sm` at
- *   20 px, 34 px tall from 768 px;
+ *   (`IssuePresets.tsx`): the shared `DisplayMenu`'s `optionClassName` leaves 7 px above and
+ *   below the 20 px text line when the touch floor does not apply from 768 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
  *   give it, read there;
  * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
  *   height at 1280 px is the one its classes give it, read there.
  *
- * The touch row reads the view row's menu items, not its one dialog, Keys. The dialog's controls
- * are already 44 px tall by their own `min-h-11`, so measuring them does not test the floor.
+ * The touch row measures the labels a reader can tap to pick a view, not the Keys dialog.
+ * The dialog's controls are already 44 px tall by their own `min-h-11`.
  *
  * Chromium's emulation reads touch as a coarse primary pointer, and its media-feature overrides
  * do not take `any-pointer`, so no row can drive a device whose primary pointer is a mouse and
@@ -30,15 +30,16 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { PRESET_ORDER } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createProject } from "./api";
 import { askCard, inboxRow } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
-  openMenu,
   outlineControl,
   outlineSheet,
   presetChooser,
+  presetMenu,
   presetToggles,
   presetToolbar,
   viewportAt,
@@ -101,8 +102,11 @@ async function focusToggle(page: Page, key: string, width: number): Promise<Loca
 /** The items of the view row's menu, which the row's one control opens below 1280 px. */
 async function menuItems(page: Page): Promise<Locator> {
   await presetChooser(page).click();
-  const items = openMenu(page).getByRole("menuitemradio");
-  await expect(items.first()).toBeVisible();
+  // The label takes the whole click; the radio itself is a 16 px indicator.
+  const items = presetMenu(page)
+    .locator("label")
+    .filter({ has: page.getByRole("radio") });
+  await expect(items).toHaveCount(PRESET_ORDER.length);
   return items;
 }
 
@@ -130,7 +134,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
         `Focus branch at ${width}`
       );
       expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(24, 0);
-      // The menu's first item is drawn (`menuItems` waits for it), and its items draw together.
+      // Wait for every view before measuring its clickable row.
       for (const item of await (await menuItems(page)).all()) {
         expect(
           (await box(item, `a view menu item at ${width}`)).height,
@@ -178,7 +182,7 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
     };
     atLeast44(await box(await focusToggle(page, seed.key, width), "Focus branch"), "Focus branch");
     if (width < 1024) await page.keyboard.press("Escape");
-    // The menu's first item is drawn (`menuItems` waits for it), and its items draw together.
+    // Wait for every view before measuring its clickable row.
     for (const item of await (await menuItems(page)).all()) {
       expect
         .soft(
