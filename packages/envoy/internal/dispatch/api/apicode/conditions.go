@@ -452,6 +452,7 @@ var (
 var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
+	NegativeControlMissing = Condition{"pass naming no negative control"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
 	CheckReworded          = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore  = Condition{"result retracted before"}

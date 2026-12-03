@@ -792,6 +792,7 @@ export async function seedLinkedChecks(): Promise<LinkedChecksSeed> {
     {
       check: LINKED_BLOCKS.check,
       commit: HEAD_SHA,
+      negative_control: "Drew the check's line from no statement and the run failed.",
       observed: "1 passed",
       role: "tester",
       run: "bun run e2e -- e2e/issue-page-v.e2e.ts",

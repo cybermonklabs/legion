@@ -3924,9 +3924,10 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
 
     // The gaps the page draws are those that tell a node apart and name work somebody owes: each
     // requirement no check serves, and the plan task that serves no requirement - and no other
-    // node draws any. The check whose latest result records no negative control is one of those
-    // others: the server asks a negative control of a before-merge pass alone, and this check
-    // runs after the merge, so the page names nothing it lacks.
+    // node draws any. The check whose block names no negative control is one of those others: the
+    // block's attribute is optional, and its pass names a control of its own, since Dispatch
+    // refuses a pass that names none whatever its check's `when`, so the page names nothing it
+    // lacks.
     const coverage = await getIssueCoverage(seeded.key);
     const wanted = new Map<string, string[]>();
     for (const requirement of coverage.requirements ?? []) {
@@ -3939,8 +3940,8 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
       (one) => one.block_id === seeded.checks.uncontrolled
     );
     expect(
-      uncontrolled?.results?.[0]?.negative_control,
-      "the seed's uncontrolled check's latest result records a negative control"
+      uncontrolled?.negative_control,
+      "the seed's uncontrolled check names a negative control"
     ).toBe("");
     await expect
       .poll(

@@ -214,7 +214,9 @@ async function decisionBlockIds(artifactId: string, count: number): Promise<stri
 
 /** One result per check, in the state `checkStateOf` names: a pass and a fail at the pull
  *  request's head, nothing at all for the check nobody ran, a pass whose check is then reworded,
- *  a pass at a commit no pull request names, and a pass recording no negative control.
+ *  a pass at a commit no pull request names, and a pass of the check that names no negative
+ *  control. Every result names its own negative control, since Dispatch refuses a pass that
+ *  names none (`NEGATIVE_CONTROL_REQUIRED`), whatever its check's `when`.
  *
  *  The last two are `after_merge` checks (`verificationDocument`), compared with the default
  *  branch, and the order of the writes is what seeds their states. The pass stands once a read
@@ -235,8 +237,7 @@ async function recordSeededResults(
         check: checkBlockId(index),
         commit: state === "unmarked" ? STRAY_SHA : HEAD_SHA,
         failed: state === "failed" ? 2 : 0,
-        negative_control:
-          state === "no-control" ? "" : "Removed the row's state and the run failed.",
+        negative_control: "Removed the row's state and the run failed.",
         observed: state === "failed" ? "2 failed" : "1 passed",
         role: "tester",
         run: "bun run e2e -- e2e/issue-layout.e2e.ts",

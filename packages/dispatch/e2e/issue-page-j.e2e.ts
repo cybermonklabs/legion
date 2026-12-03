@@ -184,8 +184,8 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
     expect(await head.getByRole("link").count(), `the head holds a link ${where}`).toBe(0);
   };
   // The seed's six checks, by the state each stands in, in the order the page declares the
-  // states: one failed, one with no result, one out of date, two passed (the one whose result
-  // records no negative control is a pass like any other) and one the page cannot tell
+  // states: one failed, one with no result, one out of date, two passed (the one whose check
+  // names no negative control is a pass like any other) and one the page cannot tell
   // (`seedWholeIssue`).
   const seededStates = [
     ["failed", 1],

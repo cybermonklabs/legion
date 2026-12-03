@@ -336,10 +336,16 @@ async function awaitCommitStands(
   return seen;
 }
 
+/** The negative control each result this run records names: Dispatch refuses a pass that names
+ *  none 400 NEGATIVE_CONTROL_REQUIRED before it reads the check, the commit or the issue, so a
+ *  body sent for a later refusal names one too. */
+const negativeControl = "Broke the check and watched its run fail.";
+
 /** Records one result through `POST /api/v1/issues/{key}/results`, and answers what Dispatch
  *  says about it: the stored row and the line the pull-request body carries. */
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", issuePath(key, "/results"), {
+    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
     ...input,
@@ -795,6 +801,7 @@ await runCase("the-results-route-is-served", async () => {
   const { answer } = await refusal("POST", issuePath(probeIssue, "/results"), {
     check: "no-such-check",
     commit: commits.a2,
+    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
   });
@@ -1051,6 +1058,7 @@ The pre-merge check runs before it.
   const { answer: beforeMerge } = await refusal("POST", issuePath(a5Issue, "/results"), {
     check: "before",
     commit: commits.closed,
+    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
   });
@@ -1119,6 +1127,7 @@ A result is recorded only at a commit the repository holds.
   const refused = await refusal("POST", issuePath(unheldIssue, "/results"), {
     check: "unheld",
     commit: commits.unheld,
+    negative_control: negativeControl,
     observed: "the run passed at a commit nobody pushed",
     role: "tester",
     run: "bash scripts/e2e/verification-results.sh",
@@ -1574,6 +1583,8 @@ await runCase("after-merge-answer", async () => {
       "bash scripts/e2e/verification-results.sh",
       "--observed",
       "The build was checked.",
+      "--negative-control",
+      negativeControl,
     ]);
     if (run.code !== 0) throw new Error(stepFailed(1, argv, run, 0));
     const result = ((await checkOf(issue, "newest")).results ?? []).find(
@@ -2210,7 +2221,8 @@ await runCase("values-kept", async () => {
   try {
     const dashFile = join(scratch, "dash");
     writeFileSync(dashFile, "-");
-    // Steps 1 to 3, each with what its result must hold. A field a step does not send is empty.
+    // Steps 1 to 3, each with what its result must hold. A field a step does not send is empty, and
+    // each step sends a negative control, which Dispatch refuses a pass without.
     const steps = [
       {
         argv: [
@@ -2237,10 +2249,16 @@ await runCase("values-kept", async () => {
         want: { negative_control: "-", observed: passLine, run: "" },
       },
       {
-        argv: [...resultArgv(issue, "v3", commits.valuesKept), "--observed-file", "-"],
+        argv: [
+          ...resultArgv(issue, "v3", commits.valuesKept),
+          "--observed-file",
+          "-",
+          "--negative-control",
+          control,
+        ],
         check: "v3",
         stdin: "-",
-        want: { negative_control: "", observed: "-", run: "" },
+        want: { negative_control: control, observed: "-", run: "" },
       },
     ];
     for (const [index, step] of steps.entries()) {

@@ -108,9 +108,15 @@ type issueResults struct {
 	Checks                 []model.CheckBlock `json:"checks"`
 }
 
-// resultBody is a well-formed record body with the given check and verdict.
+// resultBody is a well-formed record body with the given check and verdict. A pass names a
+// negative control, which Dispatch refuses a pass without (checkResultInput.refusal), so a pass
+// built for another refusal reaches it; a fail names none, as a fail may. fields replaces any
+// member, the control among them.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{"check": check, "role": "implementer", "verdict": verdict, "commit": commit}
+	if verdict == "pass" {
+		body["negative_control"] = "Broke the check and watched its run fail."
+	}
 	for name, value := range fields {
 		body[name] = value
 	}

@@ -21,6 +21,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 - A check that cannot fail is not a result.
   The negative control shows it failing on a deliberately wrong input.
+  Dispatch refuses a `pass` with no `--negative-control` (`400 NEGATIVE_CONTROL_REQUIRED`) and records a `fail` with none.
   A documented procedure counts only when it ran: reading it is not a run.
 
 - A `before_merge` result stands at a compared open or merged head in that result's repository.

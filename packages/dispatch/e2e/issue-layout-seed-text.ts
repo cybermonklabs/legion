@@ -33,9 +33,9 @@ export const OPEN_QUESTION_BLOCK_ID = "q-open";
 
 /** How a seeded check's newest result stands, in the words `NODE_STATE_WORDS.check` draws
  *  (`web/src/features/issue-page/page-words.ts`), plus `no-control`: a pass of an after-merge
- *  check that records no negative control, which reads `passed` on the page and draws no gap -
- *  the server refuses such a result of a before-merge check, so the page names nothing it lacks
- *  - and is what `c-chain` reads that for. */
+ *  check whose block names no negative control, which reads `passed` on the page and draws no
+ *  gap - the block's attribute is optional, and its pass names a control of its own, as Dispatch
+ *  refuses a pass that names none - and is what `c-chain` reads that for. */
 export const CHECK_STATE_ORDER = [
   "passed",
   "failed",
@@ -219,11 +219,10 @@ export function specDocument(options: {
 
 /** The issue's Verification document: `checks` `check` blocks, each serving one requirement in
  *  turn and each seeded in the state `checkStateOf` names. The one in `no-control` carries no
- *  `negative_control` attribute at all, which is what "records no negative control" is. It runs
- *  `after_merge`, since a server that asks a negative control of a before-merge pass refuses a
- *  passing `before_merge` result with no negative control (`NEGATIVE_CONTROL_REQUIRED`) and
- *  takes a pass of any other check; the one in `unmarked` runs `after_merge` too, so with the App
- *  gone it is the branch nothing can be read of (`recordSeededResults`). */
+ *  `negative_control` attribute at all, which is what "names no negative control" is; its
+ *  result names one, since Dispatch refuses a pass that names none whatever the check's `when`
+ *  (`NEGATIVE_CONTROL_REQUIRED`). It runs `after_merge`; so does the one in `unmarked`, so with
+ *  the App gone that one is the branch nothing can be read of (`recordSeededResults`). */
 export function verificationDocument(options: {
   checks: number;
   issueKey: string;

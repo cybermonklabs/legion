@@ -1164,9 +1164,8 @@ export async function seedRows(): Promise<RowSeed> {
       `when="before_merge"}\nEach node is one row.\n:::\n`,
     name: "verification.md",
   });
-  // A pass of a before_merge check names the negative control that would have caught its
-  // failure: a server that holds that rule refuses one with none `400 NEGATIVE_CONTROL_REQUIRED`,
-  // and one that does not stores it as it is given.
+  // A pass names the negative control that would have caught its failure: Dispatch refuses one
+  // that names none `400 NEGATIVE_CONTROL_REQUIRED`, whatever its check's `when`.
   const recorded = await recordCheckResult(
     key,
     {
