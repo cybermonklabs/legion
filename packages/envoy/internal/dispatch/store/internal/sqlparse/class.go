@@ -10,17 +10,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass"
 )
 
+// Normalize replaces SQL literals with parameters using libpg_query.
+func Normalize(sql string) (string, error) {
+	return pgquery.Normalize(sql)
+}
+
+// Utility reports whether any top-level statement is not a SELECT, INSERT, UPDATE, DELETE or MERGE.
+func Utility(sql string) (bool, error) {
+	var tree struct {
+		Stmts []struct{ Stmt map[string]struct{} }
+	}
+	if err := parse(sql, &tree); err != nil {
+		return false, err
+	}
+	for _, stmt := range tree.Stmts {
+		for kind := range stmt.Stmt {
+			switch kind {
+			case "SelectStmt", "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
+			default:
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ClassOf reads the parse tree independently of the production lexer.
 func ClassOf(sql string, function sqlclass.Function) (sqlclass.Class, error) {
-	parsed, err := pgquery.ParseToJSON(sql)
-	if err != nil {
-		return sqlclass.Write, err
-	}
 	var tree struct {
 		Stmts []struct{ Stmt map[string]any }
 	}
-	if err := json.Unmarshal([]byte(parsed), &tree); err != nil {
-		return sqlclass.Write, fmt.Errorf("decode parse tree: %w", err)
+	if err := parse(sql, &tree); err != nil {
+		return sqlclass.Write, err
 	}
 	p := parsedEffects{function: function}
 	for _, stmt := range tree.Stmts {
@@ -38,6 +59,17 @@ func ClassOf(sql string, function sqlclass.Function) (sqlclass.Class, error) {
 	default:
 		return sqlclass.Read, nil
 	}
+}
+
+func parse(sql string, tree any) error {
+	parsed, err := pgquery.ParseToJSON(sql)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(parsed), tree); err != nil {
+		return fmt.Errorf("decode parse tree: %w", err)
+	}
+	return nil
 }
 
 type parsedEffects struct {

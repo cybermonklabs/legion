@@ -70,8 +70,10 @@ The store records committed writes, commits whose answer it lost, bare writes, a
 For a SQL census, set `DISPATCH_TEST_CLASSED_TEXTS` to an output directory.
 Set `DISPATCH_TEST_CLASSED_OBSERVE=1` as well to sample command tags, rows, transaction IDs, and locks while the statements run.
 From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
+The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
 Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.
-Use `diff --texts <dir> --tsv internal/dispatch/store/testdata/classof_sent.tsv.gz` with the same command to find uncatalogued texts.
+Use `diff --texts <dir> --tsv internal/dispatch/store/testdata/classof_sent.tsv.gz` with the same command to find texts with no exact or normalized match.
+An unmatched text that libpg_query parses as a utility statement passes only if `ClassOf` gives it Write.
 
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.

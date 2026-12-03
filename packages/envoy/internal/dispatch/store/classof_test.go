@@ -158,9 +158,11 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		t.Fatalf("%s header: %v", corpus, err)
 	}
 	textCol, classCol := slices.Index(header, "text"), slices.Index(header, "class")
-	if textCol < 0 || classCol < 0 {
-		t.Fatalf("%s needs text and class columns, got %q", corpus, header)
+	normalizedCol := slices.Index(header, "normalized")
+	if textCol < 0 || normalizedCol < 0 || classCol < 0 {
+		t.Fatalf("%s needs text, normalized and class columns, got %q", corpus, header)
 	}
+	classesByNormalized := make(map[string]string)
 	for {
 		record, err := r.Read()
 		if err == io.EOF {
@@ -169,11 +171,24 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s record %q: %v", corpus, record, err)
 		}
-		sql, written := record[textCol], record[classCol]
+		// Trust classcorpus label's column: normalizing large texts is slow, and classcorpus diff normalizes census texts without an exact match.
+		sql, normalized, written := record[textCol], record[normalizedCol], record[classCol]
+		if first, ok := classesByNormalized[normalized]; ok {
+			if first != written {
+				t.Errorf("%s: normalized text %q has conflicting written classes %q and %q (text %q)", corpus, normalized, first, written, sql)
+			}
+		} else {
+			classesByNormalized[normalized] = written
+		}
 		matched := false
 		for _, class := range []Class{Read, Lock, Write, Copy, Batch, Bookkeeping} {
 			if written == class.String() {
 				check(classRow{sql, class})
+				if normalized != "" {
+					if got := ClassOf(normalized); got != class {
+						t.Errorf("ClassOf(%q) = %v, want %v (normalized from %q)", normalized, got, class, sql)
+					}
+				}
 				matched = true
 				break
 			}

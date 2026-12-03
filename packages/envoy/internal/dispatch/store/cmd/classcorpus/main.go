@@ -23,17 +23,18 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, output io.Writer) error {
+func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: classcorpus label --texts <dir> --out <tsv> | diff --texts <dir> --tsv <tsv[.gz]>")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.SetOutput(stderr)
 	dir := flags.String("texts", "", "directory of census text files")
 	var tsv *string
 	switch args[0] {
@@ -56,9 +57,9 @@ func run(args []string, output io.Writer) error {
 	}
 	texts := slices.Sorted(maps.Keys(corpus))
 	if args[0] == "diff" {
-		return diff(texts, *tsv, output)
+		return diff(texts, *tsv, stdout, stderr)
 	}
-	return label(texts, corpus, *tsv, output)
+	return label(texts, corpus, *tsv, stdout)
 }
 
 func readTexts(dir string) (map[string]sqlclass.Class, error) {
@@ -165,16 +166,17 @@ func label(texts []string, observations map[string]sqlclass.Class, path string, 
 	defer func() { err = errors.Join(err, file.Close()) }()
 	w := csv.NewWriter(file)
 	w.Comma = '\t'
-	if err := w.Write([]string{"text", "parse", "observed", "class", "reason"}); err != nil {
+	if err := w.Write([]string{"text", "normalized", "parse", "observed", "class", "reason"}); err != nil {
 		return err
 	}
 	for _, text := range texts {
+		normalized, _ := sqlparse.Normalize(text)
 		parsed, _ := sqlparse.ClassOf(text, store.MigrationFunctionClass)
 		var observed string
 		if class := observations[text]; class != noObservation {
 			observed = class.String()
 		}
-		if err := w.Write([]string{text, parsed.String(), observed, "", ""}); err != nil {
+		if err := w.Write([]string{text, normalized, parsed.String(), observed, "", ""}); err != nil {
 			return err
 		}
 		if observed != parsed.String() {
@@ -185,7 +187,7 @@ func label(texts []string, observations map[string]sqlclass.Class, path string, 
 	return w.Error()
 }
 
-func diff(texts []string, path string, output io.Writer) error {
+func diff(texts []string, path string, stdout, stderr io.Writer) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -206,11 +208,12 @@ func diff(texts []string, path string, output io.Writer) error {
 	if err != nil {
 		return err
 	}
-	col := slices.Index(header, "text")
-	if col < 0 {
-		return errors.New("labeled TSV has no text column")
+	textCol, normalizedCol := slices.Index(header, "text"), slices.Index(header, "normalized")
+	if textCol < 0 || normalizedCol < 0 {
+		return fmt.Errorf("labeled TSV needs text and normalized columns, got %q", header)
 	}
 	known := make(map[string]bool)
+	knownNormalized := make(map[string]bool)
 	for {
 		row, err := r.Read()
 		if err == io.EOF {
@@ -219,15 +222,30 @@ func diff(texts []string, path string, output io.Writer) error {
 		if err != nil {
 			return err
 		}
-		known[row[col]] = true
-	}
-	missing := 0
-	for _, text := range texts {
-		if !known[text] {
-			fmt.Fprintf(output, "%q\n", text)
-			missing++
+		known[row[textCol]] = true
+		if normalized := row[normalizedCol]; normalized != "" {
+			knownNormalized[normalized] = true
 		}
 	}
+	missing, utilityWrites := 0, 0
+	for _, text := range texts {
+		if known[text] {
+			continue
+		}
+		if normalized, err := sqlparse.Normalize(text); err == nil && knownNormalized[normalized] {
+			continue
+		}
+		if utility, err := sqlparse.Utility(text); err != nil || !utility {
+			fmt.Fprintf(stdout, "%q\n", text)
+		} else if class := store.ClassOf(text); class != store.Write {
+			fmt.Fprintf(stdout, "utility expects %s, store.ClassOf=%s: %q\n", store.Write, class, text)
+		} else {
+			utilityWrites++
+			continue
+		}
+		missing++
+	}
+	fmt.Fprintf(stderr, "passed %d unlabelled utility texts classed Write\n", utilityWrites)
 	if missing != 0 {
 		return fmt.Errorf("labeled TSV lacks %d SQL texts", missing)
 	}
