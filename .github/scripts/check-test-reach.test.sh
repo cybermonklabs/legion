@@ -872,6 +872,36 @@ check "a pattern no command of the harness sources a script by runs nothing" "$(
 check "so each file it names is reached by no step" \
   "$(contains "$out" '^check-test-reach: script: scripts/rows/test-rows-alpha.sh:1: ')"
 
+# A test binary a step builds and runs by a path a TEST_BINARY_SCRIPTS entry names, after `bash`:
+# the `<binary> -test.run '<pattern>'` the script runs is a run of its package's tests. The
+# control: with that step no longer running the script, nothing reaches the package, as the old
+# `join(step.workdir, words[0])` left it - words[0] is `bash`, no script.
+echo "case: a test binary a step builds and runs through bash <script>"
+root=$(fixture test-binary)
+unit_only "$root"
+go_test_file "$root/packages/envoy/internal/dispatch/pmdoc/differential_test.go" pmdoc "" \
+  TestDifferentialCompare TestDifferentialDump
+mkdir -p "$root/packages/envoy/internal/dispatch/pmdoc/gen"
+cat > "$root/packages/envoy/internal/dispatch/pmdoc/gen/differential.sh" <<'SH'
+#!/usr/bin/env bash
+# Builds the pmdoc test binary and runs its differential tests.
+set -euo pipefail
+go test -c -o pmdoc.test .
+./pmdoc.test -test.run '^(TestDifferentialCompare|TestDifferentialDump)$'
+SH
+required_job "$root" differential '    runs-on: ubuntu-24.04
+    steps:
+      - name: The pmdoc differential
+        run: bash gen/differential.sh
+        working-directory: packages/envoy/internal/dispatch/pmdoc'
+run_check "$root"
+passes "a test binary built and run through bash <script> reaches the tests it runs"
+sed -i 's|        run: bash gen/differential.sh|        run: echo skipped|' "$root/.github/workflows/ci.yaml"
+run_check "$root"
+check "without a recognised script run the pmdoc tests are unreached" "$(is "$status" 1)"
+check "and TestDifferentialCompare is named" \
+  "$(contains "$out" '^check-test-reach: unrun: packages/envoy/internal/dispatch/pmdoc/differential_test.go:[0-9]*: TestDifferentialCompare: ')"
+
 echo "case: 5 - a scheduled step whose test command no required job runs"
 root=$(fixture schedule)
 go_test_file "$root/packages/envoy/nightly/nightly_test.go" nightly "" TestNightlyOnly

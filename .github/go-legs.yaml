@@ -146,6 +146,7 @@ packages/daemon:
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
+      - internal/signals
       - internal/yamlerr
       - internal/repocache/fakegcs
       - internal/repocache/fakegcs/cmd/fakegcs
@@ -363,6 +364,7 @@ packages/envoy:
       - internal/dispatch/routes                # 17 s
       - internal/dispatch/redeliver             # 16 s
       - internal/dispatch/texttreefill          # 14 s
+      - internal/dispatch/prclose               # 12 s (local Postgres run)
       - internal/dispatch/sessionanswers        # 11 s
       - internal/dispatch/workflowstore         # 10 s
       - internal/dispatch/events                # 10 s
