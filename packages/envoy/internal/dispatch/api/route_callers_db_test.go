@@ -1554,17 +1554,12 @@ func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		got := indexes[path]
-		if bytes.Equal(got, want) || sameIndexButDecidedDescriptions(want, got) {
+		if bytes.Equal(indexes[path], want) {
 			continue
 		}
-		at := 0
-		for at < min(len(got), len(want)) && got[at] == want[at] {
-			at++
+		for _, difference := range indexDifferences(want, indexes[path]) {
+			t.Errorf("the index %s holds differs from what the server answers now: %s", path, difference)
 		}
-		from := max(0, at-200)
-		t.Errorf("the index %s holds differs from what the server answers now, from byte %d of %d (answered %d bytes):\n"+
-			"captured %s\nanswered %s", path, at, len(want), len(got), want[from:min(len(want), at+200)], got[from:min(len(got), at+200)])
 	}
 }
 
@@ -1589,36 +1584,80 @@ const (
 	appInstallationDecision = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 2)"
 )
 
-// sameIndexButDecidedDescriptions reports whether the index got is want but for the descriptions
-// of the routes indexDescriptionsDecided names; an index that lists no route is no such index.
-func sameIndexButDecidedDescriptions(want, got []byte) bool {
+// indexDifferences names each difference between the captured index want and the answered index
+// got, but for the descriptions of the routes indexDescriptionsDecided names: each route, by its
+// method and path, whose entry differs, with both entries; a route one index lists and the other
+// does not; a change of the order the routes are listed in; and a change of the index's other
+// fields. It answers none where the two are the same but for those descriptions.
+func indexDifferences(want, got []byte) []string {
 	var base, head map[string]any
-	if json.Unmarshal(want, &base) != nil || json.Unmarshal(got, &head) != nil {
-		return false
+	if err := json.Unmarshal(want, &base); err != nil {
+		return []string{fmt.Sprintf("the captured index does not decode: %v", err)}
+	}
+	if err := json.Unmarshal(got, &head); err != nil {
+		return []string{fmt.Sprintf("the answered index does not decode: %v", err)}
 	}
 	// /api/v1's index lists its routes under routes, /api/v2's under items.
-	entries := func(index map[string]any) []any {
-		if routes, ok := index["routes"].([]any); ok {
-			return routes
-		}
-		items, _ := index["items"].([]any)
-		return items
+	list := "routes"
+	if _, ok := base[list]; !ok {
+		list = "items"
 	}
-	baseRoutes, headRoutes := entries(base), entries(head)
-	if len(baseRoutes) == 0 || len(baseRoutes) != len(headRoutes) {
-		return false
+	baseRoutes, _ := base[list].([]any)
+	headRoutes, _ := head[list].([]any)
+	if len(baseRoutes) == 0 {
+		return []string{"the captured index lists no route under routes or items"}
 	}
-	for index, route := range baseRoutes {
-		was, _ := route.(map[string]any)
-		now, _ := headRoutes[index].(map[string]any)
-		if was == nil || now == nil {
-			return false
+	delete(base, list)
+	delete(head, list)
+	var differences []string
+	if !reflect.DeepEqual(base, head) {
+		differences = append(differences, fmt.Sprintf("the index's fields beside its %s: captured %s, answered %s", list, compactJSON(base), compactJSON(head)))
+	}
+	named := func(routes []any) ([]string, map[string]map[string]any) {
+		order := make([]string, 0, len(routes))
+		byName := make(map[string]map[string]any, len(routes))
+		for _, route := range routes {
+			entry, _ := route.(map[string]any)
+			name := fmt.Sprint(entry["method"], " ", entry["path"])
+			order = append(order, name)
+			byName[name] = entry
 		}
-		if _, decided := indexDescriptionsDecided[fmt.Sprint(was["method"], " ", was["path"])]; decided {
-			was["description"] = now["description"]
+		return order, byName
+	}
+	baseOrder, baseByName := named(baseRoutes)
+	headOrder, headByName := named(headRoutes)
+	for _, name := range baseOrder {
+		was, now := baseByName[name], headByName[name]
+		if now == nil {
+			differences = append(differences, fmt.Sprintf("%s: captured %s, and the answered index lists no such route", name, compactJSON(was)))
+			continue
+		}
+		compared := maps.Clone(was)
+		if _, decided := indexDescriptionsDecided[name]; decided {
+			compared["description"] = now["description"]
+		}
+		if !reflect.DeepEqual(compared, now) {
+			differences = append(differences, fmt.Sprintf("%s: captured %s, answered %s", name, compactJSON(was), compactJSON(now)))
 		}
 	}
-	return reflect.DeepEqual(base, head)
+	for _, name := range headOrder {
+		if baseByName[name] == nil {
+			differences = append(differences, fmt.Sprintf("%s: answered %s, and the captured index lists no such route", name, compactJSON(headByName[name])))
+		}
+	}
+	if len(differences) == 0 && !slices.Equal(baseOrder, headOrder) {
+		differences = append(differences, fmt.Sprintf("the routes are listed in another order: captured %v, answered %v", baseOrder, headOrder))
+	}
+	return differences
+}
+
+// compactJSON is value encoded as JSON on one line, for a failure message.
+func compactJSON(value any) string {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return fmt.Sprintf("%v (does not encode: %v)", value, err)
+	}
+	return string(encoded)
 }
 
 // requireTheBaseRows fails t unless rows hold the answers the base's own tests assert (plan A3),
