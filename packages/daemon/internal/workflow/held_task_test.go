@@ -207,13 +207,17 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 // move. In the second, the owner's stop of a leaves c running; the failed claim of c's reviewer an
 // hour later puts the issue in held for a's stop and c's failed claim, which its write dates at the
 // failure, not at the stop, which held no issue. In the third, a's implementer fails too, which
-// holds the issue for both failed claims at that moment, and the owner's stop of a an hour later
-// leaves it held, so its hold keeps the moment it began.
+// holds the issue for both failed claims at that moment. d, which needs a and c, waits at no act,
+// and the copy of the issue read for it stands at admitted, not held, as a copy read for a task
+// that waits while another task has started does (scopeStanding). The owner's stop of d an hour
+// later leaves the issue held, so its hold keeps the moment it began.
 //
-// The fault it catches is a hold of the issue that begins at no moment, or at that of an earlier
-// write (its controls: arrive dating only a hold it was given, which leaves the first hold with no
-// time, claimFailed dating nothing, which leaves the second's, and stopTask reading the copy's
-// phase for the phase the issue stood in, which dates the third again).
+// The fault it catches is a hold of the issue that begins at no moment, or at a write that found
+// the issue held already (its controls: arrive dating only a hold it was given, which leaves the
+// first hold with no time; claimFailed dating nothing, which leaves the second with no time; and
+// stopTask reading the copy's phase for the phase the issue stood in, `left := s.issue.Phase` for
+// `left := stood.Phase`, under which d's stop reads admitted and dates the third hold again at the
+// stop).
 func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testing.T) {
 	t.Parallel()
 	later := stepClock.Add(time.Hour)
@@ -294,7 +298,7 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		held(t, pool, root.Key, "after c's failed claim", later)
 	})
 
-	t.Run("a stop of a task of an issue a failed claim holds keeps when the hold began", func(t *testing.T) {
+	t.Run("d's stop keeps the moment the failed claims' hold of the issue began", func(t *testing.T) {
 		pool, engine, root := cRuns(t)
 		apply := applyFacts(t, pool, engine)
 		mustTake(t, "the failure of c's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
@@ -303,12 +307,24 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertHeld(t, tasks, "a", stepPlace(1), "")
 		assertHeld(t, tasks, "c", stepPlace(1), "")
+		assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 		held(t, pool, root.Key, "after a's failed claim, with c's held", later)
+		var dCopy record.Issue
+		onTask(t, pool, engine, root.Key, "d", func(_ context.Context, _ pgx.Tx, s TaskScope) error {
+			dCopy = s.issue
+			return nil
+		})
+		if dCopy.Phase != phase.Admitted || dCopy.Hold != nil {
+			t.Fatalf("the copy of %s read for d stands in %s with hold %+v, want admitted with no hold", root.Key, dCopy.Phase, dCopy.Hold)
+		}
 
 		clockReads(engine, later.Add(time.Hour))
-		mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
+		mustTake(t, "the owner's stop of d", apply("stop-d", ownersStop(t, root, "d")))
 
-		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskStopped, stepPlace(1))
-		held(t, pool, root.Key, "after the owner's stop of a", later)
+		tasks = tasksOf(t, pool, engine, root.Key)
+		assertHeld(t, tasks, "a", stepPlace(1), "")
+		assertHeld(t, tasks, "c", stepPlace(1), "")
+		assertTask(t, tasks, "d", record.TaskStopped, record.TaskPlace{})
+		held(t, pool, root.Key, "after the owner's stop of d", later)
 	})
 }
