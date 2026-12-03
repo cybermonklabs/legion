@@ -760,6 +760,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
 	fmt.Fprintln(stdout, pendingSummary(state.PendingStatusWrites))
 	fmt.Fprintln(stdout, heldSummary(state.HeldOutboxRows))
+	for _, line := range branchRefusedLines(state.Issues) {
+		fmt.Fprintln(stdout, line)
+	}
 	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
@@ -1380,6 +1383,26 @@ func heldSummary(held []api.HeldOutboxRow) string {
 		len(held), longest.Kind, longest.ID, longest.Issue, time.Duration(longest.WaitedSeconds)*time.Second, longest.WaitsOn)
 }
 
+// branchRefusedLines is the block an operator reads for the issues whose branch row was refused
+// for good (api.Issue.BranchRefused): how many, then one line for each in key order, with the row,
+// what it wrote, the refusal's kind, when, and the row's error. The block says none when none
+// stands, as the held rows' line does.
+func branchRefusedLines(issues map[string]api.Issue) []string {
+	var lines []string
+	for _, key := range slices.Sorted(maps.Keys(issues)) {
+		refused := issues[key].BranchRefused
+		if refused == nil {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("  %s row %d, %s refused as %s at %s: %s",
+			key, refused.Row, refused.Write, refused.Kind, refused.At.UTC().Format(time.RFC3339), terminalText(refused.Reason)))
+	}
+	if len(lines) == 0 {
+		return []string{"refused issue branches: none"}
+	}
+	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
+}
+
 // strandedPhrases is how `legion state` names each move that brings a stranded claim back
 // (api.StrandedClaim.Move) before the claims it brings back.
 var strandedPhrases = map[api.StrandedMove]string{
@@ -1412,8 +1435,9 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 
 // entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
 // named for, the entry the phases row of the role of its current phase stands on and the entry
-// that role was given (phase.RoleFor, the role the state's two numbers are of), and, for a root's
-// architect, the arms the state names for it.
+// that role was given (record.Issue.RoleAt: phase.RoleFor, or at step the role of the running
+// step, the role the state's two numbers are of), and, for a root's architect, the arms the state
+// names for it.
 type entryBehind struct {
 	issue string
 	role  legionclaim.Role
@@ -1442,14 +1466,19 @@ type entryBehind struct {
 // past its architect's phases are its phase worker's, which the line names for no root. The
 // numbers are named for the role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, which
-// phase.RoleFor names the architect's phase, is named for nothing. An issue whose current phase
-// names no role at all carries neither number and is never named for them: the projection writes
-// them only where phase.RoleFor names a role, and that is the role this reads back for the line.
+// phase.RoleFor names the architect's phase, is named for nothing. At step the role is the one
+// that runs the issue's step, which the state names (api.Issue.StepRole) and no phase does, as
+// record.Issue.ObservedStepRole records it. An issue whose current phase names no role at all, a
+// held one among them, carries neither number and is never named for them: the projection writes
+// them only where a role works the issue's phase, and that is the role this reads back for the line.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
 		role := phase.RoleFor(issue.Phase)
+		if issue.Phase == phase.Step {
+			role = legionclaim.Role(issue.StepRole)
+		}
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {
 				continue
@@ -1907,7 +1936,7 @@ func get(ctx context.Context, route string) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := daemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -1925,8 +1954,13 @@ func get(ctx context.Context, route string) ([]byte, error) {
 // processEnvironment is this process's environment by name, the last entry for a name winning as
 // it does for a child the process starts.
 func processEnvironment() map[string]string {
-	env := map[string]string{}
-	for _, pair := range os.Environ() {
+	return environmentOf(os.Environ())
+}
+
+// environmentOf is environ by name, the last entry for a name winning as exec reads it.
+func environmentOf(environ []string) map[string]string {
+	env := make(map[string]string, len(environ))
+	for _, pair := range environ {
 		if name, value, ok := strings.Cut(pair, "="); ok {
 			env[name] = value
 		}

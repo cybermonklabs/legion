@@ -87,16 +87,11 @@ const (
 // browser's provider reads as no change too, emitting nothing and answering nothing.
 var noAwarenessChange = []byte{0}
 
-// awarenessLimitMode is what the message a socket is part way through sending is to the filter.
 type awarenessLimitMode int
 
 const (
-	// limitIdle: no message is part way in.
 	limitIdle awarenessLimitMode = iota
-	// limitDeciding: a message's first bytes are in and its Hocuspocus header is not complete, so
-	// what the message is is not yet known.
 	limitDeciding
-	// limitAwareness: an awareness message is being read whole, to be rewritten once it ends.
 	limitAwareness
 	// limitPassing: the message is not an awareness message; its frames reach ygo unread.
 	limitPassing
@@ -283,7 +278,6 @@ func (c *awarenessLimitConn) decide(payload int64, final bool) error {
 		c.mode = limitAwareness
 		return c.collect(rest, final)
 	default:
-		// Not an awareness message: ygo reads it as it arrived.
 		c.pass(rest, final)
 		return nil
 	}
@@ -431,7 +425,6 @@ func documentMessageKind(message []byte) (name string, kind uint64, read int, na
 	return name, kind, len(message) - decoder.Remaining(), true
 }
 
-// frameHeaderLength is the length of the frame header that begins with header, at least two bytes.
 func frameHeaderLength(header []byte) int {
 	if len(header) < 2 {
 		return 2
