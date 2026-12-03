@@ -24,6 +24,9 @@ type unsupportedOutboxPayload struct{}
 
 func (unsupportedOutboxPayload) OutboxKind() OutboxKind { return "unsupported" }
 
+const testProviderErrorsReason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter. " +
+	"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)"
+
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
@@ -51,7 +54,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "failed"}},
 		}},
 		ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
-			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
+			Reason: testProviderErrorsReason},
 		ControllerNotice{Kind: TreeStalledNotice, Reason: "LEGION-208 has stopped. The tree has been quiet for 7.0 hours."},
 		ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect,
 			Reason: ArchitectTookNothing.Words() + ": the task of phase entry 1 was first queued to the architect's claim of LEGION-208"},
@@ -1512,7 +1515,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Topic: "notifications.role.legion-LEGION-208-reviewer"},
 		{Kind: "status-reasserted", Role: claim.RoleArchitect, Reason: "session ses_1 set LEGION-208 to todo, and the daemon set it back to in_progress"},
 		{Kind: ProviderErrorsNotice, Role: claim.RoleImplementer,
-			Reason: "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"},
+			Reason: testProviderErrorsReason},
 		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
 			Reason: "The daemon did not keep the new state of the implementer claim of LEGION-208 at generation 3, because the store refused the claim write. " +
 				"The store call was PutClaim. The state in the store is idle, and the refused state was suspended."},

@@ -350,21 +350,21 @@ func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) 
 		cause  string
 		fails  FailureCause
 		advice string
+		outage bool
 	}{
-		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", CauseCyberPolicy, ""},
-		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", CauseCyberPolicy, ""},
-		{0, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", "", ""},
-		{400, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError, ""},
-		{400, "", "a provider error (HTTP 400)", CauseProviderError, ""},
-		{429, "", "a provider error (HTTP 429)", "", rateLimitAdvice},
-		{401, "", "a provider error (HTTP 401)", "", ""},
-		{529, "", "a provider error (HTTP 529)", "", ""},
-		{0, "", "a provider error", "", ""},
+		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", CauseCyberPolicy, "", false},
+		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", CauseCyberPolicy, "", false},
+		{0, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", "", "", false},
+		{400, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError, "", false},
+		{400, "", "a provider error (HTTP 400)", CauseProviderError, "", false},
+		{429, "", "a provider error (HTTP 429)", "", rateLimitAdvice, true},
+		{401, "", "a provider error (HTTP 401)", "", "", false},
+		{529, "", "a provider error (HTTP 529)", "", "", true},
+		{0, "", "a provider error", "", "", false},
 	} {
-		want := providerErrorClass{cause: tc.cause, fails: tc.fails, advice: tc.advice}
+		want := providerErrorClass{cause: tc.cause, fails: tc.fails, advice: tc.advice, outage: tc.outage}
 		if got := classifyProviderError(tc.status, tc.code); got != want {
-			t.Errorf("classifyProviderError(%d, %q) = %+v, want cause %q failing under %q with advice %q",
-				tc.status, tc.code, got, tc.cause, tc.fails, tc.advice)
+			t.Errorf("classifyProviderError(%d, %q) = %+v, want %+v", tc.status, tc.code, got, want)
 		}
 	}
 }

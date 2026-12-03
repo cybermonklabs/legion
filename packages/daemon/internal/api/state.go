@@ -1347,9 +1347,10 @@ type ClaimView struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row
 	// (supervise.Claim.ProviderErrorRun), and is absent for a claim whose last turn ended with
 	// none. It bounds nothing — a limit here would fail every claim of a project at once in a
-	// provider outage. The daemon sends no provider-errors notice if the
-	// sixth turn's error fails the claim. Otherwise it sends the notice once at six (internal/daemon's
-	// providerErrorRunReached says to whom). Only this key shows the count before or after the notice.
+	// provider outage. The daemon sends no provider-errors notice if the turn's error fails the
+	// claim. Otherwise it sends the notice at six and repeats it at each further multiple of
+	// six unless that turn ends in an outage (internal/daemon's providerErrorRunReached says
+	// to whom). Only this key shows the count before or after the notice.
 	ProviderErrorRun int `json:"providerErrorRun,omitempty"`
 	// PendingTask is the task the claim holds, reduced to what a reader of this surface decides
 	// on and never carrying its text (PendingTaskView); absent for a claim holding none.

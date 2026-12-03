@@ -152,7 +152,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "UpdateToldAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateLeftRound", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ProviderErrorRun", Column: ColumnAgents, Keys: []string{"providerErrorRun"},
-		Reason: "the run of provider-error turns, which bounds nothing. The daemon sends the provider-errors notice once at six, but skips it if the sixth error fails the claim. See providerErrorRunReached for who receives it. Only this key shows the count before or after the notice"},
+		Reason: "the run of provider-error turns, which bounds nothing. The daemon sends the provider-errors notice at six and each further multiple of six, but skips it if that turn's error fails the claim or the turn at a further multiple ends in an outage. See providerErrorRunReached for who receives it. Only this key shows the count before or after the notice"},
 	{Field: "Step", Column: ColumnAgents, Keys: []string{"step"},
 		Reason: "what the daemon last saw the claim's agent do, which says whether a worker mid-turn is still moving"},
 	// The session's own report of what it is doing, which the daemon's minute sweep reads off

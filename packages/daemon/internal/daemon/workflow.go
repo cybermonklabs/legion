@@ -3644,8 +3644,9 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 // notice executor delivers, waking it where its pod was released (deliverNotice,
 // wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
 // controller is told in a row of its own, since compacting the agent's session or starting that
-// agent in a fresh session is the controller's; admission's own check stops a second controller
-// notice while one still waits in the outbox (TellController). The two rows are one transaction.
+// agent in a fresh session is the controller's; admission's own check stops a repeat controller
+// notice while one for the same claim still waits unpublished in the outbox (TellController).
+// A published notice does not stop a repeat. The two rows are one transaction.
 // The machine calls it inside its own decision, so the notices are queued on a goroutine of their
 // own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
 // run goes on and the task is sent again either way.

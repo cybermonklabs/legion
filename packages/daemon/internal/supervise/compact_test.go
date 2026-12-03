@@ -46,8 +46,8 @@ func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 
 // A compaction that ran starts the claim's run of provider-error turns again, so the notice at
 // providerErrorRunTold goes a second time after six more refused turns. Without the reset it
-// would go once and not again until another of the run's ends (Claim.ProviderErrorRun), and a
-// compaction the controller asked for would buy it no second look.
+// would not go again at a further multiple of six on an outage turn (Claim.ProviderErrorRun),
+// and a compaction the controller asked for would buy it no second look.
 //
 // The owed task goes again at once rather than at the end of the ladder step the compaction
 // interrupted: the next step of that ladder is ten minutes away, and putting the task in front
@@ -90,8 +90,8 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 }
 
 // A handoff Oh My Pi refused resets nothing: the session is as it was, so the run of refused
-// turns it carried still stands and the notice does not go again for it. The owed task goes
-// again all the same.
+// turns it carried still stands and the notice does not go again for it at the refused compaction.
+// The owed task goes again all the same.
 func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
 	notices := 0
 	h := ladderStuck(t, &notices)

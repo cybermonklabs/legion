@@ -82,8 +82,9 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 // reports it refused, and the prompt's result names a 529, an error that can clear. Twenty-five
 // such turns in a row, far past the launch failure limit at which the run used to fail the claim,
 // leave the claim working in the session it had: the task goes to that session again after every
-// turn, on the ladder's waits and with no attempt limit, and the run is handed on once
-// (Deps.ProviderErrorRunReached), at the sixth turn (providerErrorRunTold).
+// turn, on the ladder's waits and with no attempt limit, and the run is handed on
+// (Deps.ProviderErrorRunReached) at the sixth turn (providerErrorRunTold). No further multiple
+// of six sends a repeat because each turn ends in an outage.
 func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	notices := 0
 	h := workingClaim(t, func(d *Deps) {

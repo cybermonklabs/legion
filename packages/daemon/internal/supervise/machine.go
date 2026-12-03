@@ -686,11 +686,12 @@ type Claim struct {
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
 	// its report (unpromptedTurnEnded), in the one run; a clean prompt result and a clean report,
-	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
+	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed
 	// to Deps.ProviderErrorRunReached, unless the error of the turn that reached it fails the
-	// claim, and not again until the run is back at zero: a turn with no error, a compaction that
-	// compacted the session (compactEnded), a forgotten session (forgetSession), an admitted retry
-	// (retry), or an admitted resume of a suspended claim (revive) puts it there.
+	// claim. The run is handed on again at each further multiple unless that turn ends in an
+	// outage or fails the claim. A turn with no error, a compaction that compacted the session
+	// (compactEnded), a forgotten session (forgetSession), an admitted retry (retry), or an
+	// admitted resume of a suspended claim (revive) puts it back at zero.
 	// It bounds nothing: R2 of dispatch://INFRA-956 forbids an attempt limit here, since a limit
 	// would fail every claim of a project at once in a provider outage.
 	ProviderErrorRun int
@@ -1485,13 +1486,14 @@ type Deps struct {
 	// machine's decision, so it returns at once and writes its row elsewhere.
 	StallBackstopped func(c Claim, stop StallBackstopStop)
 	// ProviderErrorRunReached is told of a claim whose turns have ended in a provider error
-	// providerErrorRunTold times in a row, once per run, with the reason whoever it tells is
-	// given: the model, and the HTTP status the provider answered where it answered one, in
-	// words built from structured fields alone. It is not told where the error of the turn that
-	// reached the count fails the claim. The claim carries the issue and the role. nil tells
-	// nobody, as it does for TaskConfirmed above. It is called inside the machine's
-	// decision, once the claim write that records the run's count has landed or failed owed, and
-	// never for a write the store refused (tellOfProviderErrors), so it returns at once.
+	// providerErrorRunTold times in a row and at each further multiple, with the reason whoever
+	// it tells is given: the model, and the HTTP status the provider answered where it answered
+	// one, in words built from structured fields alone. It is not told where the error of the turn
+	// that reached the count fails the claim, or where the turn at a further multiple ends in an
+	// outage. The claim carries the issue and the role. nil tells nobody, as it does for
+	// TaskConfirmed above. It is called inside the machine's decision, once the claim write that
+	// records the run's count has landed or failed owed, and never for a write the store refused
+	// (tellOfProviderErrors), so it returns at once.
 	ProviderErrorRunReached func(c Claim, reason string)
 	// ClaimWriteRefused is told of each claim write the rule refuses (SortClaimWriteFailure,
 	// refusedWrite), once for each refusal, with the claim as memory held it and the fields of
@@ -5437,8 +5439,9 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // The run counts the turns one session had refused in a row, and the new session has had none,
 // so the project's controller can be told again if the new one goes the same way — which is what
 // makes a fresh session a recovery the controller can repeat (api's freshSession). Without it a
-// claim that was told once would never be told again until a turn of it ended with no error at
-// all. The session's run of ended launches goes with it too (SessionRun): the new session has
+// claim that was told once would be told again only at the next multiple of providerErrorRunTold,
+// and not at all where that turn ends in an outage, rather than at the new session's own sixth
+// turn. The session's run of ended launches goes with it too (SessionRun): the new session has
 // ended no launch and finished no turn.
 //
 // why is the sentence the abandoned session is recorded under, which can carry a runtime's or a

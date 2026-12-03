@@ -760,9 +760,10 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 //
 // Which notices count as the same one is the kind's own rule (record.NoticePerClaim): a kind
 // that speaks for the project is one wake per project, which is what the slot wakes and the tick
-// want, and a kind that speaks for one claim is one wake per claim — its issue and its role. The
-// second is the provider-errors notice: in an outage every claim's turns fail, each claim owes a
-// notice of its own, and the machine tells at exactly the sixth turn in a row, so a notice
+// want, and a kind that speaks for one claim is one unpublished wake per claim — its issue and
+// its role. The second is the provider-errors notice: in an outage every claim's turns fail,
+// each claim owes a notice of its own, and the machine tells at the sixth turn in a row and at
+// each further multiple of six unless that turn ends in an outage, so in an outage a notice
 // dropped because another claim's still waited would never be sent. Two claims of one issue, an
 // architect and its worker, are two such claims, which is why the role is part of the key. The
 // tree-stalled notice is keyed the same way with no role at all, which keys it by its issue
@@ -802,8 +803,9 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 // fact: the supervisor, whose machine decides inside its own lock (supervise's
 // Deps.ProviderErrorRunReached, wired in internal/daemon, which opens the transaction). It is
 // wakeController and nothing else: a controller that is not registered is told nothing, and a
-// notice the same wake already waits to send stops this one, so a run of the same cause on the
-// same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
+// notice the same wake already waits to send stops this one, so a repeat for the same claim is
+// stopped by an unpublished notice but not by a published one, and another claim's run is a wake
+// of its own (record.NoticePerClaim).
 func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
 	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
 	return err

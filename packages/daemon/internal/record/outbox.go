@@ -1143,10 +1143,11 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
 // that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
-// A provider-errors notice names an issue whose role has ended six turns in a row in a provider
-// error: its Role is that role, and its Reason the model and the HTTP status the provider
+// A provider-errors notice names an issue whose role has ended six or more turns in a row in a
+// provider error: its Role is that role, and its Reason the model and the HTTP status the provider
 // answered, where it answered one, in words built from structured fields alone (supervise's
-// tellOfProviderErrors). It is told once for each run of such turns (supervise.Claim's
+// tellOfProviderErrors). It is told at six and at each further multiple of six, unless the turn
+// fails the claim or ends in an outage at a further multiple (supervise.Claim's
 // ProviderErrorRun says what ends a run); nothing is held and nothing is bounded, because a
 // chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
 // two kinds of these that an architect is told as well, in a notice row of its own, with
@@ -1311,11 +1312,11 @@ type ArchitectStall struct {
 //
 // Two kinds answer true. A provider-errors notice names the claim whose turns keep ending in a
 // provider error, and in an outage every claim of the project has a notice of its own to send.
-// It is told at exactly the sixth turn in a row and once for each run (supervise.Claim's
-// ProviderErrorRun says what ends a run), so a second claim's notice dropped behind the first
-// claim's would never be sent at all. Two claims of one issue are two such claims — an issue's
-// architect and its worker fail their turns in the same outage — so the issue alone is not the
-// key; the role is the rest of it.
+// It is told at the sixth turn in a row and again at each further multiple of six unless that
+// turn ends in an outage (supervise.Claim's ProviderErrorRun says what ends a run), so in an
+// outage a second claim's notice dropped behind the first claim's would never be sent at all.
+// Two claims of one issue are two such claims — an issue's architect and its worker fail their
+// turns in the same outage — so the issue alone is not the key; the role is the rest of it.
 //
 // A tree-stalled notice names one root whose tree has stopped, and carries no role: the stall
 // is the whole tree's and not one agent's. So its key is the issue alone, which is what an
@@ -3890,8 +3891,9 @@ func designReview(decision DecisionKind) bool {
 // the adoption case Role names the waiting role and Reason names the holding claim. The
 // notice does not release either hold.
 //
-// `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
-// provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
+// `provider-errors` is a claim whose turns have ended six or more times in a row in an error the
+// model's provider returned (supervise's tellOfProviderErrors). It is told at six and again at
+// each further multiple of six unless that turn ends in an outage. It is told to an architect and to the
 // controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
 // providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
 //

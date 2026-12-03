@@ -104,7 +104,8 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 // which still holds its role, so the controller relays nothing for it either.
 func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testing.T) {
 	t.Parallel()
-	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
+	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter. " +
+		"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)"
 	for _, tc := range []struct {
 		name      string
 		issue     string

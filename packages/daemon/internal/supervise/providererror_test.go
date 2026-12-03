@@ -190,8 +190,8 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 // issue; every other error — 5xx, the four exceptions, and the statusless turn every
 // content-filter refusal ends in — keeps the task and sends it again. 401 and 403 are a
 // credential, which is the fleet's and not this claim's work: failing every claim whose turn
-// hits one is worse than sending the task again, and the notice at providerErrorRunTold comes
-// at six such turns in a row (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
+// hits one is worse than sending the task again, and the notice comes at six such turns in a
+// row and at each further multiple of six (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
 func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -564,9 +564,10 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 
 // A new session starts the run of provider errors again: the run counts the turns one session
 // had refused in a row, and the session the claim is about to start has had none. Without the
-// reset a claim whose run was handed on once (Deps.ProviderErrorRunReached) could never be handed
-// on again until a turn of it ended with no error at all — and the fresh session the controller
-// starts for it (api's freshSession) is what makes the second notice worth having.
+// reset a claim whose run was handed on once (Deps.ProviderErrorRunReached) could only be handed
+// on again at a further multiple of six whose turn did not end in an outage — and the fresh
+// session the controller starts for it (api's freshSession) is what makes the second notice
+// worth having.
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 	h := workingClaim(t)
 	for turn := range providerErrorRunTold {
@@ -592,8 +593,8 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 }
 
 // At providerErrorRunTold the run of provider errors is handed to Deps.ProviderErrorRunReached
-// once, and the run goes on past it: a seventh refused turn counts 7. There is no hold and no
-// attempt limit behind the notice.
+// for the first time, and the run goes on past it: a seventh refused turn counts 7. There is no
+// hold and no attempt limit behind the notice.
 func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	type told struct {
 		claim  Claim
@@ -636,6 +637,105 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	}
 }
 
+// Resuming a claim whose run reached seven resets the count. Six more provider errors with
+// no HTTP status send the first notice for the new run. Without the reset, the fifth error
+// after resume would reach twelve and send a repeat notice.
+func TestAResumedClaimTellsTheNewRunOfProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		suspendedBy SuspendSource
+		resume      Event
+	}{
+		{"operator", SuspendedByOperator, RequestResume{Claim: testToken, By: SuspendedByOperator}},
+		{"rule", SuspendedByReleased, RequestRuleResume{Claim: testToken, Reason: "a wake for the released pod"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notices := 0
+			h := ladderStuck(t, &notices)
+			h.climbs(ladderSends, promptRetryMax)
+			h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+			if run := h.claim().ProviderErrorRun; run != 7 || notices != 1 {
+				t.Fatalf("before suspension, run is %d with %d notices, want 7 and 1", run, notices)
+			}
+
+			h.must(RequestSuspend{Claim: h.token, By: tc.suspendedBy})
+			h.wantState(StateSuspended)
+			if run := h.claim().ProviderErrorRun; run != 7 {
+				t.Fatalf("while suspended, run is %d, want 7", run)
+			}
+			beforeResume := notices
+			h.must(tc.resume)
+			h.relaunched()
+			h.wantPrompts(ladderSends + 2)
+			h.must(StreamTurnStart{Claim: h.token})
+			for turn := 1; turn <= providerErrorRunTold; turn++ {
+				h.errorTurn(StreamPromptResult{Error: "provider returned an error without a status"})
+				wantNotices(t, turn, notices-beforeResume, turn/providerErrorRunTold)
+				if turn < providerErrorRunTold {
+					h.climbs(ladderSends+1+turn, promptRetryMax)
+				}
+			}
+			if run := h.claim().ProviderErrorRun; run != 6 {
+				t.Fatalf("after six turns since resume, run is %d, want 6", run)
+			}
+		})
+	}
+}
+
+func TestProviderErrorRunAtTwelve(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		result      StreamPromptResult
+		wantNotices int
+		wantReason  string
+	}{
+		// A provider error with no HTTP status sends a second notice with its cause and count.
+		{
+			name:        "no_status_sends_repeat",
+			result:      StreamPromptResult{Error: "provider returned an error without a status"},
+			wantNotices: 2,
+			wantReason: "12 turns in a row ended in a provider error; the daemon keeps the task and sends it again every 10m0s at most. " +
+				"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)",
+		},
+		// An HTTP 429 on turn 12 sends no second notice.
+		{
+			name:        "outage_skips_repeat",
+			result:      StreamPromptResult{Error: "rate limited", HTTPStatus: 429},
+			wantNotices: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notices := 0
+			var lastReason string
+			h := ladderStuck(t, &notices, func(d *Deps) {
+				d.ProviderErrorRunReached = func(_ Claim, reason string) {
+					notices++
+					lastReason = reason
+				}
+			})
+			if !strings.HasPrefix(lastReason, "6 turns in a row ended in a provider error (HTTP 529); ") {
+				t.Fatalf("the first notice does not name six turns and the HTTP 529 cause: %q", lastReason)
+			}
+
+			for sent := ladderSends; sent < 2*ladderSends-1; sent++ {
+				h.climbs(sent, promptRetryMax)
+				h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+				wantNotices(t, sent+1, notices, 1)
+			}
+			h.climbs(2*ladderSends-1, promptRetryMax)
+			h.errorTurn(tc.result)
+
+			if run := h.claim().ProviderErrorRun; run != 12 {
+				t.Fatalf("the claim's run reads %d, want 12", run)
+			}
+			wantNotices(t, 12, notices, tc.wantNotices)
+			if tc.wantReason != "" && lastReason != tc.wantReason {
+				t.Errorf("the last notice reason is %q, want %q", lastReason, tc.wantReason)
+			}
+		})
+	}
+}
+
 // A sixth turn that fails the claim sends no notice because the failure holds the issue for its
 // architect. A notice would tell the controller that the daemon sends the task again.
 func TestASixthTurnThatFailsTheClaimSendsNoNotice(t *testing.T) {
@@ -672,8 +772,8 @@ func TestASixthTurnThatFailsTheClaimSendsNoNotice(t *testing.T) {
 // A run of rate-limited turns, HTTP 429, tells the controller that a compaction does not clear a
 // rate limit, and that the daemon keeps the task and sends it again (rateLimitAdvice): the
 // controller's skill waits on a rate limit, since a compaction of such a session sends one more
-// request and clears nothing. The notice goes once, at the sixth turn, and the seventh changes
-// nothing.
+// request and clears nothing. The notice goes at the sixth turn, and the seventh changes
+// nothing. No later rate-limited turn sends a repeat notice.
 func TestARunOfRateLimitedTurnsTellsTheControllerThatACompactionDoesNotClearIt(t *testing.T) {
 	var reasons []string
 	h := workingClaim(t, func(d *Deps) {

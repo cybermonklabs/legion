@@ -98,9 +98,10 @@ func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 
 // Plugin turns refused with a status that can clear — a 529, the provider overloaded, or a 429, a
 // rate limit — fail nothing, however many: twenty-five in a row leave the claim idle in the
-// session it had, and the run is handed on once (Deps.ProviderErrorRunReached), at the sixth,
-// because each counts in the claim's run of provider-error turns (ProviderErrorRun). Without R4
-// the run is never handed on.
+// session it had, and the run is handed on (Deps.ProviderErrorRunReached) at the sixth,
+// because each counts in the claim's run of provider-error turns (ProviderErrorRun). Each
+// further multiple of six ends in an outage and sends no repeat. Without R4 the run is never
+// handed on.
 func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce(t *testing.T) {
 	for _, status := range []int{529, 429} {
 		t.Run("HTTP "+strconv.Itoa(status), func(t *testing.T) {
@@ -132,16 +133,16 @@ func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce
 
 // A plugin turn whose report carries no status — a content filter's refusal, or a provider
 // library that named none — is one whose status cannot be read: it fails nothing, and it counts in
-// the run, which is handed on once (Deps.ProviderErrorRunReached) at the sixth such turn. Without
-// R4 it is never handed on.
-func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing.T) {
+// the run, which is handed on (Deps.ProviderErrorRunReached) at the sixth such turn and at
+// each further multiple of six. Without R4 it is never handed on.
+func TestPluginTurnsRefusedWithNoStatusFailNothingAndTellEverySixTurns(t *testing.T) {
 	told := 0
 	h := idleClaim(t, countNotices(&told))
 
 	for turn := 1; turn <= 2*providerErrorRunTold; turn++ {
 		h.pluginTurn(uint64(turn), true, 0)
 		h.wantState(StateIdle)
-		wantNotices(t, turn, told, min(turn/providerErrorRunTold, 1))
+		wantNotices(t, turn, told, turn/providerErrorRunTold)
 	}
 
 	if got := h.claim().ProviderErrorRun; got != 2*providerErrorRunTold {
@@ -320,11 +321,11 @@ func TestAPluginTurnReportOfAGenerationTheClaimLeftIsNotJudged(t *testing.T) {
 	h.wantRefusedRun(1)
 }
 
-// The notice at providerErrorRunTold says what the daemon does about the turn that reached the
-// count. A run of refused reminders on an idle claim owes no task, so nothing is sent again, and
-// the notice says that; a run that a refused prompt reaches six at keeps that prompt's task and
-// sends it again, and its notice says that (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce
-// holds the model it names).
+// The notice at a count the daemon tells (tellOfProviderErrors) says what the daemon does about
+// the turn that reached the count. A run of refused reminders on an idle claim owes no task, so
+// nothing is sent again, and the notice says that; a run that a refused prompt reaches six at
+// keeps that prompt's task and sends it again, and its notice says that
+// (TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce holds the model it names).
 func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 	var reasons []string
 	tell := func(d *Deps) {

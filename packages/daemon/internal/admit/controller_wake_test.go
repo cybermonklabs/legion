@@ -242,6 +242,9 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 	})
 }
 
+const testProviderErrorsReason = "6 turns in a row ended in a provider error. " +
+	"If six more turns end in a provider error, the daemon tells this run again, unless the last of them ends in an outage (HTTP 408, 429, or 500 and above)"
+
 // tellOfProviderErrors is the supervisor telling the controller that one claim's turns keep
 // ending in a provider error, as internal/daemon's providerErrorRunReached does: outside any
 // fact, in a transaction of the caller's own (TellController).
@@ -249,7 +252,7 @@ func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	t.Helper()
 	ctx := context.Background()
 	notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: role,
-		Reason: "6 turns in a row ended in a provider error"}
+		Reason: testProviderErrorsReason}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return admission.TellController(ctx, tx, notice, issue)
 	}); err != nil {
@@ -257,13 +260,14 @@ func tellOfProviderErrors(t *testing.T, pool *pgxpool.Pool, admission *Admission
 	}
 }
 
-// A provider-errors notice is one claim's, so one stands per claim: in an outage every claim's
-// turns fail, and the machine tells at exactly the sixth turn in a row and once for each run
-// (supervise.Claim's ProviderErrorRun says what ends a run), so a second claim's notice dropped
-// behind the first claim's would never be sent at all. Two claims of one issue — its architect and
-// its worker — are two such claims, so the issue alone is not the key. One claim that keeps
-// failing still tells once: a second notice for the same issue and role finds the first one
-// waiting.
+// A provider-errors notice is one claim's, so one unpublished notice stands per claim: in an
+// outage every claim's turns fail, and the machine tells at the sixth turn in a row and at each
+// further multiple of six unless that turn ends in an outage (supervise.Claim's ProviderErrorRun
+// says what ends a run), so in an outage a second claim's notice dropped behind the first
+// claim's would never be sent at all. Two claims of one issue — its architect and its worker —
+// are two such claims, so the issue alone is not the key. One claim that keeps failing can tell
+// again: a second notice for the same issue and role is stopped if it finds the first one
+// waiting unpublished. A published notice does not stop it.
 func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
@@ -271,7 +275,7 @@ func TestEachClaimsProviderErrorsNoticeStandsWhileAnothersWaits(t *testing.T) {
 	notice := func(issue string, role claim.Role) effect {
 		return effect{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{
 			Kind: record.ProviderErrorsNotice, Role: role,
-			Reason: "6 turns in a row ended in a provider error"}}
+			Reason: testProviderErrorsReason}}
 	}
 
 	tellOfProviderErrors(t, pool, admission, "LEGION-209", claim.RoleImplementer)
