@@ -34,6 +34,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -42,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -54,6 +56,10 @@ import (
 
 const roleBootLog = "dispatch: roles"
 const roleJobsLog = "dispatch: jobs"
+
+// floorWorkBound is how long TestAProcessAtEveryFloorDoesItsWork gives a process at its pool
+// floors for all its work, past the minute each of its own waits takes at most.
+const floorWorkBound = 4 * time.Minute
 
 func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
@@ -780,6 +786,25 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 			t.Fatalf("process %s logged %s=%q, want floor %s=%q", id, setting.logKey, fields[setting.logKey], setting.setting, want)
 		}
 	}
+	// A pool sized below what one of its callers holds at once makes that caller wait on itself
+	// and every other caller wait behind it, so the process never fails a request: it never answers
+	// one. The test bounds its own work so such a floor fails here, naming the process, the floors
+	// and the connections the process holds, with the goroutine dump SIGQUIT makes the process print.
+	stuck := time.AfterFunc(floorWorkBound, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var held []string
+		rows, err := database.Pool.Query(ctx, `
+			select application_name || ' ' || coalesce(state, '') || ' ' || left(query, 80)
+			from pg_stat_activity where datname = current_database() and application_name like 'role-all-floors%'`)
+		if err == nil {
+			held, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		}
+		t.Errorf("process %s, with every pool at its floor (%v), did not finish its work within %s; its connections (%v): %q",
+			id, env, floorWorkBound, err, held)
+		_ = p.Cmd.Process.Signal(syscall.SIGQUIT)
+	})
+	defer stuck.Stop()
 
 	const project, title = "FLOOR", "Issue made at the pool floors"
 	p.createProject(t, project, "Pool floors")
@@ -814,14 +839,15 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	}
 
 	version, initial, _ := latestVersion(t, database, artifact)
-	first := p.openEditor(t, artifact, strings.TrimSpace(initial))
-	second := p.openEditor(t, artifact, strings.TrimSpace(initial))
+	// The editors render the document's markdown, which ends in a newline (openEditor).
+	first := p.openEditor(t, artifact, strings.TrimSpace(initial)+"\n")
+	second := p.openEditor(t, artifact, strings.TrimSpace(initial)+"\n")
 	replaceText(t, first, "Before both edits", "After the first edit")
-	if err := second.AwaitText(t, markdown, "After the first edit"); err != nil {
+	if err := second.AwaitText(t, markdown, "After the first edit\n"); err != nil {
 		t.Fatal(err)
 	}
 	replaceText(t, second, "After the first edit", "After both edits")
-	if err := first.AwaitText(t, markdown, "After both edits"); err != nil {
+	if err := first.AwaitText(t, markdown, "After both edits\n"); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Until(t, "the edits to settle as a new stored version", func() (string, bool) {
@@ -1682,11 +1708,15 @@ func (r *workerTakeoverRig) publish(source, subject, id, payload string) {
 
 func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *githubapptest.Webhook) {
 	t.Helper()
+	return workerGitHub(t, architectureURL, newMergedPullRequestFake(), nil)
+}
+
+func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequestFake, rate *serverRateGitHub) (map[string]string, *githubapptest.Webhook) {
+	t.Helper()
 	key, pem := githubapptest.Key(t)
 	const clientID = "Iv1.multiprocess"
 	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
 	ci := startCIReconcileGitHub(t)
-	pulls := newMergedPullRequestFake()
 	proxy := func(address string) *httputil.ReverseProxy {
 		target, err := url.Parse(address)
 		if err != nil {
@@ -1703,6 +1733,9 @@ func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *g
 			hookProxy.ServeHTTP(w, req)
 		case strings.HasPrefix(path, "/repos/acme/arch/"), strings.HasPrefix(path, "/app/installations/77/"):
 			architectureProxy.ServeHTTP(w, req)
+		case rate != nil && (path == "/app" || path == "/app/installations" ||
+			path == "/installation/repositories" || path == serverCoreReadPath || path == "/rate_limit"):
+			rate.serve(w, req)
 		case strings.HasPrefix(strings.ToLower(path), "/repos/"+strings.ToLower(ciReconcileRepository)+"/"):
 			ci.Config.Handler.ServeHTTP(w, req)
 		case path == "/repos/acme/deploy/actions/runs/500/jobs":
@@ -1718,4 +1751,887 @@ func takeoverGitHub(t *testing.T, architectureURL string) (map[string]string, *g
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pem))
 	env["DISPATCH_REVIEWER_APP_ID"] = ciReconcileReviewerApp
 	return env, webhook
+}
+
+type workerAloneRow struct {
+	job       jobID
+	wait      time.Duration
+	seed      func(*workerAloneRig)
+	after     func(*workerAloneRig)
+	check     func(*workerAloneRig)
+	unitTests []string
+}
+
+var workerAloneWork = []workerAloneRow{
+	{job: jobOutboxPublisher, wait: 6 * time.Second, seed: (*workerAloneRig).seedOutbox, check: (*workerAloneRig).checkOutbox},
+	{job: jobEmbeddingQueue, wait: 5 * time.Second, check: workerAloneSQL(`select exists (
+		select from embeddings where kind = 'issue' and id = 'ACME-1' and embedding is not null and model <> '' and embedded_at is not null)`)},
+	{job: jobEmbeddingProjectKeyFill, seed: (*workerAloneRig).seedEmbeddingProjectKey, check: workerAloneSQL(`select
+		(select done from embeddings_project_key_backfill)
+		and exists (select from embeddings where kind = 'issue' and id = 'ACME-1' and project_key = 'ACME')`)},
+	{job: jobSearchItemsWorker, wait: time.Second, after: (*workerAloneRig).seedLiveSearch, check: (*workerAloneRig).checkLiveSearch},
+	{job: jobSearchItemsFill, seed: (*workerAloneRig).seedSearchFill, check: workerAloneSQL(`select
+		(select done from search_items_fill)
+		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
+		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
+			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
+	{job: jobSettlementResumption, seed: (*workerAloneRig).seedSettlement, check: (*workerAloneRig).checkSettlement},
+	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
+		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
+		and exists (select from search_term_stats where project_key = 'ACME' and lexeme = 'zqxpl' and ndoc = 1)`)},
+	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
+		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
+	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
+	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
+	// The coverage fixture includes the component prose that the display tree fill reads.
+	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
+	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
+	{job: jobEditNotices, seed: (*workerAloneRig).seedEditNotice, check: (*workerAloneRig).checkEditNotice},
+	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
+	{job: jobDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
+	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
+	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
+		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
+	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
+	{job: jobWebhookRedelivery, wait: 2 * time.Second, seed: (*workerAloneRig).seedRedelivery, check: (*workerAloneRig).checkRedelivery},
+	{job: jobCIReconcile, wait: 2 * time.Second, seed: (*workerAloneRig).seedCI, check: (*workerAloneRig).checkCI},
+	{job: jobCIVerify, unitTests: []string{
+		"TestAReadyHeadIsPublishedByTheFirstVerifyPassAfterItsRequest",
+		"TestTheVerifyLoopTakesItsLeaseOnlyWhenARequestWaits",
+	}},
+	{job: jobMergeWindowReconcile, unitTests: []string{
+		"TestWindowReconcileReadsGitHubsCapturedAnswers",
+		"TestAPullRequestNoEventReachedGetsItsHeadRow",
+	}},
+	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
+	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
+	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
+	{job: jobDeliveryIntakes, wait: 5 * time.Second, seed: (*workerAloneRig).seedDeliveryRun,
+		after: (*workerAloneRig).publishDelivery, check: (*workerAloneRig).checkDeliveryIntakes},
+	{job: jobLegionIntake, wait: 5 * time.Second, seed: (*workerAloneRig).seedLegionIntake,
+		after: (*workerAloneRig).publishLegion, check: (*workerAloneRig).checkLegionIntake},
+	{job: jobSuggestionOutcomeSweep, wait: time.Minute, seed: (*workerAloneRig).seedSuggestion, check: (*workerAloneRig).checkSuggestion},
+	{job: jobLegionFacts, wait: 2 * time.Second, seed: (*workerAloneRig).seedFacts, check: (*workerAloneRig).checkFacts},
+	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
+		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
+		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
+	{job: jobDeliveryResume, wait: 2 * time.Second, seed: (*workerAloneRig).seedResume, check: (*workerAloneRig).checkResume},
+	{job: jobRegistryPrune, wait: 2 * time.Second, seed: (*workerAloneRig).seedRegistry, check: (*workerAloneRig).checkRegistry},
+}
+
+func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
+	t.Parallel()
+	found := make(map[string]int)
+	for _, row := range workerAloneWork {
+		if (row.check == nil) == (len(row.unitTests) == 0) {
+			t.Errorf("worker-alone row %q: want either a result check or named unit tests", jobs[row.job].name)
+		}
+		found[jobs[row.job].name]++
+	}
+	for _, job := range jobs {
+		// All-role infrastructure is covered by the role boot tests.
+		if job.roles == roles.All || job.roles&workerRole == 0 {
+			continue
+		}
+		if found[job.name] != 1 {
+			t.Errorf("worker job %q: %d worker-alone rows, want one", job.name, found[job.name])
+		}
+		delete(found, job.name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		t.Errorf("worker-alone row %q has no worker job", name)
+	}
+}
+
+func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch-worker-alone", workerAloneBuild)
+	db := storetest.Open(t)
+	natsServer, natsURL := multiprocessNATS(t)
+	makeCIStateBucket(t, natsURL)
+	conn := testnats.Connect(t, natsURL)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := startFakeListener(t, resumeSession)
+	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
+		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
+	})
+	architecture.holdBlobs(takeoverArchitecture)
+	pulls := newMergedPullRequestFake()
+	rate := &serverRateGitHub{graphQLReset: time.Now().Add(time.Hour).Unix(), coreResetReady: make(chan struct{})}
+	env, webhook := workerGitHub(t, architecture.server.URL, pulls, rate)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
+	defer cancel()
+	r := workerAloneRig{
+		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
+		natsServer: natsServer, webhook: webhook, pulls: pulls,
+	}
+	r.seedIssues()
+	for _, row := range workerAloneWork {
+		if row.seed != nil {
+			row.seed(&r)
+		}
+	}
+	maps.Copy(env, devEmbedderOptions.Env)
+	maps.Copy(env, listener.quickSweepEnv())
+	for _, name := range []string{"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL"} {
+		env[name] = "2s"
+	}
+	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
+		env[name] = "1"
+	}
+	r.p = startTaggedRole(t, db, "worker-alone", "worker", dispatchOptions{Binary: binary, NATSURL: natsURL, Env: env})
+	r.p.waitHealthy(t)
+	if fields := roleLogFields(t, r.p, roleBootLog); fields["roles"] != "worker" {
+		t.Fatalf("started roles %q, want worker alone", fields["roles"])
+	}
+	started := time.Now()
+	r.instance = roleRegistryInstance(t, db, r.p)
+	t.Run(jobs[jobGitHubReadsCopy].name, func(t *testing.T) {
+		r := r.forRow(t, started, 0)
+		defer r.cancel()
+		defer architecture.releaseHeld()
+		r.checkGitHubReads()
+	})
+	for _, row := range workerAloneWork {
+		if row.after != nil {
+			t.Run(jobs[row.job].name+" seed after boot", func(t *testing.T) {
+				r := r.forRow(t, started, row.wait)
+				defer r.cancel()
+				row.after(&r)
+			})
+		}
+	}
+	check := func(t *testing.T, row workerAloneRow, started time.Time) {
+		if len(row.unitTests) != 0 {
+			t.Logf("covered by %s", strings.Join(row.unitTests, ", "))
+			return
+		}
+		r := r.forRow(t, started, row.wait)
+		defer r.cancel()
+		row.check(&r)
+	}
+	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep || job == jobLegionFacts }
+	t.Run("startup and live work", func(t *testing.T) {
+		for _, row := range workerAloneWork {
+			if row.job == jobGitHubReadsCopy || usesEventGap(row.job) {
+				continue
+			}
+			t.Run(jobs[row.job].name, func(t *testing.T) {
+				t.Parallel()
+				check(t, row, started)
+			})
+		}
+	})
+	// A new process's first suggestion pass awaits a proven in-memory horizon.
+	// Open the gap only after that pass, then read both cursors during an actual
+	// pass with the lower transaction still open.
+	t.Run("event cursor fence", func(t *testing.T) {
+		fence := r.forRow(t, time.Now(), 2*time.Minute)
+		defer fence.cancel()
+		fence.waitSQL(`select event_id > 0 from suggestion_outcome_cursor`)
+		fence.openEventGap()
+		fence.checkHeldCursors()
+		if err := fence.lowTx.Commit(fence.ctx); err != nil {
+			t.Fatalf("commit the lower event %d: %v", fence.low, err)
+		}
+		r.high = fence.high
+		released := time.Now()
+		for _, row := range workerAloneWork {
+			if usesEventGap(row.job) {
+				t.Run(jobs[row.job].name, func(t *testing.T) {
+					t.Parallel()
+					check(t, row, released)
+				})
+			}
+		}
+	})
+}
+
+type workerAloneRig struct {
+	t          *testing.T
+	ctx        context.Context
+	cancel     context.CancelFunc
+	db         *store.Store
+	p          *dispatchProcess
+	instance   string
+	listener   *fakeListener
+	conn       *natsgo.Conn
+	natsServer *testnats.Server
+	js         natsgo.JetStreamContext
+	ci         natsgo.KeyValue
+	webhook    *githubapptest.Webhook
+	pulls      *mergedPullRequestFake
+
+	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
+	compactionHead                                                     int64
+	facts                                                              legiontest.Fixture
+	lowTx                                                              pgx.Tx
+	low, high                                                          int64
+	highAt                                                             time.Time
+	outboxIDs                                                          []int64
+	subs                                                               []*natsgo.Subscription
+	redelivery                                                         int64
+	owed                                                               deliveryUnderTest
+}
+
+func (r workerAloneRig) forRow(t *testing.T, started time.Time, wait time.Duration) workerAloneRig {
+	r.t = t
+	r.ctx, r.cancel = context.WithDeadline(testwait.Context(t), started.Add(wait+30*time.Second))
+	return r
+}
+
+func (r *workerAloneRig) waitFor(what string, holds func() bool) {
+	r.t.Helper()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if holds() {
+			return
+		}
+		select {
+		case <-r.ctx.Done():
+			r.t.Fatalf("waiting for %s: %v", what, r.ctx.Err())
+		case <-r.p.Exited:
+			r.t.Fatalf("worker exited while waiting for %s: %v", what, r.p.Cmd.ProcessState)
+		case <-tick.C:
+		}
+	}
+}
+
+func (r *workerAloneRig) exec(query string, args ...any) {
+	r.t.Helper()
+	if _, err := r.db.Pool.Exec(r.ctx, query, args...); err != nil {
+		r.t.Fatalf("seed worker input: %v\n%s", err, query)
+	}
+}
+
+func (r *workerAloneRig) scan(query string, args []any, dest ...any) {
+	r.t.Helper()
+	if err := r.db.Pool.QueryRow(r.ctx, query, args...).Scan(dest...); err != nil {
+		r.t.Fatalf("read worker fixture or result: %v\n%s", err, query)
+	}
+}
+
+func (r *workerAloneRig) sqlBool(query string, args ...any) bool {
+	r.t.Helper()
+	var held bool
+	r.scan(query, args, &held)
+	return held
+}
+
+func (r *workerAloneRig) waitSQL(query string, args ...any) {
+	r.t.Helper()
+	r.waitFor(query, func() bool { return r.sqlBool(query, args...) })
+}
+
+func workerAloneSQL(query string) func(*workerAloneRig) {
+	return func(r *workerAloneRig) { r.waitSQL(query) }
+}
+
+const workerAloneActor = `'{"kind":"user","id":"alice"}'`
+
+func (r *workerAloneRig) seedIssues() {
+	textversionstest.SeedIssue(r.t, r.db)
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		textversionstest.InsertIssue(r.t, tx, 2, "Uncounted tasks", "- [x] a\n- [ ] b")
+		textversionstest.InsertIssue(r.t, tx, 3, "Open ask to withdraw")
+	})
+	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
+}
+
+func (r *workerAloneRig) seedEmbeddingProjectKey() {
+	r.exec(`update embeddings set project_key = null where kind = 'issue' and id = 'ACME-1'`)
+	r.exec(`update embeddings_project_key_backfill set kind = '', id = '', done = false`)
+}
+
+func (r *workerAloneRig) seedSearchFill() {
+	r.exec(`delete from search_items`)
+	r.exec(`delete from search_items_queue`)
+	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
+}
+
+func (r *workerAloneRig) seedLiveSearch() {
+	// The one-shot fill must be finished, so only the live queue can write these items.
+	r.waitSQL(`select done from search_items_fill`)
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		textversionstest.InsertIssue(r.t, tx, 4, "Live search queue issue")
+		if _, err := tx.Exec(r.ctx, `insert into comments (issue_key, author, body)
+			values ('ACME-4', `+workerAloneActor+`, 'Live search queue comment.')`); err != nil {
+			r.t.Fatal(err)
+		}
+	})
+}
+
+func (r *workerAloneRig) checkLiveSearch() {
+	r.waitSQL(`select exists (select from search_items where kind = 'issue' and id = 'ACME-4')
+		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
+			where c.issue_key = 'ACME-4' and c.body = 'Live search queue comment.')`)
+}
+
+func (r *workerAloneRig) seedDocument(slug, markdown string) string {
+	r.t.Helper()
+	var id string
+	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('ACME-1', 'ACME', $1, $1 || '.md', 'doc', `+workerAloneActor+`) returning id::text`, []any{slug}, &id)
+	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`, id, markdown)
+	return id
+}
+
+func (r *workerAloneRig) seedUpdates(id string, texts ...string) int64 {
+	r.t.Helper()
+	rig := workerTakeoverRig{t: r.t, database: r.db}
+	var head int64
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		// appendUpdates accepts a SQL expression; seedDocument returned this UUID.
+		head = rig.appendUpdates(tx, "'"+id+"'", texts...)
+	})
+	return head
+}
+
+func (r *workerAloneRig) seedSettlement() {
+	r.settlement = r.seedDocument("settlement", "Before settlement.")
+	r.seedUpdates(r.settlement, "Owed settlement.")
+	r.exec(`update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1`, r.settlement)
+}
+
+func (r *workerAloneRig) checkSettlement() {
+	r.waitFor("the worker's resumed document settlements line", func() bool {
+		return r.p.logged("dispatch: resumed owed document settlements")
+	})
+	r.waitSQL(`select not exists (select from doc_settlements_pending where artifact_id = $1)
+		and exists (select from artifact_versions where artifact_id = $1 and markdown like '%Owed settlement.%')`, r.settlement)
+}
+
+func (r *workerAloneRig) seedExcerpt() {
+	const text = "# Worker excerpt\n\nSee dispatch://ACME-2 here.\n"
+	r.excerpt = r.seedDocument("excerpt", text)
+	r.seedUpdates(r.excerpt, text)
+	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.excerpt)
+	r.exec(`insert into refs (from_kind, from_id, to_kind, to_id)
+		values ('artifact', $1, 'issue', 'ACME-2')`, r.excerpt)
+}
+
+func (r *workerAloneRig) checkExcerpt() {
+	r.waitSQL(`select exists (select from refs where from_kind = 'artifact' and from_id = $1
+		and to_kind = 'issue' and to_id = 'ACME-2' and excerpt_version is not null)`, r.excerpt)
+}
+
+func (r *workerAloneRig) seedCompaction() {
+	r.compaction = r.seedDocument("compact", "Before compaction.")
+	r.compactionHead = r.seedUpdates(r.compaction, "Fold one.", "Fold two.", "Fold three.")
+	r.exec(`update doc_updates set created_at = now() - interval '1 hour' where artifact_id = $1`, r.compaction)
+	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.compaction)
+}
+
+func (r *workerAloneRig) checkCompaction() {
+	r.waitSQL(`select count(*) = 1 and coalesce(max(version) = $2, false) from doc_updates where artifact_id = $1`, r.compaction, r.compactionHead)
+}
+
+func (r *workerAloneRig) seedEditNotice() {
+	r.editNotice = r.seedDocument("notice", "Before the human edit.")
+	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1, 2, 'After the human edit.', '[]')`, r.editNotice)
+	r.exec(`insert into document_edit_notices (artifact_id, from_version, to_version, editors, last_editor, due_at)
+		values ($1, 1, 2, '["alice"]', `+workerAloneActor+`, now() - interval '1 second')`, r.editNotice)
+}
+
+func (r *workerAloneRig) checkEditNotice() {
+	r.waitSQL(`select not exists (select from document_edit_notices where artifact_id = $1) and
+		exists (select from events where issue_key = 'ACME-1' and type = 'artifact.human_edited'
+			and payload->>'artifact_id' = $1::text)`, r.editNotice)
+}
+
+func (r *workerAloneRig) seedBlockIndex() {
+	r.blockIndex = r.seedDocument("block-index", "# An unindexed block")
+	r.exec(`insert into document_block_versions (artifact_id) values ($1)
+		on conflict (artifact_id) do update set version = null, store_owed_at = now()`, r.blockIndex)
+}
+
+func (r *workerAloneRig) checkBlockIndex() {
+	r.waitSQL(`select exists (select from document_block_versions
+		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
+}
+
+func (r *workerAloneRig) seedRefsForms() {
+	const text = "Read dispatch://ACME-2/plan for more."
+	r.refsForms = r.seedDocument("refs-forms", text)
+	r.seedUpdates(r.refsForms, text)
+	r.exec(`delete from doc_settlements_pending where artifact_id = $1`, r.refsForms)
+	r.exec(`insert into refs_forms_owed (kind, id) values ('artifact', $1)
+		on conflict (kind, id) do update set enqueued_at = now()`, r.refsForms)
+}
+
+func (r *workerAloneRig) checkRefsForms() {
+	r.waitSQL(`select not exists (select from refs_forms_owed where kind = 'artifact' and id = $1)`, r.refsForms)
+}
+
+func (r *workerAloneRig) seedAsk() {
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		issue := "ACME-3"
+		asker := model.Actor{Kind: "session", ID: "worker-alone-asker"}
+		const question = "What happened?"
+		var id string
+		if err := tx.QueryRow(r.ctx, `insert into asks (issue_key, author, question)
+			values ($1, $2, $3) returning id::text`, issue, asker, question).Scan(&id); err != nil {
+			r.t.Fatal(err)
+		}
+		if _, err := tx.Exec(r.ctx, `update issues set status = 'done', closed_at = now(), updated_at = now() where key = $1`, issue); err != nil {
+			r.t.Fatal(err)
+		}
+		textversionstest.AppendEvents(r.t, tx, events.NewBroker(),
+			model.Event{IssueKey: &issue, Type: "ask.opened", Actor: asker,
+				Payload: model.NewAskEventPayload(model.Ask{ID: id, IssueKey: &issue, Author: asker,
+					Kind: "question", Question: question, State: "open"}, model.ReferenceChanges{})},
+			model.Event{IssueKey: &issue, Type: "issue.closed", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: map[string]any{"key": issue, "status": "done"}})
+	})
+}
+
+func (r *workerAloneRig) seedMaintenance() {
+	r.exec(`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
+		values ('alice', 'worker-alone-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`)
+	r.exec(`insert into dpop_proofs values ('worker-alone-expired', 'https://dispatch.test/', now() - interval '1 hour')`)
+}
+
+func (r *workerAloneRig) seedRegistry() {
+	r.exec(`insert into server_processes (instance, commit, heartbeat_at, signing_keys)
+		values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}')`)
+}
+
+func (r *workerAloneRig) checkRegistry() {
+	r.waitSQL(`select not exists (select from server_processes where commit = 'worker-alone-stale')`)
+	r.waitFor("one pruned registry row", func() bool {
+		return r.p.logged("pruned server processes gone without deregistering", "rows=1")
+	})
+}
+
+func (r *workerAloneRig) seedResume() {
+	var message string
+	r.scan(`with message as (
+		insert into messages (issue_key, author, body, target)
+		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
+		returning id, author
+	)
+	insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+	select id, 1, 'steer', $1, 'pending', author from message returning message_id::text`,
+		[]any{resumeSession.SessionID}, &message)
+	backDatePendingAttempts(r.t, r.db)
+	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
+}
+
+func (r *workerAloneRig) checkResume() {
+	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
+		strings.TrimSuffix(r.owed.key, ":steer"))
+	// The wait above uses the row deadline; this shared check now reads the attempts,
+	// the listener's sends and the event receipts without waiting for a pending attempt.
+	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
+}
+
+func (r *workerAloneRig) seedCoverage() {
+	for _, stmt := range []string{
+		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
+		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
+		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
+		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select 'ACME', 'coverage', 'Coverage', 'The coverage component prose.', snapshot.id, source.id
+			from architecture_snapshots snapshot, architecture_sources source
+			where snapshot.project_key = 'ACME' and source.repo = 'acme/coverage'`,
+	} {
+		r.exec(stmt)
+	}
+}
+
+func (r *workerAloneRig) checkCoverage() {
+	r.waitSQL(`select exists (select from search_coverage_filled where done_at is not null)`)
+	r.waitFor(coverageFilledLine, func() bool { return r.p.logged(coverageFilledLine) })
+}
+
+func (r *workerAloneRig) seedDisplayTrees() {
+	doc := r.seedDocument("display-tree", "Display tree document.")
+	for _, stmt := range []string{
+		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
+		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
+		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
+			'Display tree question?', '[{"id":"o1","label":"Display tree option","description":"Display tree option detail."}]',
+			'answered', '{"user":"alice","selected":["o1"],"text":"Display tree answer.","at":"2026-11-01T00:00:00Z"}')`,
+		`insert into asks (issue_key, author, question, state, resolution) values ('ACME-1', ` + workerAloneActor + `,
+			'Display tree withdrawn question?', 'resolved',
+			'{"kind":"withdrawn","reason":"Display tree resolution.","actor":{"kind":"user","id":"alice"},"at":"2026-11-01T00:00:00Z"}')`,
+	} {
+		r.exec(stmt)
+	}
+	r.exec(`insert into artifact_reviews (artifact_id, version, state, actor, reason)
+		values ($1, 1, 'changes_requested', `+workerAloneActor+`, 'Display tree review.')`, doc)
+	r.exec(`insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, observed, commit_sha, verdict, actor)
+		values ('ACME-1', 'ACME-1', $1, 'k1', 1, 'sum', 'tester', 'Display tree result.',
+			$2, 'pass', `+workerAloneActor+`)`, doc, strings.Repeat("a", 40))
+	r.exec(`insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
+		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
+}
+
+func (r *workerAloneRig) checkDisplayTrees() {
+	r.waitSQL(`select done from text_tree_rebuild where version = $1`, pmdoc.DisplayTreeVersion)
+	for _, group := range []struct {
+		mode  pmdoc.DisplayMode
+		texts []string
+	}{
+		{pmdoc.DisplayBody, []string{"Term statistics input zqxpl.", "Display tree message.", "Display tree broadcast."}},
+		{pmdoc.DisplayLatest, []string{
+			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
+			"Display tree withdrawn question?", "Display tree resolution.", "Display tree document.",
+			"Display tree review.", "Display tree result.", "The coverage component prose.",
+		}},
+	} {
+		for _, text := range group.texts {
+			sum := pmdoc.TextSum(text)
+			if !r.sqlBool(`select exists (select from text_trees where sum = $1 and mode = $2 and version = $3)`,
+				sum[:], int(group.mode), pmdoc.DisplayTreeVersion) {
+				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
+			}
+		}
+	}
+}
+
+func (r *workerAloneRig) seedOutbox() {
+	for i, issue := range []string{"ACME-1", "ACME-2"} {
+		kind := []string{"issue.created", "issue.updated"}[i]
+		// The outbox publishes the issue's event once, on its legacy issue subject.
+		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueTopicPrefix + issue + "." + kind)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		r.subs = append(r.subs, sub)
+		id := textversionstest.CommitEvents(r.t, r.db, events.NewBroker(), model.Event{
+			IssueKey: &issue, Type: kind, Notify: true, Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: map[string]any{"key": issue, "title": "The outbox's " + kind},
+		})[0]
+		r.outboxIDs = append(r.outboxIDs, id)
+	}
+	if err := r.conn.FlushWithContext(r.ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	r.exec(`insert into outbox_role_undelivered_notes
+		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+		values ($1, 'reviewer', 'ACME-1', 'issue.created', 1, 'expired', now() - interval '2 hours')`, r.outboxIDs[0])
+}
+
+func (r *workerAloneRig) checkOutbox() {
+	r.waitSQL(`select count(*) = $2 from events where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
+	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join messages m on m.id = n.message_id
+		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and m.issue_key = 'ACME-1'
+		and m.body like '%reviewer%' and m.body like '%issue.created%')`, r.outboxIDs[0])
+	for i, sub := range r.subs {
+		msg, err := sub.NextMsgWithContext(r.ctx)
+		if err != nil {
+			r.t.Fatalf("no publication on %s: %v", sub.Subject, err)
+		}
+		var env contracts.Envelope
+		var event model.Event
+		if err := json.Unmarshal(msg.Data, &env); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(env.Payload), &event); err != nil {
+			r.t.Fatal(err)
+		}
+		if want := r.outboxIDs[i]; event.ID != want {
+			r.t.Errorf("subscription %s got event %d, want %d", sub.Subject, event.ID, want)
+		}
+		info, err := r.js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: sub.Subject}, natsgo.Context(r.ctx))
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if count := info.State.Subjects[sub.Subject]; count != 1 {
+			r.t.Errorf("stream has %d copies on %s, want one", count, sub.Subject)
+		}
+	}
+}
+
+func (r *workerAloneRig) seedSuggestion() {
+	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
+		// No document in the other fixtures may cite the suggested issue.
+		textversionstest.InsertIssue(r.t, tx, 5, "Suggestion source")
+		textversionstest.InsertIssue(r.t, tx, 6, "Suggested issue for the lower event")
+		textversionstest.InsertIssue(r.t, tx, 7, "Issue for the higher event")
+	})
+	r.exec(`insert into write_suggestions
+		(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key, created_at)
+		values ('issue', 'ACME-5', 'session', 'worker-alone', 'related', 0, 'issue', 'ACME-6', 'ACME-6', now() - interval '2 minutes')`)
+}
+
+func (r *workerAloneRig) seedFacts() {
+	r.facts = legiontest.Seed(r.t, r.db.Pool, legiontest.Spec{Trees: 3})
+	if len(r.facts.PhaseWork) == 0 {
+		r.t.Fatal("the Legion fixture has no issues with phase work")
+	}
+}
+
+// Use different owners so the higher event does not wait on the lower event's issue lock.
+func (r *workerAloneRig) openEventGap() {
+	// The startup pass already ran. Recording the start of this write also
+	// distinguishes the Legion facts pass it wakes from the startup pass.
+	r.scan(`select clock_timestamp()`, nil, &r.highAt)
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	var err error
+	r.lowTx, err = r.db.Pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatalf("begin the lower event: %v", err)
+	}
+	rollback := func(tx pgx.Tx) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.t.Context()), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(ctx)
+	}
+	r.t.Cleanup(func() { rollback(r.lowTx) })
+	appendEvent := func(tx pgx.Tx, issue string) int64 {
+		event, err := events.NewBroker().Append(ctx, tx, model.Event{
+			IssueKey: &issue, Type: "test.concurrent", Actor: model.Actor{Kind: "session", ID: "worker-alone"},
+			Payload: map[string]any{},
+		})
+		if err != nil {
+			r.t.Fatalf("append an event on %s: %v", issue, err)
+		}
+		return event.ID
+	}
+	r.low = appendEvent(r.lowTx, "ACME-6")
+	higher, err := r.db.Pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatalf("begin the higher event while the lower one is open: %v", err)
+	}
+	defer rollback(higher)
+	r.high = appendEvent(higher, "ACME-7")
+	if r.low >= r.high {
+		r.t.Fatalf("expected ordered ids low < high; got %d, %d", r.low, r.high)
+	}
+	// The sweep also waits for a minute of editing to settle. This independent
+	// suggestion is not due until every visible event through the higher ID is
+	// old enough to be read if the horizon were ignored.
+	if _, err := higher.Exec(ctx, `insert into write_suggestions
+		(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key, created_at)
+		select 'issue', 'ACME-7', 'session', 'sweep-witness', 'related', 0, 'issue', 'ACME-5', 'ACME-5', max(created_at)
+		from events where id <= $1`, r.high); err != nil {
+		r.t.Fatalf("write the held sweep's witness: %v", err)
+	}
+	if err := higher.Commit(ctx); err != nil {
+		r.t.Fatalf("commit the higher event while the lower one is open: %v", err)
+	}
+}
+
+const workerAloneCursorSQL = `select coalesce((select event_id from suggestion_outcome_cursor), 0),
+	coalesce((select position from issue_facts_cursor where name = 'events'), 0),
+	coalesce((select updated_at > $1 from issue_facts_cursor where name = 'events'), false),
+	exists (select from write_suggestions where actor_id = 'sweep-witness' and swept)`
+
+func (r *workerAloneRig) checkHeldCursors() {
+	r.waitFor("both worker jobs to pass while the lower event is still open", func() bool {
+		var suggestions, facts int64
+		var factsRan, suggestionsRan bool
+		r.scan(workerAloneCursorSQL, []any{r.highAt}, &suggestions, &facts, &factsRan, &suggestionsRan)
+		if suggestions >= r.low || facts >= r.low {
+			r.t.Fatalf("cursors passed uncommitted event %d (later event %d is committed): suggestion=%d Legion facts=%d",
+				r.low, r.high, suggestions, facts)
+		}
+		return suggestionsRan && factsRan
+	})
+	var higherVisible, lowerVisible bool
+	var outcome string
+	r.scan(`select exists (select from events where id = $1), exists (select from events where id = $2),
+		(select outcome from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6')`,
+		[]any{r.high, r.low}, &higherVisible, &lowerVisible, &outcome)
+	if !higherVisible || lowerVisible || outcome != "ignored" {
+		r.t.Fatalf("before the lower commit: higher event %d visible=%t, lower event %d visible=%t, suggestion=%q; want true, false, ignored",
+			r.high, higherVisible, r.low, lowerVisible, outcome)
+	}
+}
+
+func (r *workerAloneRig) checkSuggestion() {
+	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
+	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
+		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
+}
+
+func (r *workerAloneRig) checkFacts() {
+	r.waitSQL(`select coalesce((select position >= $1 from issue_facts_cursor where name = 'events'), false)`, r.high)
+	r.waitSQL(`select
+		(select count(*) from issue_facts where project_key = $1 and issue_key = any($2::text[])) = cardinality($2::text[])
+		and exists (select from issue_facts_computed where project_key = $1 and computed_build = $3)`,
+		r.facts.Project, r.facts.PhaseWork, workerAloneBuild)
+}
+
+const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"
+
+func (r *workerAloneRig) seedGitHubReads() {
+	r.exec(`insert into github_read_attempts (read, at, succeeded, cause)
+		values ('architecture_import', now() - interval '1 minute', false, 'the worker-alone stored failure')`)
+}
+
+func (r *workerAloneRig) checkGitHubReads() {
+	r.waitFor("/healthz to name the failed GitHub read already in the database", func() bool {
+		answer := r.p.readHealthz(r.t, r.ctx)
+		read := answer.reads["architecture_import"]
+		return answer.status == http.StatusOK && read.State == "failed" &&
+			read.Cause != nil && *read.Cause == "the worker-alone stored failure"
+	})
+}
+
+func (r *workerAloneRig) seedRedelivery() {
+	attempt := r.webhook.Record(githubapptest.Attempt{GUID: "worker-alone-redelivery", Event: "push", Payload: []byte(`{}`)},
+		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
+	r.redelivery = attempt.ID
+}
+
+func (r *workerAloneRig) checkRedelivery() {
+	r.waitFor("one request to redeliver the failed webhook", func() bool { return len(r.webhook.Requests()) > 0 })
+	r.waitFor("the worker's completed redelivery pass", func() bool {
+		return countLease(r.p, leaseRan, "webhook-redelivery") > 0
+	})
+	if got := r.webhook.Requests(); !slices.Equal(got, []int64{r.redelivery}) {
+		r.t.Errorf("webhook redelivery requests = %v, want only %d", got, r.redelivery)
+	}
+}
+
+func (r *workerAloneRig) seedCI() {
+	seedCIReconcileHead(r.t, r.db)
+}
+
+func (r *workerAloneRig) checkCI() {
+	r.waitFor("a CI reconcile pass with one unread head and two requests", func() bool {
+		return slices.ContainsFunc(ciReconcilePasses(r.p.Output.String()), func(pass map[string]string) bool {
+			return pass["heads_unread"] == "1" && pass["heads"] == "1" && pass["requests"] == "2" && pass["heads_failed"] == "0"
+		})
+	})
+	// At-start CI can read the head before the process is registered. Subsequent
+	// passes record their completion under the registered instance.
+	r.waitSQL(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete')`, r.instance)
+	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
+	entry, err := r.ci.Get(key)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var state cistore.State
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		r.t.Fatal(err)
+	}
+	suite := false
+	for _, s := range state.Suites {
+		suite = suite || (s.ID == "21" && s.Conclusion == "success")
+	}
+	if state.Checks["build"].Conclusion != "success" || state.Checks["tester"].Conclusion != "success" || !suite {
+		r.t.Errorf("CI state lacks the two checks and the successful suite: %s", entry.Value())
+	}
+}
+
+func (r *workerAloneRig) seedArchitecture() {
+	r.exec(`insert into projects (key, name, default_assignee) values ('ALONEARCH', 'Worker architecture', 'alice')`)
+	r.exec(`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+		values ('ALONEARCH', 'acme/arch', 'main', true, 77, ` + workerAloneActor + `)`)
+}
+
+func (r *workerAloneRig) checkArchitecture() {
+	r.waitSQL(`select exists (select from architecture_sources where project_key = 'ALONEARCH' and last_commit = $1)
+		and exists (select from components where project_key = 'ALONEARCH' and id = 'queue')
+		and exists (select from events where project_key = 'ALONEARCH' and type = 'architecture.synced' and payload->>'commit' = $1)`,
+		takeoverArchitecture)
+}
+
+func (r *workerAloneRig) checkRateReading() {
+	const marker = `"msg":"github_rate_reading"`
+	r.waitFor("the GitHub rate reading JSON line", func() bool { return r.p.logged(marker) })
+	lines := r.p.logLines(marker)
+	if len(lines) != 1 {
+		r.t.Fatalf("GitHub rate reading logged %d lines, want one: %v", len(lines), lines)
+	}
+	var got struct {
+		ID            string `json:"installation_id"`
+		Installations int    `json:"installations"`
+		Error         string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &got); err != nil || got.ID != "1" || got.Installations != 1 || got.Error != "" {
+		r.t.Fatalf("GitHub rate reading = %s (%v), want one successful installation reading", lines[0], err)
+	}
+}
+
+func (r *workerAloneRig) seedDeliverySettings() {
+	seedDeliverySettings(r.t, r.db)
+	addPopulationAuthor(r.t, r.db, mergedPullRequestAuthor)
+}
+
+func (r *workerAloneRig) checkDeliveryReconcile() {
+	r.waitSQL(`select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`)
+	r.waitFor("the delivery reconcile pass to finish", func() bool { return countLease(r.p, leaseRan, "delivery-reconcile") > 0 })
+	if lines := r.p.logLines("level=ERROR", "dispatch delivery:"); len(lines) != 0 {
+		r.t.Errorf("worker logged delivery errors:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func (r *workerAloneRig) seedDeliveryRun() {
+	now := time.Now().UTC()
+	if err := delivery.UpsertRun(r.ctx, r.db.Pool, delivery.DeliveryRun{
+		Repo: "acme/deploy", RunID: 500, Kind: delivery.DeliveryRunKindDeploy,
+		HeadSHA: strings.Repeat("1", 40), HeadCommitAt: now, StartedAt: now, CreatedAt: &now,
+		URL: "https://github.com/acme/deploy/actions/runs/500",
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *workerAloneRig) publishDelivery() {
+	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
+	r.publish("github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
+		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
+}
+
+func (r *workerAloneRig) checkDeliveryIntakes() {
+	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
+		return r.hasIntakeHold(bus.DispatchDeliveryDurable) && r.hasIntakeHold(bus.DispatchJobDurable) &&
+			slices.ContainsFunc(r.pulls.handled()[9], func(h pullRequestHandling) bool { return h.process == "worker" })
+	})
+	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
+		and exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`)
+}
+
+func (r *workerAloneRig) seedLegionIntake() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /legion/v1/state", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"daemon":{"project":"ACME","schemaVersion":%d,"stateSeq":1,"stateId":%q,"stateRun":%q},
+			"settings":{"dispatch_url":"http://dispatch.internal.example"},
+			"issues":{"ACME-1":{"key":"ACME-1","phase":"planning","tree":"ACME-1","status":"doing","slot":{"index":0}}}}`,
+			takeoverStateSchema, takeoverStateID, takeoverStateRun)
+	})
+	server := httptest.NewServer(mux)
+	r.t.Cleanup(server.Close)
+	r.exec(`insert into legion_settings (project, state_url, created_by) values ('ACME', $1, `+workerAloneActor+`)`, server.URL)
+}
+
+func (r *workerAloneRig) publishLegion() {
+	r.waitSQL(`select exists (select from legion_reads where project = 'ACME' and ok)`)
+	r.publish("agent", contracts.LegionStateSubject("acme"), "alone-state", fmt.Sprintf(
+		`{"project":"ACME","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
+			{"seq":2,"kind":"change","issue":"ACME-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
+		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
+}
+
+func (r *workerAloneRig) checkLegionIntake() {
+	r.waitFor("the Legion state intake hold", func() bool { return r.hasIntakeHold(bus.DispatchLegionStateDurable) })
+	r.waitSQL(`select exists (select from legion_reads where project = 'ACME' and ok)
+		and exists (select from legion_observations where project = 'ACME' and issue_key = 'ACME-1'
+			and field = 'phase' and value = '"implementing"')`)
+}
+
+func (r *workerAloneRig) hasIntakeHold(name string) bool {
+	binding := readDurableBinding(r.t, &dispatchPair{database: r.db, natsServer: r.natsServer}, r.js, name)
+	return binding.bound() && len(deliveryOutcomeFor(r.p, name).bound) != 0
+}
+
+func (r *workerAloneRig) publish(source, subject, id, payload string) {
+	rig := workerTakeoverRig{t: r.t, js: r.js}
+	rig.publish(source, subject, id, payload)
 }
