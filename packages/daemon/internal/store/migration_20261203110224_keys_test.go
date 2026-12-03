@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261202164935 records on a claim from before it, where no start the release before kept
+// 20261203110224 records on a claim from before it, where no start the release before kept
 // (step_starts) names the agent that ran on it last, the agent the issue's plan rows give its name
 // last: the agent of the latest row of the name in record.Postgres.PlanStepsOf's order, leaving
 // out the owner's rows and rows that hold no name, `key:<key>` where that row names a key and

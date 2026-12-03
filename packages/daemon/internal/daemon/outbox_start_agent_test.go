@@ -17,7 +17,7 @@ import (
 // startAgent hands a start the agent the decision that brings its claim back records as its
 // session's (supervise.StartWork.Agent): the agent the start names and, where it names none, the
 // agent the steps give the claim's name (store.ClaimAgentFromSteps, claim_agent_from_steps of
-// 20261202164935) for a claim that records none (supervise.Claim.SessionAgent) and has run nothing
+// 20261203110224) for a claim that records none (supervise.Claim.SessionAgent) and has run nothing
 // (supervise.Claim.Launched) — the rule the migration that added the record filled every claim of
 // the release before by. A start that names an agent keeps it; a claim that already records one, or
 // that has launched, is handed none, so an agent coming back to its own step or session is never

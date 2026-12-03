@@ -11,13 +11,13 @@ import (
 
 // phaseStepKeyVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
-const phaseStepKeyVersion = 20261202142038
+const phaseStepKeyVersion = 20261203085337
 
 // phaseStepKeyRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const phaseStepKeyRelease = "the release that keys a phases row by its step"
 
-// 20261202142038 keys phases by the issue, the role and the step the row runs, so the run of each
+// 20261203085337 keys phases by the issue, the role and the step the row runs, so the run of each
 // step a role runs keeps a row of its own, and the implementer's retro one beside its step's.
 // Every row the release before left keeps its step, and an issue's rows with no step keep one row
 // for each role. The release before writes a row with an upsert whose conflict target is (issue,
@@ -85,7 +85,7 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if got := rowsAsText(t, store, `select entry::text from phases where issue = 'LEGION-209'`); !reflect.DeepEqual(got, []string{"2"}) {
 		t.Fatalf("the tester's entry after the release before's upsert = %v, want 2", got)
 	}
-	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261202142038`); !reflect.DeepEqual(got, []string{"0"}) {
+	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261203085337`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of the migration after the way back = %v, want none", got)
 	}
 
