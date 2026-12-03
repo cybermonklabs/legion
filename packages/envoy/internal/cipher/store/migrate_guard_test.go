@@ -485,6 +485,56 @@ func TestAGuardRowsLockWaitHoldsUpNoOtherBrokersMigration(t *testing.T) {
 	})
 }
 
+// A broker run begins no step after its deadline (pgmigrate.Locking.BeforeStep), its one
+// transaction of the pending migrations included: where its step on broker_schema_migrations ends
+// past the run's deadline, migrate begins no migration transaction, applies nothing, and fails
+// saying the deadline passed before that transaction began, so the next start applies the
+// migrations. Here a holder takes the broker's migration lock (holdMigrationLock), which the
+// version-table step waits for without bound; once the step waits behind it, the test moves the
+// Store's fake clock a second past the run's deadline and ends the holder, and the step goes on
+// and commits. On a fresh schema only the migration transaction creates broker_schema_migrations,
+// so neither it nor the set's table exists after migrate returns.
+//
+// Control: remove the BeforeStep call from migrate, and the migration transaction runs: migrate
+// returns nil and both tables exist.
+func TestMigrateBeginsNoMigrationTransactionPastTheRunsDeadline(t *testing.T) {
+	ctx := context.Background()
+	s := emptySchemaStore(t)
+	const budget = 6 * time.Second
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	s.locking = pgmigrate.Locking{RetryBudget: budget, Clock: fake}
+	held, holderPID := holdMigrationLock(t, s.Pool.Config().ConnConfig)
+	defer held.Rollback(ctx)
+	set := fstest.MapFS{"migrations/0001_past_deadline.up.sql": {Data: []byte("create table past_deadline (id integer)")}}
+	done := make(chan error, 1)
+	go func() { done <- s.migrate(ctx, set) }()
+	testwait.Until(t, "the version-table step to wait behind the holder", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("migrate returned before it waited behind the holder: %v", err)
+		default:
+		}
+		var waits bool
+		if err := s.Pool.QueryRow(ctx, "select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))", int32(holderPID)).Scan(&waits); err != nil {
+			t.Fatalf("read the backends waiting behind the holder: %v", err)
+		}
+		return waits, waits
+	})
+	fake.Advance(budget + time.Second)
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("end the holder's transaction: %v", err)
+	}
+	err := testwait.Receive(t, "migrate to return once the holder ended", done)
+	t.Logf("migrate returned: %v", err)
+	const want = "the transaction that applies the migrations not recorded in broker_schema_migrations did not begin: the run's deadline passed before it began"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("migrate returned %v, want an error saying %q", err, want)
+	}
+	if left := existingTables(t, s, "broker_schema_migrations", "past_deadline"); len(left) != 0 {
+		t.Errorf("migrate left %v, want no table: its migration transaction began past the run's deadline", left)
+	}
+}
+
 // holdMigrationLock takes the broker's migration lock, the advisory lock lockAndPin takes, in a
 // transaction it begins on a connection of its own to config's database, and answers that
 // transaction and its backend's pid. The caller ends the transaction; the connection is closed

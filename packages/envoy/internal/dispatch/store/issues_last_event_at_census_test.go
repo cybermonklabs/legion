@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The two migrations of the newest-event pair: the columns, then the fill
@@ -32,7 +30,7 @@ const (
 // The database is migrated through the migration before the pair's column migration, the store
 // of the release before, and holds issues as that release writes them: each with last_seq > 0 and
 // its events up to last_seq. The census is the one a deploy takes, with its own limits and held
-// relations (pgmigrate.CensusOptions{Held: heldTables}), over the embedded migrations through the
+// relations (censusOf, Census's own wiring), over the embedded migrations through the
 // fill, so its only pending migrations are the pair's two. The report must
 // hold exactly those two as pending, each with no refusal and a census count of 0, and end
 // `census: ok`; a refusal fails the test with each refusal and the whole report. Then the store's
@@ -71,7 +69,7 @@ func TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents(t *testing.T) 
 	}
 
 	migrations := migrationsThrough(t, issuesLastEventAtFillVersion)
-	report, err := census(ctx, store.Pool.Config().ConnString(), migrations, pgmigrate.CensusOptions{Held: heldTables})
+	report, err := censusOf(ctx, store.Pool.Config().ConnString(), migrations)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}

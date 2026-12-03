@@ -2744,8 +2744,8 @@ The pre-deploy census judges a non-transactional migration's lock holders agains
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
 The pause doubles from two seconds up to ten (`pgmigrate.LockTimeoutRetryPause`, `pgmigrate.LockTimeoutRetryPauseMax`): 2 s after the first attempt, 4 s after the second, 8 s after the third and 10 s after each one after it.
-One migration run shares one three-minute retry budget from the start of its first step across every later step (`pgmigrate.Locking.ForRun`, `pgmigrate.LockTimeoutRetryBudget`): every step runs its first attempt, and after a timed-out attempt the runner tries the step again only while its next attempt would start within three minutes of when the run began, whatever the attempt's number.
-Once the run's budget is spent, a step's first lock timeout ends the start, and the next start or the next roll tries again.
+One migration run shares one three-minute retry budget from the start of its first step across every later step (`pgmigrate.Locking.ForRun`, `pgmigrate.LockTimeoutRetryBudget`): a step due within three minutes of when the run began runs its first attempt, and after a timed-out attempt the runner tries the step again only while its next attempt would start within those three minutes, whatever the attempt's number.
+Once the run's budget is spent, a step's first lock timeout ends the start, and a step due after it makes no attempt: the start fails, naming that step and saying that the run's deadline passed before it began, and the next start or the next roll goes on from it.
 The pod migrates before it listens, so it is not Ready while the runner tries, and the release before it serves every request:
 holders that follow one another back to back fail no request, and the first lull between them lets the migration in.
 
@@ -2762,7 +2762,7 @@ From `D` on, the lock watch reads on its own short interval, `min(watchInterval,
 
 Every other wait keeps its own bound: its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build.
 That covers a concurrent build's wait for older snapshots (a `virtualxid`) and a backfill's wait on a row lock while it holds no `ACCESS EXCLUSIVE` on a committed relation, a migration that creates a table and then waits on a row lock among them: such a wait holds no reader, so a cancel gains nothing, and it can stop the migration from ever applying.
-After `D`, a concurrent build that `D` does not cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against).
+After `D`, a concurrent build already running at `D` that `D` does not cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against); no step begins after `D`, so no later build adds waits of its own.
 Dispatch's 600 s progress deadline still fails a build that runs longer.
 The watch never cancels another session.
 Postgres ends the cancelled statement with SQLSTATE `57014`, which `watchExec` reports as a `*pgmigrate.LockTimeoutError` marked `RunDeadline`, naming the lock, the holders and their diagnoses, and saying the next start tries again; the budget is spent, so `RetryLockTimeouts` gives up at once.
@@ -2805,6 +2805,7 @@ A migration's own `SET LOCAL lock_timeout` does not lengthen its wait on these h
 The secrets broker's runner applies every migration in one transaction, so it does not try again:
 rolling one attempt back would roll back the migrations before it too; it runs `pgmigrate.DiagnoseLockTimeout` once that transaction's `BeginFunc` has rolled back.
 On a holder Postgres does not cancel (above), its one attempt waits two seconds, the first lock's, where it waited five.
+It begins that transaction only by the run's deadline: where its step on `broker_schema_migrations` ended after `D`, the start fails before the transaction begins (`pgmigrate.Locking.BeforeStep`), and the next start applies the migrations.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
 So Postgres reads a migration's text as the census reads it ("Pre-deploy census" below), whatever a session setting, a connection option or a database default says.

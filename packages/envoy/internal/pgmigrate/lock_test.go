@@ -474,21 +474,36 @@ func TestAttemptsWithinCountsTheAttemptsOfARetryThatAlwaysTimesOut(t *testing.T)
 
 // A Locking started with ForRun shares one RetryBudget across every step of one migration run
 // (RetryVersionTableLockTimeouts and each RetryLockTimeouts), from when ForRun was called on its
-// Clock. Once the first step spends the budget, the second step makes exactly one attempt and
-// gives up rather than starting a fresh budget of its own. The control is the same two steps under
-// a budget for each step, a Locking without ForRun: the second step then makes five attempts, with
-// the first step's pauses of 2 s, 4 s, 8 s and 10 s, before it gives up.
+// Clock, and its run begins no step after its deadline, ForRun plus the budget. Step 1 meets a
+// holder under a budget of 24 s; step 2 then times out on every attempt. A step 2 due before the
+// deadline runs as a step does within what is left of the budget: after step 1 ends at 14 s, it
+// makes three attempts, with pauses of 2 s and 4 s. A step 2 due exactly at the deadline makes its
+// first attempt alone, as a next attempt due exactly at the budget still runs. A step 2 due after
+// it, once step 1's last attempt has ended 1 s past the deadline, calls no attempt and fails with
+// errRunDeadlinePassed, naming its migration, so the start fails and the next start applies it.
+// The control is the same two steps under a budget for each step, a Locking without ForRun: the
+// second step, due 1 s after the first step's budget, then makes five attempts, with the first
+// step's pauses of 2 s, 4 s, 8 s and 10 s, before it gives up.
 func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 	t.Parallel()
+	spent := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
 	for _, row := range []struct {
 		name string
 		// forRun says the Locking runs one budget for both steps (ForRun).
 		forRun bool
-		// step2Pauses are the pauses step 2 arms before it gives up.
-		step2Pauses []time.Duration
+		// step1Pauses are the pauses step 1 arms before its last attempt, which succeeds, and
+		// step1Last is how long that attempt takes on the clock.
+		step1Pauses []time.Duration
+		step1Last   time.Duration
+		// step2Attempts are the attempts step 2 makes, and step2Pauses the pauses it arms
+		// between them.
+		step2Attempts int
+		step2Pauses   []time.Duration
 	}{
-		{"one budget for the run", true, nil},
-		{"control: a budget for each step", false, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}},
+		{"a step due before the run's deadline", true, spent[:3], 0, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
+		{"a step due at the run's deadline", true, spent, 0, 1, nil},
+		{"a step due after the run's deadline", true, spent, time.Second, 0, nil},
+		{"control: a budget for each step", false, spent, time.Second, 5, spent},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -501,21 +516,21 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
 			lockTimeout := &LockTimeoutError{Migration: "0002_held.up.sql", Timeout: LockTimeout, Err: pgTimeout}
 
-			// Step 1 spends the whole 24 s budget across pauses of 2 s, 4 s, 8 s and 10 s, then
-			// succeeds on its fifth attempt at 24 s.
-			step1Pauses := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
+			// Step 1 times out after each of its pauses, then succeeds on its last attempt, which
+			// moves the fake by step1Last.
 			var step1Attempts atomic.Int32
 			step1Done := make(chan error, 1)
 			go func() {
 				step1Done <- run.RetryVersionTableLockTimeouts(context.Background(), "schema_migrations", func(context.Context) error {
-					if int(step1Attempts.Add(1)) <= len(step1Pauses) {
+					if int(step1Attempts.Add(1)) <= len(row.step1Pauses) {
 						return pgTimeout
 					}
+					fake.Advance(row.step1Last)
 					return nil
 				})
 			}()
 			at := start
-			for i, pause := range step1Pauses {
+			for i, pause := range row.step1Pauses {
 				due := at.Add(pause)
 				awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
 				fake.Set(due)
@@ -524,8 +539,9 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 			if err := testwait.Receive(t, "step 1 to succeed once the holder ends", step1Done); err != nil {
 				t.Fatalf("step 1 returned %v, want nil", err)
 			}
+			at = at.Add(row.step1Last)
 
-			// Step 2 runs after step 1 has spent 24 s, every attempt timing out.
+			// Step 2 is due once step 1 has returned, every attempt timing out.
 			var step2Attempts atomic.Int32
 			step2Done := make(chan error, 1)
 			go func() {
@@ -561,11 +577,17 @@ func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 				fake.Set(outcome.due)
 				at = outcome.due
 			}
-			want := len(row.step2Pauses) + 1
-			if got := step2Attempts.Load(); got != int32(want) || !slices.Equal(step2Pauses, row.step2Pauses) {
-				t.Errorf("step 2 ran %d attempts with pauses %v, want %d with pauses %v", got, step2Pauses, want, row.step2Pauses)
+			if got := step2Attempts.Load(); got != int32(row.step2Attempts) || !slices.Equal(step2Pauses, row.step2Pauses) {
+				t.Errorf("step 2 ran %d attempts with pauses %v, want %d with pauses %v", got, step2Pauses, row.step2Attempts, row.step2Pauses)
 			}
-			if prefix := "after " + attemptsMade(want) + ": "; step2Err == nil || !strings.HasPrefix(step2Err.Error(), prefix) {
+			if row.step2Attempts == 0 {
+				if !errors.Is(step2Err, errRunDeadlinePassed) || !strings.Contains(step2Err.Error(), "0002_held.up.sql") {
+					t.Errorf("step 2 returned %v, want errRunDeadlinePassed naming 0002_held.up.sql", step2Err)
+				}
+				t.Logf("step 2 returned: %v", step2Err)
+				return
+			}
+			if prefix := "after " + attemptsMade(row.step2Attempts) + ": "; step2Err == nil || !strings.HasPrefix(step2Err.Error(), prefix) {
 				t.Errorf("step 2 returned %v, want an error starting %q", step2Err, prefix)
 			}
 			var timedOut *LockTimeoutError

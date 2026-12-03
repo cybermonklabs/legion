@@ -21,7 +21,13 @@ const censusApplicationName = "envoy-dispatch census"
 // replaces reads with so few gaps that every attempt of the runner's retry budget meets a holder
 // with a chance of 1 % or more. It refuses and names a DSN as Open does (pgdsn).
 func Census(ctx context.Context, databaseURL string) (*pgmigrate.Report, error) {
-	return census(ctx, databaseURL, migrationFiles, pgmigrate.CensusOptions{Held: heldTables})
+	return censusOf(ctx, databaseURL, migrationFiles)
+}
+
+// censusOf is Census of the migrations in fsys rather than the embedded ones, so a test takes the
+// census a deploy takes, heldTables and all, over a set with a pending migration of its own.
+func censusOf(ctx context.Context, databaseURL string, fsys fs.FS) (*pgmigrate.Report, error) {
+	return census(ctx, databaseURL, fsys, pgmigrate.CensusOptions{Held: heldTables})
 }
 
 func census(ctx context.Context, databaseURL string, fsys fs.FS, options pgmigrate.CensusOptions) (*pgmigrate.Report, error) {

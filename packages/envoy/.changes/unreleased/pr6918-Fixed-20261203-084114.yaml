@@ -5,10 +5,12 @@ body: |-
   version table after three (the broker runs its migrations once, in one transaction, and retries
   only its version-table step). One migration run shares one three-minute retry budget from the
   start of
-  its first step (`pgmigrate.LockTimeoutRetryBudget`, `pgmigrate.Locking.ForRun`): every step runs
-  its first attempt, and the runner tries a step again only while its next attempt would start
-  within three minutes of when the run began, with pauses doubling from 2 s up to 10 s; once the
-  budget is spent, a step's first lock timeout ends the start and the next start tries again. From
+  its first step (`pgmigrate.LockTimeoutRetryBudget`, `pgmigrate.Locking.ForRun`): a step due
+  within three minutes of when the run began runs its first attempt, and the runner tries a step
+  again only while its next attempt would start within those three minutes, with pauses doubling
+  from 2 s up to 10 s; once the budget is spent, a step's first lock timeout ends the start, a
+  step due after it (the broker's migration transaction among them) makes no attempt and ends the
+  start too (`pgmigrate.Locking.BeforeStep`), and the next start goes on from there. From
   the run's deadline (3 min after the run began) on, the lock watch reads every 100 ms at most and
   cancels the runner's own backend only while it waits for ACCESS EXCLUSIVE on a relation, or for
   any lock while it holds a granted ACCESS EXCLUSIVE on a committed relation (the waits that hold
@@ -19,9 +21,10 @@ body: |-
   plus, for a concurrent build, `diagnosisCleanupTimeout` and the close of its connection, plus
   the rollback (and, in Dispatch, the advisory key's release), while the watch can read. Every other
   wait keeps its own bound (`lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build, whose
-  wait for older snapshots is not cancelled): after the deadline a build that the deadline does not
-  cancel still makes each of its remaining waits (for writers, for older snapshots, and the drop of
-  a leftover), each up to `IndexBuildLockTimeout` (five minutes, which the census already judges a
+  wait for older snapshots is not cancelled): after the deadline a build already running at the
+  deadline that it does not cancel still makes each of its remaining waits (for writers, for older
+  snapshots, and the drop of a leftover), each up to `IndexBuildLockTimeout` (five minutes, which
+  the census already judges a
   build's holders against), and Dispatch's 600 s progress deadline still fails a build that runs
   longer. A cancel whose answer
   the watch could not read still comes back as the deadline's `LockTimeoutError`, naming the last

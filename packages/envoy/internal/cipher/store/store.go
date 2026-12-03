@@ -276,8 +276,10 @@ const versionTable = "broker_schema_migrations"
 // migration has applied. The run's Locking (ForRun) gives each Exec the run's deadline too, so
 // from the deadline on the lock watch cancels a wait of the runner's backend that holds readers (a
 // wait for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS
-// EXCLUSIVE on a committed relation), and every other wait keeps its lock_timeout. A
-// migration's lock timeout is diagnosed once the transaction has rolled back
+// EXCLUSIVE on a committed relation), and every other wait keeps its lock_timeout. Where the first
+// transaction ended past that deadline, the second does not begin (Locking.BeforeStep): migrate
+// fails, and the next start applies the migrations, since the run begins no step after its
+// deadline. A migration's lock timeout is diagnosed once the transaction has rolled back
 // (pgmigrate.DiagnoseLockTimeout), so the diagnosis does not hold the aborted transaction open
 // while it dials and reads.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
@@ -304,6 +306,9 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil)
 		})
 	}); err != nil {
+		return err
+	}
+	if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
 		return err
 	}
 	var fixes []pgmigrate.Fix
