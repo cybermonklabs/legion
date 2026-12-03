@@ -707,6 +707,27 @@ func (v *privateProjects) lastSeenLocked(project string, tokenProjects []string,
 	return valid && projectAnswer{project: project, state: projectPrivate, value: value}.seenBy(tokenProjects, person)
 }
 
+// owesFollowedWake is the view's answer for whether a follower of a message stored in project's
+// private form is owed that message's followed-topic wake (reportFollowedWakes, followedWakeSees),
+// read under mu. recorded says whether the follower has a session record; a record lists projects
+// for person ("" for one that names none). A follower with no record is owed the wake: a released
+// session has none, and the report is stored on the project's private wake lane
+// (followedWakeLane), which only the project's readers read. A follower whose record exists is owed
+// it where the record sees the project as the view answers it (projectAnswer.seenBy), and, while the
+// view answers the project unknown, where the record lists the project and sees it by the view's
+// last record of it (lastSeenLocked).
+func (v *privateProjects) owesFollowedWake(project string, recorded bool, projects []string, person string) bool {
+	if !recorded {
+		return true
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if answer := v.projectLocked(project); !answer.unknown() {
+		return answer.seenBy(projects, person)
+	}
+	return slices.Contains(projects, project) && v.lastSeenLocked(project, projects, person)
+}
+
 // slackChannel is the closing or private project whose valid value names Slack channel, in the
 // signature webhook.SlackHandler takes: the first by key when two do (which Dispatch's writes
 // refuse), logged at ERROR, and none for a channel no private project names, whose event is
@@ -715,18 +736,57 @@ func (v *privateProjects) lastSeenLocked(project string, tokenProjects []string,
 // project.
 func (v *privateProjects) slackChannel(channel string) (project string, ok bool, err error) {
 	v.mu.Lock()
-	_, unknown := v.answersLocked()
+	matches, err := v.slackChannelLocked(channel)
+	v.mu.Unlock()
+	return v.slackMatch(channel, matches, err)
+}
+
+// slackChannelLocked is each closing or private project whose valid value names Slack channel, or
+// the unconfirmed error while any project answers unknown (slackChannel), under mu.
+func (v *privateProjects) slackChannelLocked(channel string) ([]string, error) {
+	if _, unknown := v.answersLocked(); unknown {
+		return nil, webhook.ErrChannelProjectUnconfirmed
+	}
 	var matches []string
-	if !unknown {
-		for key := range v.values.All() {
-			if answer := v.projectLocked(key); answer.state == projectPrivate && slices.Contains(answer.value.SlackChannels(), channel) {
+	for key := range v.values.All() {
+		if answer := v.projectLocked(key); answer.state == projectPrivate && slices.Contains(answer.value.SlackChannels(), channel) {
+			matches = append(matches, key)
+		}
+	}
+	return matches, nil
+}
+
+// limitedSlackChannel is the project of Slack channel by which a limited member's topic of that
+// channel is judged (limitedTopicRule), read under mu: slackChannel's answer while no project
+// answers unknown, and while any does (answersLocked: a view that is not current, or a key it
+// holds with no valid value), the closing or private project whose last valid value the view holds
+// of its key (getLocked) names channel, as the member's limitation reads each project by its last
+// record while the view is not current (lastSeenLocked). So a limited member's Slack follow stays
+// on its row while the view cannot tell each channel's project; the relay holds the member's Slack
+// frames meanwhile (limitedFrameVerdict, on slackChannel's unconfirmed answer), and the Slack route
+// stores no event (slackChannel).
+func (v *privateProjects) limitedSlackChannel(channel string) (project string, ok bool, err error) {
+	v.mu.Lock()
+	matches, err := v.slackChannelLocked(channel)
+	if errors.Is(err, webhook.ErrChannelProjectUnconfirmed) {
+		matches, err = nil, nil
+		for key := range v.held {
+			held, _ := v.getLocked(key)
+			if value, valid := held.value.(privatebucket.Project); valid && slices.Contains(value.SlackChannels(), channel) {
 				matches = append(matches, key)
 			}
 		}
 	}
 	v.mu.Unlock()
-	if unknown {
-		return "", false, webhook.ErrChannelProjectUnconfirmed
+	return v.slackMatch(channel, matches, err)
+}
+
+// slackMatch is the answer of a read of Slack channel's project that found matches, the keys whose
+// values name it, or err: none for no match, else the first by key, logged at ERROR when there is
+// more than one.
+func (v *privateProjects) slackMatch(channel string, matches []string, err error) (string, bool, error) {
+	if err != nil {
+		return "", false, err
 	}
 	if len(matches) == 0 {
 		return "", false, nil

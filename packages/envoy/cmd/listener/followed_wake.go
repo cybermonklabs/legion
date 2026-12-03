@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -105,42 +104,30 @@ func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key
 		!cfg.followedWakes.stored(interval, key)
 }
 
-// followedWakeLane is the subject the followed-topic wake reports of a message on topic, stored in
-// the private form of project ("" for one stored in the public form, privateProjectOf), are stored
-// on. A report names topic, which can hold an issue key of the message's project, so it takes that
-// message's form as R1 stores a closing, private or unknown project's message: a message stored in
-// P's private form reports on private.<P>.notifications.legion.wake whatever the view answers P
-// now, unknown included, and a public-form message on the form of the project its topic names
-// (topicProject) as the view answers it (answerOf, projectAnswer.form): bus.LegionWakeTopic only
-// for a project that answers public, or for a topic of no project, and that project's private form
-// for one that answers private (a closing or private project) or unknown. So no follower loses its
-// wake to an unknown answer, and no report of such a project reaches the public wake subject.
-func followedWakeLane(cfg listenerDeliveryHandlerConfig, project, topic string) string {
-	if project != "" {
-		return contracts.PrivateSubject(project, bus.LegionWakeTopic)
+// followedWakeLane is the subject the followed-topic wake reports of a message stored in the
+// private form of project ("" for one stored in the public form, privateProjectOf) are stored on,
+// decided by the form the message is stored in and by no answer of the view. A report names its
+// message's topic, which can hold an issue key of the message's project, so the report of a message
+// stored in P's private form is stored on private.<P>.notifications.legion.wake, whatever the view
+// answers P when the message is delivered, and the report of a message stored in the public form
+// on bus.LegionWakeTopic: that message's topic is on a public subject already, so its report shows
+// nothing the stream does not.
+func followedWakeLane(project string) string {
+	if project == "" {
+		return bus.LegionWakeTopic
 	}
-	return answerOf(cfg.privateProjects, topicProject(topic)).form(bus.LegionWakeTopic)
+	return contracts.PrivateSubject(project, bus.LegionWakeTopic)
 }
 
 // followedWakeSees reports whether sessionID, a follower of a message stored in project's private
-// form, takes that message's followed-topic wake. The fan-out and the durable weigh such a
-// message's followers by their stored records (session.SessionRegistry.Get, whose one error,
-// nats.ErrKeyNotFound, answers a record missing or past its deadline): a follower that has no
-// record gets the report, on the project's private wake lane (followedWakeLane), and a follower
-// whose record exists and does not see the project gets none. While the view answers the project
-// unknown, when no record sees it, the record's projects alone decide: the person rule needs the
-// project's value, and the report is stored in the project's private form whatever the answer
-// (followedWakeLane), so a follower whose record lists the project loses no wake to the answer.
+// form, takes that message's followed-topic wake: the view's answer for the follower's stored record
+// (privateProjects.owesFollowedWake), read through session.SessionRegistry.Get, whose one error,
+// nats.ErrKeyNotFound, answers a record missing or past its deadline. The fan-out
+// (reportFollowedWakes) and the durable (durableNeedsDelivery) both ask it, so each follower the
+// fan-out wakes is one the durable keeps the message for.
 func followedWakeSees(cfg listenerDeliveryHandlerConfig, sessionID, project string) bool {
 	entry, err := cfg.sessions.Get(sessionID)
-	if err != nil {
-		return true
-	}
-	answer := cfg.privateProjects.project(project)
-	if answer.unknown() {
-		return slices.Contains(entry.Projects, project)
-	}
-	return answer.seenBy(entry.Projects, entry.Person)
+	return cfg.privateProjects.owesFollowedWake(project, err == nil, entry.Projects, entry.Person)
 }
 
 // reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
@@ -163,7 +150,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	if len(owned) == 0 && len(stopped) == 0 {
 		return false
 	}
-	lane := followedWakeLane(cfg, message.project, item.Topic)
+	lane := followedWakeLane(message.project)
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
 	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver

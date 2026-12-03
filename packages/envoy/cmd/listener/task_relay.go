@@ -438,14 +438,16 @@ func (r *taskRelay) relayKey(key string) {
 	}
 	// The value names an issue of the claim's project, so it reaches the holder only as that
 	// project's other messages do (sessionRelays.taskVerdict): one the rule cannot decide yet is
-	// relayed once the view can tell the project, or at the claim's next change, which the
-	// holder's next registration here writes; one of a project the holder does not see is
-	// relayed at the claim's next change that finds the holder sees it, its line written once.
+	// relayed once the view can tell the project, a wait registered on the answer the verdict was
+	// weighed on, or at the claim's next change, which the holder's next registration here writes;
+	// one of a project the holder does not see is relayed at the claim's next change that finds the
+	// holder sees it, its line written once.
 	project := roleProject(key)
-	switch r.relays.taskVerdict(holder, project) {
+	verdict, answer := r.relays.taskVerdict(holder, project)
+	switch verdict {
 	case privateFrameHold:
-		if answerOf(r.relays.delivery.privateProjects, project).unknown() {
-			r.relays.delivery.privateProjects.whenAnswered(project, "task."+key, func() { r.enqueue(key) })
+		if answer.unknown() {
+			r.relays.delivery.privateProjects.whenAnswered(answer.project, "task."+key, func() { r.enqueue(key) })
 		}
 		r.logger.LogEvent(slog.LevelDebug, taskRelayHeldLine,
 			slog.String("claim", key),

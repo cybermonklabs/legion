@@ -32,15 +32,16 @@ type takeoverWire struct {
 }
 
 // takeoverReads counts JetStream API requests seen between two marks. previous counts next
-// reads on agent subjects and records counts newest reads on takeover subjects. walks counts
+// reads on agent subjects, and privatePrevious next reads on their private form under any project,
+// and records counts newest reads on takeover subjects. walks counts
 // next reads of all kept copies, walkBounds their newest reads, and readBacks the reads that
 // validate the walk's start. heads counts newest reads of each role's kept lane and cursor.
 // consumers and consumerLists count INFO and LIST separately. claims counts leader reads on
 // the role bucket, and all includes every JetStream API request, even from other connections.
 type takeoverReads struct {
-	previous, records, walks, walkBounds, readBacks int
-	consumers, consumerLists, claims, all           int
-	heads                                           map[string]int
+	previous, privatePrevious, records, walks, walkBounds, readBacks int
+	consumers, consumerLists, claims, all                            int
+	heads                                                            map[string]int
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -111,6 +112,8 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			switch {
 			case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
 				reads.previous++
+			case read.Seq > 0 && strings.HasPrefix(read.Next, contracts.PrivateSubject("*", "notifications.agent.")):
+				reads.privatePrevious++
 			case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
 				reads.records++
 			case read.Next == bus.KeptRoleSubject(">"):
@@ -356,7 +359,7 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 // A closing or private project's message to a session is stored in that project's private form of
 // the session's agent subject (private.<P>.notifications.agent.<session>), and a pass reads the
 // previous holder's subject in either form. So the bound an expired record's pass reads to is the
-// newest message of that subject in either form (bus.LastSequenceInEitherForm): a forward of the
+// newest message of that subject in either form (readBoundedForms): a forward of the
 // record's role stored in PRIV's form past Next, and past the newest message of the public form,
 // is copied by the first sweep past the record's life, and the record finishes past it. The
 // negative control is a bound of the public form alone, which ends the pass before Next and
@@ -383,6 +386,44 @@ func TestAnExpiredTakeoverCopiesAForwardStoredInAPrivateForm(t *testing.T) {
 	}
 	if finished := rig.onlyRecord(role, previous); !finished.Finished || finished.Next <= original.Next {
 		t.Errorf("the record did not finish past the forward after %d: %+v", original.Next, finished)
+	}
+}
+
+// In an all-public stream an expired takeover pass reads the private form of the previous holder's
+// subject not at all: each form is read through its own newest sequence (boundedForms), and the
+// private form holds none. The forward of the record's role is stored past Next, behind the
+// record itself, so the public form's read at Next answers a later message, after which a read of
+// both forms at once would read the private form as well, a read JetStream answers with an API
+// error; the wire counts each read of the private form. The forward is copied and the record
+// finishes past it. The negative control is the pass reading both forms unbounded
+// (bus.NextInEitherForm on the client): it reads the private form once.
+func TestAnExpiredTakeoverInAnAllPublicStreamReadsNoPrivateForm(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	rig := newCrashRigOn(t, url)
+	names := rig.burstRecords("public", 1, 1, 50*time.Minute, false)
+	role, previous := names[0], "ses_public_0"
+	original := rig.onlyRecord(role, previous)
+	forward := rig.lateForward(previous, role, "a role message past the record's Next")
+	forwards := rig.stored(contracts.LegacyAgentSubject(previous))
+	if len(forwards) != 2 || forwards[1].seq <= original.Next {
+		t.Fatalf("the previous holder's subject holds %+v, want its message and then the forward past Next %d", forwards, original.Next)
+	}
+	rig.clock.advance(11 * time.Minute)
+	cfg := rig.cfg()
+	wire := watchTakeoverWire(t, url)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	sweepOnce(ctx, cfg)
+	reads := wire.count(cfg.client)
+	if reads.privatePrevious != 0 {
+		t.Errorf("the expired pass read the private form of %s's subject %d times in an all-public stream, want none: %+v", previous, reads.privatePrevious, reads)
+	}
+	if copies := rig.kept(role); len(copies) != 1 || copies[0] != forward {
+		t.Errorf("the expired pass kept %v of %s, want the forward %s", copies, role, forward)
+	}
+	if finished := rig.onlyRecord(role, previous); !finished.Finished || finished.Next <= forwards[1].seq {
+		t.Errorf("the record did not finish past the forward at %d: %+v", forwards[1].seq, finished)
 	}
 }
 

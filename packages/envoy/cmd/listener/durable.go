@@ -411,11 +411,11 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // nothing. On a listener that is not an edge, a subject also needs it when a stopped row
 // (store.Registry.AnyStopped), or an interest of this machine whose session is gone, follows it
 // and is owed a wake (followedWakeOwed): for a subject in P's form both are matched on S, the
-// public subject a session follows, and a follower that has no session record is owed it while one
-// whose record exists and does not see P is not (followedWakeSees); the fan-out reports that wake
-// in the form of the message (reportFollowedWakes, followedWakeLane). A subject that reaches a
-// private subject for that follower, or whose wake is already stored for the interval, needs no
-// decode for that wake.
+// public subject a session follows, and whether such a follower is owed the wake is the view's one
+// answer the fan-out asks too (followedWakeSees, privateProjects.owesFollowedWake); the fan-out
+// reports that wake in the form of the message (reportFollowedWakes, followedWakeLane). A subject
+// that reaches a private subject for that follower, or whose wake is already stored for the
+// interval, needs no decode for that wake.
 // An interest that matches subject only through a topic its session's consumer filter leaves out
 // is no recipient at all, an earlier build's row, and is skipped with its WARN line
 // (skipLeftOutInterest): were it read as a consumer that holds the message, the message would be

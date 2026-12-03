@@ -92,6 +92,11 @@ const (
 	movedAloneUpdateRefused   = "refused the update that adds this release's private forms"
 )
 
+// movedAloneRefusalLineSpan is how long a row waits, past the hub's log of a refusal, before it
+// counts the listener's lines: the listener writes its own line for a refusal once it reads the
+// refusal the hub sent, which on the rig's local connection takes milliseconds.
+const movedAloneRefusalLineSpan = 2 * time.Second
+
 // movedAloneRefusalMarks are the words a line carries when it reports something the hub refused:
 // the server's refusal of a subscription or a publish as nats.go reports it, the bus's reading of a
 // refused request (bus.ErrPublishDenied), and the server's refusal of the stream update
@@ -220,14 +225,17 @@ func TestAListenerOfThisReleaseMovedAloneDeliversAsMain(t *testing.T) {
 				// (checkRoleLane), the first one half a minute after the start, and the hub refuses
 				// that ask as it refused the first: the run then holds a refusal asked again
 				// within the minute of the first one's line, which the listener logs no line for
-				// (the bus's refusalThrottle).
+				// (the bus's refusalThrottle). The hub logs the refusal before the listener reads
+				// it, so the count below waits a span past the hub's line, in which the listener's
+				// own line for it, were it to write one, reaches its output.
 				refusedAgain := testwait.Until(t, "the hub to refuse the private role lanes again, at the listener's self-health probe", func() ([]string, bool) {
 					_, again := hub.privateRequestsRefused()
 					return again, len(again) > len(lanes)
 				})
-				if took := time.Since(began); took >= time.Minute {
-					t.Fatalf("UNKNOWN: the hub refused the private role lanes again (%q) %s after the listener started, past the minute the listener logs a refusal once in, so the row tests nothing of that once", refusedAgain, took.Round(time.Second))
+				if took := time.Since(began); took >= time.Minute-movedAloneRefusalLineSpan {
+					t.Fatalf("UNKNOWN: the hub refused the private role lanes again (%q) %s after the listener started, too near the minute the listener logs a refusal once in for the span its line is waited for, so the row tests nothing of that once", refusedAgain, took.Round(time.Second))
 				}
+				testwait.Span(t, movedAloneRefusalLineSpan, "the listener is another process, and a refusal its throttle holds back leaves nothing in its output or the hub's state that shows it read the refusal, so only a span lets its line for the refusal, were it written, reach the output before the count")
 			}
 			if row.refusesUpdate {
 				wants = append(wants, movedAloneUpdateRefused)

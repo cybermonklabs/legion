@@ -156,3 +156,55 @@ func TestAFollowedTopicWakeOfAPrivateProjectsMessageIsStoredInItsPrivateForm(t *
 		})
 	}
 }
+
+// While the view cannot tell PRIV (it has failed closed), the followers of a message stored in
+// PRIV's private form are owed its followed-topic wake by the view's last valid value of PRIV's key
+// (privateProjects.owesFollowedWake): a stopped follower whose record lists PRIV for a person that
+// value names gets the report, on PRIV's private wake lane, and one whose record lists PRIV for a
+// person it does not name gets none. The negative controls are removals of that answer's rule for
+// an unknown project: with no record seeing an unknown project, the first follower's report fails;
+// with the record's projects alone deciding, the second follower's report fails the row.
+func TestAFollowerOfAProjectTheViewCannotTellIsWokenByItsLastValidValue(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t, privateRigOptions{grant: listenerPrivateGrant, bucket: true})
+	revision := rig.putValue(t, rig.projectValue(followedWakePriv, nil, []string{followedWakePerson}))
+	rig.startView(t)
+	rig.awaitApplied(t, revision)
+
+	const named, unnamed = "ses_unknown_priv_named", "ses_unknown_priv_unnamed"
+	key := followedWakePriv + "-5"
+	topic := contracts.DispatchIssueTopicPrefix + key + ".comment"
+	storeFollowerRecord(t, rig.adminJS, rig.harness, named, followedWakePerson, followedWakePriv)
+	storeFollowerRecord(t, rig.adminJS, rig.harness, unnamed, "outsider@example.com", followedWakePriv)
+	for _, follower := range []string{named, unnamed} {
+		putWakeFollower(t, rig.harness, follower, contracts.DispatchIssueTopicPrefix+key+".>", true)
+	}
+	rig.failClosed(t)
+	requireViewAnswer(t, rig.view, followedWakePriv, projectUnknown, "once the view has failed closed")
+
+	subject := contracts.PrivateSubject(followedWakePriv, topic)
+	item := newEnvelope("agent", topic, "a comment the stopped sessions follow while the view cannot tell PRIV")
+	ack, err := rig.adminJS.Publish(subject, marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store the message on %s: %v", subject, err)
+	}
+	stored, err := rig.adminJS.GetMsg(bus.Stream, ack.Sequence)
+	if err != nil {
+		t.Fatalf("read the stored message %d: %v", ack.Sequence, err)
+	}
+	rig.harness.handler(&natsgo.Msg{Subject: stored.Subject, Data: stored.Data})
+
+	// The handler returns once every report it raised is stored, so the stream holds them now.
+	var reports []string
+	for _, message := range rig.storedSince(t, ack.Sequence) {
+		var wake followedWakeOnWire
+		if json.Unmarshal([]byte(message.item.Payload), &wake) != nil || wake.Kind != followedKindOnWire {
+			continue
+		}
+		reports = append(reports, message.subject+" names "+wake.Session+" on "+wake.Topic)
+	}
+	want := []string{contracts.PrivateSubject(followedWakePriv, bus.LegionWakeTopic) + " names " + named + " on " + topic}
+	if !slices.Equal(reports, want) {
+		t.Fatalf("followed_topic reports stored while the view cannot tell PRIV = %q, want only %q", reports, want)
+	}
+}

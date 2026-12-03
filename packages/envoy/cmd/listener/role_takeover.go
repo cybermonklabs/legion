@@ -537,11 +537,12 @@ type takeoverPassResult struct {
 // when it reaches the end of the previous holder's subject or finds that a later sweep must try again.
 //
 // After an ordinary record's hour, the pass reads the last stored sequence on the previous
-// holder's subject in either form (bus.LastSequenceInEitherForm), since a closing or private
-// project's message to it is stored in that project's private form. It finishes without reading
-// the claim if nothing remains at or after Next. Otherwise it scans through that bound, including
-// the last message, with the usual claim and floor checks. The role forward fence ensures
-// eligible forwards are already stored.
+// holder's subject in each form (readBoundedForms), since a closing or private project's message
+// to it is stored in that project's private form. It finishes without reading the claim if nothing
+// remains at or after Next in either. Otherwise it scans each form through its own bound, including
+// the last message, with the usual claim and floor checks, so a form the scan has passed the bound
+// of, one that holds nothing among them, costs no read (boundedForms). The role forward fence
+// ensures eligible forwards are already stored.
 //
 // While the claim (readRoleClaimHolder) names the record's
 // previous holder - its claim did not land yet or at all, or the role went back to it - the pass
@@ -682,16 +683,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
 	var last uint64
+	var reader bus.NextStoredReader = cfg.client
 	if bounded {
-		var err error
-		last, err = bus.LastSequenceInEitherForm(ctx, cfg.client, agent)
+		forms, newest, err := readBoundedForms(ctx, cfg.client, agent)
 		if err != nil {
 			return result, fmt.Errorf("read the end of %s: %w", agent, err)
 		}
-		if last == 0 || last < record.Next {
+		if newest == 0 || newest < record.Next {
 			record.Finished = true
 			return settle(record, true, nil)
 		}
+		last, reader = newest, forms
 	}
 	holder, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
@@ -755,9 +757,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return nil
 	}
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-			return bus.NextInEitherForm(ctx, cfg.client, subject, seq)
-		}, agent, next, last)
+		message, err := bus.NextInEitherForm(ctx, reader, agent, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
@@ -850,6 +850,43 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			slog.Bool("finished", record.Finished))
 	}
 	return settle(record, reachedEnd, nil)
+}
+
+// boundedForms reads the forms of a subject (bus.InEitherForm) each through the newest sequence it
+// held when a bounded takeover pass began (readBoundedForms), as walkKeptForm reads the kept lanes:
+// a next-message read (bus.NextStoredReader) of a form at a sequence past its bound answers
+// nats.ErrMsgNotFound with no read, and one that finds a message past it answers the same.
+type boundedForms struct {
+	client *bus.Client
+	forms  []string
+	last   []uint64
+}
+
+// readBoundedForms reads the newest sequence each form of subject holds
+// (bus.Client.LastStoredSequence, 0 for a form that holds nothing) into the forms' reader, and
+// returns the newest of them.
+func readBoundedForms(ctx context.Context, client *bus.Client, subject string) (boundedForms, uint64, error) {
+	forms := boundedForms{client: client, forms: bus.InEitherForm(subject)}
+	forms.last = make([]uint64, len(forms.forms))
+	var newest uint64
+	for i, form := range forms.forms {
+		seq, err := client.LastStoredSequence(ctx, form)
+		if err != nil {
+			return boundedForms{}, 0, err
+		}
+		forms.last[i], newest = seq, max(newest, seq)
+	}
+	return forms, newest, nil
+}
+
+// NextStoredMessage is the first message form holds at or after seq through form's bound, or
+// nats.ErrMsgNotFound, read only where seq is within the bound.
+func (f boundedForms) NextStoredMessage(ctx context.Context, form string, seq uint64) (bus.StoredMessage, error) {
+	i := slices.Index(f.forms, form)
+	if i < 0 || seq > f.last[i] {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return nextStoredThrough(ctx, f.client.NextStoredMessage, form, seq, f.last[i])
 }
 
 // passVerdict is what a pass of a takeover record does, read at its start and, for a handover

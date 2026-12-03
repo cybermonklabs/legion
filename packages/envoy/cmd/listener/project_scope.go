@@ -895,8 +895,8 @@ func slackSubjectChannel(subject string) (channel string, ok bool) {
 // limitedTopicRule is the topic rule for a limited member's session held to projects (E, as
 // privateProjects.limitation answers it): a GitHub topic passes, wildcards included, because
 // GitHub events belong
-// to no project; a Slack topic passes only for one exact channel that a project of projects names
-// in view while the view can tell each channel's project (slackChannel); every other topic follows
+// to no project; a Slack topic passes only for one exact channel whose project, as the view reads a
+// channel for a limited member (limitedSlackChannel), is one of projects; every other topic follows
 // edgeTopicRule.
 func limitedTopicRule(sessionID string, projects []string, view *privateProjects, topic string) string {
 	switch {
@@ -904,7 +904,7 @@ func limitedTopicRule(sessionID string, projects []string, view *privateProjects
 		return ""
 	case strings.HasPrefix(topic, slackTopicPrefix):
 		if channel, ok := slackSubjectChannel(topic); ok {
-			if project, ok, err := view.slackChannel(channel); err == nil && ok && slices.Contains(projects, project) {
+			if project, ok, err := view.limitedSlackChannel(channel); err == nil && ok && slices.Contains(projects, project) {
 				return ""
 			}
 		}

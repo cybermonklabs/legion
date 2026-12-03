@@ -63,6 +63,8 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 		failOthSession = "ses_lim_fail_other"
 		turningSession = "ses_lim_turning"
 		pubOnlySession = "ses_lim_pub_only"
+		failSlkSession = "ses_lim_fail_slack"
+		unconfSlkSess  = "ses_lim_unconfirmed_slack"
 	)
 
 	senderToken := rig.token(senderSession, limitedFull, limitedPub, limitedPriv, limitedOther)
@@ -381,6 +383,66 @@ func TestLimitedMemberListenerIsolation(t *testing.T) {
 
 		release()
 		fresh.awaitCurrent(t)
+	})
+
+	// requireRowFollows fails the test unless session's stored interest row holds topic.
+	requireRowFollows := func(t *testing.T, session, topic, when string) {
+		t.Helper()
+		row, err := rig.harness.registry.Get(context.Background(), session)
+		if err != nil {
+			t.Fatalf("read the interest row of %s %s: %v", session, when, err)
+		}
+		if !slices.Contains(row.Topics, topic) {
+			t.Fatalf("the interest row of %s %s holds %v, want %s still", session, when, row.Topics, topic)
+		}
+	}
+	privSlackTopic := fmt.Sprintf("notifications.slack.%s.%s.>", privateRigSlackTeam, limitedChannelPriv)
+
+	t.Run("fail_closed_slack_follow", func(t *testing.T) {
+		// The limited member follows PRIV's Slack channel; its limitation holds it to PRIV, whose
+		// value names the channel. While the view has failed closed, the member's limitation is
+		// read from the last valid values, and so is the project of the channel its topic names
+		// (privateProjects.limitedSlackChannel): its heartbeat naming the topic is served, and so is
+		// a registration of PUB's topic alone, whose plan holds the stored row's topics, and the
+		// stored row still holds the Slack topic after each. Once the view is confirmed again, the
+		// member's heartbeat is served and its row still holds the topic.
+		pubTopic := "notifications.dispatch.issue.PUB.PUB-60.>"
+		token := rig.token(failSlkSession, limitedPerson, limitedPriv, limitedPub)
+		rig.awaitCurrent(t)
+		requireStatus(t, subscribe(t, token, failSlkSession, privSlackTopic), http.StatusOK, "the limited member's registration of PRIV's Slack channel")
+
+		release := rig.failClosed(t)
+		requireStatus(t, subscribe(t, token, failSlkSession, privSlackTopic), http.StatusOK, "the limited member's heartbeat naming PRIV's Slack channel while the view has failed closed")
+		requireRowFollows(t, failSlkSession, privSlackTopic, "after its heartbeat while the view has failed closed")
+		requireStatus(t, subscribe(t, token, failSlkSession, pubTopic), http.StatusOK, "the limited member's registration of PUB's topic while the view has failed closed")
+		requireRowFollows(t, failSlkSession, privSlackTopic, "after its registration of PUB's topic while the view has failed closed")
+
+		release()
+		rig.awaitCurrent(t)
+		requireStatus(t, subscribe(t, token, failSlkSession, privSlackTopic), http.StatusOK, "the limited member's heartbeat naming PRIV's Slack channel once the view is confirmed again")
+		requireRowFollows(t, failSlkSession, privSlackTopic, "once the view is confirmed again")
+	})
+
+	t.Run("unconfirmed_key_slack_follow", func(t *testing.T) {
+		// While the view is current, another project's key holds a value that is no record, so that
+		// project answers unknown and the view cannot tell each channel's project. The project of
+		// the channel a limited member's Slack topic names is then read from the last valid values
+		// (privateProjects.limitedSlackChannel): the member's registration of PRIV's Slack channel
+		// and its heartbeat naming it are each served, and its stored row holds the topic after each.
+		const broken = "BROKE"
+		token := rig.token(unconfSlkSess, limitedPerson, limitedPriv, limitedPub)
+		rig.awaitCurrent(t)
+		rig.awaitApplied(t, rig.forgeValue(t, broken, []byte(forgedValue)))
+		t.Cleanup(func() { rig.awaitApplied(t, rig.deleteKey(t, broken)) })
+		requireViewAnswer(t, rig.view, broken, projectUnknown, "once its key holds a value that is no record")
+		if !rig.viewCurrent() {
+			t.Fatal("the view is not current once BROKE's key holds a value that is no record, want it current")
+		}
+
+		requireStatus(t, subscribe(t, token, unconfSlkSess, privSlackTopic), http.StatusOK, "the limited member's registration of PRIV's Slack channel while BROKE answers unknown")
+		requireRowFollows(t, unconfSlkSess, privSlackTopic, "after its registration while BROKE answers unknown")
+		requireStatus(t, subscribe(t, token, unconfSlkSess, privSlackTopic), http.StatusOK, "the limited member's heartbeat naming PRIV's Slack channel while BROKE answers unknown")
+		requireRowFollows(t, unconfSlkSess, privSlackTopic, "after its heartbeat while BROKE answers unknown")
 	})
 
 	t.Run("becomes_limited", func(t *testing.T) {

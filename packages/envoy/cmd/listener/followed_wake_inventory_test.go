@@ -229,16 +229,20 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	}
 }
 
-// TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake holds followed-topic
-// wakes to the private-form rule: a report names its topic, which can hold the project's issue
-// key, so the report of a message of a project that does not answer public is stored in that
-// project's private form of the wake lane, and nothing of it reaches the public wake subject
-// (followedWakeLane). While the view has had no answer, and so answers every project unknown, a
-// message stored in PRIV's private form and a public-form message of PRIV each wake a stopped and a
-// gone follower, whose records list PRIV, on PRIV's private form, as they do once the view answers
-// PRIV private, and the durable needs each for the stopped row's wake. The team topic, of no
-// project, is the positive control on the public wake subject for the same followers.
-func TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake(t *testing.T) {
+// TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn holds each followed-topic wake to the
+// form its message is stored in, whatever the view answers the message's project
+// (followedWakeLane): a report names its topic, which can hold the project's issue key, so the
+// report of a message stored in PRIV's private form is stored on PRIV's private form of the wake
+// lane, and the report of a message stored in the public form on the public wake subject, its topic
+// on a public subject already. While the view has had no answer, and so answers every project
+// unknown, as once it answers PRIV private, a message stored in PRIV's private form wakes a stopped
+// and a gone follower, whose records list PRIV, on PRIV's private form and on no public subject,
+// and a public-form message of PRIV wakes the same followers on the public wake subject and on no
+// private one; the durable needs each for the stopped row's wake. The team topic, of no project,
+// is the control on the public wake subject for the same followers. The negative control is the
+// lane taken from the view's answer for the project a public-form message's topic names: the
+// public-form rows fail, their reports on PRIV's private form.
+func TestAFollowedWakeIsReportedInTheFormItsMessageIsStoredIn(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const stopped, owned = "ses_stopped_private_form", "ses_owned_private_form"
@@ -308,7 +312,14 @@ func TestAMessageOfAProjectThatDoesNotAnswerPublicRaisesNoPublicFollowedWake(t *
 		handler := durableTestHandler(t, wireTestRoleForwarder(t, view.cfg))
 		for _, subject := range subjects(i) {
 			hand(handler, subject)
-			requireFollowedWakes(t, heardFollowedWakes(t, conn, privateWakes), contracts.PublicForm(subject), stopped, owned)
+			lane, other := privateWakes, publicWakes
+			if _, _, private := contracts.SplitPrivate(subject); !private {
+				lane, other = publicWakes, privateWakes
+			}
+			requireFollowedWakes(t, heardFollowedWakes(t, conn, lane), contracts.PublicForm(subject), stopped, owned)
+			if heard := heardFollowedWakes(t, conn, other); len(heard) != 0 {
+				t.Fatalf("the message stored on %s while the view answers %s %s raised followed-topic wakes on the other form's lane: %+v", subject, project, view.answer, heard)
+			}
 		}
 	}
 	hand(durableTestHandler(t, wireTestRoleForwarder(t, unknown)), followedTeamTopic)

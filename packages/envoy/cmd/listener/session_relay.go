@@ -1457,7 +1457,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// this rule and the next (edgeWithholds).
 		admission, admitted := m.admission(sessionID)
 		limit := m.limitation(admission)
-		private := m.privateVerdict(admission, admitted, limit, privateProjectOf(msg.Subject))
+		private := m.privateVerdict(admission, admitted, limit, m.privateForm(msg.Subject))
 		if private == privateFrameHold {
 			m.holdPrivateFrame(sessionID, msg)
 			continue
@@ -1692,6 +1692,18 @@ func (m *sessionRelays) limitation(admission sessionAdmission) limitation {
 	return m.delivery.privateProjects.limitation(admission.person, admission.projects)
 }
 
+// privateForm is the view's answer for the project in whose private form subject is stored
+// (privateProjectOf): the one read of it the relay makes for a frame, which its rule of closing and
+// private projects takes (privateVerdict), and the zero answer, of no project, for a subject in no
+// private form. A relay with no delivery reads none.
+func (m *sessionRelays) privateForm(subject string) projectAnswer {
+	project := privateProjectOf(subject)
+	if project == "" || m.delivery == nil {
+		return projectAnswer{}
+	}
+	return m.delivery.privateProjects.project(project)
+}
+
 // acknowledgeWithheld acknowledges msg, a frame the edge or limited-member rule withholds from
 // sessionID for reason, undelivered, counts it at the edge and logs it: the consumer holds it no
 // longer, and nothing else is ever sent for it.
@@ -1788,10 +1800,10 @@ const (
 
 // privateVerdict is the relay's rule for a frame of a session this replica admitted as admission
 // (admitted false for one it holds no admission of; sessionAdmissions) stored in the private form
-// of project (privateProjectOf of the frame's subject, "" for a frame in no private form),
-// read against that admission, never the session's stored record, against the view's limitation
-// of the admission's person (limit, read once for the frame), and against the view of
-// envoy_private_projects's answers as they stand now. It is checked at every frame, whatever the
+// of the project form answers (privateForm: the view's answer for that project, read once for the
+// frame, and the zero answer, of no project, for a frame in no private form), read against that
+// admission, never the session's stored record, and against the view's limitation of the
+// admission's person (limit, read once for the frame). It is checked at every frame, whatever the
 // session's consumer filters on, so a bucket change or a registration that no longer gives the
 // session a project stops that project's frames at once:
 //
@@ -1820,7 +1832,7 @@ const (
 //
 // A held frame is weighed again when the consumer delivers it again, so it is relayed once the
 // view can answer, or the session registers here.
-func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool, limit limitation, project string) privateFrameVerdict {
+func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool, limit limitation, form projectAnswer) privateFrameVerdict {
 	if m.delivery == nil {
 		return privateFramePass
 	}
@@ -1832,17 +1844,15 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 	case !admitted && limit.namesAnyone:
 		return privateFrameHold
 	}
-	if project == "" {
+	if form.project == "" {
 		return privateFramePass
 	}
-	if !admitted {
-		return privateFrameHold
-	}
-	answer := m.delivery.privateProjects.project(project)
 	switch {
-	case answer.unknown():
+	case !admitted:
 		return privateFrameHold
-	case !answer.seenBy(admission.projects, admission.person):
+	case form.unknown():
+		return privateFrameHold
+	case !form.seenBy(admission.projects, admission.person):
 		return privateFrameDrop
 	}
 	return privateFramePass
@@ -1850,34 +1860,37 @@ func (m *sessionRelays) privateVerdict(admission sessionAdmission, admitted bool
 
 // taskVerdict is the rule of closing and private projects for a task frame (taskRelay) to
 // sessionID, the holder of a claim whose task value names an issue of project (roleProject of the
-// claim's token, "" for a claim of no project): the frame is weighed as privateVerdict weighs a
-// frame of the session's consumer, on this replica's admission of the session and the view's
-// limitation of its person, each read once here. The value of a project the view answers public
-// is weighed as a frame in no private form, and that of a project it answers private or unknown
-// as a frame in that project's private form, which is the form the project's other messages take
-// (projectAnswer.form), so a session that does not see the project is relayed none of its values
-// and one the view cannot decide yet is relayed none until it can. A limited member's session is
-// then relayed only the values of the projects the member is held to (limitation), as the
-// limited-member rule passes only their frames (limitedFrameVerdict). Nothing is given back to a
-// server here: the caller relays a held value again at the claim's next change or once the view
-// can tell the project (taskRelay.relayKey), and a withheld one at the claim's next change.
-func (m *sessionRelays) taskVerdict(sessionID, project string) privateFrameVerdict {
+// claim's token, "" for a claim of no project), and the view's answer for project it was weighed
+// on, which the caller defers a held value on (taskRelay.relayKey): the frame is weighed as
+// privateVerdict weighs a frame of the session's consumer, on this replica's admission of the
+// session, the view's limitation of its person and the view's answer for project, each read once
+// here. The value of a project the view answers public is weighed as a frame in no private form,
+// and that of a project it answers private or unknown as a frame in that project's private form,
+// which is the form the project's other messages take (projectAnswer.form), so a session that does
+// not see the project is relayed none of its values and one the view cannot decide yet is relayed
+// none until it can. A limited member's session is then relayed only the values of the projects
+// the member is held to (limitation), as the limited-member rule passes only their frames
+// (limitedFrameVerdict). Nothing is given back to a server here: the caller relays a held value
+// again at the claim's next change or once the view can tell the project, and a withheld one at the
+// claim's next change. A relay with no delivery passes every value and reads no answer.
+func (m *sessionRelays) taskVerdict(sessionID, project string) (privateFrameVerdict, projectAnswer) {
 	if m.delivery == nil {
-		return privateFramePass
+		return privateFramePass, projectAnswer{}
 	}
 	admission, admitted := m.admission(sessionID)
 	limit := m.limitation(admission)
-	inForm := ""
-	if !answerOf(m.delivery.privateProjects, project).public() {
-		inForm = project
+	answer := answerOf(m.delivery.privateProjects, project)
+	var form projectAnswer
+	if !answer.public() {
+		form = answer
 	}
-	if verdict := m.privateVerdict(admission, admitted, limit, inForm); verdict != privateFramePass {
-		return verdict
+	if verdict := m.privateVerdict(admission, admitted, limit, form); verdict != privateFramePass {
+		return verdict, answer
 	}
 	if admitted && limit.state == limitLimited && !slices.Contains(limit.projects, project) {
-		return privateFrameDrop
+		return privateFrameDrop, answer
 	}
-	return privateFramePass
+	return privateFramePass, answer
 }
 
 // holdPrivateFrame gives msg, a frame of sessionID the relay holds (privateVerdict), back to the
