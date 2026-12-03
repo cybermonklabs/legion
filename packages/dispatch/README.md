@@ -1051,6 +1051,7 @@ The report counts marks with multiple HTTP attempts separately. It does not use 
 Send-to-turn totals use the same session-and-time estimate as the historical user-turn row.
 
 The request log parts do not need a transcript match. They reconstruct each request's entry from its completion stamp and elapsed milliseconds.
+Keyed replays return the original message but do not contribute request timing.
 
 - Send request entry to accept request entry: the difference between the two reconstructed entries.
 
@@ -1066,6 +1067,8 @@ The request log parts do not need a transcript match. They reconstruct each requ
 
 The report counts missing and malformed accept timings, inconsistent order, and missing, unmatched or ambiguous listener evidence separately.
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
+Current reports require all five parts for both cohorts, even when the count is zero.
+The pre-split historical record still validates without these rows.
 
 Display uses the publish and relay stamps, half the socket round trip, and time from arrival
 to draw. The skew between host and relay clocks is unknown. Missing publish stamps give no time.
@@ -1076,18 +1079,32 @@ Copy `row` and `sample` from the refusal. Give the specific cause the evidence s
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
-Use the publication command below with `--dry-run` first.
-Dispatch requires the exact Markdown that its document store renders.
-The dry run checks this spelling with `POST /api/v1/markdown/round-trip` and `new_document: true`.
-That endpoint writes nothing. See `DispatchClient.markdownRoundTrip` in `packages/envoy-client/src/dispatch-http.ts`.
-If Dispatch changes the Markdown, the dry run names the first difference and prints the spelling to send.
-Validate the rendered record before uploading it, and upload those same bytes.
+Dispatch requires the exact Markdown that its document store renders. `dispatch artifact --dry-run`
+checks the spelling. On a difference it shows a bounded excerpt, not the full replacement.
+
+To save the full result, use the read-only round trip on a local Dispatch of the same version.
+Do not use `dispatch api --method POST` against production for this step.
+Start `scripts/e2e/envoy-session-delivery.sh --serve` and set `LOCAL_DISPATCH_PORT` to the port
+in its printed Dispatch URL. The fixture trusts `X-Dispatch-User: live-delivery` on loopback.
+Set `RENDERED_RECORD` to a different local file from `RECORD`.
+The `jq -j` option extracts the full `markdown` string without appending a newline.
+
+```bash
+(
+  set -o pipefail
+  jq -n --rawfile markdown "$RECORD" '{markdown: $markdown, new_document: true}' |
+    curl --noproxy '*' --fail --silent --show-error \
+      -H 'X-Dispatch-User: live-delivery' -H 'Content-Type: application/json' --data-binary @- \
+      "http://127.0.0.1:${LOCAL_DISPATCH_PORT}/api/v1/markdown/round-trip" |
+    jq -ej '.markdown | strings' >"$RENDERED_RECORD"
+)
+```
 
 Run the fixtures and the same record validator that the reader uses:
 
 ```bash
 bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
-bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record "$RECORD"
+bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record -
 ```
@@ -1110,11 +1127,13 @@ gcloud logging read "$RANKED_REQUEST_FILTER" --project="$LOGGING_PROJECT" \
 )
 ```
 
-Publish only after the reader exits zero and the record passes validation. Use a new artifact
-name for each reading, and leave the first record unchanged:
+Publish only after the reader, round trip and validator succeed. Use a new artifact name
+for each reading and leave the first record unchanged. Give the dry run and the upload
+the same file you validated:
 
 ```bash
-dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RECORD"
+dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD" --dry-run &&
+  dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD"
 ```
 
 `e2e/acceptance/replace-blocks.sh` drives what `doc-edit`'s `replace` does with a `with` that

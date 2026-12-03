@@ -61,6 +61,19 @@ export function timestamp(value: unknown): number | undefined {
   if (Number.isFinite(ms) && stamp(ms).slice(0, 19) === value.slice(0, 19)) return ms;
 }
 
+// Native listener logs can have a local offset. Shift the calendar time, but keep the
+// original fraction for logElapsed rather than formatting it at millisecond precision.
+function listenerTime(value: string): string | undefined {
+  const zone = /([+-])([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  const local = zone === null ? value : `${value.slice(0, -6)}Z`;
+  const at = timestamp(local);
+  if (at === undefined) return;
+  if (zone === null) return local;
+  const minutes = 60 * Number(zone[2]) + Number(zone[3]);
+  const utc = stamp(at + (zone[1] === "+" ? -minutes : minutes) * 60_000);
+  if (utc.length === 24) return utc.slice(0, 19) + local.slice(19);
+}
+
 // Use validated log timestamps. Subtract whole seconds before adding the fraction so
 // Unix milliseconds do not lose the precision in the stream's nanosecond stamp.
 export function logElapsed(later: string, earlier: string): number {
@@ -311,14 +324,8 @@ function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
   const envelope = text(fields.event_id, envelopePattern);
   const session = text(fields.target_session, sessionPattern);
   const loggedAt = timestamp(entry?.timestamp) === undefined ? undefined : String(entry?.timestamp);
-  const completedAt = typeof fields.time === "string" ? fields.time : loggedAt;
-  if (
-    envelope === undefined ||
-    session === undefined ||
-    completedAt === undefined ||
-    timestamp(completedAt) === undefined
-  )
-    return;
+  const completedAt = typeof fields.time === "string" ? listenerTime(fields.time) : loggedAt;
+  if (envelope === undefined || session === undefined || completedAt === undefined) return;
   return {
     completedAt,
     loggedAt,

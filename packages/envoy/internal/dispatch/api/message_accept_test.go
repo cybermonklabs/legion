@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -231,9 +232,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		path := "/api/" + apiVersion + "/messages/" + root.ID + "/deliveries/1/"
 		method := http.MethodPost
 		state := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}
-		for key, value := range row.timing {
-			state[key] = value
-		}
+		maps.Copy(state, row.timing)
 		repeatStatus := http.StatusConflict
 		if apiVersion == "v2" {
 			path += "state"
@@ -286,6 +285,54 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	if !strings.Contains(samples, fmt.Sprintf("\nenvoy_dispatch_delivery_accept_seconds_count %d\n", len(cases))) ||
 		!strings.Contains(samples, fmt.Sprintf("\nenvoy_dispatch_delivery_accept_seconds_sum %g\n", sum)) {
 		t.Fatalf("the registry must count only fresh accept commits, using the delivery timestamps:\n%s", samples)
+	}
+}
+
+func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
+	// Not parallel: it swaps the default logger.
+	logged := captureLog(t)
+	live := true
+	var sent []map[string]any
+	listener := sessionListener(t, &live, &sent)
+	t.Cleanup(listener.Close)
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	const body = "The private body of the keyed Send"
+	input := map[string]any{"body": body, "delivery": "steer"}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/agents/s1/messages"
+			key := "telemetry-" + version
+			first := keyedRequest(t, handler, http.MethodPost, path, input, "alice", key)
+			again := keyedRequest(t, handler, http.MethodPost, path, input, "alice", key)
+			if first.Code != http.StatusCreated || replayed(first) ||
+				again.Code != http.StatusCreated || !replayed(again) {
+				t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
+					first.Code, replayed(first), again.Code, replayed(again))
+			}
+			original := decodeBody[model.Message](t, first)
+			replay := decodeBody[model.Message](t, again)
+			if original.ID == "" || replay.ID != original.ID ||
+				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
+				deref(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
+				deref(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
+				t.Fatal("the repeat must return the original message and listener envelope")
+			}
+			lines := strings.Split(strings.TrimSuffix(logged.Lines("path="+path+" "), "\n"), "\n")
+			if len(lines) != 2 {
+				t.Fatalf("got %d request lines, want one for the original and one for the repeat", len(lines))
+			}
+			if !strings.Contains(lines[0], "message_id="+original.ID) ||
+				!strings.Contains(lines[0], "envoy_envelope_id=envelope-1") ||
+				strings.Contains(lines[0], body) {
+				t.Error("the original request line must carry both IDs and no body")
+			}
+			if !strings.Contains(lines[1], "status=201 ") ||
+				strings.Contains(lines[1], "message_id=") ||
+				strings.Contains(lines[1], "envoy_envelope_id=") ||
+				strings.Contains(lines[1], body) {
+				t.Error("the repeated request line must record 201 without IDs or a body")
+			}
+		})
 	}
 }
 

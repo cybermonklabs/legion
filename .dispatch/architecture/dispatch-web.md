@@ -23,7 +23,7 @@ A live-route Send mark carries the saved message ID and the route at the press, 
 If more than one HTTP attempt could have produced the answer, the mark carries no press-to-request time.
 The report counts those marks separately and labels Send-to-turn elapsed time as a session-and-time estimate.
 The report also times delivery without the browser or transcript.
-It joins a successful Send to a committed first-attempt accept by message ID and session.
+It joins an original Send to a committed first-attempt accept by message ID and session.
 It reads listener Send completions separately by exact envelope and session, with a bounded Cloud Logging metadata query or a local log file.
 The accept line supplies the stream store stamp and the plugin's monotonic receipt-to-accept duration.
 The report estimates plugin receipt from the accept handler's entry and the plugin duration. The estimate includes unknown clock skew and can include transport.

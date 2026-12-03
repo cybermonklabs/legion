@@ -40,6 +40,7 @@ import {
 import {
   checkRecord,
   type Evidence,
+  HISTORICAL_MODE,
   makeReport,
   matchDeliveryRequests,
   md,
@@ -400,17 +401,23 @@ function logField(field: string, value: string, foldCase = false): string {
   return `(textPayload =~ ${JSON.stringify(match)} OR jsonPayload.${field}=${JSON.stringify(value)})`;
 }
 
+// The text handler writes the route between two fields. Match the bounded literal,
+// including any braces in the route template, and let projection check the whole row.
+function logRoute(route: string): string {
+  return `(textPayload:${JSON.stringify(` route=${route} `)} OR jsonPayload.route=${JSON.stringify(route)})`;
+}
+
 function accessFilter(
   log: Logging,
   window: Window,
   issues: ReadOptions["issues"],
   post: boolean
 ): string {
-  const read = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map((route) => logField("route", route));
+  const read = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
   for (const key of issues) read.push(logField("path", `/api/v1/issues/${key}`, true));
   const term = `(${read.join(" OR ")}) AND ${logField("method", "GET")} AND ${logField("caller_kind", "user")} AND (${logField("status", "200")} OR jsonPayload.status=200)`;
   const writes = post
-    ? ` OR (${[ROUTES.live, ROUTES.sendV2, ROUTES.accept, ROUTES.acceptV2].map((route) => logField("route", route)).join(" OR ")} AND (${logField("method", "POST")} OR ${logField("method", "PUT")}))`
+    ? ` OR (${[ROUTES.live, ROUTES.sendV2, ROUTES.accept, ROUTES.acceptV2].map(logRoute).join(" OR ")} AND (${logField("method", "POST")} OR ${logField("method", "PUT")}))`
     : "";
   return `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND ((${term})${writes})`;
 }
@@ -799,6 +806,11 @@ async function readRum(scope: RumScope, window: Window, queries: string[]): Prom
   return [...marks.values()];
 }
 
+function logExplorerURL(log: Logging, filter: string, at: number): string {
+  const range = `${stamp(at - 60_000)}/${stamp(at + 60_000)}`;
+  return `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(filter)};timeRange=${encodeURIComponent(range)}?project=${log.project}`;
+}
+
 function evidenceSources(opts: ReadOptions) {
   return {
     request(row: RequestRow): Evidence {
@@ -809,9 +821,8 @@ function evidenceSources(opts: ReadOptions) {
       return {
         id,
         url: () => {
-          const filter = `${logNamespace(logging)} AND timestamp=${JSON.stringify(loggedAt)} AND insertId=${JSON.stringify(insertId)} AND ${logField("route", row.route)}`;
-          const range = `${stamp(row.at - 60_000)}/${stamp(row.at + 60_000)}`;
-          return `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(filter)};timeRange=${encodeURIComponent(range)}?project=${logging.project}`;
+          const filter = `${logNamespace(logging)} AND timestamp=${JSON.stringify(loggedAt)} AND insertId=${JSON.stringify(insertId)} AND ${logRoute(row.route)}`;
+          return logExplorerURL(logging, filter, row.at);
         },
       };
     },
@@ -826,8 +837,7 @@ function evidenceSources(opts: ReadOptions) {
         url: () => {
           const entry = insertId === undefined ? "" : ` AND insertId=${JSON.stringify(insertId)}`;
           const filter = `${acceptedListenerFilter(logging)} AND timestamp=${JSON.stringify(loggedAt)}${entry} AND jsonPayload.event_id=${JSON.stringify(row.envelope)} AND jsonPayload.target_session=${JSON.stringify(row.session)}`;
-          const range = `${stamp(at - 60_000)}/${stamp(at + 60_000)}`;
-          return `https://console.cloud.google.com/logs/query;query=${encodeURIComponent(filter)};timeRange=${encodeURIComponent(range)}?project=${logging.project}`;
+          return logExplorerURL(logging, filter, at);
         },
       };
     },
@@ -964,7 +974,7 @@ async function run(argv: string[]): Promise<string> {
     `Configured login: ${md(opts.login)}. The all-people cohort includes this login.`,
     `Issue A: ${opts.issues[0]}. Issue B: ${opts.issues[1]}.`,
     opts.rum === undefined
-      ? "Historical mode. No Datadog read. Browser parts not present in these sources are marked as unmeasured."
+      ? HISTORICAL_MODE
       : `Post-roll mode. Exact browser asset: ${md(opts.rum.build)}. Each part widens by completed UTC day until the cohort has 20 events or the selected window ends.`,
     opts.provenance !== undefined
       ? `Server build: ${opts.provenance.server}. Contains merge ${opts.provenance.merge}. Fleet since ${stamp(opts.provenance.since)}. [Release and asset proof](<${opts.provenance.proof}>).`

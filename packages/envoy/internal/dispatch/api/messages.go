@@ -160,11 +160,11 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
 
-// noteAgentSend uses the settled first attempt already hydrated for the response. A failed,
+// noteAgentSend uses the attempts already in the response, in attempt order. A failed,
 // pending or duplicate delivery supplies no envelope for joining the listener's request log.
 func noteAgentSend(ctx context.Context, message *model.Message) {
-	for i := range message.Deliveries {
-		attempt := &message.Deliveries[i]
+	if len(message.Deliveries) != 0 {
+		attempt := &message.Deliveries[0]
 		if attempt.Attempt == 1 && model.DeliveryTaken(attempt.State) && attempt.EnvelopeID != nil {
 			accesslog.NoteDirectSend(ctx, message.ID, *attempt.EnvelopeID)
 			return
@@ -220,7 +220,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	noteAgentSend(r.Context(), &message)
+	// The response still carries the original IDs. This request line must not time the Send.
 	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
 }
 

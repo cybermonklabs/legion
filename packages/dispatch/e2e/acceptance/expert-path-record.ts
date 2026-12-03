@@ -36,6 +36,8 @@ type Cohort = "configured" | "all";
 const COHORTS: readonly Cohort[] = ["configured", "all"];
 const STEP_IDS = Object.keys(STEPS) as Step[];
 const MINIMUM = 20;
+export const HISTORICAL_MODE =
+  "Historical mode. No Datadog read. Browser parts not present in these sources are marked as unmeasured.";
 const PRIMARY = "Whole step";
 const BUILD_UNKNOWN = "Unattributed";
 const CLOCK_UNKNOWN = "No asset in this source";
@@ -64,6 +66,9 @@ const DELIVERY_LOG_PARTS = {
     "Envoy stream stamp and exact accepted listener Send. This interval can overlap the other intervals",
   ],
 } as const;
+const DELIVERY_SPLIT_PARTS = new Set<string>(
+  Object.values(DELIVERY_LOG_PARTS).map(([part]) => part)
+);
 
 export interface Evidence {
   id: string;
@@ -132,7 +137,7 @@ interface RequestDelivery {
   at: number;
 }
 
-// A replay can return 201 and name the same message. Do not select between two Send rows.
+// Keyed replies carry no Send telemetry. Two distinct original candidates are still ambiguous.
 // The accept's message_id, not the 200 or the ID in the URL, proves a new commit.
 export function matchDeliveryRequests(
   requests: readonly RequestRow[],
@@ -465,7 +470,7 @@ function summaryRow(
   };
 }
 
-function rowKey(row: ReportRow): string {
+function rowKey(row: Pick<ReportRow, "step" | "part" | "cohort" | "build">): string {
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
@@ -503,16 +508,27 @@ function collectDeliveryLogs(
     const sendToAccept =
       logElapsed(accept.handlerTime, send.handlerTime) + send.elapsed - accept.elapsed;
     const candidates = send.envelope === undefined ? undefined : byEnvelope.get(send.envelope);
-    const listeners = candidates?.filter((row) => row.session === send.session) ?? [];
-    const listener = listeners.length === 1 ? listeners[0] : undefined;
+    let listener: ListenerRow | undefined;
+    let ambiguous = false;
+    if (candidates !== undefined) {
+      for (const candidate of candidates) {
+        if (candidate.session !== send.session) continue;
+        if (listener !== undefined) {
+          ambiguous = true;
+          listener = undefined;
+          break;
+        }
+        listener = candidate;
+      }
+    }
     for (const count of counts) {
       ++count.pairs;
       if (acceptTiming === "missing") ++count.missingTiming;
       if (acceptTiming === "malformed") ++count.malformedTiming;
       if (send.envelope === undefined) ++count.noEnvelope;
       else if (candidates === undefined) ++count.missingListener;
-      else if (listeners.length === 0) ++count.unmatchedListener;
-      else if (listeners.length > 1) ++count.ambiguousListener;
+      else if (ambiguous) ++count.ambiguousListener;
+      else if (listener === undefined) ++count.unmatchedListener;
     }
 
     let badOrder = sendToAccept < 0;
@@ -948,13 +964,15 @@ function cohortLabel(cohort: Cohort): string {
   return cohort === "configured" ? "Configured login" : "All people";
 }
 
-function validateRows(rows: readonly ReportRow[]): void {
+function validateRows(rows: readonly ReportRow[], legacy = false): void {
   const keys = new Set<string>();
+  const splitBuilds = new Set<string>();
   for (const row of rows) {
     const name = STEPS[row.step].title;
     const key = rowKey(row);
     if (keys.has(key)) throw new TimingError(`${name}: duplicate timing row.`);
     keys.add(key);
+    if (row.step === "delivery" && DELIVERY_SPLIT_PARTS.has(row.part)) splitBuilds.add(row.build);
     if (
       !Number.isSafeInteger(row.count) ||
       row.count < 0 ||
@@ -1021,8 +1039,26 @@ function validateRows(rows: readonly ReportRow[]): void {
       }
     }
   }
+  if (legacy) {
+    if (splitBuilds.size > 0) throw new TimingError("Delivery split rows require a report format.");
+    return;
+  }
+  const requiredBuilds = splitBuilds.size === 0 ? [BUILD_UNKNOWN] : splitBuilds;
+  for (const part of DELIVERY_SPLIT_PARTS) {
+    for (const cohort of COHORTS) {
+      for (const build of requiredBuilds) {
+        if (!keys.has(rowKey({ step: "delivery", part, cohort, build }))) {
+          throw new TimingError(
+            `Message delivery: missing ${part} row for ${cohortLabel(cohort)}.`
+          );
+        }
+      }
+    }
+  }
 }
 
+const FORMAT_PREFIX = "Timing report format:";
+const FORMAT = `${FORMAT_PREFIX} 2.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
@@ -1035,6 +1071,8 @@ export function renderReport(
   validateRows(summary.rows);
   const lines = [
     "# Dispatch expert-path timing",
+    "",
+    FORMAT,
     "",
     ...context,
     "",
@@ -1081,6 +1119,14 @@ export function checkRecord(markdown: string): void {
     (line) => line.replaceAll(/\s*\|\s*/g, "|") === HEADER.replaceAll(/\s*\|\s*/g, "|")
   );
   if (header < 0) throw new TimingError("The record has no expert-path timing table.");
+  const prelude = lines.slice(0, header);
+  const format = prelude.find((line) => line.startsWith(FORMAT_PREFIX));
+  // Dispatch also renders the old context's soft line breaks as spaces.
+  const legacy =
+    format === undefined &&
+    prelude.some((line) => line.includes(HISTORICAL_MODE)) &&
+    !prelude.some((line) => line.includes("Post-roll mode."));
+  if (format !== FORMAT && !legacy) throw new TimingError("Unsupported timing report format.");
   const rows = [];
   for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {
     const cells =
@@ -1127,5 +1173,5 @@ export function checkRecord(markdown: string): void {
       cause: cause === DASH ? undefined : cause,
     });
   }
-  validateRows(rows);
+  validateRows(rows, legacy);
 }
