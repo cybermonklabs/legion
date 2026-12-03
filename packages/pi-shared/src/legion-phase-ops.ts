@@ -429,8 +429,10 @@ export function legionToolDescription(host: {
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), the implementer's completion of implementing with no open ` +
     "pull request on `legion/<issue>` and none recorded " +
-    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: open it, or complete again once its head is " +
-    "the commit you report; one naming a closed pull request is the architect's to decide); a refused completion changed " +
+    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: open it; for one at another head, push " +
+    "your commit to the branch, or stand on the pull request's head, `jj new legion/<issue>@origin` after `jj git fetch` so that `@-` " +
+    "is that head, write the handoff with `head` set to it and complete again; one naming a closed pull request is the architect's to " +
+    "decide); a refused completion changed " +
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
     "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +

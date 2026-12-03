@@ -2035,12 +2035,16 @@ These arrive as messages on the Dispatch issue:
   the pull request and complete again.` The implementer opens it and completes again at the same
   commit. With the open pull request at another head, the completion is refused too, and nothing
   is recorded: `the open pull request #<n> on <owner>/<repo> legion/<KEY> is at head <head>, not
-  at this completion's commit <commit>; nothing was recorded. Complete again once the pull
-  request's head is the commit you report.` The implementer pushes that commit to the branch, or
-  completes again at the pull request's head with a handoff record that names it. When the record
-  holds the issue's pull request closed without merging, the refusal adds `pull request #<n> is
-  closed; your architect was told and decides this issue's phase.`: the close already told the
-  architect, and a pull request closed without merging never moves an issue on. When
+  at this completion's commit <commit>; nothing was recorded. Stand on the pull request's head
+  (…, so that @- is <head>), write the handoff record again with head set to <head>, and complete
+  again; or push <commit> to legion/<KEY> and complete again.` The implementer pushes that commit
+  to the branch, or stands on the pull request's head (`jj git fetch`, then
+  `jj new legion/<KEY>@origin`, so that `@-` is that head: the `legion` tool holds an implementing
+  round's record `head` to `@-`) and completes there with a handoff record that names it. When
+  the record holds the issue's pull request closed without merging, the refusal adds
+  `pull request #<n> is closed; your architect was told and decides this issue's phase.`: the
+  close already told the architect, and a pull request closed without merging never moves an
+  issue on. When
   GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
   the daemon logs a warning, `api: read the open pull request on a completing implementer's
   branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
@@ -2551,9 +2555,11 @@ legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in imple
 daemon moves an issue on only on a pull request at the commit its implementer's completion
 reports, so a pull request that opens, reopens or is pushed at another head after that completion
 leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The implementer completes again at the pull request's head, with
-a handoff record that names it, or pushes the completion's commit to the branch, and the daemon
-moves the issue on. This notice comes each time the pull request opens or reopens, or its head
+applied without GitHub's answer. The implementer stands on the pull request's head
+(`jj git fetch`, then `jj new legion/<KEY>@origin`, so that `@-` is that head, the commit the
+`legion` tool holds an implementing round's record `head` to) and completes there with a handoff
+record that names it, or pushes the completion's commit to the branch, and the daemon moves the
+issue on. This notice comes each time the pull request opens or reopens, or its head
 moves, at a head other than the completion's commit, a head already told among them, and once when
 the daemon holds a completion applied without GitHub's answer on such a pull request. A pull
 request the daemon records from a completion's own read of GitHub tells nothing: that completion

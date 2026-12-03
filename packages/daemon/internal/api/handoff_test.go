@@ -625,8 +625,9 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 				g.pullHead = pushedSHA
 			})
 			message := refused(t, complete(headSHA, 2), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
-			if want := "the open pull request #42 on acme/widgets legion/LEGION-208 is at head " + pushedSHA + ", not at this completion's commit " + headSHA +
-				"; nothing was recorded. Complete again once the pull request's head is the commit you report."; message != want {
+			if want := "the open pull request #42 on acme/widgets legion/LEGION-208 is at head " + pushedSHA + ", not at this completion's commit " + headSHA + "; nothing was recorded. " +
+				"Stand on the pull request's head (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`, so that `@-` is " + pushedSHA +
+				"), write the handoff record again with `head` set to " + pushedSHA + ", and complete again; or push " + headSHA + " to legion/LEGION-208 and complete again."; message != want {
 				t.Fatalf("refusal = %q, want %q", message, want)
 			}
 			if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || row.HandoffVersion != 1 {
