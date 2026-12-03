@@ -122,6 +122,7 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     created_at: "2026-11-05T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     design_gates: [],
+    due_date: null,
     external_links: [],
     key: KEY,
     labels: [],

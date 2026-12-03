@@ -66,6 +66,7 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { ClaimChip } from "./ClaimChip";
+import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
@@ -506,6 +507,13 @@ export function IssueHeader({
           resolvedRepo={issue.resolved_repo}
         />
       ),
+    },
+    {
+      // The day the issue is due, beside the repository. Dispatch refuses it on a closed issue
+      // (`ISSUE_CLOSED`), as it refuses the repository there.
+      id: "due-date",
+      label: "Due date",
+      value: <DueDateControl disabled={isClosed} dueDate={issue.due_date} issueKey={issue.key} />,
     },
     {
       id: "components",

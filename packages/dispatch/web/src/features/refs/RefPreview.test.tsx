@@ -49,6 +49,7 @@ function issue(key: string, title: string): IssueDetails {
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     design_gates: [],
+    due_date: null,
     external_links: [],
     key,
     labels: ["ui"],

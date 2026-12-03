@@ -162,6 +162,22 @@ func TreeByKey(members []Issue) map[string]Issue {
 	return tree
 }
 
+// ClaimEnded is whether a claim in state will not hold its role again: the daemon does not
+// supervise it (""), or it failed or retired. A child's own architect that failed does start again,
+// at its child's next phase start (workflow's reviveArchitect), but that launch's ready queues a
+// catch-up of its own, so nothing held for the failed claim waits for it. A suspended claim has
+// not ended: a resume starts its agent again — the operator's resume or deliver whoever suspended
+// it (`legion claims resume`), and the controller's any suspension but the operator's
+// (supervise.Claim.HeldAgainst) — and so does the workflow's
+// next start of its role for a claim the workflow suspended, which for a child's own architect is
+// the child's next first phase start (workflow's StartFirstPhase), or, after its tree's linger,
+// the re-admission's start of a child past admitted (admit's startMidPhaseMembers). A tree root's
+// architect its own exit suspended is started again by the next notice, role message or task for it
+// (the outbox's wakeForDelivery, the workflow's listenerWakeExited, the outbox's start).
+func ClaimEnded(state supervise.ClaimState) bool {
+	return state == "" || supervise.FailedOrRetired(state)
+}
+
 // ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads
 // in tx the architect claims of tree's issues in one statement (Store.RoleClaims), and answers
 // whether a token's claim holds its role as the store records it (supervise.HoldsRole, the whole

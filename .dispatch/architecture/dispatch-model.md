@@ -12,4 +12,7 @@ The row and read shapes the API and the document service share (`model`, a searc
 
 `identity.Refusal` names an identity error's code from the API's code list (`api/apicode`). A `/api/v2` route, served from the first `legion-envoy` release that carries pull request #4274, answers it. `WriteError` answers it outside the API's routes under the name and status `/api/v1` gives it, and `/api/v1` is deprecated from that release.
 
+`model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
+`model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
+
 `model/kept_delivery.go` words the failure of an attempt whose copy kept for a role ended with no session taking it, from the cause the listener's expiry notice names (`expired`, `delivery_mode` with the mode, or `key_conflict`, and the end of the hour for a notice with no cause), with the role's address in the sentence; a copy whose forward was not confirmed keeps `contracts.KeptForwardUnconfirmedCause`. An attempt whose copy a listener forwarded settles `sent` with no new model type.

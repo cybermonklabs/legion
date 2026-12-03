@@ -46,10 +46,14 @@ func recordBrokerCalls(t *testing.T) func() []string {
 
 // TestNoSecretFormAsksTheBrokerForACredential: every secret form, on each store, asks the broker
 // for its settings and for a reread and for nothing else: no request (POST /v1/requests) and no
-// grant route, which is how a credential leaves the broker.
+// grant route, which is how a credential leaves the broker. The broker is one of this release,
+// whose settings list its declared kinds beside the store's fields.
 func TestNoSecretFormAsksTheBrokerForACredential(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.recordBrokerCalls, t.Setenv at secret_broker_calls_test.go:39); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
-	onEachStore(t, func(t *testing.T, store typeStore, _ *secretBroker) {
+	onEachStoreRig(t, func(t *testing.T, rig storeRig) {
+		rig.settings.Kinds = fakeSettingsKinds
+		startSecretBrokerWith(t, rig.settings, rig.answer)
+		store := rig.store
 		store.put(t, "HELD_TEST", map[string]string{policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent}, "v1")
 		calls := recordBrokerCalls(t)
 		for _, form := range []struct {

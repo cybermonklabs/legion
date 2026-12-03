@@ -17,10 +17,14 @@ const (
 	TriggerTesterFailed        TriggerKind = "tester_failed"
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
-	TriggerRetroCompleted      TriggerKind = "retro_completed"
-	TriggerPullRequestMerged   TriggerKind = "pull_request_merged"
-	TriggerSignOff             TriggerKind = "sign_off"
-	TriggerBackward            TriggerKind = "backward"
+	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
+	// the deployment defines: its verdict pass moves the task on, and fail sends the work back.
+	TriggerStepPassed        TriggerKind = "step_passed"
+	TriggerStepFailed        TriggerKind = "step_failed"
+	TriggerRetroCompleted    TriggerKind = "retro_completed"
+	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
+	TriggerSignOff           TriggerKind = "sign_off"
+	TriggerBackward          TriggerKind = "backward"
 )
 
 // EffectKind identifies the durable outbox consequences selected by a row. EffectSuspend is the
@@ -67,9 +71,9 @@ var Table = TableOf(phase.Order)
 
 // stepRows are the rows each phase of a line carries on its own role's trigger, in the table's
 // order: the step's move on to the next phase of the line (to ""), whichever phase the line puts
-// there, and the two returns, the tester's fail and a review's request for changes, to
-// implementing. A phase the line does not hold carries none of them. Retro's move on is to
-// merging, the phase after it in every line.
+// there, and the three returns, the tester's fail, a review's request for changes and the fail of
+// a step that runs as step, to implementing. A phase the line does not hold carries none of them.
+// Retro's move on is to merging, the phase after it in every line.
 var stepRows = []struct {
 	from    phase.Phase
 	trigger TriggerKind
@@ -83,6 +87,8 @@ var stepRows = []struct {
 	{phase.Reviewing, TriggerReviewApproved, allow, ""},
 	{phase.Accepting, TriggerSignOff, allow, ""},
 	{phase.Reviewing, TriggerReviewRejected, allow, phase.Implementing},
+	{phase.Step, TriggerStepPassed, allow, ""},
+	{phase.Step, TriggerStepFailed, allow, phase.Implementing},
 	{phase.Retro, TriggerRetroCompleted, allow, ""},
 }
 

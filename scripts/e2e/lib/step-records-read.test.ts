@@ -15,9 +15,10 @@ import { changed, fakeDispatchRead } from "./fake-dispatch-command";
 // records of the issue's newest run name an experiment, the line
 // `Experiment <experiment>: variant <variant>.`, and no such line where they name none; then the
 // line of each task of the issue's plan before that task's runs, and one run per line. Each run's
-// line ends in its set model and the models that answered it. The plan answers are what `dispatch
-// plans` (dispatch-commands/plans.ts) prints of typed finished issues, rendered by that command
-// itself, so a plan line the command prints and the script cannot read fails here.
+// 16 words end in its set model and the models that answered it, and its commits and the check a
+// fix fixes may follow them. The plan answers are what `dispatch plans`
+// (dispatch-commands/plans.ts) prints of typed finished issues, rendered by that command itself,
+// so a plan line the command prints and the script cannot read fails here.
 const script = join(import.meta.dir, "..", "step-records-read.sh");
 const dir = temporaryDirectory("step-records-read-test");
 
@@ -96,9 +97,9 @@ function finished(issue: string, tasks: string[][] | null): FinishedIssue {
     duration_seconds: null,
     failed_steps: 1,
     set_model_steps: { on: 7, off: 1, unknown: 2 },
+    fixes: 0,
     experiment: null,
     variant: null,
-    fixes: 0,
   };
 }
 
@@ -177,6 +178,69 @@ describe("step-records-read.sh", () => {
     expect(stdout).toContain(`PASS: ${key}: 10 records`);
     expect(stderr).toContain(warning.trim());
     expect(code).toBe(0);
+  });
+
+  // After its 16 words a run's line ends with ` at <start>..<end>` where its record holds a
+  // commit, each commit its first 10 hex digits or `-`, and then, for a fix, ` fix of <check>`,
+  // the rest of the line: a plain word, or one JSON string, which may hold a space (steps.ts).
+  // Neither moves a column the read judges, so a whole answer with a run's line ending in each of
+  // them passes, as it passes without them.
+  test("a run's line that ends with its commits and the check a fix fixes is a run: the read passes", () => {
+    for (const tail of [
+      " at a1b2c3d4e5..b2c3d4e5f6",
+      " at a1b2c3d4e5..-",
+      " at -..b2c3d4e5f6",
+      " fix of k-ci",
+      " at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci",
+      ' at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test (1.27)"',
+      ' fix of "the check \\"k-ci\\""',
+      ' fix of "k-ci\\nforged"',
+      ' fix of "k-ci\\u2028default 9 step reviewer"',
+      ' fix of "k-ci##\\u005bset-output]"',
+    ]) {
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, (line) => `${line}${tail}`)
+      );
+      expect(stdout, tail).toContain(`PASS: ${key}: 10 records;`);
+      expect(stdout, tail).not.toContain("UNKNOWN");
+      expect(code, tail).toBe(0);
+    }
+  });
+
+  // Any other end after the 16 words is no run: a word the command never prints there, a commit
+  // with no end or of another length or case, a check that is missing, of two words or with a
+  // backslash, a JSON string that is cut, followed by more or holding an escape JSON has not, the
+  // two in the other order, either one twice, or a second space before them.
+  test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2, naming it", () => {
+    for (const tail of [
+      " more",
+      " at",
+      " at a1b2c3d4e5",
+      " at a1b2c3d4e5..b2c3d4e5f6 again",
+      " at a1b2c3..b2c3d4e5f6",
+      " at a1b2c3..b2",
+      " at A1B2C3D4E5..-",
+      " at a1b2c3d4e5f6..-",
+      " fix of",
+      " fix of k ci",
+      " fix of k\\ci",
+      ' fix of "k-ci',
+      ' fix of "k ci',
+      ' fix of "k-ci" more',
+      ' fix of "k\\qci"',
+      " fix of k-ci at a1b2c3d4e5..-",
+      " at a1b2c3d4e5..- at a1b2c3d4e5..-",
+      " fix of k-ci fix of k-ci",
+      "  at a1b2c3d4e5..-",
+    ]) {
+      const line = `${run("3 step tester testing attempt 2")}${tail}`;
+      const { code, stdout } = read(
+        changed(whole, / 3 step tester testing attempt 2 /, () => line)
+      );
+      expect(stdout, tail).toContain(`UNKNOWN: the line is no run: ${line}\n`);
+      expect(stdout, tail).not.toContain("PASS");
+      expect(code, tail).toBe(2);
+    }
   });
 
   test("the line of the issue's experiment right after the header is no fault: the read passes", () => {

@@ -364,20 +364,25 @@ func checkGolden(t *testing.T, name string, manifest any) {
 	}
 }
 
-// Every issue pod and the project controller's pod carry the two stop-eviction annotations
-// unconditionally, a microVM pod's as a gVisor pod's (the image probe carries only Karpenter's,
-// TestTheProbePodCarriesNoGKEExtendedDurationAnnotation): Karpenter's own, which protects a pod on
-// an AWS cluster, and the Cluster Autoscaler's, which GKE Autopilot honours; GKE ignores
-// Karpenter's, so a pod on Autopilot without the second can be evicted mid-turn by consolidation or
-// a node upgrade. Each carries, beside them, the configuration it was built from, its own kind's
-// in its own sandbox (podShapeAnnotation): the one record an update round reads a pod's drift from
-// (podShapeDrift), written here and nowhere else; the contract of the daemon that made it
-// (contractAnnotation), which a later daemon reads against its floor (floorDrift); under a
-// configured leak check setting, the checker it was built under (leakCheckerAnnotation), which a
-// launch keeping the pod tells its role; and the settings overlays the pod's launches are told for
-// each role of its kind (settingsOverlaysAnnotation), which a launch keeping the pod composes that
-// role's PI_CONFIG_FILES from, here of a configuration that names no overlay (noOverlaysRecord).
-func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.T) {
+// Every issue pod and the project controller's pod carry Karpenter's stop-eviction annotation,
+// which protects a pod on an AWS cluster and which GKE ignores (the image probe carries that one
+// alone, TestTheProbePodCarriesNoGKEExtendedDurationAnnotation), a microVM pod's as a gVisor pod's.
+// The Cluster Autoscaler's, which GKE Autopilot reads as a request for extended run time and
+// answers with a node of the pod's own, is the controller's pod's whatever its reservation and an
+// issue pod's only while that pod's cpu and memory requests each equal their limit
+// (podKind.asksExtendedRunTime). At the daemon's defaults every reservation is Guaranteed, so every
+// launch kind here carries both; a lower request is where one goes
+// (TestABurstableIssuePodCarriesNoSafeToEvictAnnotation). Each carries, beside them, the
+// configuration it was built from, its own kind's in its own sandbox (podShapeAnnotation): the one
+// record an update round reads a pod's drift from (podShapeDrift), written here and nowhere else;
+// the contract of the daemon that made it (contractAnnotation), which a later daemon reads against
+// its floor (floorDrift); under a configured leak check setting, the checker it was built under
+// (leakCheckerAnnotation), which a launch keeping the pod tells its role; the settings overlays the
+// pod's launches are told for each role of its kind (settingsOverlaysAnnotation), which a launch
+// keeping the pod composes that role's PI_CONFIG_FILES from, here of a configuration that names no
+// overlay (noOverlaysRecord); and, for a pod in a microVM alone, the guest memory it asks Kata for
+// (kataDefaultMemoryAnnotation), testMicroVM's 256 MiB.
+func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -390,19 +395,191 @@ func TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := map[string]string{
-				doNotDisruptAnnotation:     "true",
-				safeToEvictAnnotation:      "false",
-				podShapeAnnotation:         podShape(r, l.kind, l.microVM),
-				contractAnnotation:         strconv.Itoa(testContracts.Daemon),
-				leakCheckerAnnotation:      testLeakCheck.ManifestSHA256,
-				settingsOverlaysAnnotation: noOverlaysRecord(l.kind.roles()),
-			}
+			want := stopEvictionAnnotations(r, l.kind, l.microVM, true)
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
 		})
 	}
+}
+
+// An issue pod whose cpu request, or whose memory request, is below its limit carries Karpenter's
+// annotation and no safe-to-evict: it asks GKE Autopilot for no extended run time, so Autopilot
+// stops giving it a node of its own and the pod shares a node and bursts. The comparison reads cpu
+// and memory alone and compares quantities, so an issue pod whose ephemeral-storage request alone
+// is below its limit — which every reservation of this deployment has, the defaults' included —
+// keeps both, and so does one whose equal request and limit are spelled apart (3000m against 3,
+// 19456Mi against 19Gi). The controller's pod of each of these deployments keeps both throughout:
+// its own reservation is the Guaranteed default here, and its kind would keep them anyway
+// (TestABurstableControllerPodKeepsBothStopEvictionAnnotations). A microVM issue pod reads the same
+// issue reservation as a gVisor one and takes the same rule: the rule is about whether the pod can
+// be ended cheaply, which its request decides and its runtime class does not, so each reservation
+// is read in a gVisor project and in a microVM one.
+func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		issue    config.Reservation
+		extended bool
+	}{
+		"a memory request below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "3", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, false},
+		"a cpu request below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "500m", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, false},
+		"its ephemeral-storage request alone below its limit": {config.Reservation{
+			CPU: "3", CPURequest: "3", Memory: "19Gi", MemoryRequest: "19Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, true},
+		"an equal request and limit spelled apart": {config.Reservation{
+			CPU: "3", CPURequest: "3000m", Memory: "19Gi", MemoryRequest: "19456Mi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi",
+		}, true},
+	} {
+		for sandboxName, sandbox := range map[string]SandboxConfig{
+			"gVisor":  {},
+			"microVM": {Type: SandboxMicroVM, MicroVM: testMicroVM()},
+		} {
+			t.Run(name+"/"+sandboxName, func(t *testing.T) {
+				opts := goldenOptions()
+				opts.Resources.Issue = requirementsOf(tc.issue)
+				opts.Sandbox = sandbox
+				r, err := configure(opts)
+				if err != nil {
+					t.Fatalf("configure with the issue pod reserving %+v: %v", tc.issue, err)
+				}
+				for role, spec := range map[string]runtime.SpawnSpec{"root": rootSpec(t), "implementer": childSpec(t)} {
+					l := launchOf(t, r, spec)
+					if (l.microVM != nil) != (sandbox.Type == SandboxMicroVM) {
+						t.Fatalf("the %s's launch in a %s project runs in a microVM: %v", role, sandboxName, l.microVM != nil)
+					}
+					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended)
+					if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
+						t.Errorf("the issue pod of the %s's launch carries %v, want exactly %v", role, got, want)
+					}
+				}
+				// The controller's pod runs where the project's sandbox puts it, a microVM one's in a
+				// microVM, so its shape is its own launch's.
+				cl := launchOf(t, r, controllerSpec(t))
+				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true)
+				if got := r.podTemplate(cl).Metadata.Annotations; !maps.Equal(got, controller) {
+					t.Errorf("the controller's pod carries %v, want exactly %v", got, controller)
+				}
+			})
+		}
+	}
+}
+
+// The Guaranteed rule is written twice, once on each side of the package boundary, and the two
+// must agree: guaranteedReservation decides the safe-to-evict annotation from the requirements the
+// daemon hands this runtime, and config.Reservation.Burstable decides, from the configuration's
+// strings, the `resources:` line `legion config check` prints (capabilities'
+// BurstableLine). It is not one function because this package takes resolved requirements and
+// reads no configuration, and the configuration depends on no runtime implementation. So this
+// walk holds the two to one answer over each reservation: an operator who reads "Guaranteed" in
+// the check's line must find the annotation on the pod, and one who reads "Burstable" must find
+// it gone. The requirements are translated as the daemon translates them (requirementsOf), and
+// the rows are chosen where the two readings could part: one quantity spelled two ways (1 against
+// 1000m, 1Gi against 1024Mi), a request a hair below its limit, and ephemeral storage, which
+// neither reads.
+func TestTheSafeToEvictAnnotationsGuaranteedRuleAgreesWithTheConfigurations(t *testing.T) {
+	t.Parallel()
+	reservation := func(cpu, cpuRequest, memory, memoryRequest string) config.Reservation {
+		return config.Reservation{CPU: cpu, CPURequest: cpuRequest, Memory: memory, MemoryRequest: memoryRequest,
+			EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}
+	}
+	for name, tc := range map[string]struct {
+		reservation config.Reservation
+		guaranteed  bool
+	}{
+		"equal, spelled alike":               {reservation("3", "3", "19Gi", "19Gi"), true},
+		"1 cpu against 1000m":                {reservation("1", "1000m", "4Gi", "4Gi"), true},
+		"1000m cpu against 1":                {reservation("1000m", "1", "4Gi", "4Gi"), true},
+		"1Gi memory against 1024Mi":          {reservation("1", "1", "1Gi", "1024Mi"), true},
+		"1024Mi memory against 1Gi":          {reservation("1", "1", "1024Mi", "1Gi"), true},
+		"both spelled apart":                 {reservation("3", "3000m", "19Gi", "19456Mi"), true},
+		"a cpu request below its limit":      {reservation("3", "500m", "19Gi", "19Gi"), false},
+		"a cpu request a millicore below":    {reservation("1", "999m", "4Gi", "4Gi"), false},
+		"a memory request below its limit":   {reservation("3", "3", "32Gi", "8Gi"), false},
+		"a memory request a mebibyte below":  {reservation("1", "1", "1Gi", "1023Mi"), false},
+		"both requests below their limits":   {reservation("2", "1", "8Gi", "2Gi"), false},
+		"the issue pod's default":            {config.DefaultResources().Issue, true},
+		"the controller's pod's default":     {config.DefaultResources().Controller, true},
+		"ephemeral storage alone below, too": {config.Reservation{CPU: "1", CPURequest: "1", Memory: "1Gi", MemoryRequest: "1Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			here := guaranteedReservation(requirementsOf(tc.reservation))
+			there := !tc.reservation.Burstable()
+			if here != tc.guaranteed || there != tc.guaranteed {
+				t.Fatalf("%+v reads Guaranteed %t to the annotation's rule and %t to the configuration's, want both %t",
+					tc.reservation, here, there, tc.guaranteed)
+			}
+		})
+	}
+}
+
+// The controller's pod carries both stop-eviction annotations whatever its reservation: one pod
+// runs the project's controller and nothing else takes over the turn it is in, so a deployment
+// that gives it a request below its limit gets a pod that bursts and keeps its protection from a
+// repacking autoscaler. The issue pod of the same deployment, at the Guaranteed defaults, keeps
+// both too: a controller's reservation decides the controller's pod alone.
+func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
+	t.Parallel()
+	for name, controller := range map[string]config.Reservation{
+		"a cpu request below its limit": {
+			CPU: "2", CPURequest: "500m", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi",
+		},
+		"a memory request below its limit": {
+			CPU: "1", CPURequest: "1", Memory: "8Gi", MemoryRequest: "2Gi", EphemeralStorage: "10Gi", EphemeralStorageRequest: "1Gi",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.Resources.Controller = requirementsOf(controller)
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatalf("configure with the controller's pod reserving %+v: %v", controller, err)
+			}
+			want := stopEvictionAnnotations(r, controllerPod{}, nil, true)
+			if got := podAnnotations(t, r, controllerSpec(t)); !maps.Equal(got, want) {
+				t.Errorf("the controller's pod carries %v, want exactly %v", got, want)
+			}
+			issue := stopEvictionAnnotations(r, issuePod{}, nil, true)
+			if got := podAnnotations(t, r, rootSpec(t)); !maps.Equal(got, issue) {
+				t.Errorf("the issue pod carries %v, want exactly %v", got, issue)
+			}
+		})
+	}
+}
+
+// stopEvictionAnnotations is the whole annotation map a pod template of kind carries under r, in
+// microVM where that is set: Karpenter's, which every pod carries, the configuration the pod is
+// built from, the contract of the daemon that made it, the settings overlays its launches are told
+// for each role of its kind, here of a configuration that names no overlay (noOverlaysRecord), the
+// Cluster Autoscaler's where that pod asks GKE for extended run time, the leak checker it was
+// built under where r's deployment configures one, and, for a pod in a microVM alone, the guest
+// memory it asks Kata for, testMicroVM's 256 MiB.
+func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool) map[string]string {
+	want := map[string]string{
+		doNotDisruptAnnotation:     "true",
+		podShapeAnnotation:         podShape(r, kind, microVM),
+		contractAnnotation:         strconv.Itoa(testContracts.Daemon),
+		settingsOverlaysAnnotation: noOverlaysRecord(kind.roles(r.issueRoles)),
+	}
+	if extended {
+		want[safeToEvictAnnotation] = "false"
+	}
+	if r.leakCheck.Configured() {
+		want[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
+	}
+	if microVM != nil {
+		want[kataDefaultMemoryAnnotation] = "256"
+	}
+	return want
+}
+
+// podAnnotations are the annotations of the pod template a launch of spec renders.
+func podAnnotations(t *testing.T, r *Runtime, spec runtime.SpawnSpec) map[string]string {
+	t.Helper()
+	return r.podTemplate(launchOf(t, r, spec)).Metadata.Annotations
 }
 
 // noOverlaysRecord is the settings overlays record of a pod whose kind runs roles, built under a
@@ -885,7 +1062,7 @@ func TestEveryRolesGitStartsNoPlantedFsmonitorOrHook(t *testing.T) {
 	if got := ran(); !strings.Contains(got, "fsmonitor") || !strings.Contains(got, "pre-commit") || !strings.Contains(got, "post-commit") {
 		t.Fatalf("without the role's pairs the planted programs ran %q, want the fsmonitor and both hooks: the plant is not live", got)
 	}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		env := slices.Clone(base)
 		for name, value := range envOf(workerOf(t, r, roleSpec(t, role))) {
 			if strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -1019,7 +1196,7 @@ func TestEachRolesAgentIsToldAStateHomeOfItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	told := map[string]claim.Role{}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		worker := workerOf(t, r, roleSpec(t, role))
 		env := envOf(worker)
 		got := env["XDG_STATE_HOME"]
@@ -1098,7 +1275,7 @@ func TestTheIssuesRolesShareOneScratchAndOneGoCachePair(t *testing.T) {
 		{"GOCACHE", TreeRoot + "/go/build"},
 		{"GOMODCACHE", TreeRoot + "/go/mod"},
 	}
-	for _, role := range launcherRoles {
+	for _, role := range r.launcherRoles() {
 		main := workerOf(t, r, roleSpec(t, role))
 		env := envOf(main)
 		told := map[string]string{}
@@ -1429,6 +1606,30 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &MicroVM{ComputeClass: testComputeClass}}
 			},
 			"no storage class for the disks of the issue pods that run in a microVM",
+		},
+		"a microVM block with no runtime class": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.RuntimeClass = ""
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+			},
+			"no runtime class for the pods that run in a microVM",
+		},
+		"a canary's microVM block with no guest memory": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.DefaultMemory = 0
+				o.Sandbox = SandboxConfig{CanaryIssues: []string{testTree}, MicroVM: block}
+			},
+			"no guest memory for the pods that run in a microVM: 0 MiB is not a positive amount",
+		},
+		"a microVM block with a negative guest memory": {
+			func(o *Options) {
+				block := testMicroVM()
+				block.DefaultMemory = -256
+				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: block}
+			},
+			"no guest memory for the pods that run in a microVM: -256 MiB is not a positive amount",
 		},
 		"broker no url": {
 			func(o *Options) { o.AgentSecrets, o.Dispatch.Broker = exchangeEnrolled(), true },
@@ -2288,7 +2489,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				got     []string
 				carried map[string]bool
 			}{
-				{"legionVolumeNames", legionVolumeNames(exchange), volumes},
+				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
 				{"legionMountPaths", legionMountPaths(exchange), mounts},
 				{"the names a spec may not set, with the image probe's own", slices.Collect(maps.Keys(owned)), env},
 			} {
@@ -2462,7 +2663,7 @@ func TestNoLegionPodCarriesThePoolPlacement(t *testing.T) {
 					if tc.class != "" {
 						wantSelector[computeClassKey] = tc.class
 						wantTolerations = append(wantTolerations, computeClassToleration(tc.class))
-						runtimeClass = microVMRuntimeClass
+						runtimeClass = "microvm"
 					}
 					if !maps.Equal(tc.pod.NodeSelector, wantSelector) {
 						t.Errorf("the pod selects %v, want exactly %v", tc.pod.NodeSelector, wantSelector)
@@ -2573,10 +2774,14 @@ func TestTheControllersClaimTemplateCarriesItsProjectAndRoleAlone(t *testing.T) 
 
 // The microVM block the tests configure, each name a placeholder: the ComputeClass whose nodes run
 // the microVM pods, their disks' own StorageClass, and the metadata endpoint's Workload Identity
-// pool and identity provider.
+// pool and identity provider. testRuntimeClass and testDefaultMemory are what the loader settles a
+// block that names no runtime_class and no default_memory to: GKE Sandbox's own microVM
+// RuntimeClass and 256 MiB of guest memory, which the goldens record.
 const (
 	testComputeClass        = "example-microvm"
 	testMicroVMStorageClass = "example-microvm-rwo"
+	testRuntimeClass        = "microvm"
+	testDefaultMemory       = 256
 	testWorkloadPool        = "example-project.svc.id.goog"
 	testIdentityProvider    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
 )
@@ -2585,6 +2790,7 @@ const (
 func testMicroVM() *MicroVM {
 	return &MicroVM{
 		ComputeClass: testComputeClass, StorageClass: testMicroVMStorageClass,
+		RuntimeClass: testRuntimeClass, DefaultMemory: testDefaultMemory,
 		Metadata: &MetadataEndpoint{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 	}
 }
@@ -2616,7 +2822,10 @@ func sandboxRuntime(t *testing.T, block SandboxConfig, edits ...func(*Options)) 
 func sandboxOf(c config.SandboxConfig) SandboxConfig {
 	block := SandboxConfig{Type: SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
-		block.MicroVM = &MicroVM{ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, KeepVolume: m.KeepVolume}
+		block.MicroVM = &MicroVM{
+			ComputeClass: m.ComputeClass, StorageClass: m.StorageClass, RuntimeClass: m.RuntimeClass, DefaultMemory: m.DefaultMemory,
+			KeepVolume: m.KeepVolume,
+		}
 		if endpoint := m.Metadata; endpoint != nil {
 			block.MicroVM.Metadata = &MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
@@ -2634,16 +2843,16 @@ func computeClassToleration(class string) corev1.Toleration {
 var metadataFlags = []string{"--metadata-workload-pool", "--metadata-identity-provider"}
 
 // renderedSandbox is the sandbox template's pod runs in, read from each mark a microVM pod carries
-// and a gVisor pod does not: the microVM RuntimeClass, the selector and the toleration of
-// testComputeClass, the sandbox label, and --microvm on the launcher's command. A pod with every
-// mark runs in a microVM, and one with none in gVisor, whose RuntimeClass must then be gVisor's and
-// whose labels must hold no sandbox label at all; a pod with some marks and not others fails the
-// test.
+// and a gVisor pod does not: the RuntimeClass of testMicroVM's block, the selector and the
+// toleration of testComputeClass, the sandbox label, and --microvm on the launcher's command. A pod
+// with every mark runs in a microVM, and one with none in gVisor, whose RuntimeClass must then be
+// gVisor's and whose labels must hold no sandbox label at all; a pod with some marks and not
+// others fails the test.
 func renderedSandbox(t *testing.T, template podTemplate) SandboxType {
 	t.Helper()
 	pod := template.Spec
 	marks := map[string]bool{
-		"runtimeClassName " + microVMRuntimeClass:                       pod.RuntimeClassName != nil && *pod.RuntimeClassName == microVMRuntimeClass,
+		"runtimeClassName microvm":                                      pod.RuntimeClassName != nil && *pod.RuntimeClassName == "microvm",
 		"the node selector " + computeClassKey + "=" + testComputeClass: pod.NodeSelector[computeClassKey] == testComputeClass,
 		"the toleration of " + testComputeClass:                         slices.Contains(pod.Tolerations, computeClassToleration(testComputeClass)),
 		"the label " + labelSandbox + "=microvm":                        template.Metadata.Labels[labelSandbox] == "microvm",
@@ -3072,8 +3281,10 @@ func keptReadings(t *testing.T, s sandbox) (decoded, stored bool) {
 
 // A microVM pod carries the two stop-eviction annotations a gVisor pod does, its kind's pod
 // shape in a microVM, the checker it was built under and the settings overlays its launches are
-// told (TestEveryIssueAndControllerPodIsProtectedFromAutoscalerEviction): the sandbox it runs in
-// changes nothing of what asks the autoscaler to leave its node alone.
+// told (TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations): the sandbox it
+// runs in changes nothing of what asks the autoscaler to leave its node alone. Beside them it
+// carries one of its own, the guest memory it asks Kata for, testMicroVM's 256 MiB
+// (TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation).
 func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()})
@@ -3083,9 +3294,121 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	}
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
 		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
-		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles)}
+		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
+	}
+}
+
+// A microVM pod, an issue's and the controller's, runs under the RuntimeClass the microvm block
+// names (runtime.kubernetes.sandbox.microvm.runtime_class): GKE Sandbox's own, microvm, which the
+// loader settles a block that names none to, or one a deployment names so that its microVMs get a
+// class whose fixed overhead leaves room for the guest's memory (legion-microvm-roomy). The pod's
+// recorded shape names the class it runs under, so a change of it replaces the pod
+// (drift_test.go). An issue pod the canary list puts in gVisor, a repository cache pod and the
+// image probe's pod run under gVisor's whatever the block names.
+func TestAMicroVMPodRendersTheConfiguredRuntimeClass(t *testing.T) {
+	t.Parallel()
+	roomy := testMicroVM()
+	roomy.RuntimeClass = "legion-microvm-roomy"
+	for name, tc := range map[string]struct {
+		block *MicroVM
+		want  string
+	}{
+		"a block that names microvm":              {testMicroVM(), "microvm"},
+		"a block that names legion-microvm-roomy": {roomy, "legion-microvm-roomy"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A microVM project with one canary: its controller's pod and the root's issue pod run
+			// in a microVM, and the canary LEGION-209's in gVisor.
+			r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: tc.block})
+			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
+			for what, pod := range map[string]struct {
+				template podTemplate
+				class    string
+				// microVM is whether the pod runs in a microVM, and so records its sandbox in its shape.
+				microVM bool
+			}{
+				"the root's microVM issue pod":  {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.want, true},
+				"the controller's microVM pod":  {r.podTemplate(launchOf(t, r, controllerSpec(t))), tc.want, true},
+				"the canary's gVisor issue pod": {r.podTemplate(launchOf(t, r, childSpec(t))), gvisor, false},
+				"a repository cache pod":        {r.cacheManifest(cacheRepo).Spec.PodTemplate, gvisor, false},
+				"the image probe pod":           {probe, gvisor, false},
+			} {
+				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
+					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
+				}
+				if !pod.microVM {
+					continue
+				}
+				var record struct {
+					Sandbox struct {
+						RuntimeClass string `json:"runtime_class"`
+					} `json:"sandbox"`
+				}
+				shape := pod.template.Metadata.Annotations[podShapeAnnotation]
+				if err := json.Unmarshal([]byte(shape), &record); err != nil {
+					t.Fatalf("%s records the shape %q: %v", what, shape, err)
+				}
+				if record.Sandbox.RuntimeClass != pod.class {
+					t.Errorf("%s records the runtime class %q in its shape %s, want %s, the class it runs under", what, record.Sandbox.RuntimeClass, shape, pod.class)
+				}
+			}
+		})
+	}
+}
+
+// A microVM pod, an issue's and the controller's, asks its Kata hypervisor for the guest memory the
+// microvm block names (runtime.kubernetes.sandbox.microvm.default_memory), in MiB, by the
+// annotation io.katacontainers.config.hypervisor.default_memory: 256 in a block the loader settled
+// with no default_memory, or another amount a deployment names. No gVisor pod carries the
+// annotation: not an issue pod the canary list puts in gVisor, not the pods of a gVisor project
+// beside a block that names a memory, which run under gVisor's RuntimeClass, and not a repository
+// cache pod or the image probe's pod.
+func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
+	t.Parallel()
+	sized := testMicroVM()
+	sized.DefaultMemory = 512
+	for name, tc := range map[string]struct {
+		sandbox SandboxConfig
+		// memory is the annotation the root's issue pod and the controller's pod carry, "" for
+		// none, and class the RuntimeClass they run under: both run in a microVM on a microVM
+		// project, and in gVisor on a gVisor project.
+		memory, class string
+	}{
+		"a microVM project whose block names 256": {
+			SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: testMicroVM()}, "256", "microvm",
+		},
+		"a microVM project whose block names 512": {
+			SandboxConfig{Type: SandboxMicroVM, CanaryIssues: []string{"LEGION-209"}, MicroVM: sized}, "512", "microvm",
+		},
+		"a gVisor project beside a block that names 512": {SandboxConfig{Type: SandboxGVisor, MicroVM: sized}, "", gvisor},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := sandboxRuntime(t, tc.sandbox)
+			probe := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate
+			for what, pod := range map[string]struct {
+				template      podTemplate
+				memory, class string
+			}{
+				"the root's issue pod":   {r.podTemplate(launchOf(t, r, rootSpec(t))), tc.memory, tc.class},
+				"the controller's pod":   {r.podTemplate(launchOf(t, r, controllerSpec(t))), tc.memory, tc.class},
+				"LEGION-209's issue pod": {r.podTemplate(launchOf(t, r, childSpec(t))), "", gvisor},
+				"a repository cache pod": {r.cacheManifest(cacheRepo).Spec.PodTemplate, "", gvisor},
+				"the image probe pod":    {probe, "", gvisor},
+			} {
+				memory, carried := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]
+				switch {
+				case pod.memory == "" && carried:
+					t.Errorf("%s asks Kata for %s=%q, want no such annotation", what, kataDefaultMemoryAnnotation, memory)
+				case pod.memory != "" && memory != pod.memory:
+					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
+				}
+				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
+					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
+				}
+			}
+		})
 	}
 }
 
@@ -3179,12 +3502,13 @@ func TestOnlyAMicroVMPodCarriesTheSandboxLabel(t *testing.T) {
 // microVM where the project's type is microvm, and in gVisor otherwise, whatever the microvm block
 // or the canary list says. A repository cache pod and the image probe's pod run in gVisor under
 // every configuration. Under microvm the controller's pod is placed, labelled and told as a
-// microVM issue pod is: the microvm RuntimeClass; the operator's selector with the microVM class
-// in place of the one it names (Scale-Out here), and its tolerations with the class's in place of
+// microVM issue pod is: the microvm RuntimeClass and the Kata guest memory annotation, each the
+// default of testMicroVM's block, which names neither; the operator's selector with the microVM
+// class in place of the one it names (Scale-Out here), and its tolerations with the class's in place of
 // Scale-Out's; legion.dev/sandbox=microvm on its template and on neither its Sandbox nor its
 // Secrets; --microvm and the metadata endpoint's two flags; and the endpoint's token mounted
 // read-only at the single-role launcher's fixed path. Its recorded shape names the microVM's
-// runtime class, compute class and metadata endpoint, and no storage class: its disk stays on
+// runtime class, guest memory, compute class and metadata endpoint, and no storage class: its disk stays on
 // runtime.kubernetes.storage_class under every configuration, since its Sandbox's claim template
 // is immutable (diskSpec). Under each gVisor configuration the controller's Sandbox is the one a
 // project with no sandbox block renders, byte for byte. Each pod logs one line of its placement
@@ -3267,8 +3591,11 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 			}
 			if tc.controller == SandboxMicroVM {
 				pod := controller.Spec
-				if pod.RuntimeClassName == nil || *pod.RuntimeClassName != microVMRuntimeClass {
-					t.Errorf("the controller's pod runs under the RuntimeClass %s, want %s", runtimeClassText(pod.RuntimeClassName), microVMRuntimeClass)
+				if pod.RuntimeClassName == nil || *pod.RuntimeClassName != "microvm" {
+					t.Errorf("the controller's pod runs under the RuntimeClass %s, want microvm", runtimeClassText(pod.RuntimeClassName))
+				}
+				if got := controller.Metadata.Annotations[kataDefaultMemoryAnnotation]; got != "256" {
+					t.Errorf("the controller's pod asks Kata for %s=%q, want 256", kataDefaultMemoryAnnotation, got)
 				}
 				selector := map[string]string{"kubernetes.io/arch": "amd64", computeClassKey: testComputeClass}
 				if !maps.Equal(pod.NodeSelector, selector) {
@@ -3316,7 +3643,7 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 					t.Errorf("the controller's recorded shape names the storage class %v, which its disk is not on", class)
 				}
 				want := map[string]any{
-					"runtime_class": microVMRuntimeClass, "compute_class": testComputeClass,
+					"runtime_class": "microvm", "default_memory": float64(256), "compute_class": testComputeClass,
 					"metadata": map[string]any{"workload_pool": testWorkloadPool, "identity_provider": testIdentityProvider},
 				}
 				if !reflect.DeepEqual(record.Sandbox, want) {
@@ -3341,6 +3668,9 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				}
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
+				}
+				if value, ok := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]; ok {
+					t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, kataDefaultMemoryAnnotation, value)
 				}
 				for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
 					if slices.Contains(c.Command, "--microvm") {
@@ -3742,14 +4072,16 @@ func TestARecordedSessionIsHeldToItsHarnesssRule(t *testing.T) {
 	}
 }
 
-// Every Oh My Pi launch names the model the pod's overlay puts on the `default` role, resuming or
-// not: @default is Oh My Pi's own name for that role, and without the flag a resumed session runs
-// the session file's recorded model. From Oh My Pi 18.18.6 of the fork
-// (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
+// Every Oh My Pi launch of a role whose settings name no model names the model the pod's overlay
+// puts on the `default` role. @default is Oh My Pi's own name for that role. A resumed launch names
+// it too, since without the flag a resumed session runs the session file's recorded model. A role
+// of `roles` that names a model is launched with that model instead. From Oh My Pi 18.18.6 of the
+// fork (upstream oh-my-pi #18534), a resumed launch under this role alias appends a replacement
 // `model_change` for its resolved model, which later launches without the flag read.
 // (TestTheResumedAgentRunsTheConfiguredModel measures that durable replacement on the real
 // binary.) Its place in the argv is fixed here, after the two extension roots and before
-// `--resume`. A Claude role's command is claudelaunch's and names no model at all.
+// `--resume`. A Claude role's command is claudelaunch's and names a model only where a role of
+// `roles` names one.
 func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -3760,6 +4092,9 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	resuming := workerSpec(t)
 	resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 	resumed := launchOf(t, r, resuming)
+	modelled := workerSpec(t)
+	modelled.Model = "checker-model"
+	named := launchOf(t, r, modelled)
 	for _, tc := range []struct {
 		name string
 		l    launch
@@ -3771,10 +4106,19 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
 			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
+			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},
 	} {
 		if got := tc.l.agentArgv(r.agent); !slices.Equal(got, tc.want) {
 			t.Errorf("%s runs %q, want %q", tc.name, got, tc.want)
 		}
+	}
+	modelledClaude := claudeWorkerSpec(t)
+	modelledClaude.Model = "checker-model"
+	if claude := launchOf(t, r, modelledClaude).agentArgv(r.agent); !slices.Contains(claude, "--model") ||
+		claude[slices.Index(claude, "--model")+1] != "checker-model" {
+		t.Errorf("the Claude pod's command for a spec naming its role's model = %q, want it to hold --model checker-model", claude)
 	}
 	if claude := launchOf(t, r, claudeWorkerSpec(t)).agentArgv(r.agent); slices.Contains(claude, "--model") {
 		t.Errorf("the Claude pod's command %q names a model, want claudelaunch's own command", claude)

@@ -51,7 +51,8 @@ type Change struct {
 // Field names one field of an issue that a state change can move.
 type Field string
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// The seven fields Dispatch observes of an issue, named as the state route serves them. stepRole is
+// the role of the running step of an issue at step or held from it, a role the deployment defines.
 const (
 	FieldPhase     Field = "phase"
 	FieldTree      Field = "tree"
@@ -59,18 +60,19 @@ const (
 	FieldWaitingOn Field = "waitingOn"
 	FieldClaim     Field = "claim"
 	FieldHold      Field = "hold"
+	FieldStepRole  Field = "stepRole"
 )
 
 // Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldHold}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldHold, FieldStepRole}
 
 // FieldChange is one field a write moved. Role names the claim's role on a claim or hold change,
 // and is empty on a change of any other field. Old and New are the field's values before and after
 // the write, each encoded as the state route serves it at that issue: a phase string, a tree key, a
 // slot's index, the waitingOn object, a claim's state, a claim's hold ("operator" or "controller"),
-// or null where the issue holds none (and as Old on the issue's first write). They are raw JSON so
-// that a null stays null and a value is the route's own encoding. A change carries both, so a nil
-// value is refused: null is written as null (Null).
+// the running step's role, or null where the issue holds none (and as Old on the issue's first
+// write). They are raw JSON so that a null stays null and a value is the route's own encoding. A
+// change carries both, so a nil value is refused: null is written as null (Null).
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`

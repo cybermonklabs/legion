@@ -800,11 +800,11 @@ func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 	carried := []string{"PATH=/bin", MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
 	served := metadataEnv(slices.Clone(carried), address)
 	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
-		if got := envValue(served, name); got != address {
+		if got := shimwire.EnvValue(served, name); got != address {
 			t.Errorf("served: %s=%q, want %q", name, got, address)
 		}
 	}
-	if got := envValue(served, "PATH"); got != "/bin" {
+	if got := shimwire.EnvValue(served, "PATH"); got != "/bin" {
 		t.Errorf("served: PATH=%q, want the carried /bin", got)
 	}
 	for _, env := range [][]string{carried, {"PATH=/bin"}} {

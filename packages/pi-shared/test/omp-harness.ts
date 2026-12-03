@@ -722,6 +722,14 @@ function ompEnv(options: { readonly home: string; readonly bin?: string }): Reco
   };
 }
 
+/** `file`, for a `--preload` word a case writes into a child's `BUN_OPTIONS`, in whichever form
+ *  the case writes it. Bun splits `BUN_OPTIONS` on whitespace, so a path that holds any is refused,
+ *  naming it, rather than handed to the child as two words. */
+export function bunOptionsPath(file: string): string {
+  if (/\s/.test(file)) throw new Error(`BUN_OPTIONS cannot carry the preload's path ${file}`);
+  return file;
+}
+
 /** The transcript files under `sessions`, oldest first: one per life of a session, each named
  *  `<timestamp>_<sessionId>.jsonl`, which sorts chronologically. */
 async function transcripts(sessions: string): Promise<string[]> {

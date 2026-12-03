@@ -2264,7 +2264,8 @@ func pidsOf(conns []*pgx.Conn) []int32 {
 // the listener pings a connection only once its LISTEN has succeeded there, and a recorded
 // connection runs no other statement before it (store.Pool.Listener hands the listener a new
 // connection, hijacked from a pool that keeps none idle, so the pool never pings it). The wait
-// ends on that backend's LISTEN, and its one bound is the test binary's deadline.
+// ends on that backend's LISTEN; the wait is the shared one (testwait.Until), at its own pace, and
+// its one bound is the test binary's deadline.
 func waitListening(t *testing.T, database *store.Store, what string, dials *listenerDials) {
 	t.Helper()
 	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
