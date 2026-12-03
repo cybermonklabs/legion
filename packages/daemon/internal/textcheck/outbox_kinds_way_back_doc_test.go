@@ -8,8 +8,8 @@ package textcheck
 import "testing"
 
 // The way back of the release that keeps the outbox's kinds in a table stands in two files: the
-// header of store migration 20261202144739_outbox_kinds, which ships the block with the migration,
-// and a fenced block of docs/rollbacks/20261202144739_outbox_kinds.md, under "Rolling back the
+// header of store migration 20261203030347_outbox_kinds, which ships the block with the migration,
+// and a fenced block of docs/rollbacks/20261203030347_outbox_kinds.md, under "Rolling back the
 // release that keeps the outbox's kinds in a table", which is where an operator reads it at a
 // rollback. internal/store's
 // TestTheOutboxKindsWayBackWritesTheCheckFromTheTableAndTheMigrationAppliesAgain runs the header's
@@ -19,13 +19,13 @@ import "testing"
 const (
 	// outboxKindsVersion is the migration whose header carries the block, which migrations.WayBack
 	// reads it by and whose name the embedded set gives (migrationNames).
-	outboxKindsVersion = 20261202144739
+	outboxKindsVersion = 20261203030347
 	// outboxKindsWayBackSection is the heading of the rollback file's section that gives the way
 	// back.
 	outboxKindsWayBackSection = "Rolling back the release that keeps the outbox's kinds in a table"
 	// outboxKindsWayBackMark is the line that deletes the migration's version row, which no other
 	// rollback's block carries.
-	outboxKindsWayBackMark = "delete from schema_version where version = 20261202144739;"
+	outboxKindsWayBackMark = "delete from schema_version where version = 20261203030347;"
 )
 
 // The rollback file's way back of the release that keeps the outbox's kinds in a table is the

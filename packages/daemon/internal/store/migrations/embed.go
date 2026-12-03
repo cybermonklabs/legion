@@ -58,13 +58,13 @@ const StepRecordsRollForward = 20261117064152
 // and OutboxKinds with it.
 const TaskCopies = 20261202072600
 
-// OutboxKinds is the version of 20261202144739_outbox_kinds.up.sql, which puts the outbox's kinds
+// OutboxKinds is the version of 20261203030347_outbox_kinds.up.sql, which puts the outbox's kinds
 // in the table outbox_kinds, the forty-one of TaskCopies's check, and holds outbox.kind to it by a
 // foreign key in place of outbox_kind_check, and whose header carries that release's way back
 // (WayBack). It stands above every migration that writes outbox_kind_check, so a test that builds
 // the database of a release below one of them leaves this version out too: applied before them,
 // it would leave each to write the check again beside the foreign key.
-const OutboxKinds = 20261202144739
+const OutboxKinds = 20261203030347
 
 // WayBack is the way back the header of migration version carries, as an operator runs it with
 // the daemon stopped: the header's last paragraph, which is its "-- " comment lines after the last

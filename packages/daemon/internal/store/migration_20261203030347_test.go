@@ -14,7 +14,7 @@ import (
 // to read that block names it.
 const outboxKindsRelease = "the release that keeps the outbox's kinds in a table"
 
-// outboxKindKey is the foreign key from outbox.kind to outbox_kinds that 20261202144739 adds in
+// outboxKindKey is the foreign key from outbox.kind to outbox_kinds that 20261203030347 adds in
 // place of outbox_kind_check.
 const outboxKindKey = "outbox_kind_fkey"
 
@@ -48,7 +48,7 @@ func withoutTheKindCheck(shape []string) []string {
 	})
 }
 
-// 20261202144739 puts the outbox's kinds in the table outbox_kinds and holds outbox.kind to it by a
+// 20261203030347 puts the outbox's kinds in the table outbox_kinds and holds outbox.kind to it by a
 // foreign key, in place of the check outbox_kind_check. The database is one the release before
 // wrote, migrated through every version below this one, with a pending row of each kind its check
 // admits, each read off the check (admittedOutboxKinds) and each on an issue of its own with a
@@ -119,7 +119,7 @@ func TestMigrationOutboxKindsKeepsEveryRowAndAdmitsTheKindsOfTheTable(t *testing
 	}
 }
 
-// The way back of 20261202144739, the last paragraph of its header (migrations.WayBack), writes
+// The way back of 20261203030347, the last paragraph of its header (migrations.WayBack), writes
 // outbox_kind_check again from the rows of outbox_kinds, so the check admits exactly the kinds the
 // table holds, one a later migration inserted among them, and it drops the foreign key, the table
 // and the version row. The database is built with every migration below this one, whose shape is

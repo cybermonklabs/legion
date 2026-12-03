@@ -34,7 +34,7 @@ var stepRecordReleaseKinds = []string{
 // role-holders publication's list (20261116165926), which this version stands above. After it the
 // row is queued, and so is every kind the constraint already named, since the migration rewrites
 // the list whole and a kind left out would stop its own effect. A kind that is none is still
-// refused, after the whole set by the outbox kinds' foreign key (20261202144739, SQLSTATE 23503),
+// refused, after the whole set by the outbox kinds' foreign key (20261203030347, SQLSTATE 23503),
 // which replaces the check. The rows the release before it left pending — the role-holders
 // publication and the merge-queue kinds its lists added among them, each on an issue and with a
 // payload of its own — come through the migration whole: the same id, kind, issue, payload,

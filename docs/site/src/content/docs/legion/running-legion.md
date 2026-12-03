@@ -388,14 +388,14 @@ for the accounts the profile its command names lists, each an account of the sec
 
 `--webhook-url` becomes the Envoy App's webhook. That App's webhook secret is the listener's
 `ENVOY_GITHUB_WEBHOOK_SECRET`, its client id is Dispatch's `DISPATCH_APP_CLIENT_ID`, and its
-private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The review App's id
-is the listener's `ENVOY_REVIEWER_APP_ID` and Dispatch's `DISPATCH_REVIEWER_APP_ID`; set both,
-because with `DISPATCH_REVIEWER_APP_ID` unset Dispatch's CI reconcile pass records no `tester` or
-`architect` check run. The id of the App that writes `legion-verdict` is the listener's
-`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to one value, because
-the listener leaves that App's check suites out of the CI record and Dispatch's CI reconcile pass
-would otherwise write the App's completed suite back, which publishes a settled head a second
-time. Store the private keys where `github_apps.<role>` and
+private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The implement App
+writes `legion-verdict`: its id, from `<out>/implement.json`, is the listener's
+`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it. The listener and
+Dispatch's CI reconcile pass take a `tester` or `architect` check run only from that App and no
+`legion-verdict` run from any App, and leave that App's own check suites out of the CI record; a
+pass that did not would write the App's completed suite back, which publishes a settled head a
+second time. While either is unset, its program reads the former name, `ENVOY_REVIEWER_APP_ID` or
+`DISPATCH_REVIEWER_APP_ID`, in its place. Store the private keys where `github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
 `https://github.com/apps/<slug>/installations/new` on the same repositories.
 
@@ -861,7 +861,11 @@ What each part is for:
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
   lease it needs. The daemon finds each App's installations itself. `installations` (owner to
   installation id) is optional, and an App with `token_command` takes none, since the command's
-  release names each installation.
+  release names each installation. The daemon refuses one App for both roles at boot, since the
+  workflow tells the reviewer's reviews by the review App's login. `one_app_for_both_roles: true`
+  lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
+  Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
+  other deployment.
 - **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
   document), `criteria` (its Verification document) and `spec` (its primary document), in the
   order a person approves them. No phase of the tree starts, no released child starts and no
@@ -1715,6 +1719,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
   held lifecycle rows: none
+  refused issue branches: none
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
@@ -1862,6 +1867,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   A shell command Oh My Pi backgrounded (a plain one still running after about a minute, or at
   once when a message is steered into the turn) is an ended call here while its process runs on:
   `none` says no agent is parked in a call, not that nothing runs on its machine.
+
+  The `refused issue branches` block names each issue whose branch row was refused for good.
+  Each line gives the row, what it wrote, the refusal's kind, when, and the row's error.
+  The block says none when none stands.
 
   The `webhook App missing` lines name each served repository Dispatch's GitHub App is not known
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say

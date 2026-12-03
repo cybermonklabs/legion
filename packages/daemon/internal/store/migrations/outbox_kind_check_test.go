@@ -10,7 +10,7 @@ import (
 // kindCheckWriters are the migrations whose statements write outbox_kind_check at the base of the
 // outbox kinds' slice: the thirty-three from 0020_hold_reason_and_controller_notice, the first, up
 // to the task copies' 20261202072600_task_copies, the last, and the outbox kinds' own
-// 20261202144739_outbox_kinds, which replaces the check with a foreign key to outbox_kinds. They
+// 20261203030347_outbox_kinds, which replaces the check with a foreign key to outbox_kinds. They
 // are the only migrations that may write it.
 var kindCheckWriters = []string{
 	"0020_hold_reason_and_controller_notice.up.sql",
@@ -46,7 +46,7 @@ var kindCheckWriters = []string{
 	"20261201223437_done_by_checks.up.sql",
 	"20261201223438_merged_new_work.up.sql",
 	"20261202072600_task_copies.up.sql",
-	"20261202144739_outbox_kinds.up.sql",
+	"20261203030347_outbox_kinds.up.sql",
 }
 
 // insertAKind is the statement a migration that adds an outbox kind runs in place of writing

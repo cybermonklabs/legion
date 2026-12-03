@@ -29,7 +29,7 @@ type OutboxKind string
 
 // The kinds the outbox's rows carry. The store holds each in the table outbox_kinds, which the
 // outbox's foreign key refers to, so a row of a kind the table does not hold is refused (store
-// migration 20261202144739_outbox_kinds). A new kind's payload type and that type's OutboxKind
+// migration 20261203030347_outbox_kinds). A new kind's payload type and that type's OutboxKind
 // method go in a file of their own, record/outbox_<kind>.go, rather than after the last type of
 // this file, and its migration inserts its one row into outbox_kinds and rewrites no list. Its
 // constant, its lane's line in laneKinds and its decode case still join the lists in this file.
@@ -2093,13 +2093,14 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The five fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them.
 const (
 	StateFieldPhase     = stateevent.FieldPhase
 	StateFieldTree      = stateevent.FieldTree
 	StateFieldSlot      = stateevent.FieldSlot
 	StateFieldWaitingOn = stateevent.FieldWaitingOn
 	StateFieldClaim     = stateevent.FieldClaim
+	StateFieldStepRole  = stateevent.FieldStepRole
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).

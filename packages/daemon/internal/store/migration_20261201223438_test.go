@@ -36,13 +36,14 @@ const (
 // each open request, each issue whose merge read was pending, and each issue whose confirmation
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
-// the merge-unread notices, and keeps every other notice. The outbox kinds' way back and then the
-// task copies' run before it, since those migrations stand above this one: the outbox kinds'
-// writes outbox_kind_check again from its table, and the task copies' writes it again after, over
-// the seeded merge read, which both lists keep. The store is migrated through the outbox kinds'
-// 20261202144739 and no migration above it, whose own way back would run before theirs, so it is
-// then exactly the store the release before migrated, every migration below this one, which is the
-// store that release boots on.
+// the merge-unread notices, and keeps every other notice. The ways back of the four migrations
+// above it run before it, newest first: the outbox kinds', which writes outbox_kind_check again
+// from its table, the branch refusals' and 20261202072700_pull_requests_by_task's, which write no
+// check, and the task copies', which writes the check again last, over the seeded merge read,
+// which both lists keep. The store is migrated through the outbox kinds' 20261203030347 and no
+// migration above it, whose own way back would run before theirs, so it is then exactly the store
+// the release before migrated, every migration below this one, which is the store that release
+// boots on.
 //
 // The negative controls are the migration absent, where each of the three is refused after Migrate
 // as before and the test fails at the first, and the way back without its restore of the defects'
@@ -117,6 +118,12 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
 			runTheOutboxKindsWayBack(t, conn)
+			if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+				t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+			}
+			if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
+				t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
+			}
 			runTheTaskCopiesWayBack(t, conn)
 			notices, err := conn.run(t, block, "")
 			if err != nil {
@@ -150,10 +157,11 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through the outbox kinds' 20261202144739, whose way back and then the task copies' run
-// first, in the guide's order, and no migration above it, whose own way back would run before
-// theirs. So the release before done-by-checks is the database of every migration below
-// 20261201223437.
+// migrated through the outbox kinds' 20261203030347, and the ways back of the four migrations above
+// this one run first, newest first, as a rollback runs them: the outbox kinds', the branch
+// refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
+// migration above 20261203030347, whose own way back would run before theirs. So the release
+// before done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
@@ -165,6 +173,12 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
 	runTheOutboxKindsWayBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
+	}
 	runTheTaskCopiesWayBack(t, conn)
 	if _, err := conn.run(t, blockA, "ACME"); err != nil {
 		t.Fatalf("run block A of the done-by-checks way back for ACME: %v", err)

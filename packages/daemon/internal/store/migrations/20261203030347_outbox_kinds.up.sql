@@ -1,4 +1,4 @@
--- 20261202144739_outbox_kinds.up.sql — the outbox's kinds as the rows of a table, outbox_kinds,
+-- 20261203030347_outbox_kinds.up.sql — the outbox's kinds as the rows of a table, outbox_kinds,
 -- which a foreign key from outbox.kind refers to, in place of the check outbox_kind_check.
 --
 -- The check was one list. Each migration that added an outbox kind wrote it again whole, so two
@@ -45,7 +45,7 @@
 --   end if;
 -- end $$;
 -- drop table if exists outbox_kinds;
--- delete from schema_version where version = 20261202144739;
+-- delete from schema_version where version = 20261203030347;
 -- commit;
 create table outbox_kinds (
   kind text primary key

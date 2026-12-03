@@ -218,16 +218,18 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // of the merge holds (20261129041016), the controller publication (20261201022639, beside
 // 20261201022640, which adds controllers.publication_revision), the done-by-checks and
 // merged-new-work migrations and then the task copies (20261202072600), whose list, written after
-// every other, is the last word of the check, and the outbox kinds (20261202144739), which put that
+// every other, is the last word of the check, and the outbox kinds (20261203030347), which put that
 // list in the table outbox_kinds and replace the check with a foreign key to it. The database the
 // test builds records none of the twelve, and the upgrade applies all of them whatever the newest
 // version it records is: Store.apply asks each migration whether its own version is recorded. A
 // version above migrations.OutboxKinds is one of the set with no line of its own: a migration that
-// adds a kind after 20261202144739 inserts its row into outbox_kinds, which the database the test
+// adds a kind after 20261203030347 inserts its row into outbox_kinds, which the database the test
 // builds lacks, so the test leaves out each such version too, and the upgrade applies it.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion:  true,
+	dropMergeHoldsVersion: true,
+	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
+	branchRefusalsVersion:  true,
 	20261201022639:         true,
 	20261201022640:         true,
 	doneByChecksVersion:    true,
@@ -252,7 +254,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // (20261201022639), the done-by-checks and merged-new-work migrations and then the task copies
 // (20261202072600) over those rows, and `ADD CONSTRAINT … CHECK` validates the rows the table
 // holds, so a list that left any of the eight kinds out would fail Migrate (SQLSTATE 23514) and
-// leave the daemon unable to boot. The outbox kinds (20261202144739) then put the task copies'
+// leave the daemon unable to boot. The outbox kinds (20261203030347) then put the task copies'
 // list in the table outbox_kinds, whose foreign key validates those rows too. After the upgrade
 // the outbox refuses a merge_holds_changed row, the kind 20261126110259 adds: the removal's list,
 // the controller publication's, the done-by-checks and merged-new-work lists and the task copies'
