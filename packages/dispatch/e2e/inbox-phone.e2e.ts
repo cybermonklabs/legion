@@ -5,7 +5,14 @@
  * screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`).
  */
 import { CONTROL } from "../web/src/components/control-names";
-import { createAsk, createIssue, createProject, resolveAsk } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  requestApproval,
+  resolveAsk,
+  withOpenedAsk,
+} from "./api";
 import { control } from "./filters";
 import { inboxSearchBox } from "./inbox-filter";
 import {
@@ -18,6 +25,7 @@ import {
 } from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
+import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { settledState } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
@@ -157,6 +165,13 @@ async function phonePage(user: BrowserContext): Promise<Page> {
   const page = await user.newPage();
   await page.setViewportSize(PHONE_SCREEN);
   return page;
+}
+
+/** The opened item's More, in its strip. */
+function moreControl(page: Page): Locator {
+  return readingView(page)
+    .locator("[data-inbox-reading-bar]")
+    .getByRole("button", { exact: true, name: "More" });
 }
 
 /** A phone's page on the Inbox at `path`, once its list draws `rows` rows. */
@@ -593,6 +608,90 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
+  } finally {
+    await alice.close();
+  }
+});
+
+// INFRA-3135, round 43, from the goal red team's finding 1
+// (dispatch://INFRA-3135/comment/5b987fe1-a61b-4730-8db9-c7ce8216c61d): More takes Escape wherever
+// the focus is, so with More open the search bar `$mod+k` opened under it lost its first Escape to
+// More, and stayed open. The bar opening from outside More closes More first, and a Snooze's
+// list in More with it, as it closes every shared panel: the bar's Escape then closes the bar
+// alone, and the focus goes back to More, not to the body.
+// SLOW(>=2s): a question seeded, then its More opened twice under the bar's key.
+test("on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Lease handover" });
+  const ask = await createAsk(issue.key, { question: "Ship the handover?" }, session);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/", 1);
+    await selectRow(page, ask.id);
+    const more = moreControl(page);
+    const snooze = readingView(page).locator("[data-inbox-snooze]");
+    const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
+    const bar = page.getByRole("dialog", { name: "Search" });
+    const mod = await modKey(page);
+    for (const from of ["More", "a Snooze's list in More"] as const) {
+      await more.click();
+      await expect(more).toHaveAttribute("aria-expanded", "true");
+      if (from === "More") {
+        await snooze.focus();
+      } else {
+        await snooze.click();
+        await expect(list).toBeVisible();
+      }
+      await page.keyboard.press(`${mod}+k`);
+      await expect(bar).toBeVisible();
+      await expect(
+        more,
+        `from ${from}: the bar opened and left More open under it`
+      ).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+
+      await page.keyboard.press("Escape");
+      await expect(bar, `from ${from}: the bar's Escape left the bar open`).toHaveCount(0);
+      await expect(more).toHaveAttribute("aria-expanded", "false");
+      await expect(more, `from ${from}: the bar's Escape left the focus off More`).toBeFocused();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// INFRA-3135, round 43, from the goal red team's finding 1: Request changes is drawn inside More,
+// and its Escape reached More first, which hid with the dialog in it and left the dialog open.
+// While a dialog drawn in More stands open, Escape is the dialog's: it closes the dialog alone,
+// More stays open, and the focus goes back to Request changes.
+// SLOW(>=2s): a document's approval requested, then its item's Request changes opened in More.
+test("on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/", 1);
+    await selectRow(page, requested.ask.id);
+    const head = await headControls(page);
+    const more = moreControl(page);
+    const request = head.getByRole("button", { exact: true, name: "Request changes" });
+    await request.click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await expect(dialog.getByLabel("Reason")).toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(dialog, "Escape in Request changes left the dialog open").toHaveCount(0);
+    await expect(more, "Escape in Request changes closed More").toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
+    await expect(readingView(page).locator("[data-inbox-more-menu]")).toBeVisible();
+    await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
   } finally {
     await alice.close();
   }

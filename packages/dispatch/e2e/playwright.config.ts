@@ -466,6 +466,12 @@ const parallelProjects = [
   // The events the engine fires for a socket the server closes right after the handshake, where
   // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
   // retired-build row, whose socket Dispatch closes with 4002 as it opens.
+  // The view chooser's rows in `issue-page-d` (INFRA-3135's rounds 41 and 43), each closing its
+  // menu with the focus on the control it belongs to: Space on its checked choice, for which this
+  // engine sends no click; a second press on its control, whose press and click this engine
+  // orders by its own focus rule for a pressed button; and Outline pressed while its menu is
+  // open, the press taking no focus as Safari's takes none, so the sheet's Escape reads where
+  // this engine leaves the focus.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
@@ -495,8 +501,9 @@ const parallelProjects = [
   // placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
   // reason box and answer box.
   // So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
-  // the two Snooze refusals that must wrap without widening the page, and the phone reading view
-  // row that answers, reviews and hands on a question.
+  // the two Snooze refusals that must wrap without widening the page, the phone reading view
+  // row that answers, reviews and hands on a question, and the two rows in which a dialog meets
+  // More (the search bar opened over it, Request changes opened in it), as on an iPhone.
   // This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
   // titles select only those rows. Playwright reads an array of regexes as OR
   // (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
@@ -520,6 +527,8 @@ const parallelProjects = [
       /on a phone an opened item's strip comes first in the focus order/,
       /on a phone f opens the search and h opens More/,
       /on a phone a question withdrawn while the reader answers it/,
+      /on a phone the search bar's key over an open More/,
+      /on a phone Escape in Request changes opened from More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
     ],
@@ -620,6 +629,10 @@ const parallelProjects = [
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
+  // The view chooser's rows in `issue-page-d` (INFRA-3135's round 41), each closing its menu with
+  // the focus on its control: Space on its checked choice, for which this engine sends the
+  // press's click where Chromium and WebKit send none, and a second press on its control, whose
+  // press and click this engine orders by its own focus rule for a pressed button.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",

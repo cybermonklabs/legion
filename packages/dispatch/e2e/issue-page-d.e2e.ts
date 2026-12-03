@@ -867,8 +867,11 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
 // (dispatch://INFRA-3135/comment/39ca3233-f128-4e22-b899-4fd7da85d154): a pointer press on the
 // view chooser's control while its menu is open closes the menu with the focus back on the
 // control, as the old chooser did. The menu holds the focus on its checked choice, and the press
-// closes it, so a close that does not give the focus back leaves it on the body.
-test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control", async ({
+// closes it, so a close that does not give the focus back leaves it on the body. It runs in
+// Firefox and WebKit by the view chooser's clause above each of those projects
+// (e2e/playwright.config.ts).
+// SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
+test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
   browser,
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
@@ -894,11 +897,52 @@ test("below 1280 px a second press on the view chooser's control closes its menu
   });
 });
 
+// INFRA-3135, round 43, from the goal red team's finding 3
+// (dispatch://INFRA-3135/comment/5b987fe1-a61b-4730-8db9-c7ce8216c61d): below 1024 px a press on
+// Outline while the view chooser's menu is open closes the menu, whose choice held the focus, and
+// opens the outline sheet. Safari focuses no button a pointer presses, so the focus was on the
+// body as the sheet opened, and the sheet's Escape left it there. The row presses Outline as
+// Safari does, its mousedown taking no focus, in each engine, and runs in WebKit by the view
+// chooser's clause above that project (e2e/playwright.config.ts).
+// SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
+test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1023, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      const outline = outlineControl(page);
+      await outline.evaluate((button) =>
+        button.addEventListener("mousedown", (event) => event.preventDefault())
+      );
+      await outline.click();
+      const sheet = outlineSheet(page);
+      await expect(sheet).toBeVisible();
+      await expect(
+        openMenu(page),
+        `at ${width} px the press on Outline left the view chooser's menu open`
+      ).toHaveCount(0);
+
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+      await expect(
+        outline,
+        `at ${width} px the sheet's Escape left the focus off Outline`
+      ).toBeFocused();
+    }
+  });
+});
+
 // INFRA-3135's round-41 tester: Space on the view that is on, in the open view chooser's menu,
 // closes the menu with the focus on the control and changes nothing, as Enter does there and as
 // Space did on the old chooser's `menuitemradio` buttons. The choices are radios now, and a radio
 // that is already checked takes Space as no change: Firefox sends the press's click, which closes
 // the menu, while Chromium and WebKit send none, so the menu stays open in those two engines.
+// It runs in Firefox and WebKit by the view chooser's clause above each of those projects
+// (e2e/playwright.config.ts).
 test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
   browser,
 }) => {
