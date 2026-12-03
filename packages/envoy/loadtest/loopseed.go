@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
-	"flag"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -983,11 +982,13 @@ func loopRehearsal(p *loopPlan, n int) *loopPlan {
 // record a Dispatch deployment must hold to carry the loop, from the embedded source file and the
 // seed alone.
 func runLoopSeedPlan(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-plan", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-plan", "[flags]\n\nPlans the Verified Linux spec loop's seed without a stack. Writes loopseed.plan.json with\nproposals, documents and threads. The default path is under $LOADTEST_ROOT.")
 	seed := fs.Uint64("seed", 1, "the seed of every size the plan draws")
 	out := fs.String("out", "", "the plan's path (default $LOADTEST_ROOT/loopseed.plan.json)")
 	rehearsal := fs.Int("rehearsal", 0, "plan the first n proposals alone, for a rehearsal on a stack too small for the whole seed (0: the whole seed)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

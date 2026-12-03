@@ -25,7 +25,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -1117,7 +1116,7 @@ func printStepCheck(w io.Writer, sc *stepCheck, clauses []stepClause) int {
 // runStepCheck judges one step directory against A3 and exits non-zero when a clause fails, and
 // when the step is set aside: its own files then say neither pass nor fail.
 func runStepCheck(args []string) error {
-	fs := flag.NewFlagSet("step-check", flag.ExitOnError)
+	fs := newCommandFlagSet("step-check", "")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen step-check <step dir>")
 		fmt.Fprintln(fs.Output(), "  One step directory judged against acceptance A3 of dispatch://INFRA-988: every offered")
@@ -1126,7 +1125,9 @@ func runStepCheck(args []string) error {
 		fmt.Fprintln(fs.Output(), "  or a fail for each criterion of R8.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() != 1 {
 		fs.Usage()
 		return fmt.Errorf("name one step directory")

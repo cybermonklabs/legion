@@ -170,7 +170,81 @@ func (c runConfig) loopPlanID() string {
 }
 
 func runLoad(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newCommandFlagSet("run", `-out <dir> -events <rate> -requests <rate> [flags]
+
+Measures one load step against a test stack. There are no positional arguments.
+
+Workloads:
+  -source requests (default) sends synthetic writes and weighted GETs. Give -sessions.
+  -event-mix accepts a preset or kind=weight,... with relative weights. A zero or
+    omitted weight disables a kind. The baseline kinds are comment, anchored, reply,
+    edit and upload. The loop seed adds verdict, requirement and status.
+  -route-mix rows are: <weight> <caller> <person|agent> GET <path template>.
+    Weights must be positive. Blank lines and # comments are ignored. Templates
+    use seed values such as {key}, {project}, {artifact_id} or {key_ref}.
+  With both -seed and -loop-seed, -baseline-events and -baseline-requests allocate
+    a portion of each total to the baseline. The loop receives the remainder,
+    using -loop-event-mix and -route-mix. Both populations share the step's
+    sessions, and summary.json reports their results separately and together.
+  -source replay sends a bundle's logged writes and planned reads using -replay-*.
+  -source mix drives a mix from loadgen mix-fetch on a copy from loadgen copy.
+    Use -mix, -copy and the rate or session multipliers to scale it.
+  Replay and mix both require -events 0 and -requests 0. They set their own
+    sessions and do not take -schedule. Use loadgen replay-plan to count them offline.
+
+Schedule and recovery:
+  -schedule 1x:60s,5x:60s,1x:120s scales event and request rates, not sessions or
+  editors. Warm-up stays at 1x. The schedule sets the window, and an explicit
+  -duration must match. Recovery uses whole 10 s windows after the last drop.
+  A window recovers with at least 99% request success, 95% event commits and a
+  request p99 at most twice the reference. The recovery time is the start of the
+  first window after which all the remaining windows also recover.
+
+Set-aside rule:
+  The step is neither a pass nor a failure if either generator sends more than
+  10% over its schedule in any measured second (minimum denominator 10).
+  Arrivals at most 100 ms late count in their scheduled second. Warm-up bursts
+  are not judged. A workload due to run that recorded no scheduled arrivals
+  also sets the step aside. The command still exits 0 and records why.
+
+Delivery latency:
+  Times issue-topic receipts of a write's primary event from client send,
+  request arrival, and database commit. Arrival comes from HTTP tracing and
+  includes server queueing before the commit. Commit timing needs the trigger
+  from loadgen seed-finish and Postgres track_commit_timestamp. A failed read
+  of the commit rows leaves those measurements unavailable and fails the step.
+
+Files under -out:
+  meta.json records the window, build and arguments with credentials redacted.
+  summary.json records counts, latencies, resources, pacing and recovery.
+  samples.json records 5 s resource samples. run.log records progress and failures.
+  arrivals.json records per-second schedule and sends. accept-backlog.json
+  records listener backlog and TCP opens.
+  relay-frames.csv records consumer deliveries. lost-pairs.json records up to
+  1,000 lost event/session pairs when there are losses. envelope-*.json holds
+  sample receipts. -live-resume adds reconnects.json. -probe writes probe.json.
+  Profiles include cpu.pprof, heap.pprof, heap.txt and goroutines.txt. Replay
+  also captures heap-start.pprof, heap-end.pprof and end_state.json. Heap
+  sampling during the window is off unless -heap-samples is set.
+  Run loadgen tables for TABLES.md and pprof tops.
+
+Target guard:
+  The stack and seed default to files under $LOADTEST_ROOT, otherwise
+  ${TMPDIR:-/tmp}/dispatch-loadtest. Never use the pod's live listener or production.
+  -allow-foreign requires explicit endpoints and credential files from the test
+  copy. -metrics is optional and does not fall back to the local stack.
+  Use mode-600 files with -token-file, -listener-token-file and -pg-file.
+  -pg accepts only a URL without a password. Do not pass credentials in arguments.
+  Before writing, the guard checks Dispatch and the listener's tokens, and
+  checks the NATS server name when one is configured. For -restart-at on the
+  local stack, invoke through stack.sh loadgen (sets LOADTEST_STACK_SH).
+
+Other environment:
+  LOADTEST_NO_RESUME=1 omits relay resume points from session registrations.
+  LOADTEST_SERVER_CPUS, LOADTEST_SERVER_CPU_COUNT and LOADTEST_GENERATOR_CPUS
+  record CPU pinning from the shell driver. LOADTEST_GOMAXPROCS gives the replay
+  report Dispatch's processor count when it cannot read Dispatch's GOMAXPROCS.
+`)
 	var ef endpointFlags
 	ef.register(fs)
 	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")
@@ -221,7 +295,7 @@ func runLoad(args []string) error {
 	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 
@@ -1875,7 +1949,7 @@ const consumersPerSession = 2
 // The judgement is on the difference, the end count minus the start count, and that difference
 // counts the consumers that exist because of this step. It is the number the step owns: the
 // start count is the population the step inherited, the listener's durable and Dispatch's among
-// it, and `stack.sh loadgen run` resets nothing (README.md, "Event kinds"), so an earlier run's
+// it, and `stack.sh loadgen run` resets nothing, so an earlier run's
 // consumers stand in it too. The end count holds that population as well as the step's own work,
 // so judging it holds a step to a server it did not make, and refuses a healthy step of one or
 // two sessions, whose standing consumers alone reach the bound.

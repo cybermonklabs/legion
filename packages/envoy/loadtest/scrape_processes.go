@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -37,7 +36,7 @@ type podEntry struct {
 }
 
 func runScrapeProcesses(args []string) error {
-	fs := flag.NewFlagSet("scrape-processes", flag.ExitOnError)
+	fs := newCommandFlagSet("scrape-processes", "")
 	targets := fs.String("targets", "", "the headless Service host:port of the Dispatch pods, dispatch-pods.<ns>.svc:<metrics port> (required)")
 	interval := fs.Duration("interval", judgeScrapeInterval, "how often each address is scraped")
 	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {address, start_time, ended, final_log, unstamped})")
@@ -49,7 +48,9 @@ func runScrapeProcesses(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "loadgen judge-input assembles.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

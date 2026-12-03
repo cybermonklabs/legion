@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"hash"
 	"io"
@@ -38,11 +37,11 @@ type packPart struct {
 }
 
 func runReplayPack(args []string) error {
-	fl := flag.NewFlagSet("replay-pack", flag.ContinueOnError)
+	fl := newCommandFlagSet("replay-pack", "-in <bundle dir> -out <part prefix> [flags]\n\nPacks a replay bundle as deterministic zstd tar parts. Writes numbered part files\nand prints the byte counts and SHA-256 checksums as JSON.")
 	in := fl.String("in", "", "bundle directory")
 	out := fl.String("out", "", "part prefix: parts are <prefix>.part00, .part01, ...")
 	partSize := fl.String("part-size", "24MiB", "largest part, in bytes or with a KiB, MiB or GiB suffix")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *in == "" || *out == "" {
@@ -185,9 +184,9 @@ func (s *splitWriter) abort() {
 }
 
 func runReplayUnpack(args []string) error {
-	fl := flag.NewFlagSet("replay-unpack", flag.ContinueOnError)
+	fl := newCommandFlagSet("replay-unpack", "-out <dir> <part file>...\n\nUnpacks the numbered parts from loadgen replay-pack into -out. Pass the parts in order.")
 	out := fl.String("out", "", "directory to unpack into")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *out == "" || fl.NArg() == 0 {

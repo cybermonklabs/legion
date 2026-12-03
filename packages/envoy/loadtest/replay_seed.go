@@ -11,7 +11,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"maps"
@@ -71,7 +70,7 @@ const (
 )
 
 func runReplaySeed(args []string) error {
-	fs := flag.NewFlagSet("replay-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-seed", "-bundle <dir> -db <name> [flags]\n\nRecreates a replay bundle's initial state through the Dispatch API. Resumes using public.loadtest_replay_ids.\nThe stack defaults to $LOADTEST_ROOT/stack.json. Use -ops-log for a CSV of writes.")
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")
@@ -79,7 +78,7 @@ func runReplaySeed(args []string) error {
 	workers := fs.Int("workers", 3, "issues seeded in parallel")
 	opsLog := fs.String("ops-log", "", "CSV file with one row per write")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the fallback-anchor and file-byte generators")
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -406,7 +405,7 @@ func runMixFetch(args []string) error {
 // its Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
 // static source and no wait.
 func mixFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := flag.NewFlagSet("mix-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("mix-fetch", "")
 	fromFlag := fs.String("from", "", "the day's start, RFC3339 at a whole UTC hour (required)")
 	toFlag := fs.String("to", "", "the day's end, RFC3339, 24 hours after -from (required)")
 	out := fs.String("out", "", "the directory mix-<day>.json and MIX-<day>.md are written to (required)")
@@ -424,7 +423,9 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 		_, _ = fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -376,7 +375,7 @@ func readCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.Tok
 // cloudSQLCPUCommand is loadgen cloudsql-cpu with where its access tokens come from: the command
 // takes them from googleTokenSource, a test from a static source.
 func cloudSQLCPUCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
-	fs := flag.NewFlagSet("cloudsql-cpu", flag.ExitOnError)
+	fs := newCommandFlagSet("cloudsql-cpu", "")
 	step := fs.String("step", "", "the step directory whose meta.json gives the window (required)")
 	project := fs.String("project", "", "the Google project the instance lives in (required)")
 	instance := fs.String("instance", "", "the Cloud SQL instance's name, which resource.labels.database_id carries as <project>:<instance> (required)")
@@ -390,7 +389,9 @@ func cloudSQLCPUCommand(args []string, tokenSource func(context.Context) (oauth2
 		fmt.Fprintln(fs.Output(), "and writes their means and every sample as cloudsql-cpu.json.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

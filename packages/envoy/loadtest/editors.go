@@ -515,7 +515,7 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 			// draws from whether or not it is sent, so two runs offer the same arrivals; where an
 			// update lands in the document comes from another. An editor types at its own rate
 			// from the step's start to the window's end: a -schedule's factors multiply the
-			// events and the requests, not the editors (README.md, "Load schedule and recovery").
+			// events and the requests, not the editors (see loadgen run -h).
 			positions := rand.New(rand.NewPCG(st.cfg.rngSeed, 1<<32+uint64(i)))
 			updates := 0
 			typing := []rateSegment{{from: st.start, rate: cfg.rate}}

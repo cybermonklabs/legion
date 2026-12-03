@@ -266,7 +266,7 @@ func samplerRun(t *testing.T, heapSamples bool, d time.Duration) ([]string, []sa
 // TestSamplerAsksDispatchForNoHeapProfile: Dispatch writes any heap profile itself, so a heap read
 // in the window is charged to the CPU the harness measures for Dispatch - the text form this
 // sampler once read was about half of it (46-51% over six runs) - and measures the harness's own
-// sampling (README.md, "Why the harness reads no heap profile in the window"). Without
+// sampling (dispatch://INFRA-514/artifact/loadtest-historical-readings-2026-10-md). Without
 // -heap-samples the sampler must ask Dispatch for its goroutine profile and for no form of
 // /debug/pprof/heap. Only the sampler is driven here: the binary profiles at the window's edges
 // (heap-start.pprof and heap-end.pprof in runReplay, heap.pprof and heap.txt in step.profile)

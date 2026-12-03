@@ -190,14 +190,16 @@ func (f *seedFinishFlags) resolve() error {
 }
 
 func runSeedFinish(args []string) error {
-	fs := flag.NewFlagSet("seed-finish", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-finish", "")
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]")
+		fmt.Fprintln(fs.Output(), "Waits for the seed's outbox and block index, and for embeddings when -url is given.")
+		fmt.Fprintln(fs.Output(), "Vacuums the seeded database and installs the commit-time trigger. Use -embed-progress to write a progress record.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

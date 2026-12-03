@@ -554,10 +554,10 @@ func (f *loopSeedExportFlags) resolve() error {
 // runLoopSeedExport writes what a run needs to drive a written loop seed: the id map joined to the
 // plan it was written from.
 func runLoopSeedExport(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-export", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-export", "-plan <file> (-pg <url> | -pg-file <file>) [flags]\n\nReads the seed ID mapping from Postgres. Writes loopseed.seed.json with the IDs, quote rows and search terms for loadgen run -loop-seed.")
 	var f loopSeedExportFlags
 	f.register(fs)
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 

@@ -37,7 +37,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -371,7 +370,7 @@ func (h *stubEmbedHosts) Set(value string) error {
 // caller sets lg. It is a function of its own so a test reads the options a command line resolves
 // to without serving on them.
 func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
-	fs := flag.NewFlagSet("stub-embed", flag.ExitOnError)
+	fs := newCommandFlagSet("stub-embed", "")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to serve https on")
 	var key string
 	var keyGiven removedFlag
@@ -387,7 +386,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 		fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return stubEmbedOptions{}, err
 	}
 	// The key is a credential, so it is read from its file before anything else is judged

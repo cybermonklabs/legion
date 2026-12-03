@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -438,7 +437,7 @@ func runVMSample(args []string) error {
 // by ending ctx once the file holds the readings it waits for, not after a span that a loaded
 // machine can use up before the first reading.
 func sampleVMs(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("vm-sample", flag.ExitOnError)
+	fs := newCommandFlagSet("vm-sample", "")
 	out := fs.String("out", "", "the cgroup.jsonl to append every sample to (required)")
 	var targets vmTargets
 	fs.Var(&targets, "vm", "a sampled VM, <user@host:role[=cgroup dir][,role...]>; repeatable. A role with no directory is read at "+vmCgroupRoot+"/<role>, and the machine's own series takes the role "+vmMachineRolePrefix+"<host>")
@@ -451,7 +450,9 @@ func sampleVMs(ctx context.Context, args []string) error {
 		fmt.Fprintln(fs.Output(), "the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	sshFields := strings.Fields(*sshCmd)
 	switch {
 	case fs.NArg() > 0:

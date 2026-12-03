@@ -4,7 +4,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -366,13 +365,15 @@ func readJSONFile(path string, v any) error {
 }
 
 func runRestartReport(args []string) error {
-	fs := flag.NewFlagSet("restart-report", flag.ExitOnError)
+	fs := newCommandFlagSet("restart-report", "-run <step dir> [flags]\n\nReads the relay frames, restart timings and backlog summary from a listener restart step.\nPrints the backlog and duplicate report as JSON and writes restart-report.json.")
 	run := fs.String("run", "", "the run directory (relay-frames.csv, restart.json, backlog.json)")
 	framesPath := fs.String("frames", "", "relay-frames.csv path (default <run>/relay-frames.csv)")
 	restartPath := fs.String("restart", "", "restart.json path (default <run>/restart.json)")
 	backlogPath := fs.String("backlog", "", "backlog.json path (default <run>/backlog.json)")
 	out := fs.String("out", "", "where to write the report (default <run>/restart-report.json)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *run == "" {
 		return errors.New("-run is required: the directory restart-step.sh wrote")
 	}

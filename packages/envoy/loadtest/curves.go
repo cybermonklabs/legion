@@ -5,7 +5,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -976,14 +975,32 @@ func fmtFloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 // --- the command ----------------------------------------------------------------------------
 
 func runCurves(args []string) error {
-	fs := flag.NewFlagSet("curves", flag.ExitOnError)
+	fs := newCommandFlagSet("curves", "-out <dir> [-series "+strings.ReplaceAll(curveSeriesNames(), " or ", "|")+`] <step dir>...
+
+Reads the step directories and writes CURVES.md and curves.csv (measurements and pass
+results), KNEES.md (where the series stops passing), and refine.txt (one next factor
+per line). With an hour step it also writes TREND.md (measurements over time).
+
+Pass rule: commit at least 95% of offered writes, send at least 95% of target requests
+with at least 99% 2xx, and deliver with p99 from arrival at most 1,000 ms. Container
+mean CPU must be below 90% of its limit. Dispatch's median pool acquire waiters must
+be zero. The step must not have failed, and cgroup.json must record Dispatch.
+The loop series also requires no lost loop-session notifications and, on Cloud SQL,
+mean instance CPU below 90% of its vCPUs. A loop step with generator CPU at least
+70% of capacity or missing generator measurements is void. Neither a void nor a
+set-aside step counts as a pass or a failure.
+
+Knee rule: in factor order, a judged failure after a pass is a knee. So is a
+failure at the first judged factor. Control, hour, small-Postgres and failed runs
+do not enter the knee series. For each pass/fail bracket wider than 1x (cluster)
+or 0.5x (loop), refine.txt proposes an untried factor near the midpoint in 0.5x
+increments, with at most two refinements per grid bracket.
+`)
 	out := fs.String("out", "", "the directory that receives CURVES.md, curves.csv, KNEES.md, refine.txt and, with an hour step, TREND.md (required)")
 	seriesName := fs.String("series", clusterSeries.name, "the series rule these steps are judged by, "+curveSeriesNames()+": its grid, how narrow a knee's bracket is refined to, the criteria of its Pass table, and whether a starved generator voids a step")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen curves -out <dir> [-series "+strings.ReplaceAll(curveSeriesNames(), " or ", "|")+"] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	if *out == "" || fs.NArg() == 0 {
 		fs.Usage()
 		return fmt.Errorf("name -out and at least one step directory")

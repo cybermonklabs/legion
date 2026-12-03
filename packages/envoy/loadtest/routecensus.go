@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"net/http"
 	"os"
@@ -47,7 +46,7 @@ func runRouteCensus(args []string) error {
 // routeCensusCommand is loadgen route-census with where its access tokens come from, how far apart
 // its Logging reads go, and its clock, which the default end is today's start by.
 func routeCensusCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing, now func() time.Time) error {
-	fs := flag.NewFlagSet("route-census", flag.ExitOnError)
+	fs := newCommandFlagSet("route-census", "")
 	days := fs.Int("days", 30, "how many whole UTC days before -to the census reads")
 	out := fs.String("out", "", "the directory ROUTE-CENSUS-<date>.md is written to (required)")
 	var views []string
@@ -65,7 +64,9 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 		_, _ = fmt.Fprintln(fs.Output(), "log held, the routes with no call, and every route with the mix's requests a day.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))

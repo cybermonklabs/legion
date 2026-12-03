@@ -10,7 +10,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -477,7 +476,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 }
 
 func runPGStatements(args []string) error {
-	fs := flag.NewFlagSet("pg-statements", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-statements", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgStatementsFileName+")")
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, ranked by the increase of their total execution time")
@@ -493,7 +492,7 @@ func runPGStatements(args []string) error {
 		fmt.Fprintln(fs.Output(), "pg_locks, and on SIGTERM reads every row again and writes the ranked increases and those waits as "+pgStatementsFileName+".")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
@@ -554,7 +553,7 @@ const (
 )
 
 func runPGSize(args []string) error {
-	fs := flag.NewFlagSet("pg-size", flag.ExitOnError)
+	fs := newCommandFlagSet("pg-size", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgSizeFileName+")")
 	phase := fs.String("phase", "", "start, before the load, or end, after it (required)")
@@ -567,7 +566,7 @@ func runPGSize(args []string) error {
 		fmt.Fprintln(fs.Output(), "Writes the database's size into "+pgSizeFileName+": -phase start writes start_bytes, -phase end adds end_bytes.")
 		fs.PrintDefaults()
 	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {

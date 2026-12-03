@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"maps"
 	"math"
@@ -30,15 +29,32 @@ type stepData struct {
 }
 
 func runTables(args []string) error {
-	fs := flag.NewFlagSet("tables", flag.ExitOnError)
+	fs := newCommandFlagSet("tables", `[-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...
+
+Writes TABLES.md and prints it. The tables cover events, delivery, requests
+(including by route), pacing and accept backlog, write latency, and resources.
+They cover pools and admission, session delivery, listener and NATS, locks and
+transaction IDs, live frames and reconnects, restarts, mentions, editors and
+rooms, and recovery. A two-population step adds a breakdown by population.
+A replay adds a Replay table.
+
+Marks:
+  (below 95%)           The step sent less than 95% of its target request rate.
+  (dispatch exited)    Dispatch exited during the step. Other process names can appear here.
+  (commit rows not read)  The commit-time query failed. Commit-derived cells show -.
+  (<n> failed reads)    The sampler or probe missed n readings. Unmeasured cells show -, not zero.
+  (set aside)           The generator did not keep or record its schedule. No pass or failure.
+
+Unless -tops=false, also writes cpu.top.txt (own time), cpu.cum.txt (cumulative
+time), heap.top.txt (in-use bytes), and goroutines.summary.txt beside the
+corresponding profiles and dump. -bin defaults to $LOADTEST_ROOT/bin/envoy-dispatch.
+`)
 	out := fs.String("out", "", "TABLES.md path (default: <dir>/TABLES.md for one step directory, ./TABLES.md for several)")
 	bin := fs.String("bin", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch"), "Dispatch binary the profiles came from (omitted when absent)")
 	tops := fs.Bool("tops", true, "write each step directory's pprof tops and goroutines.summary.txt")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		fs.Usage()

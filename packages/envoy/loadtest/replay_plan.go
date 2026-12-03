@@ -1406,10 +1406,19 @@ type replayPlanOutput struct {
 }
 
 func runReplayPlan(args []string) error {
-	fs := flag.NewFlagSet("replay-plan", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-plan", `-replay-inputs <bundle dir> [flags]
+       loadgen replay-plan -source mix -mix <file> -copy <file> [flags]
+
+Prints JSON counts of the actions and requests a replay would send without
+connecting to a stack or downloading a bundle. Use the same -replay-* flags
+and -rng-seed as loadgen run.
+
+With -source mix it counts requests, sessions, polls and live sockets over
+-duration, using the run's saved-mix flags. See replay-plan -source mix -h.
+`)
 	rf := registerReplayFlags(fs)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the issue sampling, the reads and the upload split")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

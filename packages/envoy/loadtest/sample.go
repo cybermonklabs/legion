@@ -76,7 +76,7 @@ const (
 // Postgres connections, Dispatch's goroutines and pool waiters, its /metrics, NATS /varz and
 // /jsz, and the pull-request counts of the pull spy. It reads no heap profile unless heapSamples
 // is set: the profile is written inside Dispatch, so the harness would charge its own sampling
-// to the process it measures (README.md, "Why the harness reads no heap profile in the window").
+// to the process it measures (see loadgen run -h).
 // With it, Dispatch's heap is read on its own every 15 s (readHeaps), so that a slow read of a
 // large heap delays no sample. A failed Postgres, pprof, metrics or NATS /varz read is marked in
 // its sample (sample.FailedReads); a /jsz read that fails leaves its keys out of the sample. At

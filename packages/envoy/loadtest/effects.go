@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -252,14 +251,16 @@ func missedFrames(subs []effectsSubscriber) int {
 }
 
 func runEffects(args []string) error {
-	fs := flag.NewFlagSet("effects", flag.ExitOnError)
+	fs := newCommandFlagSet("effects", "")
 	step := fs.String("step", "", "the step directory whose "+effectsInputFile+" the run wrote (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen effects -step <step dir>")
 		_, _ = fmt.Fprintln(fs.Output(), "Judges the run's six effects from the step's "+effectsInputFile+" and prints each gated measure.")
 		fs.PrintDefaults()
 	}
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	switch {
 	case fs.NArg() > 0:
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
