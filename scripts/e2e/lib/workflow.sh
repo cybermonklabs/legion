@@ -777,6 +777,9 @@ merge_when_clean() {
       note "$repo_name#$pr is armed ($armed; mergeStateStatus $pull_request_merge_state): no hand merge, waiting for it to land"
     fi
     [ -n "$pull_request_armed" ] || [ "$pull_request_merge_state" != CLEAN ] || break
+    # The bound is checked after the read, never before the first one: SECONDS counts whole seconds,
+    # so a check before it can find a short bound already spent, and the timeout would have no read
+    # to name.
     ((SECONDS - started < bound)) || break
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
@@ -1421,7 +1424,7 @@ worker_notices() {
   while IFS=$'\t' read -r f role; do
     jq -R -r --arg file "${f##*/}" --arg role "$role" '
       fromjson? | select(.customType == "envoy-message") | (.content | tostring)
-      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step|base-merged) on [^\\n]*)")
+      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-merged-into-base|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step|base-merged) on [^\\n]*)")
       | "\($file) \($role) \(.summary)"' "$f"
   done < <(worker_sessions "$1")
 }

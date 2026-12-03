@@ -203,7 +203,7 @@ func (p *ghPasser) write(b []byte) {
 	}
 }
 
-// ghDebugFilter reads gh's standard error under GH_DEBUG (feed, then finish at its end), counts
+// ghDebugFilter reads gh's standard error under GH_DEBUG (Write, then finish at its end), counts
 // each request its request lines name, and passes on every byte but the lines GH_DEBUG adds,
 // in order. A debug line is written whole and ends in a newline, but an `at` line may follow a
 // partial line of gh's own (a progress text): it is read at the end of any line, and every other
@@ -236,7 +236,9 @@ const ghHoldMax = 16 << 10
 // is far shorter.
 const ghBegunMax = 512
 
-func (f *ghDebugFilter) feed(p []byte) {
+// Write reads p, the next bytes of gh's standard error, and takes them whole: it answers len(p)
+// and no error, whether or not the caller took what it passed on (ghPasser).
+func (f *ghDebugFilter) Write(p []byte) (int, error) {
 	f.held = append(f.held, p...)
 	buf := f.held
 	for len(buf) > 0 {
@@ -254,6 +256,7 @@ func (f *ghDebugFilter) feed(p []byte) {
 		buf = buf[end+1:]
 	}
 	f.held = f.held[:copy(f.held, buf)]
+	return len(p), nil
 }
 
 // finish passes on what is left at the end of the stream.
@@ -261,6 +264,18 @@ func (f *ghDebugFilter) finish() {
 	f.pass(f.held)
 	f.held = nil
 	f.flushErrorLine()
+}
+
+// ghDebugged is env with GH_DEBUG, under which gh writes its request lines on its standard error,
+// and the maker of the filter that reads that stream (ghDebugFilter) over out, which takes gh's own
+// bytes, and record, which takes the counts. Both readers of a gh's standard error under GH_DEBUG
+// take the two from here, so neither hands gh GH_DEBUG without the filter that takes its lines
+// out: runGhChild's stream copy (newGhStreamCopy) and the guard's in-process visibility read
+// (ghGuardRead), which makes a filter, with a record, at each run of its gh. It appends to env.
+func ghDebugged(env []string) ([]string, func(out ghPasser, record *ghCallRecord) *ghDebugFilter) {
+	return append(env, "GH_DEBUG="+ghDebugValue), func(out ghPasser, record *ghCallRecord) *ghDebugFilter {
+		return &ghDebugFilter{ghPasser: out, state: ghRequestState{record: record}}
+	}
 }
 
 // partialHold is how many bytes at the end of a partial line could start a debug line, which the
@@ -355,7 +370,7 @@ func (f *ghDebugFilter) pass(b []byte) {
 }
 
 // ghRequestCounter reads `gh api --verbose`'s standard output, the caller's own output, which it
-// passes on whole as it comes (feed), and counts each request httpretty's lines there name: each
+// passes on whole as it comes (Write), and counts each request httpretty's lines there name: each
 // a line of its own, never one in the response's body that merely holds such text.
 type ghRequestCounter struct {
 	ghPasser
@@ -366,7 +381,10 @@ type ghRequestCounter struct {
 	long bool
 }
 
-func (c *ghRequestCounter) feed(p []byte) {
+// Write reads p, the next bytes of gh's standard output, and takes them whole: it answers len(p)
+// and no error, whether or not the caller took them (ghPasser).
+func (c *ghRequestCounter) Write(p []byte) (int, error) {
+	n := len(p)
 	c.write(p)
 	for len(p) > 0 {
 		end := bytes.IndexByte(p, '\n')
@@ -376,7 +394,7 @@ func (c *ghRequestCounter) feed(p []byte) {
 			} else {
 				c.line, c.long = c.line[:0], true
 			}
-			return
+			return n, nil
 		}
 		if !c.long && len(c.line)+end+1 <= ghHoldMax {
 			c.state.read(append(c.line, p[:end+1]...), true, false)
@@ -384,6 +402,7 @@ func (c *ghRequestCounter) feed(p []byte) {
 		c.line, c.long = c.line[:0], false
 		p = p[end+1:]
 	}
+	return n, nil
 }
 
 func (c *ghRequestCounter) finish() {}
@@ -447,7 +466,7 @@ var ghPipe = os.Pipe
 type ghStreamCopy struct {
 	read, write, out *os.File
 	reader           interface {
-		feed([]byte)
+		io.Writer
 		finish()
 	}
 	exited atomic.Bool
@@ -456,8 +475,10 @@ type ghStreamCopy struct {
 
 // newGhStreamCopy makes the pipe for the stream streams names and sets it on child, with all that
 // stream asks: the descriptor of this process's it copies, the reader, and, for gh's standard
-// error, GH_DEBUG in child's environment. Where it makes none it leaves child as it was.
-func newGhStreamCopy(record *ghCallRecord, streams ghStreams, child *exec.Cmd) (*ghStreamCopy, error) {
+// error, GH_DEBUG in child's environment. Where tail is not nil and the stream is gh's standard
+// error, what the filter passes on is kept in tail too, as it reaches the caller (runGhChild reads
+// gh's TLS handshake timeout line off it). Where it makes none it leaves child as it was.
+func newGhStreamCopy(record *ghCallRecord, streams ghStreams, child *exec.Cmd, tail *ghStderrTail) (*ghStreamCopy, error) {
 	target, stream := 2, &child.Stderr
 	if streams == ghStreamsVerbose {
 		target, stream = 1, &child.Stdout
@@ -475,13 +496,15 @@ func newGhStreamCopy(record *ghCallRecord, streams ghStreams, child *exec.Cmd) (
 	}
 	s := &ghStreamCopy{read: read, write: write, out: out, done: make(chan struct{})}
 	passer := ghPasser{out: out, onFail: func() { _ = read.Close() }}
-	state := ghRequestState{record: record}
 	switch streams {
 	case ghStreamsVerbose:
-		s.reader = &ghRequestCounter{ghPasser: passer, state: state}
+		s.reader = &ghRequestCounter{ghPasser: passer, state: ghRequestState{record: record}}
 	default:
-		s.reader = &ghDebugFilter{ghPasser: passer, state: state}
-		child.Env = append(slices.Clone(child.Env), "GH_DEBUG="+ghDebugValue)
+		if tail != nil {
+			passer.out = io.MultiWriter(out, tail)
+		}
+		env, filter := ghDebugged(slices.Clone(child.Env))
+		child.Env, s.reader = env, filter(passer, record)
 	}
 	*stream = write
 	return s, nil
@@ -514,7 +537,7 @@ func (s *ghStreamCopy) started() {
 			}
 			n, err := s.read.Read(buf)
 			if n > 0 {
-				s.reader.feed(buf[:n])
+				_, _ = s.reader.Write(buf[:n])
 			}
 			if err != nil {
 				break

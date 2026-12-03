@@ -1,8 +1,7 @@
 package daemon
 
-// The boot's waits for GitHub's rate limit on its App calls (c-boot-mint-rate-limit): the tests of
-// the start's rate-limit waits, the clock they run on (limitClock), the stand-in answers that refuse
-// the start for the limit (spentUntil), and the readers of the lines the start writes for each wait.
+// Tests of boot's GitHub App rate-limit waits, with a clock that advances
+// instead of sleeping and GitHub answers that refuse reads until reset.
 
 import (
 	"context"
@@ -19,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -156,16 +157,16 @@ func TestABootWaitsOutARateLimitOnTheAppKeyProofAndServesAfterTheReset(t *testin
 	}
 }
 
-// GitHub's 403 naming its rate limit in its message alone, with calls left in its headers, is a
-// rate limit to the start's key proof too (c-boot-mint-rate-limit case 2, on the key proof). It
-// names no time, so the start waits a minute, says so, and serves after it. Before, the start read
-// it as GitHub's answer about the App and exited at the first attempt. The minute is on a clock of
-// the test's own (limitClock).
+// A 403 naming the primary limit with calls left in the headers gives no
+// reset time. Boot waits a minute and serves without reporting a stop.
 func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing.T) {
-	t.Parallel()
 	calls, clock := limitCalls()
 	var refusals atomic.Int64
-	tokens, _ := appTokensWith(t, discoveredOnAcme, func(w http.ResponseWriter, r *http.Request) bool {
+	apps, server, _ := appStandIn(t, discoveredOnAcme, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/installation/repositories" {
+			_, _ = io.WriteString(w, `{"repositories":[]}`)
+			return true
+		}
 		if !keyProofRead(r) || refusals.Add(1) > 1 {
 			return false
 		}
@@ -176,9 +177,11 @@ func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing
 		_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 7.","status":"403"}`)
 		return true
 	})
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.GitHubApps = apps
 	logs := &syncBuffer{}
 	started := clock.Now()
-	if err := bootsOn(t, workflowConfig(t, workflowNATS(t)), tokens, calls, 90*time.Second, slog.New(slog.NewJSONHandler(logs, nil))); err != nil {
+	if err := bootsOrExitsOn(t, cfg, nil, server.URL, 90*time.Second, slog.New(slog.NewJSONHandler(logs, nil)), calls); err != nil {
 		t.Fatalf("boot = %v, want it to wait out the rate limit GitHub's message names and serve", err)
 	}
 	if took := clock.Now().Sub(started); took < time.Minute {
@@ -188,6 +191,22 @@ func TestABootWaitsOutARateLimitNamedOnlyByItsMessageOnTheAppKeyProof(t *testing
 	// can show a little under the minute decided; never more.
 	if wait := loggedDuration(t, oneRateLimitWait(t, logs.String(), "GitHub App key proof"), "wait"); wait <= time.Minute-time.Second || wait > time.Minute {
 		t.Errorf("the wait line's wait = %s, want 1m0s, the wait for a refusal that names no time", wait)
+	}
+	st, err := store.Open(t.Context(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var notices, marks int
+	if err := st.Pool().QueryRow(t.Context(), `select
+		(select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3),
+		(select count(*) from processed_events where source = $3 and event_id like $4)`,
+		string(record.OutboxKindControllerNotice), cfg.Project, string(record.BoundaryRefusedNotice),
+		fmt.Sprintf("%q:", cfg.Project)+"%").Scan(&notices, &marks); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 0 || marks != 0 {
+		t.Errorf("boot that served after rate limiting wrote %d boundary_refused notices and %d processed_events marks, want neither", notices, marks)
 	}
 }
 

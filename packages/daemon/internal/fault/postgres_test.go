@@ -22,7 +22,7 @@ import (
 // TestThePostgresPolicySortsEachErrorTheServerGives does not generate policy
 // answers by parsing messages. Its live cases ask PostgreSQL or pgx for the
 // actual error. The companion cases hold the identities that are expensive or
-// unsafe to produce on a shared test server, and the old policy tables' rows.
+// unsafe to produce on a shared test server.
 func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 	t.Parallel()
 	t.Run("live PostgreSQL", testLivePostgresPolicy)
@@ -216,8 +216,7 @@ func startupRefusal(t *testing.T, code string) error {
 	return err
 }
 
-// testPostgresCodes keeps the rows of store's open and claim-refusal tests and
-// supervise's owed-write test that depend only on a SQLSTATE or a passed code.
+// testPostgresCodes checks each operation's SQLSTATE or passed-code rows.
 func testPostgresCodes(t *testing.T) {
 	for _, row := range []struct {
 		code            string
@@ -255,6 +254,8 @@ func testPostgresCodes(t *testing.T) {
 		err := startupRefusal(t, code)
 		checkSQLState(t, err, code, "")
 		checkPostgres(t, fault.ClaimWrite, err, fault.Transient, code)
+		checkFault(t, fault.PostgresCode(fault.ClaimWrite, "row_rule", err),
+			fault.PostgresBoundary, fault.ClaimWrite, fault.Transient, code, err)
 	}
 	checkPostgres(t, fault.ClaimWrite, &pgconn.PgError{Code: "4"}, fault.Transient, fault.UnknownCode)
 	checkPostgres(t, fault.ClaimWrite, context.DeadlineExceeded, fault.Transient, "deadline_exceeded")
@@ -269,6 +270,10 @@ func testPostgresCodes(t *testing.T) {
 	}
 	checkFault(t, fault.PostgresCode(fault.ClaimWrite, fault.WritesWait, io.EOF), fault.PostgresBoundary, fault.ClaimWrite, fault.Transient, fault.WritesWait, io.EOF)
 	checkPostgres(t, fault.SchemaProbe, &pgconn.PgError{Code: "42703"}, fault.Transient, fault.UnknownCode)
+
+	noState := &pgconn.PgError{}
+	checkPostgres(t, fault.StoreOpen, noState, fault.Permanent, "server_refused")
+	checkPostgres(t, fault.Transact, noState, fault.Permanent, "server_error")
 }
 
 // testPostgresOpenTransport covers non-SQL store-open failures, including
@@ -321,7 +326,9 @@ func testPostgresOpenTransport(t *testing.T) {
 		{"invalid handshake", &net.OpError{Op: "local error", Err: errors.New("unexpected message")}, fault.Permanent, "tls_refused"},
 		{"certificate required after refused dial", errors.Join(network, remote), fault.Permanent, "tls_refused"},
 		{"QUIC alert", tls.AlertError(40), fault.Permanent, "tls_refused"},
+		{"server answer before TLS and network", errors.Join(network, remote, &pgconn.PgError{Code: "53300"}), fault.Transient, "53300"},
 		{"caller stopped", context.Canceled, fault.Permanent, "canceled"},
+		{"unrecognized open failure", errors.New("no recognized cause"), fault.Permanent, "open_refused"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			checkPostgres(t, fault.StoreOpen, fmt.Errorf("opening: %w", row.err), row.class, row.code)
@@ -381,6 +388,7 @@ func testSessionStoreRepair(t *testing.T) {
 		{"FATAL", "", "57P01", fault.Permanent, "57P01"},
 		{"PANIC", "", "XX000", fault.Permanent, "XX000"},
 		{"ERROR", "FATAL", "", fault.Permanent, "FATAL"},
+		{"FATAL", "", "42P01", fault.Permanent, "42P01"},
 		{"FATAL", "ERROR", "42P01", fault.Gone, "42P01"},
 		{"ERROR", "", "42P01", fault.Gone, "42P01"},
 		{"ERROR", "", "42704", fault.Transient, "unknown"},

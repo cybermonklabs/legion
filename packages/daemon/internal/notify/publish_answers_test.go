@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
@@ -96,7 +96,7 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 	"403-capability": {listener: capturedListener, reading: readRefusedByHolder,
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
-		status: 403, errorHas: fault.EnvoyPublishDeniedPrefix},
+		status: 403, errorHas: listenerwire.PublishDeniedPrefix},
 	"413-forward-too-large": {listener: capturedListener, reading: readMessageRefused,
 		status: 413, errorHas: "max payload"},
 	"500-claim-unreadable": {listener: capturedListener, reading: readRetried,

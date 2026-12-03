@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const NATSBoundary Boundary = "nats"
@@ -22,34 +23,37 @@ const (
 	NATSAckProgress    Op = "nats_ack_progress"
 )
 
-func busError(code string, class Class, target error) rule {
-	return rule{code, class, func(err error) bool { return errors.Is(err, target) }}
+func busError(input string, class Class, target error) rule[error] {
+	return rule[error]{input: input, class: class, matches: func(err error) bool { return errors.Is(err, target) }}
 }
 
 var natsConsumerGone = busError("consumer_not_found", Gone, jetstream.ErrConsumerNotFound)
 
-var natsPolicy = [...]ruleRow{
-	{NATSConnect, Log, []rule{
+var natsPolicy = [...]ruleRow[error]{
+	{NATSConnect, Log, []rule[error]{
 		busError("permission_violation", Permanent, nats.ErrPermissionViolation),
 		busError("authorization_violation", Permanent, nats.ErrAuthorization),
-		{"tls_alert", Permanent, TLSAlert},
+		{input: "tls_alert", class: Permanent, matches: tlsalert.In},
 		busError("no_servers", Transient, nats.ErrNoServers),
-		{"network_operation", Transient, func(err error) bool { var opErr *net.OpError; return errors.As(err, &opErr) }},
+		{input: "network_operation", class: Transient, matches: func(err error) bool {
+			var opErr *net.OpError
+			return errors.As(err, &opErr)
+		}},
 	}},
 	// A seed or no credential cannot wait out a refused connection. A daemon
 	// service token can: the auth service may be unable to read the issuer's
 	// keys, and the NATS server answers that as any other authorization refusal.
-	{NATSServiceAuth, Log, []rule{busError("authorization_violation", Transient, nats.ErrAuthorization)}},
-	{NATSAsync, Log, []rule{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
-	{NATSStreamGet, Controller, []rule{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
-	{NATSConsumerGet, Controller, []rule{natsConsumerGone}},
+	{NATSServiceAuth, Log, []rule[error]{busError("authorization_violation", Transient, nats.ErrAuthorization)}},
+	{NATSAsync, Log, []rule[error]{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
+	{NATSStreamGet, Controller, []rule[error]{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
+	{NATSConsumerGet, Controller, []rule[error]{natsConsumerGone}},
 	// No answer before the deadline is ambiguous: NATS does not answer a
 	// delete the user's grant denies, and a slow server may yet delete it.
-	{NATSConsumerDelete, Controller, []rule{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},
-	{NATSMessageGet, Controller, []rule{busError("message_not_found", Gone, jetstream.ErrMsgNotFound)}},
+	{NATSConsumerDelete, Controller, []rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},
+	{NATSMessageGet, Controller, []rule[error]{busError("message_not_found", Gone, jetstream.ErrMsgNotFound)}},
 	// A progress signal does not set ackd (nats.go's ackReply does that only
 	// for other ack types). This means the handler already ended the message.
-	{NATSAckProgress, Controller, []rule{busError("message_already_acknowledged", Gone, jetstream.ErrMsgAlreadyAckd)}},
+	{NATSAckProgress, Controller, []rule[error]{busError("message_already_acknowledged", Gone, jetstream.ErrMsgAlreadyAckd)}},
 }
 
 // NATS sorts bus errors without replacing the error the caller returns or logs.
@@ -61,7 +65,12 @@ var natsPolicy = [...]ruleRow{
 // Without it a bare deadline is indistinguishable from a JetStream call that
 // got no answer. Neither makes startup wait. Only a recognized transient does.
 func NATS(op Op, err error) Error {
-	return classifyRules(NATSBoundary, op, err, natsPolicy[:])
+	if err != nil {
+		if failure := classifyRules(NATSBoundary, op, err, natsPolicy[:], err); failure != nil {
+			return *failure
+		}
+	}
+	return Error{Boundary: NATSBoundary, Op: op}
 }
 
 func natsOperations() []Operation {

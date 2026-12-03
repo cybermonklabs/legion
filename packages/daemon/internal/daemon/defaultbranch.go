@@ -188,6 +188,7 @@ func (d *defaultBranches) fetch(ctx context.Context, repo ghrepo.Repository) (gh
 	served := d.repos.serving(repo)
 	lease, err := d.tokens.Token(ctx, appauth.Implement, served.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, d.tokens, err)
 		return ghbranch.Repository{}, fmt.Errorf("mint the implement App token to read the default branch of %s: %w", served, err)
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(d.githubAPI, served)}

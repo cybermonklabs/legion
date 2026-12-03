@@ -173,8 +173,10 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
 	// to, the text written with it and each label it chose, and the body of a reply, all of them
-	// stored texts the table holds the trees of. A row of a slice still being appended to is a row
-	// the reader must not hold the address of.
+	// stored texts the table holds the trees of. The reply is a comment, so its body is read in
+	// the body mode its write stored (displayTreeReader.body); the rest are an ask's, read in the
+	// latest one. A row of a slice still being appended to is a row the reader must not hold the
+	// address of.
 	for index := range response.Rows {
 		row := &response.Rows[index]
 		reader.text(&row.QuestionTree, row.Question)
@@ -183,7 +185,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			registerChosenLabels(reader, row.Answer)
 		}
 		if row.Reply != nil {
-			reader.text(&row.Reply.BodyTree, row.Reply.Body)
+			reader.body(&row.Reply.BodyTree, row.Reply.Body)
 		}
 	}
 	reader.resolve()

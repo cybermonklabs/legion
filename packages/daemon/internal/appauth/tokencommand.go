@@ -740,7 +740,7 @@ func (m *Manager) listInstallation(ctx context.Context, role AppRole, repo ghrep
 			return false, false, &TransientError{Err: fmt.Errorf("%s: %w", what, err)}
 		}
 		if fault.GitHub(fault.GitHubInstallationRepositories, response.StatusCode, nil, "") == fault.CallerFault {
-			return false, true, m.answered(response, refusalBody(response), fmt.Errorf("%s failed (401)", what))
+			return false, true, m.answered(fault.GitHubInstallationRepositories, response, refusalBody(response), fmt.Errorf("%s failed (401)", what))
 		}
 		if fault.GitHub(fault.GitHubREST, response.StatusCode, nil, "") != fault.NoFault {
 			return false, false, m.transient(fault.GitHubInstallationRepositories, response, refusalBody(response), fmt.Errorf("%s failed (%d)", what, response.StatusCode))

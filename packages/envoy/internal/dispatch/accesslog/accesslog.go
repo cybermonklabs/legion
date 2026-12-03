@@ -17,7 +17,10 @@
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. The text in
 // it a caller wrote - the method, the path, the Host, the session id a bearer names, the address a
-// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes.
+// proxy forwarded, the user agent and the page's build - is each clipped to fieldBytes (Clip). A
+// search's record names the caller the line names (Caller), and keeps the same cut of the text it
+// shares with it where a database column can store that text; where it cannot, the record
+// replaces first and then cuts (searchorigin).
 package accesslog
 
 import (
@@ -98,7 +101,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine.
+	// mu guards caller and search fields, which can be recorded from another goroutine, and read
+	// there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -312,6 +316,32 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// Caller is whom the authentication layer noted on ctx's request (Note), as the request's line
+// names them: the kind and the id of the last noting, the id as it was noted, before the line's
+// cut (Clip). A search's record reads it, so the record of a search and the line of its request
+// name one caller. A request nothing was noted on, a context no request made and one Detached
+// masks answer KindAnonymous and "", which is what the line of a request nothing was noted on
+// names.
+func Caller(ctx context.Context) (kind, id string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return KindAnonymous, ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.kind, rec.id
+}
+
+// MarkedClosedByClient reports whether ctx's request was marked closed by its client
+// (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
+// search's record reads it, so the record of a search and the line of its request name one
+// status. A context no request made and one Detached masks answer false. Call it on the
+// handler's goroutine, once the handler has written its answer, as the mark is set there.
+func MarkedClosedByClient(ctx context.Context) bool {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && rec.closedByClient
+}
+
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on every heartbeat
 // (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
@@ -440,15 +470,15 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	// fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes between
 	// them.
 	attrs := []any{
-		"method", clip(r.Method),
+		"method", Clip(r.Method),
 		"route", route,
-		"path", clip(r.URL.EscapedPath()),
+		"path", Clip(r.URL.EscapedPath()),
 		"caller_kind", kind,
-		"caller", clip(id),
-		"host", clip(r.Host),
-		"address", clip(address),
+		"caller", Clip(id),
+		"host", Clip(r.Host),
+		"address", Clip(address),
 		"peer", peerAddress(r),
-		"user_agent", clip(r.UserAgent()),
+		"user_agent", Clip(r.UserAgent()),
 		"status", status,
 		"elapsed_ms", elapsed.Milliseconds(),
 		"bytes", rec.written,
@@ -470,7 +500,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 		attrs = append(attrs, "search_fallback", searchFallback)
 	}
 	if build := pageBuild(route, r); build != "" {
-		attrs = append(attrs, "web_build", clip(build))
+		attrs = append(attrs, "web_build", Clip(build))
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
@@ -484,7 +514,7 @@ func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
-	return clip(r.RemoteAddr)
+	return Clip(r.RemoteAddr)
 }
 
 // pageBuild is the build a dashboard page names on r, served under route: its request header, else,
@@ -498,8 +528,12 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// clip cuts caller-written text to fieldBytes, dropping a rune the cut splits.
-func clip(text string) string {
+// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
+// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
+// search's record: its caller id and its client) keeps what the line names: byte for byte for text
+// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
+// replaced before the cut (searchorigin).
+func Clip(text string) string {
 	if len(text) <= fieldBytes {
 		return text
 	}

@@ -375,8 +375,6 @@ export function IssuePriorityLine({
       )}
       {advances.map((entry) => (
         <span className="flex min-w-0 items-center gap-1" key={entry.id}>
-          {/* The priority's title wraps inside its line rather than widening it; its words are
-              the person's who wrote it. */}
           <Link
             className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
             to={priorityPath(entry.id)}

@@ -374,14 +374,14 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		{"the entry's write", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
 			released := make(chan struct{})
 			t.Cleanup(func() { close(released) })
-			swapSessionBucket(t, rig.deps.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+			swapSessionBucket(t, rig.deps.consumers, rig.deps.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 				return stalledSessionEntryKV{stalledSessionGetKV{KeyValue: kv, key: sessionID, released: released}}
 			})
 			return nil
 		}},
 		{"the stream leader's read", func(t *testing.T, rig *edgeRig, sessionID string) <-chan context.Context {
 			started := make(chan context.Context, 1)
-			swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+			swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
 				stalled := stalledGapLeaderReadKV{KeyValue: old.Legacy(), leader: old, key: sessionID, started: started}
 				return bus.NewKeyValue(stalled, old.WatchHandle(), old.Streams())
 			})
@@ -449,7 +449,7 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			t.Fatalf("a jetstream context on the server that stops answering: %v", err)
 		}
 		t.Cleanup(server.Freeze(t))
-		swapSessionHandle(t, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
+		swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
 			return bus.NewKeyValue(old.Legacy(), old.WatchHandle(), frozen)
 		})
 

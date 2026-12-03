@@ -102,7 +102,8 @@ func takesNoPlan(group record.Assignment) bool {
 // its start (CarryPlan without carried): each task waits at no act, and the transition starts the
 // first step of its line. Where the owner gave none, the run takes the project's default steps
 // (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
-// telling names (tellPassedOver).
+// telling names (tellPassedOver). The task the run walks takes its branch in the transaction that
+// moves it into its first step (takeFirstPlan, startTaskCopy).
 //
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
@@ -141,22 +142,34 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
-// generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
-// none (defaultRows), a plan of another generation carried from its start (CarryPlan without
-// carried), and the generation's own rows kept as they are. planFirstStep and the stop of a task
-// before that step (taskStopped) take the first plan through it.
+// generation, gives the task the run walks its branch (startTaskCopy), and tells what passed over
+// earlier (tellPassedOver): the project's default steps for none (defaultRows), a plan of another
+// generation carried from its start (CarryPlan without carried), and the generation's own rows kept
+// as they are. planFirstStep and the stop of a task before that step (taskStopped) take the first
+// plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
-		version, tasks, steps := e.defaultRows(issue)
+		earlierSteps, err := e.store.PlanStepsOf(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		version, tasks, steps := e.defaultRows(issue, earlierSteps)
 		if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		stored = &record.StoredPlan{Version: version}
+		stored = &record.StoredPlan{Version: version, Tasks: tasks}
 	case stored.Version.Generation != issue.Generation:
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
+	}
+	task, err := stored.Task()
+	if err != nil {
+		return err
+	}
+	if err := e.startTaskCopy(ctx, tx, issue, task); err != nil {
+		return err
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }
@@ -189,12 +202,15 @@ func (e *Engine) passOverOwners(ctx context.Context, tx pgx.Tx, issue record.Iss
 // defaultRows is the plan of issue's run whose owner gave none, or whose experiment's group takes
 // no plan from its owner (passOverOwners): version 0 of the source default, given now, with no
 // document and no giver, and one task, default, whose block names no steps and so runs the
-// project's default steps (Config.DefaultSteps), waiting at no act.
-func (e *Engine) defaultRows(issue record.Issue) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
+// project's default steps (Config.DefaultSteps), waiting at no act. Its steps are named from
+// earlier, every plan_steps row of the issue (record.NameAgents), so a step keeps the name its place
+// had; while no plan names a key, each step is named for its role.
+func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: record.PlanSourceDefault, GivenAt: e.now()}
 	task := record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: defaultTask, BlockText: "The project's default steps.",
 		StepsByDefault: true, State: record.TaskWaiting}
-	return version, []record.PlanTask{task}, planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps)
+	steps := record.NameAgents(earlier, planSteps(issue.Key, issue.Generation, defaultTask, e.cfg.DefaultSteps), nil)
+	return version, []record.PlanTask{task}, steps
 }
 
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its

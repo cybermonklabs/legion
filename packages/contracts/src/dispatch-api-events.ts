@@ -170,6 +170,14 @@ export type DispatchEvent =
       readonly type: "project.access_changed";
       readonly payload: ProjectAccessChangedEventPayload;
     })
+  | (DispatchEventBase & {
+      readonly type: "project.controller_changed";
+      readonly payload: {
+        readonly previous_session: string | null;
+        readonly session: string | null;
+        readonly written_at: string;
+      };
+    })
   | (DispatchEventBase & { readonly type: "issue.created"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.updated"; readonly payload: IssueEventPayload })
   | (DispatchEventBase & { readonly type: "issue.closed"; readonly payload: IssueEventPayload })

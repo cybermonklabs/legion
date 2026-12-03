@@ -1,6 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import {
   api,
@@ -11,6 +11,7 @@ import {
 import { inboxQuery } from "../../api/queries";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
+import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -37,6 +38,7 @@ import {
   pageQuietText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
+  secondaryButton,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -68,9 +70,10 @@ import {
  * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
  * issue page's, by the role `main`'s colour has: a dialog is the page's paper inside its hairline
  * rule over the icon rail's dark, the one page colour dark in both schemes; its heading and a
- * review are the ink, the reviewer's reason and a label the muted grey, Close and a pending read
- * the quiet grey, a refusal the failed red; Approve and the
- * dialog's Request changes are filled with the ink, as the header's one filled control is, and
+ * review are the ink, the reviewer's reason the muted grey, Close, a pending read and
+ * the reason the dialog's Request changes refuses the quiet grey, a refusal the failed red;
+ * Approve is filled with the ink, as the header's one filled control is (the dialog's Request
+ * changes is `RefusableButton`'s primary, filled the same), and
  * the other actions are the header's control. The reason box keeps `main`'s focus rule, the
  * application's one focus indicator.
  *
@@ -88,10 +91,10 @@ const ON_PAGE = {
   failure: pageFailedText,
   filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   heading: pageInkText,
-  label: pageMutedText,
   pending: pageQuietText,
   reason: pageMutedText,
   reasonBox: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
+  refusal: pageQuietText,
   review: pageInkText,
 } as const;
 
@@ -271,6 +274,10 @@ function RequestChangesDialog({
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: textareaRef, onClose, open: true });
   const page = usePageWords();
   const trimmed = reason.trim();
+  const refusalId = useId();
+  // An empty reason refuses the submit; the save already out is its `busy`, and nothing else
+  // holds it.
+  const refusal = trimmed === "" ? "Say what needs to change." : null;
 
   return (
     <>
@@ -292,12 +299,12 @@ function RequestChangesDialog({
           >
             Request changes
           </h2>
-          {/* Inside `NoTooltips`, while the write is out, the text box is read-only and the
-              submit `aria-disabled`, a press of it doing nothing: `disabled` drops the focus to
-              the body in a browser, and Tab would then leave the dialog. Outside both are
-              `disabled` while the write is out, as on `main`. It grows with its text up to half
-              the window (`growingField`), so the reason that Dispatch wrote after a form refusal
-              shows whole, not in two lines. */}
+          {/* While the write is out the submit is held on both surfaces (`RefusableButton`'s
+              `busy`): `aria-disabled`, a press of it doing nothing, so it keeps the focus that
+              `disabled` would drop to the body, and Tab stays in the dialog. The text box is
+              read-only inside `NoTooltips` and `disabled` outside, as on `main`. It grows with its
+              text up to half the window (`growingField`), so the reason that Dispatch wrote after a
+              form refusal shows whole, not in two lines. */}
           <MentionField
             className={`text-sm ${growingField}`}
             body={reason}
@@ -308,14 +315,11 @@ function RequestChangesDialog({
             }}
             issueKey={issueKey}
             label="Reason"
-            labelClassName={
-              page === null ? undefined : `block text-sm font-medium ${ON_PAGE.label}`
-            }
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) =>
               submitOnModifiedEnter(event, {
                 onFormlessSubmit: () => {
-                  if (trimmed !== "" && !saving) {
+                  if (refusal === null && !saving) {
                     onSubmit(trimmed);
                   }
                 },
@@ -339,6 +343,16 @@ function RequestChangesDialog({
                   : "Could not request changes. Try again."}
             </p>
           )}
+          {/* The reason the submit refuses, on screen under the field it names, and the
+              description the button carries. */}
+          {refusal === null ? null : (
+            <p
+              className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+              id={refusalId}
+            >
+              {refusal}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               // Inside `NoTooltips`, while the write is out, this button reads Close and closes the
@@ -352,20 +366,14 @@ function RequestChangesDialog({
             >
               {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
             </button>
-            <button
-              aria-disabled={(page !== null && saving) || undefined}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`}
-              disabled={trimmed === "" || (page === null && saving)}
-              onClick={() => {
-                if (saving) {
-                  return;
-                }
-                onSubmit(trimmed);
-              }}
-              type="button"
+            <RefusableButton
+              busy={saving ? "Submitting…" : undefined}
+              onPress={() => onSubmit(trimmed)}
+              refusal={refusal}
+              refusalShownBy={refusalId}
             >
-              {saving ? "Submitting…" : "Request changes"}
-            </button>
+              Request changes
+            </RefusableButton>
           </div>
         </div>
       </div>
@@ -649,13 +657,13 @@ export function ApprovalChip({
             // press of it does nothing: the dialog it opens gives the focus back to it once a
             // change request lands and its new approval is read, and a `disabled` button takes no
             // focus, which then falls to the body. Outside it is `disabled` while the write is
-            // out, as on `main`.
+            // out, in the header's second action's look (`secondaryButton`).
             aria-disabled={(page !== null && review.isPending) || undefined}
             aria-label={actionNames?.requestChanges}
             className={
               size === "compact"
                 ? pageHeaderControl
-                : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`
+                : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
             disabled={page === null && review.isPending}
             onClick={() => {

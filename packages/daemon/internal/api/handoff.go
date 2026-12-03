@@ -691,6 +691,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, s.tokens, err)
 		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 		return true
 	}
@@ -1045,11 +1046,12 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 		key, says)
 }
 
-// agentRole is the role of agent's claim token, as a refusal names whose report a retro is, or the
-// token itself where it names no role.
+// agentRole is the name of the agent agent's claim token ends in (claim.Token.Cut), as a refusal
+// names whose report a retro is — the role an agent is named for, a key's agent's first step's —
+// or the token itself where it names no agent of an issue.
 func agentRole(agent claim.Token) string {
-	if role, ok := agent.Role(); ok {
-		return string(role)
+	if _, name, ok := agent.Cut(); ok {
+		return string(name)
 	}
 	return string(agent)
 }

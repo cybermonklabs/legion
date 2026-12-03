@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +129,30 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 	})
 
+	for _, answer := range []struct{ name, body string }{
+		{"HTML", "<html>not found</html>"},
+		{"empty", ""},
+	} {
+		t.Run("the controller keeper, unreadable 404/"+answer.name, func(t *testing.T) {
+			var lookups atomic.Int32
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				lookups.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			defer listener.Close()
+
+			logs := keeper(t, notify.New(listener.URL, "").RoleHolder)
+			if got := lookups.Load(); got != 3 {
+				t.Errorf("the keeper made %d role lookups, want one at each of three retries", got)
+			}
+			errorsWithStatus := lineOf(logs, `"status":404`)
+			if len(errorsWithStatus) != 1 || !strings.Contains(errorsWithStatus[0], `"level":"ERROR"`) {
+				t.Fatalf("want one Error line with status 404 over three retries:\n%s", logs)
+			}
+		})
+	}
+
 	// The episode ends at its way out, not only once the claim is seen running (leaveHeld, review
 	// round 19 of #4220): the role is freed, the next retry is admitted, and the launch fails, so
 	// the claim fails again before the keeper ever sees it running. The retry after that is no
@@ -160,8 +188,8 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 			}
 			clock = clock.Add(time.Hour)
 		}
-		step() // the failure is seen, and the first retry is due
-		step() // the retry is held: the listener names the session
+		step()
+		step()
 		if held := lineOf(logs.String(), "waits for the Envoy listener to free its role"); len(held) != 1 {
 			t.Fatalf("the held retry was logged %d times, want once:\n%s", len(held), logs.String())
 		}
@@ -178,7 +206,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		if state := m.Claim().State; state != supervise.StateFailed {
 			t.Fatalf("after the admitted retry's failed launch the controller is %s, want failed: the row needs the claim failed again", state)
 		}
-		step() // the next retry
+		step()
 		retries := lineOf(logs.String(), "controller: retrying the daemon's controller")
 		if len(retries) != 3 {
 			t.Fatalf("the retries' Warn lines are %q, want three", retries)

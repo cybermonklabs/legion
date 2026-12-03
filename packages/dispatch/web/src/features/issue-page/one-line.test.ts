@@ -370,19 +370,20 @@ function listed(sessionId: string, title: string, lastSeen: number): Agent {
 // A plain line's names are read once for every Contents entry, every sentence of the summary
 // and every group of the Spec view, and each is built again where they change. The page's rule
 // for an author is made anew at every poll of the agent registry, while a plain line reads it
-// only for the actor of a deleted post (`rowReferenceNames`), so a poll that names every such
-// actor as before - a live agent heard again, nothing renamed - hands on the same names, and one
-// that renames such an actor hands on new names, which name it anew.
+// only for a post's author, which its citation names, and the actor of a deleted post
+// (`rowReferenceNames`), so a poll that names every such actor as the last one did - a live agent
+// heard again, nothing renamed - hands on the same names, and one that renames such an actor
+// hands on new names, which name it anew.
 test("a plain line's names are kept while a registry poll names the deleted posts' actors alike", () => {
   const writer = "writer-session";
   const helper = "helper-session";
   const comment = "dispatch://KEY-1/comment/c-deleted";
   const by: Actor = { id: writer, kind: "session" };
   const deleted = new Map<string, PostDeletion>([[comment, { at: "2026-11-05T10:00:00Z", by }]]);
-  // The page publishes the deleted comment's name with the delete, as its batched read does: its
-  // deleted line, the actor named as no registry knows them.
-  const name = `${POST_MARK_WORDS.deleted_by} ${writer}`;
-  const published = publishedNames(new Map([[comment, name]]), { deleted });
+  // The page publishes the deleted comment with its author and its delete, as its batched read
+  // does.
+  const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
+  const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["agents"], [listed(writer, "Planner", 1), listed(helper, "Helper", 1)]);
   const names = renderHook(() => useIssueNames("KEY-1"), {
@@ -404,7 +405,9 @@ test("a plain line's names are kept while a registry poll names the deleted post
   };
   try {
     const first = names.result.current;
-    expect(line(first)).toBe(`See ${POST_MARK_WORDS.deleted_by} Planner.`);
+    expect(line(first)).toBe(
+      `See KEY-1 · comment by Helper · ${POST_MARK_WORDS.deleted_by} Planner.`
+    );
     // A poll that answers the registry anew: the helper, still live, was heard again.
     act(() => {
       client.setQueryData(["agents"], [listed(writer, "Planner", 1), listed(helper, "Helper", 2)]);
@@ -415,7 +418,9 @@ test("a plain line's names are kept while a registry poll names the deleted post
       client.setQueryData(["agents"], [listed(writer, "Reviewer", 1), listed(helper, "Helper", 2)]);
     });
     expect(names.result.current).not.toBe(first);
-    expect(line(names.result.current)).toBe(`See ${POST_MARK_WORDS.deleted_by} Reviewer.`);
+    expect(line(names.result.current)).toBe(
+      `See KEY-1 · comment by Helper · ${POST_MARK_WORDS.deleted_by} Reviewer.`
+    );
   } finally {
     names.unmount();
   }

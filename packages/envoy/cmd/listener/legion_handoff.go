@@ -30,8 +30,9 @@ const (
 )
 
 // isLegionHandoffSubject reports whether subject is a hand-off's: notifications.legion.<project>.
-// agents.<session>. The notification stream retains it for the daemon's consumer, so it reaches
-// every listener's durable too, which holds no envelope to deliver there.
+// agents.<session>. The notification stream retains it for a prospective daemon reader, which no
+// daemon opens yet, so it reaches every listener's durable too, which holds no envelope to deliver
+// there.
 func isLegionHandoffSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, legionHandoffPrefix)
 	project, sessionID, agents := strings.Cut(rest, legionHandoffAgents)
@@ -175,7 +176,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Envelope:      target.envelope,
 	}}
 	if target.stampSender {
-		handoff.Envelope.Sender = senderStamp(ctx, h.registry, h.sessions, handoff.Envelope.SourceSession)
+		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
 	if err != nil {
@@ -449,7 +450,7 @@ const legionHandedOffDeliveryStatus = "handed_off"
 // stream refuses it as still in process under an earlier attempt (publishPastInProcess), and a
 // refusal that outlives the window is a hand-off that failed, answered as any other is.
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.handoffWindow())
+	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{envelope: item, session: sessionID})
 	switch {
@@ -479,6 +480,14 @@ func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliv
 		return false
 	}
 	return true
+}
+
+// handoffClock is the clock for handoffWindow, or the real clock when none is configured.
+func (cfg listenerDeliveryHandlerConfig) handoffClock() clock.Timeouts {
+	if cfg.handoffGiveUpClock == nil {
+		return clock.Real()
+	}
+	return cfg.handoffGiveUpClock
 }
 
 // handoffWindow is the bound of one hand-off the agent-subject delivery's decision makes

@@ -36,18 +36,8 @@ var (
 	packageSymbol = regexp.MustCompile(`^[a-z][a-z0-9]*\.[A-Z][A-Za-z0-9_]*$`)
 )
 
-// productNames are plain names of products that are not code where a sign matches them.
 var productNames = []string{"GitHub", "PostgreSQL", "OpenAI", "JavaScript", "TypeScript", "Kubernetes", "Node.js", "Next.js", "Vue.js"}
 
-// CodeNames is each name of code that text holds, in the order found: first each span in
-// backticks, backticks included, then each word of the rest with a file ending, a slash between two
-// ASCII letters, an ending "()", or an underscore between two ASCII letters or digits, or that has
-// the form of a name in lower camel case (lowerCamel) or of a package and its symbol
-// (packageSymbol), and else each name in the word that has the form of a Go test's name
-// (goTestName). The quotes and brackets of every script around a word, punctuation after it and a
-// possessive "'s" are not part of it, and a product name that productNames lists, such as Node.js,
-// is no code. Any other word of one of these shapes is, a plain word or a product name such as
-// I/O, Three.js or TestFlight included.
 func CodeNames(text string) []string {
 	// Each expression runs only on a text or a word that holds a character it must match.
 	var found []string
@@ -94,7 +84,6 @@ func CodeNames(text string) []string {
 	return found
 }
 
-// hasASCIICapital reports whether s holds a capital letter of ASCII, A to Z.
 func hasASCIICapital(s string) bool {
 	for i := range len(s) {
 		if 'A' <= s[i] && s[i] <= 'Z' {
@@ -104,13 +93,10 @@ func hasASCIICapital(s string) bool {
 	return false
 }
 
-// quoteOrBracket reports whether r is a quote or a bracket of any script: an opening or closing
-// quote (Pi, Pf) or an opening or closing bracket (Ps, Pe), such as “ ” « » „ 「 」 ( ).
 func quoteOrBracket(r rune) bool {
 	return unicode.In(r, unicode.Pi, unicode.Pf, unicode.Ps, unicode.Pe)
 }
 
-// nameRun is a run of letters, digits and underscores: each other character ends a name.
 var nameRun = regexp.MustCompile(`[\p{L}\p{N}_]+`)
 
 // goTestName reports whether name has the form of the name of a top-level Go test, the one form of

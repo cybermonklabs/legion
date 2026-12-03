@@ -316,8 +316,6 @@ export function ApprovalSteps({
             data-approval-step={entry.step}
             key={entry.step}
           >
-            {/* Inside `NoTooltips` the step's name is the new issue page's secondary words, and
-                each chip and pill its own colours. */}
             <span
               className={`text-xs font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
             >

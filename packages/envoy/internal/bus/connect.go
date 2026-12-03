@@ -62,22 +62,28 @@ func newReconnectErrThrottle(now func() time.Time) *reconnectErrThrottle {
 	return &reconnectErrThrottle{now: now}
 }
 
-// silentCutPingInterval and silentCutMaxPingsOut are the pings of WithSilentCutDetection. nats.go
-// counts a ping out at each interval and declares the connection stale on the interval that would
-// put a third one out, and any PONG clears the count, so a server that stops answering is found two
-// to three seconds later: inside the five seconds envoy-dispatch's /healthz has to report it in,
-// while a PONG may still take two seconds before a loaded server is taken for a cut one. A
-// connection that is cut reconnects as one whose server closed it does.
+// WithSilentCutDetection uses silentCutPingInterval by default and always uses
+// silentCutMaxPingsOut. nats.go counts a ping out at each interval and declares the connection
+// stale on the interval that would put a third one out, and any PONG clears the count, so a
+// server that stops answering is found two to three seconds later: inside the five seconds
+// envoy-dispatch's /healthz has to report it in, while a PONG may still take two seconds before
+// a loaded server is taken for a cut one. A connection that is cut reconnects as one whose server
+// closed it does.
 const (
 	silentCutPingInterval = time.Second
 	silentCutMaxPingsOut  = 2
 )
 
-// detectSilentCuts is the nats.Option WithSilentCutDetection adds to every connection of a client.
-func detectSilentCuts(o *nats.Options) error {
-	o.PingInterval = silentCutPingInterval
-	o.MaxPingsOut = silentCutMaxPingsOut
-	return nil
+// detectSilentCuts returns the nats.Option WithSilentCutDetection adds to every connection of a client.
+func detectSilentCuts(interval time.Duration) nats.Option {
+	if interval <= 0 {
+		interval = silentCutPingInterval
+	}
+	return func(o *nats.Options) error {
+		o.PingInterval = interval
+		o.MaxPingsOut = silentCutMaxPingsOut
+		return nil
+	}
 }
 
 // The waits of WithPromptReconnect (promptRedialWait): the first redial of an outage is at once
@@ -322,8 +328,9 @@ func options(logger *slog.Logger, name string, urls []string, reconnectCB func(*
 	// never a server's URL or the error's text, which names the server it failed at by its host
 	// (refuseRemoteNATS says why that host can be a piece of a credential). The line goes through
 	// the package-level slog, like every other bus line, because a listener process test fails if a
-	// bus line stops being Go's text format (cmd/listener/startup_test.go:598-612 names the deployed
-	// metric filters). The NATS credential never reaches a line: options never sees it, since
+	// bus line stops being Go's text format (cmd/listener's
+	// TestListenerLogsFromOtherPackagesKeepTheirHandlers names the deployed metric filters). The
+	// NATS credential never reaches a line: options never sees it, since
 	// credential is applied to the options value afterwards (connect.go, connectTrying) and
 	// holds a public key and a signer, or a token reader, only.
 	reconnectAttemptFailed := func(err error) {

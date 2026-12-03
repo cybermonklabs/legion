@@ -362,12 +362,15 @@ readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
 printf 'starting listener\n'
+# The verdict App is 2, an App no fixture names, so the listener still records the check suites of
+# App 1 (check-suite-first.json, check-suite-second.json) rather than leaving them out as the
+# verdict App's own.
 PORT="${E2E_PORT:-0}" \
   ENVOY_MACHINE_ID=e2e-local \
   NATS_URLS="$nats_url" \
   ENVOY_WEBHOOKS=github \
   ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
-  ENVOY_REVIEWER_APP_ID=1 \
+  ENVOY_VERDICT_APP_ID=2 \
   ENVOY_CI_DEBOUNCE=250ms \
   "$listener_binary" >"$listener_log_file" 2>&1 &
 listener_pid=$!
@@ -483,7 +486,7 @@ start_session_standin() {
       for await (const message of frames) {
         // The send route probes a target whose entry records consumer delivery on this subject
         // with the one header Envoy-Probe: 1 and no body (bus.ConnectionProbeHeader, and
-        // RelayHeader.probe in packages/envoy-client/src/consumer-delivery.ts). It is no frame,
+        // RelayHeader.probe in packages/envoy-client/src/relay-frame.ts). It is no frame,
         // so it is answered done, as a plugin answers it before it decodes anything, and is
         // written to no file.
         if (message.headers?.get("Envoy-Probe") === "1") {

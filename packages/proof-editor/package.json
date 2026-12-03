@@ -34,6 +34,11 @@
       "bun": "./src/document-reading.ts",
       "default": "./src/document-reading.ts"
     },
+    "./raw-html": {
+      "types": "./src/raw-html.ts",
+      "bun": "./src/raw-html.ts",
+      "default": "./src/raw-html.ts"
+    },
     "./block-nesting": "./src/block-nesting.ts",
     "./style.css": "./src/lib.css"
   },

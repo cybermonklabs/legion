@@ -63,7 +63,7 @@ type claimReleaseDispatch struct {
 	statuses []string
 }
 
-func (d *claimReleaseDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
+func (d *claimReleaseDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	shown := d.shown

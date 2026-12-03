@@ -375,9 +375,8 @@ func (f *finishedTakeovers) keepListed(listed map[string]uint64) {
 	}
 }
 
-// ProbeConsumerCalls is SessionConsumers.ProbeConsumerCalls on this client's connection: whether its
-// NATS user may make the session consumers' calls, which a takeover pass's read of the previous
-// holder's floor is one of (SessionReadFloor).
+// ProbeConsumerCalls checks the session consumer grant with a bounded consumer list on this
+// client's connection (SessionConsumers.ProbeConsumerCalls).
 func (c *Client) ProbeConsumerCalls(ctx context.Context) error {
 	return sessionConsumersOn(c, 0, nil).ProbeConsumerCalls(ctx)
 }

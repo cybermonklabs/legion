@@ -114,7 +114,7 @@ func (e ErrRefusedByHolder) Error() string {
 
 // ErrPublishDenied is a role publish the listener answered 403 because the NATS server refused the
 // forward under the listener's own publish permissions, so the listener forwarded nothing: its body's
-// error opens with fault.EnvoyPublishDeniedPrefix.
+// error opens with listenerwire.PublishDeniedPrefix.
 // Message is that error, which names the subject the grant does not cover; it is bounded by
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
@@ -476,7 +476,8 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 				return "", "", unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
 			}
 			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
-			return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &bodyFailure)
+			return "", "", fmt.Errorf("look up the holder of role %s: %w", role,
+				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure})
 		}
 		switch {
 		case refusal.Holder != "":
@@ -504,6 +505,16 @@ type RoleLookupRefused struct {
 func (e *RoleLookupRefused) Error() string {
 	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d): %s", e.Status, e.Reason)
 }
+
+// UnreadableRoleLookup carries the status of a 404 whose body gives no role verdict.
+// It wraps the transient classification so callers still wait for a readable answer.
+type UnreadableRoleLookup struct {
+	Status int
+	Err    *fault.Error
+}
+
+func (e *UnreadableRoleLookup) Error() string { return e.Err.Error() }
+func (e *UnreadableRoleLookup) Unwrap() error { return e.Err }
 
 // excerpt is body as an error names it, where cut says whether its read was cut
 // (redact.ReadBounded): trimmed, and no longer than refusalBodyLimit. The body is the listener's,

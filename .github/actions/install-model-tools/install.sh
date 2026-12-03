@@ -2,7 +2,6 @@
 # .github/actions/install-model-tools/install.sh [--java] <tools dir>
 #
 # The action beside this script runs it in CI. To install the tools yourself, pass a directory of your choice.
-# tests/models/models.py uses the same pinned tools in a pod.
 # To install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later, curl, tar, and Python 3 with PyYAML.
 # This script installs Quint and its Rust evaluator. With --java, it also installs the Temurin JRE and Apalache.
 # Each tool comes from its row of .github/ci-tools.yaml through ci_tools_fetch, which checks the pinned digest.
@@ -56,7 +55,7 @@ case "$machine" in
     evaluator_row=quint-evaluator
     jre_row=temurin-jre
     ;;
-  aarch64 | arm64)
+  aarch64)
     quint_row=quint-aarch64
     evaluator_row=quint-evaluator-aarch64
     jre_row=temurin-jre-aarch64
@@ -71,10 +70,23 @@ apalache_row=apalache
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # Check and fetch from the same checkout manifest, not from the helper's test override.
 export CI_TOOLS_MANIFEST="$script_dir/../../ci-tools.yaml"
-python3 -B "$script_dir/quint_bundles.py" "$CI_TOOLS_MANIFEST"
-
 # shellcheck source=.github/scripts/ci-tools.sh
 source "$script_dir/../../scripts/ci-tools.sh"
+pairing_stderr=$(mktemp)
+trap 'rm -f -- "$pairing_stderr"' EXIT
+if ! pairing=$(ci_tools_check_quint_pairing "$CI_TOOLS_MANIFEST" 2>"$pairing_stderr"); then
+  printf 'install-model-tools: cannot check the Quint release pairing\n' >&2
+  cat -- "$pairing_stderr" >&2
+  exit 1
+fi
+rm -f -- "$pairing_stderr"
+trap - EXIT
+if [[ -n $pairing ]]; then
+  while IFS=$'\t' read -r _ _ problem; do
+    printf 'install-model-tools: %s: %s\n' "$CI_TOOLS_MANIFEST" "$problem" >&2
+  done <<<"$pairing"
+  exit 1
+fi
 
 mkdir -p -- "$1"
 tools_dir=$(cd -- "$1" && pwd -P)
@@ -84,7 +96,7 @@ quint_home="$tools_dir/quint-home"
 # publishes the complete payload and its marker in one rename.
 install_row() (
   local row=$1 version=$2 dest=$3 executable=$4 required_file=${5:-}
-  local digest marker stage payload fetch_status=0 line
+  local digest marker stage payload
   digest=$(ci_tools_digest "$row")
   marker=".ci-tools-$row"
   complete_install() {
@@ -101,13 +113,7 @@ install_row() (
   mkdir -p -- "${dest%/*}"
   stage=$(mktemp -d "${dest%/*}/.$row.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
-  ci_tools_fetch "$row" "$stage/asset" > "$stage/fetch.log" 2>&1 || fetch_status=$?
-  while IFS= read -r line; do
-    log_install "$line"
-  done < "$stage/fetch.log"
-  if (( fetch_status != 0 )); then
-    return "$fetch_status"
-  fi
+  ci_tools_fetch "$row" "$stage/asset" >&2 || return
 
   payload="$stage/payload"
   mkdir -- "$payload"

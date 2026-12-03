@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -51,6 +52,11 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 	}{Seq: seq, NextFor: subject})
 }
 
+type lastStoredMessageRequest struct {
+	LastFor  string `json:"last_by_subj"`
+	NoHeader bool   `json:"no_hdr,omitempty"`
+}
+
 // LastStoredMessage reads the newest message the notification stream holds on a subject that
 // subject matches (wildcards allowed), with STREAM.MSG.GET and last_by_subj. The listener's kept
 // lanes are read this way: a role's kept subject and its drain cursor each hold the one message
@@ -64,9 +70,58 @@ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint
 // connection's user may not make the read; ctx's error when ctx ends first; and ErrReconnecting
 // while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
-		LastFor string `json:"last_by_subj"`
-	}{LastFor: subject})
+	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
+}
+
+// LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
+// when it holds no messages. Filtered stream info distinguishes an empty subject from a failed
+// read without sending a message request that JetStream would count as an error.
+func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64, error) {
+	// The server reports the total number of matching subjects even past the last page.
+	// Skip the subject list, which can otherwise hold up to 100,000 entries in one reply.
+	request := struct {
+		Filter string `json:"subjects_filter"`
+		Offset int    `json:"offset"`
+	}{Filter: subject, Offset: math.MaxInt32}
+	data, err := json.Marshal(request)
+	if err != nil {
+		return 0, err
+	}
+	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
+	if err != nil {
+		return 0, err
+	}
+	var info struct {
+		Total *int           `json:"total"`
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+	}
+	if info.Error != nil {
+		return 0, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return 0, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	if *info.Total == 0 {
+		return 0, nil
+	}
+	type sequenceOnly struct {
+		Sequence uint64 `json:"seq"`
+	}
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		// Retention can remove the last matching message after the info read.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if last.Sequence == 0 {
+		return 0, fmt.Errorf("bus: the stored-message answer from %s holds no valid sequence", Stream)
+	}
+	return last.Sequence, nil
 }
 
 // KeptRoleClaimWindow is how long one walk's claim of a kept copy holds that role's kept lane
@@ -192,54 +247,63 @@ func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKep
 	return read, nil
 }
 
-// storedMessage makes one stored-message read of the notification stream and reads its answer, for
-// NextStoredMessage and LastStoredMessage alike: request is the body each builds, naming the
-// message it wants. The stream's error answer comes back as the *nats.APIError it is, and an
-// answer that names neither a message nor an error is this package's own error.
+// storedMessage reads the full message for NextStoredMessage, LastStoredMessage,
+// and FirstStoredMessageSince.
 func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
-	body, err := json.Marshal(request)
+	type fullMessage struct {
+		Subject  string    `json:"subject"`
+		Sequence uint64    `json:"seq"`
+		Header   []byte    `json:"hdrs"`
+		Data     []byte    `json:"data"`
+		Time     time.Time `json:"time"`
+	}
+	message, err := requestStoredMessage[fullMessage](ctx, c, request)
 	if err != nil {
 		return StoredMessage{}, err
-	}
-	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
-	if err != nil {
-		return StoredMessage{}, err
-	}
-	var response struct {
-		Message *struct {
-			Subject  string    `json:"subject"`
-			Sequence uint64    `json:"seq"`
-			Header   []byte    `json:"hdrs"`
-			Data     []byte    `json:"data"`
-			Time     time.Time `json:"time"`
-		} `json:"message"`
-		Error *nats.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return StoredMessage{}, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
-	}
-	if response.Error != nil {
-		return StoredMessage{}, response.Error
-	}
-	if response.Message == nil {
-		return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
 	}
 	stored := StoredMessage{
-		Sequence: response.Message.Sequence,
-		Subject:  response.Message.Subject,
-		Time:     response.Message.Time,
-		Data:     response.Message.Data,
+		Sequence: message.Sequence,
+		Subject:  message.Subject,
+		Time:     message.Time,
+		Data:     message.Data,
 	}
 	// A header that does not decode leaves the message id empty, as a message published under
 	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and
 	// the only reader is cmd/listener's walk, which names the message by that key in an exception
 	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
-	if len(response.Message.Header) > 0 {
-		if header, err := nats.DecodeHeadersMsg(response.Message.Header); err == nil {
+	if len(message.Header) > 0 {
+		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			stored.MsgID = header.Get(nats.MsgIdHdr)
 		}
 	}
 	return stored, nil
+}
+
+// requestStoredMessage decodes the fields the caller needs from a stored-message reply.
+// It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
+func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*T, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
+	if err != nil {
+		return nil, err
+	}
+	var response struct {
+		Message *T             `json:"message"`
+		Error   *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return nil, fmt.Errorf("bus: read the stored-message answer from %s: %w", Stream, err)
+	}
+	if response.Error != nil {
+		return nil, response.Error
+	}
+	if response.Message == nil {
+		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", Stream)
+	}
+	return response.Message, nil
 }
 
 // requestConfirmed sends data to subject as a request and returns its one reply. The publish is

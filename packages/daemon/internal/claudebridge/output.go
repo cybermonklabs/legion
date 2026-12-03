@@ -31,7 +31,7 @@ const (
 // reports the last one's write ended (wrote), so the loop never waits on the pipe's reader. Only
 // the loop calls the methods.
 type output struct {
-	reader  string // who reads the pipe, for the log: "Claude Code" or "the shim"
+	reader  string
 	pending []line
 	writing bool
 	next    chan line     // holds one line, so handing a line to an idle writer never waits

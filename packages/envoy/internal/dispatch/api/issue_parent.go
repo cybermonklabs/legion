@@ -136,8 +136,15 @@ const legionOnChainSQL = `exists (
 // The document-writer guard also checks whether a write takes the issue out of Legion
 // (spec_writer.go). Neither check locks the ancestors' labels.
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
+}
+
+// legionManagedStatusBy is legionManagedStatus running walk, a statement that answers as
+// legionManagedStatusSQL does, in its place: the claim's walk runs the one its server names, which
+// only a test makes another (server.claimWalkStatement).
+func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, legionManagedStatusSQL, key).Scan(&managed); err != nil {
+	if err := tx.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil

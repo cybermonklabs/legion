@@ -9,8 +9,9 @@ import (
 
 // A row of a kind this binary holds in no lane is one a daemon of another release queued: a newer
 // release's kind left in place across a rollback (docs/kubernetes.md, "Rolling back the release
-// that records each step"), or a newer daemon's row during a rolling restart. This daemon has no
-// executor for it, so the lanes it runs leave it out: an issue with only such a row has no lane,
+// that records each step"), or one a newer release's daemon queued once it took the project's hold
+// this daemon lost, before this daemon's next check found it. This daemon has no executor for it,
+// so the lanes it runs leave it out: an issue with only such a row has no lane,
 // and an issue with such a row beside one of a kind it knows has that kind's lane alone. The
 // outbox's check is dropped here to take the unknown kind, which this release's own check refuses.
 func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {

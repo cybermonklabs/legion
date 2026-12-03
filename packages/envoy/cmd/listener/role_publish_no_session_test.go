@@ -228,7 +228,7 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 		frames := startStandIn(t, testnats.URL(t), holder)
-		swapSessionBucket(t, d.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+		swapSessionBucket(t, d.consumers, d.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 			return laggingFollowerBucket{KeyValue: kv, gets: &atomic.Int64{}}
 		})
 		if _, state := d.sessions.Lookup(holder); state == session.Live {

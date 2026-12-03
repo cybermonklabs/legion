@@ -63,13 +63,14 @@
 # The store. With RT_STORE, the runner's helper (legion-remote-test.sh --store-key, which names the
 # Job's key; one key is one Job's), the Job keeps each run after the pod: as each run ends, rig.sh
 # stores its pack, runs/<run>.tar.gz, of the run's regular files and directories but the files its
-# credentials can be in, and then its row, runs/<run>.row.json, which names the pack's sha256. The
-# helper prints each object's sha256 in the Job's log. A pod a restart of the same Job made fetches
-# each run whose row is stored, and the pack that row names, which it checks and unpacks (rig.sh
-# restore-stored), so each cell skips the run, counts it among its scored runs and its launches,
-# and numbers its next run after it. A run the store does not hold is not counted, so a Job that
-# restarts can launch more than three times a cell's count in all. A restore that fails ends the
-# Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
+# credentials can be in, with its label's built-from from the rig's map (<run>/built-from), and
+# then its row, runs/<run>.row.json, which names the pack's sha256. The helper prints each object's
+# sha256 in the Job's log. A pod a restart of the same Job made fetches each run whose row is
+# stored, and the pack that row names, which it checks and unpacks, its built-from into the map
+# (rig.sh restore-stored), so each cell skips the run, counts it among its scored runs and its
+# launches, and numbers its next run after it. A run the store does not hold is not counted, so a
+# Job that restarts can launch more than three times a cell's count in all. A restore that fails
+# ends the Job. At download, `rig.sh check-stored <the download> <the Job's logs>...`
 # compares each object with the sha256 the logs and its row name: a run whose object differs, is
 # missing, or holds a member that is no regular file or directory is a rig error naming the
 # object, an entry of the download that is no run's object is named, and a cell short of the count
@@ -245,8 +246,10 @@ for name in "${selected[@]}"; do
 done
 bash "$rig" rows "$scenario"
 # A run the rig failed keeps its logs in the pod alone, and the pod keeps nothing: the last lines of
-# each, so the Job's log says why.
-for row in "$SKILL_SCENARIOS_WORK/runs/$scenario"-*/row.json; do
+# each, so the Job's log says why. A run is read through the rig's map, <work>/maps/runs/<name>,
+# which links the run's own directory: a run's directory is named by random hex digits, so that no
+# path an agent sees names its scenario or its label (rig.sh, launch).
+for row in "$SKILL_SCENARIOS_WORK/maps/runs/$scenario"-*/row.json; do
   [ -f "$row" ] && [ "$(jq -r .outcome "$row")" = rig-error ] || continue
   dir=$(dirname -- "$row")
   for log in "$dir"/logs/*.log "$dir"/daemon.log "$dir"/fixture.log "$dir"/texts/label-texts.log "$dir"/omp-stderr.txt \
@@ -256,7 +259,7 @@ for row in "$SKILL_SCENARIOS_WORK/runs/$scenario"-*/row.json; do
     tail -n 20 "$log" | sed 's/^/  /'
   done
 done
-[ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/runs" "$scenario"
+[ -n "$one_case" ] || bun "$here/score.ts" cells "$SKILL_SCENARIOS_WORK/maps/runs" "$scenario"
 for name in "${selected[@]}"; do
   IFS=- read -r _ form _ <<<"$name"
   cell=$(bash "$rig" cell "$scenario" "$(label_of "$form")" "$name" "$(case_count "$name")")

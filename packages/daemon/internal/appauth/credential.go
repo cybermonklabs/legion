@@ -271,6 +271,7 @@ func installedLayout(ctx context.Context, installations OwnerInstallations, appR
 	served func(ghrepo.Repository) bool, renames ghrepo.Renames, installed *Installed, repo ghrepo.Repository) (bundleLayout, error) {
 	owners, err := installations.InstalledOwners(ctx, appRole)
 	if err != nil {
+		TellStopped(ctx, installations, err)
 		return bundleLayout{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, role, err)
 	}
 	installed.record(appRole, owners)
@@ -871,6 +872,7 @@ func mintBundle(ctx context.Context, tokens Tokens, appRole AppRole, role claim.
 		if _, done := minted[key]; !done && failed[key] == nil {
 			rendered, err := dirEntry(ctx, tokens, appRole, hold)
 			if err != nil {
+				TellStopped(ctx, tokens, err)
 				named := fmt.Errorf("mint the %s%s App lease for %s on %s: %w", how, appRole, role, hold.owner, err)
 				if (dflt != "" && key == own) || ctx.Err() != nil || leaveOutReason(err) == "" {
 					return ghconfig.Bundle{}, named

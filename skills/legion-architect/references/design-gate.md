@@ -118,7 +118,8 @@ person's later request is a requirement only once written into the spec and appr
 
 ## A decision block for a read no pod can make
 
-When a check needs evidence from a production or outside system, first check whether a credential
-the pod carries reaches it: read the pod's environment (for example `AWS_CONFIG_FILE` or
-`AGENT_SECRETS_URL`) and `skill://agent-secrets`. If none does, write the missing capability as a
-decision block (which system, which read, why); never fold in a read another session made.
+When a check needs evidence from a production or outside system, try the read with the pod's own
+tools. A refusal by a tool, or a 404 for a resource that the work shows exists, is a missing grant
+of the auth shim: write it as the missing capability in a decision block (which system, which
+read, the call and its answer, why). Look for no credential, and never fold in a read another
+session made.

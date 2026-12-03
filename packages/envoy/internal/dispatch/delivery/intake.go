@@ -805,9 +805,6 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
 }
 
-// commitMessagePayload is one element of GET /repos/{owner}/{repo}/pulls/{number}/commits,
-// limited to the message field fetchCommitMessages reads (distinct from github_prs.go's
-// commitPayload, which reads the same endpoint's dates instead).
 type commitMessagePayload struct {
 	Commit struct {
 		Message string `json:"message"`

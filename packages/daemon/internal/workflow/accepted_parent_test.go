@@ -249,10 +249,11 @@ func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t 
 // The texts the daemon sends an architect about children still in the workflow tell it how a child
 // leaves: by the architect's own status write in Dispatch (record.EndChildRule), and never by an
 // operation the daemon no longer serves or by the old word for the move (dispatch://INFRA-3178 R6).
-// The sign_off and close_root refusals, the pr-merged notice and the retro-held notice of a parent
-// held before its retro for the issues beneath it also say that a status the architect wrote counts
-// only once the daemon has taken it, because the Dispatch event that carries it can reach the
-// daemon after the architect calls again. The children-first notice ends a child, released or not,
+// The sign_off and close_root refusals, the pr-merged notice, the pr-merged notice of a merge
+// into another base and the retro-held notice of a parent held before its retro for the issues
+// beneath it also say that a status the architect wrote counts only once the daemon has taken
+// it, because the Dispatch event that carries it can reach the daemon after the architect calls
+// again. The children-first notice ends a child, released or not,
 // by the same write. The why the daemon posts beside a person's todo on a held parent is for that
 // person, and carries none of this (heldParentWait's reason, held in restart_task_test.go). Each
 // row holds only that much of the wording.
@@ -294,6 +295,10 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			}
 			t.Fatalf("no pr-merged notice after a merge that waits for LEGION-209")
 			return ""
+		}},
+		{"pr-merged into a stacked base", true, func(*testing.T) string {
+			return mergedIntoOtherBase(record.Issue{Key: "LEGION-209", Tree: "LEGION-208", DefaultBranch: "main"},
+				&record.PullRequest{Number: 41, Base: "legion/LEGION-208"}, stackedCheckPath{waitFor: "legion/LEGION-208"}, true)
 		}},
 		{"children-first", false, func(*testing.T) string {
 			return ChildrenFirstNotice(record.ChildWait{Parent: "LEGION-208", Open: []record.OpenChild{{Key: "LEGION-209", Status: "triage"}}}).Reason

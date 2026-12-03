@@ -4,6 +4,8 @@
     {
       "id": "fixture",
       "kind": "quint",
+      "protocol": "This fixture models two clients acquiring and releasing a shared lock.",
+      "owner": "INFRA-6551",
       "dir": "tests/models/fixture",
       "code": ["packages/envoy/modelreplay/fixturelock/lock.go"],
       "quint": { "main": "fixture.qnt", "module": "fixture", "tests": ["fixture.qnt"] },
@@ -29,11 +31,12 @@
       ],
       "depths": {
         "ci": {
+          "limit": "1m",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 12 },
           "exhaustive": { "workers": 1, "heap": "2G" }
         },
         "deep": {
-          "simulate": { "seed": "0x51a7", "samples": 200000, "steps": 30 },
+          "simulate": { "samples": 200000, "steps": 30 },
           "exhaustive": { "workers": 2, "heap": "4G" }
         }
       },
@@ -42,6 +45,8 @@
     {
       "id": "airlock",
       "kind": "lean",
+      "protocol": "The Cipher airlock model covers when the broker proxy forwards a secret and how it rewrites the request.",
+      "owner": "INFRA-6551",
       "dir": "packages/envoy/internal/cipher/proxyrules/lean",
       "code": [
         "packages/envoy/internal/cipher/proxyrules/airlock.go",
@@ -236,7 +241,7 @@
           "violates": "T1_structure"
         }
       ],
-      "depths": { "ci": { "fuzz": "120s" }, "deep": { "fuzz": "1800s" } },
+      "depths": { "ci": { "limit": "5m", "fuzz": "120s" }, "deep": { "fuzz": "1800s" } },
       "inputs": [
         {
           "path": "packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock",

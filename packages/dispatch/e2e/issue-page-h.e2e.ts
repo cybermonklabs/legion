@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
+import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
@@ -86,7 +87,8 @@ import { assertWhole } from "./unclipped";
  */
 
 /** Development's rows, in the order the section is to draw them, as ONE holds them: ONE's spec
- *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. */
+ *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. Due date is drawn whether the
+ *  issue has a day or none, directly before Blocked by. */
 const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.status,
   PROPERTY_LABELS.priority,
@@ -94,6 +96,7 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.labels,
   PROPERTY_LABELS.advances,
   PROPERTY_LABELS.parent,
+  PROPERTY_LABELS.due_date,
   PROPERTY_LABELS.blocked_by,
   PROPERTY_LABELS.blocks,
   PROPERTY_LABELS.repository,
@@ -105,11 +108,15 @@ const ONE_DEVELOPMENT_ROWS = [
   PROPERTY_LABELS.tasks,
 ];
 
+/** The due date the row of every property gives ONE. */
+const ONE_DUE_DATE = "2026-12-03";
+
 /** The tags `e2e/accessibility.e2e.ts` holds the dashboard to. */
 const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
-/** The page's words the labels control and the Repository row's text control are named from
- *  inside `NoTooltips` (`labelsControlName`, `repoTextControlName`). */
+/** The page's words the labels control and the Repository and Due date rows' text controls are
+ *  named from inside `NoTooltips` (`labelsControlName`, `repoTextControlName`,
+ *  `dueDateTextControlName`). */
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
 
 /** The page's ink, the grey of a link's underline, as the prototype's `.lnk` draws them, and
@@ -522,9 +529,13 @@ test("every property with a value is visible in Details at every width @phone", 
     // the box below is measured with a list that holds an option. ONE names it as its own, and
     // this row reads no other issue's repository.
     await putProjectDefaultRepository(PROJECT, REPOSITORY);
+    // ONE's due date, the one property of ONE the shared seed leaves without a value, so the
+    // Due date row draws a day and Add has nothing of ONE to list.
+    await patchIssue(one, { due_date: ONE_DUE_DATE });
     const desktopProject = test.info().project.name !== "iphone";
     // ONE as Dispatch reads it, which the readings below take who opened it from.
     const oneRead = await getIssue(one);
+    expect(oneRead.due_date, `${one} holds no due date`).toBe(ONE_DUE_DATE);
     const opener = oneRead.created_by?.id;
     expect(opener, `${one} names no one who opened it`).toBeDefined();
 
@@ -665,8 +676,15 @@ test("every property with a value is visible in Details at every width @phone", 
         exact: true,
         name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: CONTROL_NAME_WORDS }),
       });
+      // The row draws the due date as text too: a button whose press opens the date box, named by
+      // the day it shows and what it sets.
+      const dueDate = detailsRow(page, PROPERTY_LABELS.due_date).getByRole("button", {
+        exact: true,
+        name: dueDateTextControlName(one, { dueDate: ONE_DUE_DATE, words: CONTROL_NAME_WORDS }),
+      });
       const values: readonly (readonly [string, Locator])[] = [
         ["the repository", repository],
+        ["the due date", dueDate],
         ["the pull request", pullRequest],
         [
           "the other link",
@@ -728,6 +746,10 @@ test("every property with a value is visible in Details at every width @phone", 
         repository,
         `the Repository row does not draw ${REPOSITORY} at ${width} px`
       ).toHaveText(REPOSITORY);
+      await expect(
+        dueDate,
+        `the Due date row does not draw ${ONE_DUE_DATE} at ${width} px`
+      ).toHaveText(ONE_DUE_DATE);
       // Enter on the text opens the box in its place, with the focus and the repository in it;
       // Escape draws the text again with the focus on it, so the next width starts from the
       // same row.
@@ -811,7 +833,7 @@ test("every property with a value is visible in Details at every width @phone", 
           pullRequest,
         ]);
       }
-      // Each of ONE's eight properties the add control would list has a value.
+      // Each of ONE's nine properties the add control would list has a value.
       await expect(addControl(page), `ONE draws the add control at ${width} px`).toHaveCount(0);
       await closeDetails(page);
     }
@@ -1245,6 +1267,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       ...(listsAssignee ? [PROPERTY_LABELS.assignee] : []),
       PROPERTY_LABELS.labels,
       PROPERTY_LABELS.route,
+      PROPERTY_LABELS.due_date,
       PROPERTY_LABELS.blocked_by,
       PROPERTY_LABELS.repository,
       PROPERTY_LABELS.components,

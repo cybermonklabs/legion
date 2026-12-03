@@ -576,7 +576,6 @@
     "RelatedChecksReport": "type",
     "ReplyBlock": "type",
     "ReplyBlockSchema": "schema:tolerant",
-    "RepoProject": "type",
     "RepoProjectUpdatedEventPayload": "type",
     "RequirementCoverage": "type",
     "ResidentRooms": "type",

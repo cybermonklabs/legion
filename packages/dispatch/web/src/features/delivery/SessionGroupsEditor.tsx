@@ -472,7 +472,6 @@ export function SessionGroupsEditor({
               .join(" · ");
             return (
               <li className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm" key={session}>
-                {/* The checkbox's label keeps the name; the agent's live link sits beside it. */}
                 <AgentName
                   className="flex min-w-0 flex-1 basis-40 items-center"
                   control={(agentName) => (

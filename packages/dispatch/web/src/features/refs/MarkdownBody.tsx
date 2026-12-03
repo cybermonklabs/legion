@@ -317,8 +317,12 @@ interface MarkdownBodyProps {
  * `tree` is drawn in the commit that mounts it, however long it is. Either way, the `block`
  * variant fills the element a piece at a time (`paintBlockInSlices`) wherever the document holds
  * more nodes than one task puts into the page (`paintsAcrossTasks`), so the 16,000 elements of
- * an 8,000-item list never reach it in one task. A preview that must clamp its rendered line is
- * `MarkdownPreview`, which draws the same trees with the same engine.
+ * an 8,000-item list never reach it in one task. A body is not a document, so raw HTML in one
+ * is read as the text it shows (`rawHtml: "text"`): an HTML comment - the `<!-- legion: … -->`
+ * footer an agent appends, say - draws as nothing, as GitHub draws it, and any other raw HTML
+ * draws as its own literal characters, never as HTML, with the Markdown around it formatted as
+ * ever. A preview that must clamp its rendered line is `MarkdownPreview`, which draws the same
+ * trees with the same engine and the same policy.
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`). A caller names the
@@ -338,6 +342,13 @@ interface MarkdownBodyProps {
  * (`.dispatch-markdown`'s `font-size: inherit; line-height: inherit`, styles.css, a rule in no
  * layer that overrides any utility on the renderer's own element), so a caller sizes a wrapper,
  * as it does for `MarkdownPreview`.
+ *
+ * A copy of a selection that holds a reference the body drew puts each reference's address in the
+ * plain text it writes, so a pasted copy still holds a reference that opens, and keeps each link
+ * in its rich text (`copy-references.ts`). The renderer hands what each element drew to one copy
+ * handler on the document (`useRenderedMarkdown`), which reads the whole selection, not one body:
+ * a selection that starts outside every body, in a turn's head, or that runs from one body into
+ * the next, keeps the address of each reference in each body it crosses.
  */
 export function MarkdownBody(props: MarkdownBodyProps): ReactNode {
   const host = useReferenceHost();
@@ -370,6 +381,7 @@ function PaintedBody({
       pictures: variant,
       onRendered,
       paintInSlices: inline ? undefined : paintBlockInSlices,
+      rawHtml: "text",
       references,
       softBreaks,
     }

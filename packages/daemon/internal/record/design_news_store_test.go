@@ -457,7 +457,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		t.Fatalf("the told rows of %s after its child's clear = %d, want the root's two left", root.Key, got)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, forgetNothing)
+		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
 		must(t, err)
 	})
 	if got := count(root.Key); got != 0 {

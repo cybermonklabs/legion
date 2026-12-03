@@ -140,6 +140,10 @@ const paintOneLine: PaintMarkdown = (element, parsed, serializer) => {
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`), as in a full body.
+ *
+ * A copy of a selection that holds a reference the preview drew writes the reference's address,
+ * as a copy of a full body does (`copy-references.ts`): the Conversation's collapsed card, which
+ * is a turn's whole default view there, is such a preview.
  */
 export function MarkdownPreview({
   className = "",
@@ -203,7 +207,14 @@ export function MarkdownPreview({
     markdown,
     tree,
     paintOneLine,
-    { pictures: "inline", decorate, references }
+    {
+      pictures: "inline",
+      decorate,
+      // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
+      // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
+      rawHtml: "text",
+      references,
+    }
   );
   // The whole text for a pointer reader is the one plain-text projection, where a reference
   // reads as its target's own name rather than as its short form (`PlainText`), by the facts

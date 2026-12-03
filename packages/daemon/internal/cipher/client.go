@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -378,13 +379,13 @@ func (c *Client) serviceToken() (string, error) {
 // Two shapes are read as the standard library leaves them. net/http answers a plain-HTTP port with
 // http.ErrSchemeMismatch in place of the tls.RecordHeaderError it read (net/http/client.go), so
 // both of those are read here. An alert, the far side's or this client's own, is read by
-// fault.TLSAlert.
+// tlsalert.In.
 func daemonSideFault(err error) bool {
 	var verify *tls.CertificateVerificationError
 	var record tls.RecordHeaderError
 	var dns *net.DNSError
 	return errors.As(err, &verify) || errors.As(err, &record) || errors.Is(err, http.ErrSchemeMismatch) ||
-		fault.TLSAlert(err) || (errors.As(err, &dns) && dns.IsNotFound)
+		tlsalert.In(err) || (errors.As(err, &dns) && dns.IsNotFound)
 }
 
 // LoginStatus reports the login as LoginState describes it, from one snapshot.
@@ -584,17 +585,6 @@ func (c *Client) operationRefused(ctx context.Context, op fault.Op, status int, 
 	var answer *APIError
 	if c.TellRefusal != nil && errors.As(err, &answer) {
 		class := fault.Broker(op, status, answer.Code, answer.Message)
-		// A fresh pod token or an upgraded broker still ends these waits.
-		switch op {
-		case fault.BrokerEnroll, fault.BrokerRegisterPodSession:
-			if answer.TokenExpired() || answer.RegistrarNotListed() {
-				return err
-			}
-		case fault.BrokerReleasePodSessions:
-			if answer.RouteUnserved() {
-				return err
-			}
-		}
 		if class == fault.Permanent {
 			code := answer.Code
 			if code == "" {

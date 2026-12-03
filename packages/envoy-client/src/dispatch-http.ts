@@ -1227,11 +1227,14 @@ function refusalError(
  * write goes through `#sendWrite`, which asks it again under its key as its table says
  * (write-outcome.ts, where a 429 is `try-later` and a 5xx `may-have-run`), so Dispatch runs it
  * once.
+ * A GET also waits out `503 SEARCH_BUSY`, which refuses a search before its meaning statement runs.
  */
 function waitsOut(method: string, status: number, code: string | undefined): boolean {
   if (status === 429) return code === "OVERLOADED" || code === "EDIT_QUEUE_FULL";
   return (
-    status === 503 && method === "GET" && (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT")
+    status === 503 &&
+    method === "GET" &&
+    (code === "DATABASE_BUSY" || code === "REQUEST_TIMEOUT" || code === "SEARCH_BUSY")
   );
 }
 
@@ -2667,8 +2670,9 @@ export class DispatchClient {
     // Only the route's declared members reach the wire; JSON leaves out undefined values.
     const body = { actor: input.actor, state: input.state, reason: input.reason };
     try {
-      // A person's sign-in on this machine approves only through Cipher's proxy; the review is
-      // the same keyed write either way, its 2xx read into the same row.
+      // A box sign-in whose token lacks approve approves through Cipher's proxy. A sign-in
+      // whose token holds approve has no approve route, so the review goes straight to Dispatch.
+      // The review is the same keyed write either way, its 2xx read into the same row.
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });

@@ -3,7 +3,6 @@
 #
 # The action beside this script runs it in CI with $RUNNER_TEMP/elan.
 # To install elan yourself, pass a directory of your choice.
-# tests/models/models.py runs the same installer when lake is not on PATH.
 # To fetch and install, use Linux (x86_64 or aarch64) with GNU coreutils, bash 4.2 or later,
 # curl, tar, and Python 3 with PyYAML.
 # This script installs nothing if <elan home>/bin/elan already exists.
@@ -46,7 +45,7 @@ fi
 machine=$(uname -m)
 case "$machine" in
   x86_64) row=elan ;;
-  aarch64 | arm64) row=elan-aarch64 ;;
+  aarch64) row=elan-aarch64 ;;
   *)
     echo "::error::install-elan: .github/ci-tools.yaml holds no elan row for a $machine runner" >&2
     exit 1

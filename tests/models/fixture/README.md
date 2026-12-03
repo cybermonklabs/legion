@@ -8,7 +8,8 @@ Two clients can acquire an empty lock and release a lock they hold.
 
 `lockAgrees` replays four Quint traces at seed `0x51a7` against the [Go lock](../../../packages/envoy/modelreplay/fixturelock/).
 The Go test compares holders after every state and checks that Go also refuses the actions disabled in that state.
-Run this check with `python3 tests/models/models.py run fixture --depth ci --stage go-tests`.
+Install the pinned Quint tools as described in [Tools](../README.md#tools).
+Run `go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock` from the repository root.
 
 The fixture does not model fairness, timeouts or crashes.
 It is a template for the pipeline, not a model of a production lock.

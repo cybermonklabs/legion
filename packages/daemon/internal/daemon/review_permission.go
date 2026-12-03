@@ -191,6 +191,7 @@ func (w *workflowRuntime) reviewAppClient(ctx context.Context, repository ghrepo
 			return githubrest.Client{}, appauth.Lease{}, serving, &intake.RetryLater{After: time.Minute,
 				Err: fmt.Errorf("mint the review App token for %s: a transient failure minting it, retry in %s: %w", serving, time.Minute, err)}
 		}
+		appauth.TellStopped(ctx, w.tokens, err)
 		return githubrest.Client{}, appauth.Lease{}, serving, fmt.Errorf("mint the review App token for %s: %w", serving, err)
 	}
 	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(w.githubAPI, serving)}, lease, serving, nil

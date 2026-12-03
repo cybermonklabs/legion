@@ -146,9 +146,10 @@ source "$script_dir/test-lib.sh"
 # The leak guard's engine seam. .github/scripts/release-push.sh runs this
 # repository's private-name rules over what each write to GitHub publishes,
 # through the gitleaks it fetches unless $RELEASE_PUSH_LEAK_ENGINE names an
-# engine to run instead. Every case fills that seam with this stand-in, so no
-# case fetches anything: it reads the flags the lane passes, exits 1 when the
-# rule file is missing or holds no `title =` line, as gitleaks exits 1 when it
+# engine to run instead. The archive-reuse cases package this stand-in in a
+# fixture archive. The other cases run it directly. It reads the flags the
+# lane passes and exits 1 when the rule file is missing or holds no `title =`
+# line, as gitleaks exits 1 when it
 # cannot load its configuration, and otherwise exits the --exit-code value when
 # standard input holds $LEAK_REFUSE and 0 when it does not. It writes a line of
 # its own on stderr when it refuses, which no refusal of the lane's may repeat.
@@ -1569,6 +1570,49 @@ leak_refuse=''
 section_run '## Changelog' "$work/leaky-entries.md"
 check "the release-section write, a passing engine: viewed the body and edited it once" \
   "$(is "$rc|$(one_edit)" '0|true')"
+
+# The network fails after the first write. Change only the archive pin in a
+# fixture copy so the test can use the packaged stand-in without the network.
+mkdir -p "$work/runner" "$work/cold-runner" "$work/scanner-checkout/.github/scripts"
+leak_rules_into "$work/scanner-checkout"
+cp "$script_dir/gh-read.sh" "$work/scanner-checkout/.github/scripts/gh-read.sh"
+cp "$work/bin/leak-engine" "$work/gitleaks"
+tar -czf "$work/scanner.tar.gz" -C "$work" gitleaks
+scanner_digest=$(sha256sum "$work/scanner.tar.gz")
+scanner_digest=${scanner_digest%% *}
+scanner_script="$work/scanner-checkout/.github/scripts/release-push.sh"
+while IFS= read -r line; do
+  case $line in
+    leak_engine_sha256=*) printf 'leak_engine_sha256=%s\n' "$scanner_digest" ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done < "$release_push" > "$scanner_script"
+chmod +x "$scanner_script"
+cat > "$work/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+set -euo pipefail
+while [[ $1 != --output ]]; do shift; done
+[[ ! -e "$GH_TEST_DIR/downloaded-scanner" ]] || exit 22
+touch "$GH_TEST_DIR/downloaded-scanner"
+cp "$GH_TEST_DIR/scanner.tar.gz" "$2"
+CURL
+chmod +x "$work/bin/curl"
+cached_scan() {
+  GITHUB_ACTIONS=true RUNNER_TEMP="$1" RELEASE_PUSH_LEAK_ENGINE='' release_push="$scanner_script" \
+    section_run '## Changelog' "$2"
+}
+cached_scan "$work/runner" "$entries"
+check "the first job write downloads and uses a pinned scanner" "$(is "$rc|$(one_edit)" '0|true')"
+cached_scan "$work/runner" "$entries"
+check "another write in that job succeeds when the download is down" "$(is "$rc|$(one_edit)" '0|true')"
+cached_scan "$work/cold-runner" "$entries"
+check "a separate job still refuses to publish during the outage" "$(is "$rc|$calls|$edited" "1|$body_view|")"
+printf 'not the pinned archive\n' > "$work/runner/release-push-gitleaks-$scanner_digest.tar.gz"
+cached_scan "$work/runner" "$entries"
+check "the cached bytes are checked again before publishing" \
+  "$(is "$rc|$calls|$(contains "$out" 'archive is not the pinned bytes')" "1|$body_view|true")"
+rm -f "$work/bin/curl"
+
 printf 'Pkg v1.0.1, built from the tag.\n' > "$work/body.md"
 # 6. The tag push: the tag name, the only ref it writes.
 leak_tag="pkg-v1.0.3-$leak_host"
@@ -2118,13 +2162,15 @@ check "no legion target: exits 1 with legion-targets' message, with no output" \
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh beside it, symlinked into a tree whose legion list is empty: it
-# stops with legion-targets' refusal before it writes a notice. (The notices themselves need Go
-# and the modules; lint's notices step writes them on every pull request the filter selects.)
+# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
+# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
+# notices themselves need Go and the modules; lint's notices step writes them on every pull request
+# the filter selects.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
 ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
+ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
 printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
 set +e
 out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
@@ -2134,9 +2180,21 @@ check "an empty legion list: exits 1 with legion-targets' message, writing no no
   "$(is "$rc|$(contains "$out" "^$empty_list\$")|$(find "$nf/notices" -type f 2>/dev/null | wc -l)" '1|true|0')"
 
 echo "Case: go-release-notices.sh refuses each failed target list read"
+# The go on PATH is a stub: a real go would stop on the fixture's packages/daemon, which holds no
+# go.mod, or be missing where CI's test job runs this harness, before its setup-go.
 mkdir -p "$nf/packages/daemon" "$nf/scripts" "$nf/bin"
-printf '#!/usr/bin/env bash\nprintf "notice\\n" > "$1"\n' > "$nf/scripts/go-third-party-notices.sh"
+cat > "$nf/scripts/go-third-party-notices.sh" <<'NOTICES'
+#!/usr/bin/env bash
+printf 'notices %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$1" >> "$CALLS"
+printf 'notice\n' > "$1"
+NOTICES
 chmod +x "$nf/scripts/go-third-party-notices.sh"
+cat > "$nf/bin/go" <<'GO'
+#!/usr/bin/env bash
+printf 'go %s %s %s %s\n' "$CGO_ENABLED" "$GOOS" "$GOARCH" "$*" >> "$CALLS"
+if [ "$GOOS/$GOARCH" = "$FAIL_BUILD" ]; then exit 1; fi
+GO
+chmod +x "$nf/bin/go"
 printf '{"legion":["linux/amd64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 printf '{"agent-secrets-client":[]}\n' > "$nf/.github/agent-secrets-client-targets.json"
 printf '{"envoy-infra":[]}\n' > "$nf/.github/envoy-infra-targets.json"
@@ -2149,7 +2207,8 @@ JQ
 chmod +x "$nf/bin/jq"
 for target_list in go-release-targets agent-secrets-client-targets envoy-infra-targets; do
   set +e
-  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" PATH="$nf/bin:$PATH" \
+  out=$(REAL_JQ="$(command -v jq)" FAIL_TARGETS=".github/$target_list.json" \
+    CALLS=/dev/null PATH="$nf/bin:$PATH" \
     "$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>"$nf/err")
   rc=$?
   set -e
@@ -2157,6 +2216,44 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
     "$(is "$rc|$out" '1|')"
   check "names the unread file" "$(contains "$(<"$nf/err")" "could not read targets from .github/$target_list.json")"
 done
+
+echo "Case: go-release-notices.sh builds and links legion for each target before its notices"
+# Each run's environment holds CGO_ENABLED=1 and plan9/386, which no target names, so a logged 0
+# and target are set inside: the go line's by release-build-legion.sh's for_target, the notices
+# line's by the loop's export.
+printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
+# notices_build_run <name> [VAR=value...]: runs go-release-notices.sh into $nf/<name> with its own
+# calls file, $nf/<name>.calls, and the stubs first on PATH, each VAR=value set after those; leaves
+# its exit code in rc, its stdout in out, its calls in calls and the notices directory, as the
+# script resolves it, in nd.
+notices_build_run() {
+  local name=$1
+  shift
+  mkdir -p "$nf/$name"
+  nd=$(cd "$nf/$name" && pwd)
+  : > "$nf/$name.calls"
+  set +e
+  out=$(env REAL_JQ="$(command -v jq)" CALLS="$nf/$name.calls" CGO_ENABLED=1 GOOS=plan9 GOARCH=386 \
+    PATH="$nf/bin:$PATH" "$@" "$nf/.github/scripts/go-release-notices.sh" "$nf/$name")
+  rc=$?
+  set -e
+  calls=$(<"$nf/$name.calls")
+}
+legion_build='-C packages/daemon build -buildvcs=false -ldflags -X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1: -o /dev/null ./cmd/legion'
+notices_build_run notices-build
+check "two legion targets: exits 0 (got $rc)" "$(is "$rc" 0)"
+check "each target's go build of ./cmd/legion, with the release's -X list, its GOOS, GOARCH and CGO_ENABLED 0, then its notices with the same three (calls: ${calls//$'\n'/; })" \
+  "$(is "$calls" "$(printf 'go 0 linux amd64 %s\nnotices 0 linux amd64 %s\ngo 0 darwin arm64 %s\nnotices 0 darwin arm64 %s' \
+    "$legion_build" "$nd/legion-linux-amd64" "$legion_build" "$nd/legion-darwin-arm64")")"
+
+echo "Case: a failed legion build stops the script"
+notices_build_run notices-fail-build FAIL_BUILD=darwin/arm64
+check "a failed darwin/arm64 build: exits non-zero printing nothing (got $rc|$out)" \
+  "$(is "$([ "$rc" -ne 0 ] && echo failed)|$out" 'failed|')"
+check "its last call is the failed build (calls: ${calls//$'\n'/; })" \
+  "$(is "${calls##*$'\n'}" "go 0 darwin arm64 $legion_build")"
+check "linux/amd64's notices are written, darwin/arm64's are not" \
+  "$(is "$([ -f "$nd/legion-linux-amd64" ] && echo written)|$([ -e "$nd/legion-darwin-arm64" ] && echo written)" 'written|')"
 
 echo
 echo "Case: no-credential names a reachable credential and never shows it"
@@ -2857,10 +2954,14 @@ orphans_run() {
   err=$(<"$work/fold-orphans.err")
 }
 orphans_run packages/envoy
+before_orphans_checks=$FAIL
 check "fold-orphans: the daemon's fragment is refused, with one error naming it and nothing on stdout" \
   "$(is "$rc|$out|$(grep -c "^::error::release-push\.sh fold-orphans: packages/daemon/$u/pr-1-daemon\.yaml at HEAD: " <<<"$err")" "1||1")"
 check "fold-orphans: that refusal names the directories it was given and says what to do about the file" \
   "$(is "$(contains "$err" 'here packages/envoy,')|$(contains "$err" 'remove it, or give its package a \.changie\.yaml and a CHANGELOG\.md and add it to \.github/changelog-packages$')" "true|true")"
+if [ "$FAIL" -gt "$before_orphans_checks" ]; then
+  printf '    rc=%s\n    stdout=%q\n    stderr=%q\n' "$rc" "$out" "$err"
+fi
 git -C "$ot" rm -q "packages/daemon/$u/pr-1-daemon.yaml"
 GIT_COMMITTER_DATE=2026-07-02T12:00:00+00:00 git -C "$ot" commit -q -m "chore: remove the daemon fragment"
 orphans_run packages/envoy
@@ -2934,4 +3035,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, the leak guard over all six of their writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"

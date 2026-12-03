@@ -710,11 +710,12 @@ func requireSettledAtLatestVersion(t *testing.T, service *Service, artifactID st
 
 // serveTwoBuilds registers in server_processes, the registry the document service reads the fleet
 // from (processes.Live), a live process of each of two builds for the rest of the test, as a roll
-// serves them: one of the release before, with the schema numbers a process of it registers
-// (pmdoctest.ReleaseBeforeSchemaVersion, pmdoctest.ReleaseBeforeSchemaCreatable), and one of this
-// build, with its own; each at the owner lock protocol both builds register
-// (store.OwnerLockProtocol). The fleet guard reads a process below this build's schema version as
-// a build whose pages read an ask's state from its block (anotherBuildServes), so the document
+// serves them: one of the release before the one that took an ask's answer out of the markdown,
+// with the schema numbers a process of it registers (pmdoctest.ReleaseBeforeSchemaVersion,
+// pmdoctest.ReleaseBeforeSchemaCreatable), and one of this build, with its own; each at the owner
+// lock protocol both builds register (store.OwnerLockProtocol). The fleet guard reads a process
+// below the `decision` type's since (answersLeftTheMarkdown) as a build whose pages read an ask's
+// state from its block (anotherBuildServes), so the document
 // service then keeps the server-owned attributes of each ask block in step with its asks row
 // (rollWindowAskAttributes) and writes an issue's close and reopen into its asks' blocks
 // (WriteIssueAskStates). A test's editor presents no schema_creatable, so its creatable version

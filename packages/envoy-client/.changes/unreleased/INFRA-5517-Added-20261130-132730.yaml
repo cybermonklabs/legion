@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `dispatch issue` and `dispatch issue-update` take an issue's due date, a day `YYYY-MM-DD`:
+  `--due-date <day>` (or `--due-date-file`) sets it and `--clear-due-date` sends null. On
+  `dispatch issue-update` an empty `--due-date ''` clears it too, as `--parent ''` does; on
+  `dispatch issue` the command sends what it is given, and Dispatch refuses anything but a day with
+  `DUE_DATE_INPUT`. `dispatch issue-update` says `due date -> <day>` or `due date cleared`, and
+  `dispatch read` prints `Due date: <day>`, or `Due date: none`, under `Repository:`. Against a
+  Dispatch that predates due dates, `dispatch read` prints `Due date: unknown (this Dispatch server
+  predates due dates; upgrade it)` and warns on stderr; `dispatch issue-update` naming the due date
+  reads the issue first, sends nothing and exits 1, and one whose PATCH answer, while a release
+  rolls, comes back without the due date says the day was not saved, or the due date not cleared,
+  and exits 1; and `dispatch issue` naming a day that comes back without one says the day was not
+  saved and exits 1.
+time: 2026-11-30T13:27:30Z
+custom:
+    Issue: INFRA-5517

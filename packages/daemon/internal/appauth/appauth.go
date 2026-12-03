@@ -90,15 +90,14 @@ func (e *TransientError) Unwrap() error { return e.Err }
 // with GitHub's answer beside it (githubrest.AnswerOf): the request's method and its path under the
 // Manager's base URL, the status, the body, and the rate-limit headers as GitHub sent them. Its
 // message is Err's, and it unwraps to Err alone: the answer is a field and no link of the chain, so
-// errors.As finds no *githubrest.Answer in an error of this package, and every caller that reads
-// one in the errors of its own GitHub reads (internal/daemon's defaultBranchLimit and
-// githubrest.RetryAfter among them) reads a mint's error as it did before. Only a caller that asks
-// for an *AnswerError reads the answer: the daemon's start, which waits out GitHub's rate limit on
-// its App calls, the App logins read and the key proof (internal/daemon's bootLimit). Every answer
-// other than 2xx this package reads carries one, inside the TransientError where one is made.
+// errors.As never finds a *githubrest.Answer in this chain. A refused mint is
+// not a refusal of the GitHub read that needed the token. Boot reads the App's
+// answer to decide whether to wait, and TellStopped reads it after a stop.
+// A transient failure carries the answer inside TransientError.
 type AnswerError struct {
 	Err    error
 	Answer *githubrest.Answer
+	op     fault.Op
 }
 
 func (e *AnswerError) Error() string { return e.Err.Error() }
@@ -107,9 +106,9 @@ func (e *AnswerError) Unwrap() error { return e.Err }
 // answered is err, the failure of a call GitHub answered with response, whose body is body,
 // carrying that answer (AnswerError), its path the request's under the Manager's base URL
 // (githubrest.PathUnder).
-func (m *Manager) answered(response *http.Response, body []byte, err error) *AnswerError {
+func (m *Manager) answered(op fault.Op, response *http.Response, body []byte, err error) *AnswerError {
 	path := githubrest.PathUnder(m.baseURL, response.Request.URL)
-	return &AnswerError{Err: err, Answer: githubrest.AnswerOf(response.Request.Method, path, response, body)}
+	return &AnswerError{Err: err, Answer: githubrest.AnswerOf(response.Request.Method, path, response, body), op: op}
 }
 
 // transient marks a response, whose body is body, as GitHub's trouble rather than an answer: an
@@ -117,17 +116,28 @@ func (m *Manager) answered(response *http.Response, body []byte, err error) *Ans
 // githubrest.RateLimited, which reads the body for a secondary limit GitHub names there alone).
 // Either way err carries GitHub's answer (answered).
 func (m *Manager) transient(op fault.Op, response *http.Response, body []byte, err error) error {
-	refused := m.answered(response, body, err)
+	refused := m.answered(op, response, body, err)
 	if fault.GitHub(fault.GitHubApp, response.StatusCode, response.Header, refused.Answer.Body) == fault.Transient {
 		return &TransientError{Err: refused}
 	}
-	m.tellAnswer(response.Request.Context(), op, refused)
 	return refused
 }
 
-func (m *Manager) tellAnswer(ctx context.Context, op fault.Op, refused *AnswerError) {
-	if m.tellRefusal != nil {
-		if failure := refused.Answer.Fault(op); failure.Class == fault.Permanent {
+// TellStopped reports a permanent App refusal after the caller has stopped the
+// operation. A caller that waits or retries does not report its failed attempt.
+func TellStopped(ctx context.Context, source any, err error) {
+	if reporter, ok := source.(interface{ tellStopped(context.Context, error) }); ok {
+		reporter.tellStopped(ctx, err)
+	}
+}
+
+func (m *Manager) tellStopped(ctx context.Context, err error) {
+	if m.tellRefusal == nil {
+		return
+	}
+	var refused *AnswerError
+	if errors.As(err, &refused) {
+		if failure := refused.Answer.Fault(refused.op); failure.Class == fault.Permanent {
 			m.tellRefusal(ctx, failure)
 		}
 	}
@@ -219,7 +229,7 @@ type Tokens interface {
 // counter's transport. The daemon's boot sets it beside an HTTPClient on that transport; nil
 // registers nothing.
 //
-// TellRefusal, when set, receives each permanent GitHub refusal of the manager's operations.
+// TellRefusal, when set, receives permanent GitHub refusals that callers stop on.
 type Options struct {
 	BaseURL     string
 	HTTPClient  *http.Client

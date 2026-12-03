@@ -82,7 +82,7 @@
 #      where a helm row exists, and then a file that is missing, is not readable as text, or
 #      holds no such line is refused too.
 #      The crane, changie, gotestsum, elan, pulumi-cli and temurin-jre rows are their own pins.
-#      Quint, its Rust evaluator and Apalache follow .github/actions/install-model-tools/quint_bundles.py.
+#      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
 #      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
 #      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
 #      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
@@ -200,7 +200,6 @@ cd "$(dirname "$0")/../.."
 PYTHONDONTWRITEBYTECODE=1 python3 <<'PY'
 import os
 import re
-import runpy
 import subprocess
 import sys
 import urllib.parse
@@ -244,7 +243,7 @@ def key_line(mapping: object, name: str) -> int:
 
 # ---------------------------------------------------------------- data
 CI_TOOLS = Path(".github/ci-tools.yaml")
-QUINT_BUNDLES = Path(".github/actions/install-model-tools/quint_bundles.py")
+MODEL_TOOLS = Path(".github/actions/install-model-tools")
 CI_IMAGES = Path(".github/ci-images.yaml")
 BUN_PIN = Path(".bun-version")
 WORKER_DOCKERFILE = Path("packages/daemon/docker/worker.Dockerfile")
@@ -855,16 +854,19 @@ rows_by_name: dict[str, dict] = {}
 for row in readable:
     rows_by_name.setdefault(str(row["name"]).strip(), row)
 
-if QUINT_BUNDLES.parent.is_dir() or any(
+if MODEL_TOOLS.is_dir() or any(
     name.removesuffix("-aarch64") in {"quint", "quint-evaluator", "apalache"} for name in rows_by_name
 ):
-    try:
-        bundle = runpy.run_path(str(QUINT_BUNDLES))
-    except OSError as error:
-        problems.append(f"{QUINT_BUNDLES}:1: cannot read the Quint release pairing: {error}")
+    pairing = subprocess.run(
+        ["bash", "-c", 'source "$1" && ci_tools_check_quint_pairing "$2"', "ci-tools", HELPER, str(CI_TOOLS)],
+        capture_output=True, text=True,
+    )
+    if pairing.returncode:
+        problems.append(f"{CI_TOOLS}:1: cannot check the Quint release pairing: {pairing.stderr.strip()}")
     else:
-        for name, message in bundle["bundle_problems"](rows_by_name, QUINT_BUNDLES):
-            line = key_line(rows_by_name.get(name), "version") or key_line(document, "tools")
+        for entry in pairing.stdout.splitlines():
+            name, field, message = entry.split("\t", 2)
+            line = key_line(rows_by_name.get(name), field) or key_line(document, "tools")
             problems.append(f"{CI_TOOLS}:{line}: {message}")
 
 # render-nats.sh is read only where a helm row exists: a tree that holds no helm row holds no

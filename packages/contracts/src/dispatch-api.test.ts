@@ -48,6 +48,7 @@ import {
   type IdempotencyLandedCode,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
+  IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
   type Message,
@@ -73,6 +74,7 @@ import {
   type TmuxPlace,
   type UserStateUpdatedEventPayload,
   type UserThreadStateUpdatedEventPayload,
+  WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
 test("review event validation preserves approved byte hashes and their provenance", () => {
@@ -330,6 +332,61 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   };
   expect(IssueEventPayloadSchema.parse(payload)).toEqual(payload);
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
+});
+
+// An issue carries its due date, a day or null, on every read and every issue.* event of a
+// Dispatch that has the field, and a Dispatch older than due dates sends no member. IssueSchema
+// and WrittenIssueEventPayloadSchema refuse a member they do not declare, so each must take all
+// three. The bus's reading names the fields Dispatch's clients read from a frame and drops every
+// other, the due date among them, as it drops the repository: a frame with the member reads as
+// the same frame without it.
+test("an issue and an issue event parse with a due date, with null, and without the member", () => {
+  const issue = {
+    key: "ACME-2",
+    project: "ACME",
+    number: 2,
+    title: "Wire the importer",
+    status: "todo",
+    priority: 1,
+    rank: "0|hzzzzz:",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-11-30T00:00:00Z",
+    updated_at: "2026-11-30T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-2",
+    last_seq: 3,
+  };
+  for (const [reading, fields, changed] of [
+    ["a due date", { due_date: "2026-12-03" }, ["due_date"]],
+    ["a cleared due date", { due_date: null }, ["due_date"]],
+    ["no member, as a Dispatch older than due dates sends it", {}, ["title"]],
+  ] as const) {
+    const body = { ...issue, ...fields };
+    expect<unknown>(IssueSchema.safeParse(body), `IssueSchema, ${reading}`).toEqual({
+      success: true,
+      data: body,
+    });
+    const payload = { ...body, changed };
+    expect<unknown>(
+      WrittenIssueEventPayloadSchema.safeParse(payload),
+      `WrittenIssueEventPayloadSchema, ${reading}`
+    ).toEqual({ success: true, data: payload });
+    const read = { title: issue.title, status: issue.status, priority: issue.priority, changed };
+    expect<unknown>(
+      IssueEventPayloadSchema.parse({ ...read, ...fields }),
+      `IssueEventPayloadSchema, ${reading}`
+    ).toEqual(read);
+  }
 });
 
 test("keeps the thread logins on comment, message and ask event payloads", () => {
