@@ -1,4 +1,4 @@
-package gatenames_test
+package gatenames
 
 import (
 	"fmt"
@@ -10,16 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/gatenames"
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
-)
-
-// The packages each tree of testdata holds.
-const (
-	apiPackage  = "github.com/sjawhar/envoy/internal/dispatch/api"
-	rootPackage = "github.com/sjawhar/envoy/cmd/dispatch"
 )
 
 // matchedElsewhere is each complaint analysistest makes of a diagnostic judged in another pass
@@ -35,17 +29,17 @@ type row struct {
 	pattern *regexp.Regexp
 }
 
-// runRows runs the analyzer over the packages of the tree at dir and holds that the diagnostics of
+// runRows runs analyzer over the packages of the tree at dir and holds that the diagnostics of
 // all its passes together are the tree's // want rows: each row matched by exactly one diagnostic
 // of one pass, and each diagnostic by a row. analysistest matches a pass's diagnostics only to
 // the rows of that pass's own files, and reads no row of a file the build leaves out, so a
 // citation of api's non-test file, which cmd/dispatch's pass judges, and an absence that only
 // api's test pass judges, are matched here instead; analysistest's own complaints are held to
 // those two shapes, and its checks of the facts' rows stand.
-func runRows(t *testing.T, dir string, patterns ...string) {
+func runRows(t *testing.T, analyzer *analysis.Analyzer, dir string, patterns ...string) {
 	t.Helper()
 	var complaints linttest.Recorder
-	results := analysistest.Run(&complaints, dir, gatenames.Analyzer, patterns...)
+	results := analysistest.Run(&complaints, dir, analyzer, patterns...)
 	for _, complaint := range complaints.Complaints {
 		if !matchedElsewhere.MatchString(complaint) {
 			t.Errorf("analysistest: %s", complaint)
@@ -145,7 +139,7 @@ func rows(t *testing.T, dir string) []row {
 // one, a word that is no such name, a comment after code and a block comment are not.
 func TestACitationOfACheckDeclaredNowhereIsReported(t *testing.T) {
 	t.Parallel()
-	runRows(t, analysistest.TestData(), apiPackage, rootPackage)
+	runRows(t, Analyzer, analysistest.TestData(), apiPackage, rootPackage)
 }
 
 // A package api whose comments cite no check, and whose test build declares none, is reported at
@@ -153,15 +147,13 @@ func TestACitationOfACheckDeclaredNowhereIsReported(t *testing.T) {
 // reported at its own.
 func TestARuleThatReadsNothingIsReported(t *testing.T) {
 	t.Parallel()
-	runRows(t, filepath.Join(analysistest.TestData(), "empty"), apiPackage, rootPackage)
-	runRows(t, filepath.Join(analysistest.TestData(), "noapi"), rootPackage)
+	runRows(t, Analyzer, filepath.Join(analysistest.TestData(), "empty"), apiPackage, rootPackage)
+	runRows(t, Analyzer, filepath.Join(analysistest.TestData(), "noapi"), rootPackage)
 }
 
-// A name gatenames.TSGateNames admits, which a .ts or .tsx file declares, is not reported.
+// A name a .ts or .tsx file declares, which the census the analyzer is built from admits
+// (TSGateNames in the module, the test's own here), is not reported.
 func TestANameATSFileDeclaresIsAdmitted(t *testing.T) {
-	// Not parallel: it adds an entry to gatenames.TSGateNames, which every other test's run reads,
-	// and Go runs the package's parallel tests only after its serial ones end.
-	gatenames.TSGateNames["refuseFromTS"] = "web/src/gate.ts"
-	t.Cleanup(func() { delete(gatenames.TSGateNames, "refuseFromTS") })
-	runRows(t, filepath.Join(analysistest.TestData(), "ts"), apiPackage, rootPackage)
+	t.Parallel()
+	runRows(t, newAnalyzer(map[string]string{"refuseFromTS": "web/src/gate.ts"}), filepath.Join(analysistest.TestData(), "ts"), apiPackage, rootPackage)
 }

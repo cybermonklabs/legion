@@ -10,23 +10,25 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// TestMain gives the analyzer the testdata's list, testdata/sleeps.txt, in place of the embedded
-// one, for every test of the package.
-func TestMain(m *testing.M) {
+// analyzer is the rule over the testdata's census: its list, testdata/sleeps.txt, in place of the
+// embedded one, and helperPackages in place of HelperPackages.
+func analyzer(t *testing.T, helperPackages map[string]string) *analysis.Analyzer {
+	t.Helper()
 	text, err := os.ReadFile(filepath.Join("testdata", "sleeps.txt"))
-	if err == nil {
-		list, err = parseList(string(text))
-	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "testdata/sleeps.txt:", err)
-		os.Exit(1)
+		t.Fatal(err)
 	}
-	os.Exit(m.Run())
+	allowed, err := parseList(string(text))
+	if err != nil {
+		t.Fatalf("testdata/sleeps.txt: %v", err)
+	}
+	return newAnalyzer(Census{Allowed: allowed, HelperPackages: helperPackages})
 }
 
 // unexpected is analysistest's complaint for a diagnostic no // want row matched: the
@@ -43,7 +45,7 @@ func diagnostics(t *testing.T, dir, pattern string) (found []string, counts map[
 	t.Helper()
 	moduleDir := filepath.Join(dir, "src", filepath.FromSlash(module))
 	var complaints linttest.Recorder
-	results := analysistest.Run(&complaints, dir, Analyzer, pattern)
+	results := analysistest.Run(&complaints, dir, analyzer(t, nil), pattern)
 	for _, complaint := range complaints.Complaints {
 		if !unexpected.MatchString(complaint) {
 			t.Errorf("analysistest: %s", complaint)
@@ -77,17 +79,18 @@ func diagnostics(t *testing.T, dir, pattern string) (found []string, counts map[
 // Each form of a sleep in a server test file the list does not name is reported: time.Sleep,
 // testwait.Pause, a receive from time.After or time.Tick as a statement (parenthesized too, and
 // assigned to blanks), a deferred, a started and a parenthesized call, one in a function literal,
-// one through an aliased and one through a dot import, one of an external test package (of
-// internal/dispatch/sleeps and of cmd/dispatch, a root itself), one of cmd/dispatch, and one of a
-// non-test file of a test helper package (sleeps/sleepstest). A listed file over its count is
-// reported at each sleep past the count, naming both numbers; a listed file under its count is
-// not, nor are a select case on time.After or time.Tick, testwait.Span, a receive whose value is
-// used, a call of time.After that receives nothing, a method named Sleep, a function value, the
-// server's own non-test files, internal/testwait itself, and cmd/dispatch-seed, a directory beside
-// cmd/dispatch.
+// a reference that takes time.Sleep or testwait.Pause as a value (assigned, a composite literal's
+// field, a call's argument), one through an aliased and one through a dot import, one of an
+// external test package (of internal/dispatch/sleeps and of cmd/dispatch, a root itself), one of
+// cmd/dispatch, and one of a non-test file of a test helper package (sleeps/sleepstest). A listed
+// file over its count is reported at each sleep past the count, naming both numbers; a listed file
+// under its count is not, nor are a select case on time.After or time.Tick, testwait.Span, a
+// receive whose value is used, a call of time.After that receives nothing, a method named Sleep,
+// called or taken as a value, a call through a function value, the server's own non-test files,
+// internal/testwait itself, and cmd/dispatch-seed, a directory beside cmd/dispatch.
 func TestEachSleepPastTheListIsReported(t *testing.T) {
 	t.Parallel()
-	analysistest.Run(t, analysistest.TestData(), Analyzer,
+	analysistest.Run(t, analysistest.TestData(), analyzer(t, nil),
 		module+"/internal/dispatch/sleeps/...",
 		module+"/cmd/dispatch",
 		module+"/cmd/dispatch-seed",
@@ -124,17 +127,19 @@ func TestASleepInAFileTheBuildLeavesOutIsReported(t *testing.T) {
 // The generator's count of each file (Count, the analyzer's definition applied to syntax, as
 // sleeplist writes sleeps.txt) and the analyzer's (each sleep it reports in a file the list does
 // not name, the files the build leaves out among them) are the same, over one package that holds
-// each form of a sleep and each form the rule allows. Neither counts a file go builds in no
-// package of the module: one under testdata, one whose name starts with _, one of a nested module.
+// each form of a sleep and each form the rule allows, a function value taken through a dot import
+// beside a field, a method and a key of the same name among them. Neither counts a file go builds
+// in no package of the module: one under testdata, one whose name starts with _, one of a nested
+// module.
 func TestTheGeneratorAndTheAnalyzerCountTheSameSleeps(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(analysistest.TestData(), "counted")
 	want := map[string]int{
-		"internal/dispatch/clocktest/clocktest.go":      3,
-		"internal/dispatch/clocktest/clocktest_race.go": 2,
+		"internal/dispatch/clocktest/clocktest.go":      4,
+		"internal/dispatch/clocktest/clocktest_race.go": 3,
 		"internal/dispatch/clocktest/clocktest_test.go": 4,
-		"internal/dispatch/clocktest/dot_test.go":       3,
-		"internal/dispatch/clocktest/external_test.go":  2,
+		"internal/dispatch/clocktest/dot_test.go":       4,
+		"internal/dispatch/clocktest/external_test.go":  3,
 		"internal/dispatch/clocktest/race_test.go":      1,
 	}
 	generated, err := Count(filepath.Join(dir, "src", filepath.FromSlash(module)))
@@ -150,18 +155,17 @@ func TestTheGeneratorAndTheAnalyzerCountTheSameSleeps(t *testing.T) {
 	}
 }
 
-// A non-test file of a package HelperPackages names is read as a test helper's.
+// A non-test file of a package the census's HelperPackages names is read as a test helper's.
 func TestAPackageHelperPackagesNamesIsReadAsAHelper(t *testing.T) {
-	// Not parallel: it adds an entry to HelperPackages, which every other test's run reads, and Go
-	// runs the package's parallel tests only after its serial ones end.
-	HelperPackages["internal/dispatch/fixtures"] = "the testdata's stand-in helper"
-	t.Cleanup(func() { delete(HelperPackages, "internal/dispatch/fixtures") })
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "census"), Analyzer, module+"/internal/dispatch/fixtures")
+	t.Parallel()
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "census"),
+		analyzer(t, map[string]string{"internal/dispatch/fixtures": "the testdata's stand-in helper"}),
+		module+"/internal/dispatch/fixtures")
 }
 
 // A list line that is not "<path> <count>", with a clean path of a .go file under a root and a
 // count of 1 or more, or that names a file again or out of order, is refused with its number, as
-// init refuses the embedded list; comments and empty lines are skipped.
+// the module's analyzer refuses the embedded list; comments and empty lines are skipped.
 func TestAMalformedListLineIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

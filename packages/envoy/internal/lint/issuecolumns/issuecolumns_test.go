@@ -25,7 +25,8 @@ func TestAWriteOutsideTheJudgedWritersIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed",
 		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
-		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest")
+		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
+		"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest")
 }
 
 // A named writer in which the rule finds no write (a file, a directory, a file gone), a judged

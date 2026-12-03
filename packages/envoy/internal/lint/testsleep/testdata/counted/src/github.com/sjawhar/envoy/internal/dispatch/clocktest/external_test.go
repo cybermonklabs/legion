@@ -8,9 +8,11 @@ import (
 	wait "github.com/sjawhar/envoy/internal/testwait"
 )
 
-// 2 sleeps.
+// 3 sleeps.
 func TestSettleFromOutside(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	wait.Pause(time.Millisecond)
+	pauses := []func(time.Duration){wait.Pause}
+	_ = pauses
 	clocktest.Settle(t, time.Millisecond)
 }

@@ -28,6 +28,13 @@
 // reports, at the package clause of api's first file, a package whose comments cite no name at all
 // and a build that declares none, since the rule then reads nothing it could fail on; and the pass
 // of cmd/dispatch reports a program that imports no package api carrying its citations.
+//
+// The rule reads the files of api's directory that the build leaves out (pass.IgnoredFiles) too,
+// and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
+// change to such a file: go vet reuses the package's result, and the rule does not read the changed
+// file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+//
+//	GOCACHE=$(mktemp -d) go vet -vettool=<dir>/code-rules ./...
 package gatenames
 
 import (
@@ -48,11 +55,17 @@ import (
 
 // Analyzer reports each refuse… or within… name a comment of api cites that no package of the
 // module its judging pass reaches declares and TSGateNames does not admit.
-var Analyzer = &analysis.Analyzer{
-	Name:      "gatenames",
-	Doc:       "reports a refuse… or within… name that a // comment line of internal/dispatch/api cites and that no package cmd/dispatch reaches (for api's non-test files) or api's test build reaches (for its test files) declares, and that gatenames.TSGateNames does not admit",
-	Run:       run,
-	FactTypes: []analysis.Fact{new(declared), new(cited)},
+var Analyzer = newAnalyzer(TSGateNames)
+
+// newAnalyzer is the rule over tsGateNames, the census of the names only a .ts or .tsx file
+// declares: the module's own (TSGateNames), or a test's.
+func newAnalyzer(tsGateNames map[string]string) *analysis.Analyzer {
+	return &analysis.Analyzer{
+		Name:      "gatenames",
+		Doc:       "reports a refuse… or within… name that a // comment line of internal/dispatch/api cites and that no package cmd/dispatch reaches (for api's non-test files) or api's test build reaches (for its test files) declares, and that gatenames.TSGateNames does not admit",
+		Run:       func(pass *analysis.Pass) (any, error) { return nil, run(pass, tsGateNames) },
+		FactTypes: []analysis.Fact{new(declared), new(cited)},
+	}
 }
 
 const (
@@ -114,9 +127,9 @@ type Citation struct {
 	at token.Pos
 }
 
-func run(pass *analysis.Pass) (any, error) {
+func run(pass *analysis.Pass, tsGateNames map[string]string) error {
 	if !report.InModule(pass.Pkg.Path()) {
-		return nil, nil
+		return nil
 	}
 	names := declaredNames(pass)
 	// No package imports a main package, a test's generated one among them, so its names serve no
@@ -128,7 +141,7 @@ func run(pass *analysis.Pass) (any, error) {
 	case apiPackage:
 		source, tests, err := citations(pass)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// A position means nothing outside this pass, so the fact carries each citation's site
 		// alone, which cmd/dispatch's pass reports at.
@@ -138,10 +151,10 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		pass.ExportPackageFact(&cited{Citations: carried})
 		if !slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return isTest(pass.Fset.File(file.Pos()).Name()) }) {
-			return nil, nil
+			return nil
 		}
-		if err := judge(pass, tests, names, "api's test build"); err != nil {
-			return nil, err
+		if err := judge(pass, tests, names, tsGateNames, "api's test build"); err != nil {
+			return err
 		}
 		if len(source)+len(tests) == 0 {
 			report.Absence(pass, token.NoPos, "no comment of package api cites a refuse… or within… check, so the rule reads nothing it could fail on")
@@ -159,11 +172,11 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		if !found {
 			report.Absence(pass, token.NoPos, "cmd/dispatch imports no package api carrying its citations, so the refuse… and within… names the comments of api's non-test files cite are judged nowhere")
-			return nil, nil
+			return nil
 		}
-		return nil, judge(pass, fact.Citations, names, "cmd/dispatch")
+		return judge(pass, fact.Citations, names, tsGateNames, "cmd/dispatch")
 	}
-	return nil, nil
+	return nil
 }
 
 // declaredNames is the refuse… or within… names the pass's package declares, each a name its own
@@ -189,14 +202,14 @@ func declaredNames(pass *analysis.Pass) []string {
 	return slices.Compact(names)
 }
 
-// judge reports each citation whose name names neither holds nor TSGateNames admits. It fails on
+// judge reports each citation whose name names neither holds nor tsGateNames admits. It fails on
 // a citation whose site it cannot place in a file of the module.
-func judge(pass *analysis.Pass, citations []Citation, names []string, reach string) error {
+func judge(pass *analysis.Pass, citations []Citation, names []string, tsGateNames map[string]string, reach string) error {
 	for _, citation := range citations {
 		if _, found := slices.BinarySearch(names, citation.Name); found {
 			continue
 		}
-		if _, admitted := TSGateNames[citation.Name]; admitted {
+		if _, admitted := tsGateNames[citation.Name]; admitted {
 			continue
 		}
 		const format = "a comment of package api cites %s, a check that no package %s reaches declares and no .ts or .tsx file of gatenames.TSGateNames does: name the check the code runs now, or delete the citation"

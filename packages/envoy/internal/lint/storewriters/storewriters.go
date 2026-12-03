@@ -32,6 +32,13 @@
 // and a driver whose test is missing at the package clause of the first test file of its package.
 // An entry whose file or package directory is gone is reported by this package's
 // TestEveryEntryNamesAFileOfTheModule.
+//
+// The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
+// and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
+// change to such a file: go vet reuses the package's result, and the rule does not read the changed
+// file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+//
+//	GOCACHE=$(mktemp -d) go vet -vettool=<dir>/code-rules ./...
 package storewriters
 
 import (

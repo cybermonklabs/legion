@@ -19,6 +19,12 @@
 // (its test variant, where it has internal test files) and none to the pass of its external test
 // package, so that pass reads each of them. A file that one tag set leaves out and another builds
 // is judged in both runs, with the same message.
+//
+// A vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
+// change to a file the build leaves out: go vet reuses the package's result, and the rule does not
+// read the changed file. A local run therefore uses an empty GOCACHE, as CI's code-rules step does:
+//
+//	GOCACHE=$(mktemp -d) go vet -vettool=<dir>/code-rules ./...
 package paralleltests
 
 import (
