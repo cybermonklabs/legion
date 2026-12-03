@@ -908,10 +908,18 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 // keeps cause's text as record.Store.RetryOutbox stores it (storetext.FarSideError). The whole
 // text is logged where the failed attempt is settled (settle), not here: a deferral behind
 // another row's GitHub rate limit, the one other caller (outbox_lanes.go), made no attempt, and
-// the error its cause wraps is the limited row's own, which that row's settle logged.
+// the error its cause wraps is the limited row's own, which that row's settle logged. A cause that
+// is a wait for the issue's pod (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store
+// now by the outbox's clock, which the row keeps as the moment its wait began; any other cause
+// hands none, and the store clears the wait (record.Store.RetryOutbox).
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
+	var awaitsPodAt *time.Time
+	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {
+		now := r.now().UTC()
+		awaitsPodAt = &now
+	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error())
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
 	}); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
 	}
@@ -1901,8 +1909,7 @@ func (r *outbox) handOverHolds(ctx context.Context, row record.OutboxRow, payloa
 			return false, fmt.Errorf("drop the cancelled hand-over of %s: %w", row.Issue, err)
 		}
 	}
-	if issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree && handover.Tree == payload.HandOverTree &&
-		handover.Generation == payload.HandOverLinger && root.LingersAt(handover.Generation) {
+	if record.HandOverHolds(issue, root, handover, payload) {
 		return true, nil
 	}
 	r.log.Info("outbox hand-over no longer holds; finished without writing", "row", row.ID, "issue", row.Issue,
@@ -4761,8 +4768,9 @@ func (r *outbox) issueSandboxName(issue string) string {
 // A cancel while the project is paused queues no resume: the store records each role the release
 // had stopped as stopped by the pause, holds the pod, and arms the backstop of the worker of each
 // open step as the stop transaction arms one (decision 12 of dispatch://INFRA-3759). The backstop
-// is the idle release's own (outbox.backstop), the workers of the open steps are the workflow's
-// rule (workflow.OpenWorkers, pausedCancel), read in the cancel's transaction, and whether such a
+// is the idle release's own (outbox.backstop), the workers of the open steps are claims, each the
+// claim the record gives the step of a role the workflow's rule names (workflow.OpenWorkers,
+// record.WorkerClaim, pausedCancel), read in the cancel's transaction, and whether such a
 // worker gets a backstop is the rule a release's
 // backstop reads (outbox.getsBackstop, getsBackstop, its one statement): a worker that owes its
 // phase nothing gets none, but for the two kinds of claim that rule keeps. A wake that a role took
@@ -4819,20 +4827,37 @@ func (r *outbox) cancelRelease(ctx context.Context, issue, tree string, hold wor
 
 // pausedCancel is what a cancel of a release and a decline of one need for the case where the
 // project is paused (store.ReleaseCancelPause, cancelRelease says what each part is): the moment
-// by the outbox's clock, the idle release's backstop, the workers of the workflow's open steps
-// (workflow.OpenWorkers), the
-// rule of who gets a backstop, and the workflow's words for the task of a wake the cancel keeps.
-// Both build it here alone, so neither can leave a rule out.
+// by the outbox's clock, the idle release's backstop, the claims of the workers of the workflow's
+// open steps (the role of each, workflow.OpenWorkers, and the claim the record gives its step,
+// record.WorkerClaim over the issue's phases rows), the rule of who gets a backstop, and the
+// workflow's words for the task of a wake the cancel keeps. Both build it here alone, so neither
+// can leave a rule out.
 func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 	return store.ReleaseCancelPause{
 		At:       r.now(),
 		Backstop: r.backstop,
-		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Role, error) {
+		OpenWorkers: func(ctx context.Context, tx pgx.Tx, key string) ([]claim.Token, error) {
 			issue, err := r.records.Issue(ctx, tx, key)
 			if err != nil || issue == nil {
 				return nil, err
 			}
-			return workflow.OpenWorkers(*issue), nil
+			roles := workflow.OpenWorkers(*issue)
+			if len(roles) == 0 {
+				return nil, nil
+			}
+			rows, err := r.records.Phases(ctx, tx, key)
+			if err != nil {
+				return nil, err
+			}
+			workers := make([]claim.Token, 0, len(roles))
+			for _, role := range roles {
+				worker, err := record.WorkerClaim(r.project, key, role, rows)
+				if err != nil {
+					return nil, err
+				}
+				workers = append(workers, worker)
+			}
+			return workers, nil
 		},
 		GetsBackstop:      r.getsBackstop,
 		WakeTask:          workflow.PausedWakeTask,
@@ -5706,10 +5731,12 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // before the deployment defined role (runtime.IssuePodRoles): the pod has no launcher, Secret or
 // volume of the role, and a launch into it would replace it, ending every role in it and taking
 // the issue's disk with everything they did not push. It answers a wait, which is
-// runtime.ErrAwaitsPodUpdate too. The row tries again on its own backoff; once the pod is gone —
-// released, or replaced by its update round — the start creates the claim, whose launch builds the
-// new pod with every role. A runtime with no pods answers nothing, and the start goes on as before.
-// The pod's other roles keep working in it: the role the deployment added is drift of the kind
+// runtime.ErrAwaitsPodUpdate too. The row's retry records the wait in the row itself (retryAt,
+// record.Store.RetryOutbox's awaitsPodAt), which is what every reader of the wait tests, never the
+// text. The row tries again on its own backoff; once the pod is gone — released, or replaced by its
+// update round — the start creates the claim, whose launch builds the new pod with every role. A
+// runtime with no pods answers nothing, and the start goes on as before. The pod's other roles keep
+// working in it: the role the deployment added is drift of the kind
 // runtime.DriftRoles, which drains.
 func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, role claim.Role) error {
 	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
