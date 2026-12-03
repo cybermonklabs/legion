@@ -41,10 +41,10 @@ func runFleetPeers(args []string) error {
 	images := fs.String("images", "", "JSON map of build commit to image reference by digest, as cluster.sh writes it from the Deployments it applied (required)")
 	out := fs.String("out", "", "where fleet.json is written, e.g. <step>/fleet.json (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen fleet-peers (-pg <postgres url> | -pg-file <path>) -images <file> -out <step>/fleet.json")
-		fmt.Fprintln(fs.Output(), "Reads every row of the copy's public.server_processes in one read-only transaction and writes one")
-		fmt.Fprintln(fs.Output(), "fleet.json entry per Dispatch process, with the image digest of its build from -images; a build")
-		fmt.Fprintln(fs.Output(), "-images does not name is written with an empty digest and listed in missing_images, never guessed.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen fleet-peers (-pg <postgres url> | -pg-file <path>) -images <file> -out <step>/fleet.json")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of the copy's public.server_processes in one read-only transaction and writes one")
+		_, _ = fmt.Fprintln(fs.Output(), "fleet.json entry per Dispatch process, with the image digest of its build from -images; a build")
+		_, _ = fmt.Fprintln(fs.Output(), "-images does not name is written with an empty digest and listed in missing_images, never guessed.")
 		fs.PrintDefaults()
 	}
 	if err := parseArgs(fs, args); err != nil {
@@ -109,12 +109,12 @@ func readFleetPeers(ctx context.Context, pgURL string, images map[string]string)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the copy's database: %w", err)
 	}
-	defer conn.Close(ctx)
+	defer func() { _ = conn.Close(ctx) }()
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("read public.server_processes: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	rows, err := tx.Query(ctx, selectFleetProcesses)
 	if err != nil {
 		return nil, fmt.Errorf("read public.server_processes: %w", err)

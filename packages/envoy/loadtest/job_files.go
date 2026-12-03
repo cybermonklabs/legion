@@ -40,11 +40,11 @@ func runJobFiles(args []string) error {
 	step := fs.String("step", "", "the step directory holding the files (required)")
 	run := fs.String("run", "", "the run id every framed line carries (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen job-files -step <step dir> -run <id> <name>...")
-		fmt.Fprintln(fs.Output(), "Writes each named step file to standard output as framed lines Cloud Logging keeps whole: a")
-		fmt.Fprintln(fs.Output(), "header 'loadtest-file <run> <name> begin <bytes> <sha256> <chunks>', then one")
-		fmt.Fprintln(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per 48 KiB, then 'loadtest-file <run> <name> end'.")
-		fmt.Fprintln(fs.Output(), "A name outside the step directory is refused, so no credential leaves the step.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files -step <step dir> -run <id> <name>...")
+		_, _ = fmt.Fprintln(fs.Output(), "Writes each named step file to standard output as framed lines Cloud Logging keeps whole: a")
+		_, _ = fmt.Fprintln(fs.Output(), "header 'loadtest-file <run> <name> begin <bytes> <sha256> <chunks>', then one")
+		_, _ = fmt.Fprintln(fs.Output(), "'loadtest-file <run> <name> <i>/<n> <base64>' per 48 KiB, then 'loadtest-file <run> <name> end'.")
+		_, _ = fmt.Fprintln(fs.Output(), "A name outside the step directory is refused, so no credential leaves the step.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -130,9 +130,9 @@ func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(c
 	out := fs.String("out", "", "the directory the reassembled files are written to (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen job-files-fetch -project <p> -namespace <ns> -job <name> -run <id> -from <t> -to <t> -out <dir>")
-		fmt.Fprintln(fs.Output(), "Reads the Job pod's container entries from Cloud Logging, reassembles each framed file, and")
-		fmt.Fprintln(fs.Output(), "writes it to -out; a file with a missing chunk, a wrong byte count or a wrong sha256 is refused by name.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen job-files-fetch -project <p> -namespace <ns> -job <name> -run <id> -from <t> -to <t> -out <dir>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the Job pod's container entries from Cloud Logging, reassembles each framed file, and")
+		_, _ = fmt.Fprintln(fs.Output(), "writes it to -out; a file with a missing chunk, a wrong byte count or a wrong sha256 is refused by name.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)

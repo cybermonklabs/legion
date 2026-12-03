@@ -420,11 +420,11 @@ func runMixRedact(args []string) error {
 	entry := fs.Int("entry", 0, "the index of the page's entry the fixture keeps")
 	answer := fs.Bool("answer", false, "the file is an HTTP answer, not a page of request lines")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen mix-redact -in <page.json> [-entry <n>] -out <fixture.json>")
-		fmt.Fprintln(fs.Output(), "       loadgen mix-redact -answer -in <answer.http> -out <fixture.http>")
-		fmt.Fprintln(fs.Output(), "Reduces a page of request lines read from the request-log view to one entry and redacts")
-		fmt.Fprintln(fs.Output(), "it with mix-fetch's redaction (caller, session ids, address, host and peer to placeholders,")
-		fmt.Fprintln(fs.Output(), "keys to FIXT-<n>, ids to placeholder uuids), or redacts a captured HTTP answer the same way.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-redact -in <page.json> [-entry <n>] -out <fixture.json>")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen mix-redact -answer -in <answer.http> -out <fixture.http>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reduces a page of request lines read from the request-log view to one entry and redacts")
+		_, _ = fmt.Fprintln(fs.Output(), "it with mix-fetch's redaction (caller, session ids, address, host and peer to placeholders,")
+		_, _ = fmt.Fprintln(fs.Output(), "keys to FIXT-<n>, ids to placeholder uuids), or redacts a captured HTTP answer the same way.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)

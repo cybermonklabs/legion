@@ -1348,8 +1348,8 @@ func (x *copyRemapper) remapSpan(span string, r int) string {
 	})
 	out = copySessionToken.ReplaceAllStringFunc(out, func(tok string) string { return tok + "-r" + strconv.Itoa(r) })
 	out = replaceBounded(out, copyDocToken, func(s string, start, end int) bool {
-		return (start == 0 || !(isASCIIAlnum(s[start-1]) || s[start-1] == '/' || s[start-1] == '-')) &&
-			(end == len(s) || !(isASCIIAlnum(s[end]) || s[end] == '.' || s[end] == '_' || s[end] == '-'))
+		return (start == 0 || (!isASCIIAlnum(s[start-1]) && s[start-1] != '/' && s[start-1] != '-')) &&
+			(end == len(s) || (!isASCIIAlnum(s[end]) && s[end] != '.' && s[end] != '_' && s[end] != '-'))
 	}, func(tok string) string {
 		if _, ok := x.projectDocs[tok]; ok {
 			return tok + "-r" + strconv.Itoa(r)

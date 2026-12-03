@@ -129,9 +129,9 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen prod-latency -family <f> -from <t> -to <t+1h> -view <view> -prometheus-api <url>")
-		fmt.Fprintln(fs.Output(), "Reads the family's p95 from the server's latency histogram (Managed Prometheus) and from the same")
-		fmt.Fprintln(fs.Output(), "window's request lines (the request-log view), as this process's Google identity, and prints both.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen prod-latency -family <f> -from <t> -to <t+1h> -view <view> -prometheus-api <url>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the family's p95 from the server's latency histogram (Managed Prometheus) and from the same")
+		_, _ = fmt.Fprintln(fs.Output(), "window's request lines (the request-log view), as this process's Google identity, and prints both.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -197,13 +197,13 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 		return fmt.Errorf("the request lines of %s: %w", family, readErr)
 	}
 	lineP95, ok := requestLineP95Seconds(elapsed, prodLatencyDefaultQuantile)
-	log := newLogger("prod-latency")
+	logger := newLogger("prod-latency")
 	if !ok {
-		log.Printf("family %s over %s to %s: series p95 %.3f s from the histogram; the request-log view held no line of the family in the window",
+		logger.Printf("family %s over %s to %s: series p95 %.3f s from the histogram; the request-log view held no line of the family in the window",
 			family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95)
 		return nil
 	}
-	log.Printf("family %s over %s to %s: series p95 %.3f s (histogram), request-line p95 %.3f s over %d lines; agreement %.1f%%",
+	logger.Printf("family %s over %s to %s: series p95 %.3f s (histogram), request-line p95 %.3f s over %d lines; agreement %.1f%%",
 		family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95, lineP95, len(elapsed), 100*agreement(seriesP95, lineP95))
 	return nil
 }

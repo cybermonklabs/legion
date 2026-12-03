@@ -539,13 +539,13 @@ func (s *mixSetup) planEntries() {
 	for i := range s.doc.Routes {
 		r := &s.doc.Routes[i]
 		name := mixEntryName(r.Method, r.Route, "")
-		switch {
-		case r.Family == familyNone:
+		switch r.Family {
+		case familyNone:
 			s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay, Why: "no workload route (family none)"})
 			continue
-		case r.Family == familyWebsockets:
+		case familyWebsockets:
 			continue
-		case r.Family == familyAnswersPoll:
+		case familyAnswersPoll:
 			pollRoutes = append(pollRoutes, r)
 			pollRequests += s.perSecond(r.RequestsPerDay, r.RequestsPerHour)
 			continue
@@ -1135,7 +1135,8 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 		src, _ = h.draw(r)
 	}
 	if s.pools.dry {
-		key, source := src, src
+		key := src
+		var source string
 		if project {
 			if key == "" || s.spans[key] == 0 {
 				key = s.project(r)

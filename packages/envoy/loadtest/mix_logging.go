@@ -174,15 +174,15 @@ func (lr *loggingReader) once(ctx context.Context, req entriesListRequest) (page
 	if err != nil {
 		return page, ctx.Err() == nil, fmt.Errorf("the read of %s failed: %w", req.Filter, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		again = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return page, again, fmt.Errorf("Cloud Logging answered %d to the read of %s: %s", resp.StatusCode, req.Filter, trunc(b))
+		return page, again, fmt.Errorf("the read of %s failed: Cloud Logging answered %d: %s", req.Filter, resp.StatusCode, trunc(b))
 	}
 	// The page is decoded from the answer as it streams: the reader keeps no page's bytes.
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
-		return entriesListPage{}, true, fmt.Errorf("Cloud Logging's answer to the read of %s did not decode as an entries page: %w", req.Filter, err)
+		return entriesListPage{}, true, fmt.Errorf("the read of %s failed: Cloud Logging's answer did not decode as an entries page: %w", req.Filter, err)
 	}
 	return page, false, nil
 }
@@ -203,13 +203,13 @@ func monitoringGet(ctx context.Context, client *http.Client, tokens oauth2.Token
 	if err != nil {
 		return nil, fmt.Errorf("the read of %s failed: %w", what, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<24))
 	if err != nil {
 		return nil, fmt.Errorf("the read of %s failed: %w", what, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Cloud Monitoring answered %d to the read of %s: %s", resp.StatusCode, what, trunc(b))
+		return nil, fmt.Errorf("the read of %s failed: Cloud Monitoring answered %d: %s", what, resp.StatusCode, trunc(b))
 	}
 	return b, nil
 }
@@ -239,7 +239,7 @@ func readLogEntryCount(ctx context.Context, client *http.Client, base string, to
 		}
 		var answer cloudsqlTimeSeriesAnswer
 		if err := json.Unmarshal(b, &answer); err != nil {
-			return 0, fmt.Errorf("Cloud Monitoring's answer for %s did not decode as a timeSeries list: %w: %s", logEntryMetric, err, trunc(b))
+			return 0, fmt.Errorf("the read of %s failed: Cloud Monitoring's answer did not decode as a timeSeries list: %w: %s", logEntryMetric, err, trunc(b))
 		}
 		for _, series := range answer.TimeSeries {
 			for i, p := range series.Points {
@@ -255,12 +255,12 @@ func readLogEntryCount(ctx context.Context, client *http.Client, base string, to
 			break
 		}
 		if page == cloudsqlPageMax {
-			return 0, fmt.Errorf("Cloud Monitoring is still paging %s after %d pages", logEntryMetric, cloudsqlPageMax)
+			return 0, fmt.Errorf("the read of %s failed: Cloud Monitoring is still paging after %d pages", logEntryMetric, cloudsqlPageMax)
 		}
 		pageToken = answer.NextPageToken
 	}
 	if points == 0 {
-		return 0, fmt.Errorf("Cloud Monitoring holds no point of %s for project %s from %s to %s", logEntryMetric, project, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		return 0, fmt.Errorf("the read of %s found nothing: Cloud Monitoring holds no point for project %s from %s to %s", logEntryMetric, project, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	}
 	return total, nil
 }
@@ -303,15 +303,15 @@ func readPromRange(ctx context.Context, client *http.Client, base string, tokens
 	}
 	var answer promRangeAnswer
 	if err := json.Unmarshal(b, &answer); err != nil {
-		return nil, fmt.Errorf("Managed Prometheus's answer to %s did not decode: %w: %s", query, err, trunc(b))
+		return nil, fmt.Errorf("the read of %s failed: Managed Prometheus's answer did not decode: %w: %s", query, err, trunc(b))
 	}
 	switch {
 	case answer.Status != "success":
-		return nil, fmt.Errorf("Managed Prometheus answered %q to %s: %s", answer.Status, query, answer.Error)
+		return nil, fmt.Errorf("the read of %s failed: Managed Prometheus answered %q: %s", query, answer.Status, answer.Error)
 	case answer.Data.ResultType != "matrix":
-		return nil, fmt.Errorf("Managed Prometheus answered %s with a %q, not a matrix", query, answer.Data.ResultType)
+		return nil, fmt.Errorf("the read of %s failed: Managed Prometheus answered a %q, not a matrix", query, answer.Data.ResultType)
 	case len(answer.Data.Result) == 0:
-		return nil, fmt.Errorf("Managed Prometheus holds no series of %s from %s to %s", query, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		return nil, fmt.Errorf("the read of %s found nothing: Managed Prometheus holds no series from %s to %s", query, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	case len(answer.Data.Result) > 1:
 		return nil, fmt.Errorf("%s answered %d series, not one: name the one series it means (for example sum(...))", query, len(answer.Data.Result))
 	}

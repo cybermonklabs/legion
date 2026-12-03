@@ -85,7 +85,7 @@ func (c *probeAPIClient) doJSON(ctx context.Context, method, path string, body m
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return fmt.Errorf("read %s %s: %w", method, path, err)

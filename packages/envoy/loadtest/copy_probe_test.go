@@ -204,7 +204,7 @@ func TestTheProbeProjectsHoldTheirCountsForEachReader(t *testing.T) {
 		if err != nil {
 			t.Fatalf("send %s as %s: %v", query, reader, err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			t.Fatalf("read %s as %s: %v", query, reader, err)

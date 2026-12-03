@@ -871,7 +871,7 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 	for _, r := range moved {
 		movedByKey[r.key] = r.rank
 	}
-	if !(movedByKey[afterKey] < movedByKey[targetKey] && movedByKey[targetKey] < movedByKey[beforeKey]) {
+	if movedByKey[afterKey] >= movedByKey[targetKey] || movedByKey[targetKey] >= movedByKey[beforeKey] {
 		t.Fatalf("moved replica %s rank %q is not strictly between %s (%q) and %s (%q)",
 			targetKey, movedByKey[targetKey], afterKey, movedByKey[afterKey], beforeKey, movedByKey[beforeKey])
 	}

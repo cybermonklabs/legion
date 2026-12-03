@@ -43,10 +43,10 @@ func runScrapeProcesses(args []string) error {
 	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {address, start_time, ended, final_log, unstamped})")
 	out := fs.String("out", "", "where envoy-processes.jsonl is written (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen scrape-processes -targets <host:port> -interval <d> -pods <file> -out <step>/envoy-processes.jsonl")
-		fmt.Fprintln(fs.Output(), "Resolves the headless Service of the Dispatch pods each interval and scrapes every address's")
-		fmt.Fprintln(fs.Output(), "/metrics; on SIGTERM reads -pods and writes one process record per address, the sampler input")
-		fmt.Fprintln(fs.Output(), "loadgen judge-input assembles.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen scrape-processes -targets <host:port> -interval <d> -pods <file> -out <step>/envoy-processes.jsonl")
+		_, _ = fmt.Fprintln(fs.Output(), "Resolves the headless Service of the Dispatch pods each interval and scrapes every address's")
+		_, _ = fmt.Fprintln(fs.Output(), "/metrics; on SIGTERM reads -pods and writes one process record per address, the sampler input")
+		_, _ = fmt.Fprintln(fs.Output(), "loadgen judge-input assembles.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -229,7 +229,7 @@ func (s *processScraper) writeRecords(out string, pods map[string]podEntry) erro
 			Scrapes:   s.scrapes[addr],
 		}
 		if err := enc.Encode(rec); err != nil {
-			f.Close()
+			_ = f.Close()
 			return err
 		}
 	}

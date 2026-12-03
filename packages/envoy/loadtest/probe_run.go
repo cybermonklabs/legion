@@ -127,11 +127,15 @@ func (p *probe) writeProbeBEvents(ctx context.Context) {
 	writer := probeReaderAB
 	marker := probeMarkerPrefix + p.nonce
 	probeB1 := probeProjectB + "-1"
-	p.post(ctx, "/api/v1/issues/"+probeB1+"/comments", map[string]any{"body": "probe window comment " + marker}, writer)
+	if _, _, err := p.post(ctx, "/api/v1/issues/"+probeB1+"/comments", map[string]any{"body": "probe window comment " + marker}, writer); err != nil && p.lg != nil {
+		p.lg.Printf("probe: %v", err)
+	}
 	status, body, err := p.do(ctx, http.MethodGet, "/api/v1/issues/"+probeB1+"/artifacts", writer)
 	if err == nil && status/100 == 2 {
 		if id := firstUUID(body); id != "" {
-			p.post(ctx, "/api/v1/artifacts/"+id+"/edits", map[string]any{"ops": []any{}, "summary": "probe window edit " + marker}, writer)
+			if _, _, err := p.post(ctx, "/api/v1/artifacts/"+id+"/edits", map[string]any{"ops": []any{}, "summary": "probe window edit " + marker}, writer); err != nil && p.lg != nil {
+				p.lg.Printf("probe: %v", err)
+			}
 		}
 	}
 }
@@ -335,7 +339,7 @@ func (p *probe) send(ctx context.Context, method, path string, body io.Reader, r
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	ans, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	return resp.StatusCode, ans, err
 }

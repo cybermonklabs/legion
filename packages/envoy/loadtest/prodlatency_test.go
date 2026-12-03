@@ -112,7 +112,7 @@ func TestProdLatencyEvaluatesTheHistogramAtTheWindowEnd(t *testing.T) {
 		case "/api/v1/query_range":
 			gotStart = r.URL.Query().Get("start")
 			gotEnd = r.URL.Query().Get("end")
-			fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[%d,"0.25"]]}]}}`, to.Unix())
+			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[%d,"0.25"]]}]}}`, to.Unix())
 		case "/v2/entries:list":
 			_, _ = io.WriteString(w, `{"entries":[]}`)
 		default:

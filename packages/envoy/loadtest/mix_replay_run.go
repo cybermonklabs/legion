@@ -154,7 +154,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 	strs := func(q string, args ...any) ([]string, error) {
 		rows, err := conn.Query(ctx, q, args...)
 		if err != nil {

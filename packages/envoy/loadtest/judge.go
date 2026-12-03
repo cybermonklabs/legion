@@ -535,11 +535,11 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server (with -job)")
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server (with -job)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>]")
-		fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> -instance <name> -from <t> -to <t>")
-		fmt.Fprintln(fs.Output(), "Reads the run's four series, the clone's CPU and the probe report from the step and writes")
-		fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured. With")
-		fmt.Fprintln(fs.Output(), "-job it first reads the Job's files from its log (Cloud Logging) and the clone's CPU (Cloud Monitoring).")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> -instance <name> -from <t> -to <t>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's four series, the clone's CPU and the probe report from the step and writes")
+		_, _ = fmt.Fprintln(fs.Output(), "report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each unmeasured. With")
+		_, _ = fmt.Fprintln(fs.Output(), "-job it first reads the Job's files from its log (Cloud Logging) and the clone's CPU (Cloud Monitoring).")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -617,17 +617,17 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return err
 	}
 	code, named := reportExit(measures)
-	log := newLogger("judge")
+	logger := newLogger("judge")
 	switch code {
 	case exitAllPass:
-		log.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
+		logger.Printf("every gated measure passed; wrote %s", filepath.Join(*out, reportFile))
 	case exitFailed:
 		for _, id := range named {
-			log.Printf("FAIL %s", id)
+			logger.Printf("FAIL %s", id)
 		}
 	case exitUnmeasured:
 		for _, id := range named {
-			log.Printf("UNMEASURED %s", id)
+			logger.Printf("UNMEASURED %s", id)
 		}
 	}
 	if code != exitAllPass {

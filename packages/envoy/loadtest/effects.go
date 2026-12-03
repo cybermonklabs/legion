@@ -255,8 +255,8 @@ func runEffects(args []string) error {
 	fs := flag.NewFlagSet("effects", flag.ExitOnError)
 	step := fs.String("step", "", "the step directory whose "+effectsInputFile+" the run wrote (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen effects -step <step dir>")
-		fmt.Fprintln(fs.Output(), "Judges the run's six effects from the step's "+effectsInputFile+" and prints each gated measure.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen effects -step <step dir>")
+		_, _ = fmt.Fprintln(fs.Output(), "Judges the run's six effects from the step's "+effectsInputFile+" and prints each gated measure.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -275,9 +275,9 @@ func runEffects(args []string) error {
 		return fmt.Errorf("%s is not %s: %w", filepath.Join(*step, effectsInputFile), effectsInputFile, err)
 	}
 	measures := evaluateEffects(input)
-	log := newLogger("effects")
+	logger := newLogger("effects")
 	for _, m := range measures {
-		log.Printf("%s = %g (%s)", m.ID, *m.Value, m.State)
+		logger.Printf("%s = %g (%s)", m.ID, *m.Value, m.State)
 	}
 	if code, named := reportExit(measures); code != exitAllPass {
 		return fmt.Errorf("the run has a fault: %v", named)

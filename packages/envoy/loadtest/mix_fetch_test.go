@@ -155,7 +155,7 @@ func fakeMonitoring() http.Handler {
 				points = append(points, fmt.Sprintf(`{"interval":{"startTime":%q,"endTime":%q},"value":{"int64Value":"%d"}}`,
 					end.Add(-time.Hour).Format(time.RFC3339), end.Format(time.RFC3339), mixTestLogEntries))
 			}
-			fmt.Fprintf(w, `{"timeSeries":[{"points":[%s]}]}`, strings.Join(points, ","))
+			_, _ = fmt.Fprintf(w, `{"timeSeries":[{"points":[%s]}]}`, strings.Join(points, ","))
 		case "/v1/projects/example-project/location/global/prometheus/api/v1/query_range":
 			start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
 			end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
@@ -171,7 +171,7 @@ func fakeMonitoring() http.Handler {
 				}
 				values = append(values, fmt.Sprintf(`[%d,"%d"]`, at, v))
 			}
-			fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[%s]}]}}`, strings.Join(values, ","))
+			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[%s]}]}}`, strings.Join(values, ","))
 		default:
 			http.Error(w, "no such route", http.StatusNotFound)
 		}

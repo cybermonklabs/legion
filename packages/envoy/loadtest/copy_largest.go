@@ -73,7 +73,7 @@ func httpAnswerReader(client *http.Client, base string, header http.Header) copy
 		if err != nil {
 			return 0, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		n, err := io.Copy(io.Discard, resp.Body)
 		if err != nil {
 			return 0, err

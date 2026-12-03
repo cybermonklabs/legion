@@ -605,7 +605,7 @@ func readStatementCSV(t *testing.T, path string) []pgStatementReading {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	rows, err := parsePGStatementCSV(f)
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)

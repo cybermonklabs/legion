@@ -59,10 +59,10 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 	toFlag := fs.String("to", "", "the census's end, RFC3339 at a UTC midnight (default today's 00:00 UTC)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen route-census -days 30 -out <dir> -view <view> [-view <older view>] -mix <mix.json>")
-		fmt.Fprintln(fs.Output(), "For each mounted workload route, reads whether the request-log view holds a line of it in the days, with")
-		fmt.Fprintf(fs.Output(), "pages of one line, at most %d Logging requests a minute, and writes ROUTE-CENSUS-<date>.md: the days the\n", loggingPerMinute)
-		fmt.Fprintln(fs.Output(), "log held, the routes with no call, and every route with the mix's requests a day.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen route-census -days 30 -out <dir> -view <view> [-view <older view>] -mix <mix.json>")
+		_, _ = fmt.Fprintln(fs.Output(), "For each mounted workload route, reads whether the request-log view holds a line of it in the days, with")
+		_, _ = fmt.Fprintf(fs.Output(), "pages of one line, at most %d Logging requests a minute, and writes ROUTE-CENSUS-<date>.md: the days the\n", loggingPerMinute)
+		_, _ = fmt.Fprintln(fs.Output(), "log held, the routes with no call, and every route with the mix's requests a day.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)

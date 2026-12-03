@@ -682,12 +682,12 @@ func readFinalMetricsLog(r io.Reader) (*finalMetrics, int64, error) {
 				msg = f.Value
 			}
 		}
-		switch {
-		case msg == finalMetricsEndMessage:
+		switch msg {
+		case finalMetricsEndMessage:
 			endSeen = true
 			endComplete = values["complete"] == "true"
 			endLines, _ = strconv.Atoi(values["lines"])
-		case msg == events.UnstampedMessage:
+		case events.UnstampedMessage:
 			if n, err := strconv.ParseInt(values["total"], 10, 64); err == nil {
 				unstamped = n
 			}

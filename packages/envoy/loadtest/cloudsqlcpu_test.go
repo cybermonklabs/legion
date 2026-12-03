@@ -480,10 +480,10 @@ func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if body, ok := cloudsqlMemoryAnswer(r); ok {
-			fmt.Fprint(w, body)
+			_, _ = fmt.Fprint(w, body)
 			return
 		}
-		w.Write(raw)
+		_, _ = w.Write(raw)
 	}))
 	t.Cleanup(srv.Close)
 	_, f, err := runCloudSQLCPUAgainst(t, srv.URL)

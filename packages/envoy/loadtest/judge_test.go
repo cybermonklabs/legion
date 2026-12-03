@@ -69,14 +69,6 @@ func subMaps(a, b map[string]float64) map[string]float64 {
 	return out
 }
 
-// snapshotScrape is a scrape at at carrying the cumulative series an absolute snapshot built from
-// zero gives.
-func snapshotScrape(at time.Time, build func(delta map[string]float64)) processScrape {
-	series := map[string]float64{}
-	build(series)
-	return processScrape{At: at, Series: series}
-}
-
 var winStart = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // Two processes, each pre-existing at the window's start, sum per bucket: the window's delta is the

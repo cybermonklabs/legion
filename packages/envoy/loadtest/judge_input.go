@@ -91,10 +91,10 @@ func runJudgeInput(args []string) error {
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>]")
-		fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
-		fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts and the probe lines) into judge-input.json, the one")
-		fmt.Fprintln(fs.Output(), "file loadgen judge reads; runs in the run's Job.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>]")
+		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
+		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts and the probe lines) into judge-input.json, the one")
+		_, _ = fmt.Fprintln(fs.Output(), "file loadgen judge reads; runs in the run's Job.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -207,7 +207,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the run's per-process scrapes: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var procs []dispatchProcess
 	dec := json.NewDecoder(f)
 	for rec := 1; ; rec++ {
@@ -230,7 +230,7 @@ func readEnvoyProcesses(step string) ([]dispatchProcess, error) {
 				return nil, fmt.Errorf("the final metrics log of the process at %s: %w", r.Address, oerr)
 			}
 			fm, un, rerr := readFinalMetricsLog(lf)
-			lf.Close()
+			_ = lf.Close()
 			if rerr != nil {
 				return nil, fmt.Errorf("%s: %w", logPath, rerr)
 			}
@@ -456,7 +456,7 @@ func readStepRequestLineP95(step string) (map[routeFamily]float64, error) {
 			return nil, fmt.Errorf("the copy's request lines: %w", err)
 		}
 		err = requestLinesByFamily(f, byFamily)
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}

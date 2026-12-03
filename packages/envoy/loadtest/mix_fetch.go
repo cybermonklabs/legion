@@ -417,11 +417,11 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+24h> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
-		fmt.Fprintln(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: 96 windows")
-		fmt.Fprintln(fs.Output(), "of 60 s, one in each 15-minute slot, every page of each, and an exact count of each mounted workload")
-		fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
-		fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+24h> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: 96 windows")
+		_, _ = fmt.Fprintln(fs.Output(), "of 60 s, one in each 15-minute slot, every page of each, and an exact count of each mounted workload")
+		_, _ = fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
+		_, _ = fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
