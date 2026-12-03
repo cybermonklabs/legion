@@ -16,8 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, " +
 			"and one link per spec node it shaped, each stale when the decision's words changed after the tie and the " +
 			"node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 " +
-			"(default 50) and offset; document the dispatch:// address of the issue's decisions document while one an " +
-			"earlier release stored still stands, null once it is retired or where there is none. " +
+			"(default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. " +
+			"A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. " +
 			"include=open_questions adds open_questions beside them, its open asks whose " +
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  s.listIssueDecisionsV2,

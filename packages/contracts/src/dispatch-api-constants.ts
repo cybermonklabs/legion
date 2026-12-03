@@ -912,10 +912,12 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
   Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
 ).sort();
 
-/** Whether `value` names an event type of the `DispatchEvent` union, so a reader of a frame can
- *  narrow its `type` before it reads the frame as that event. `Object.hasOwn`, not `in`:
- *  `EVENT_TYPE_MEMBERS` inherits `Object.prototype`, so `in` would read `constructor` or
- *  `toString` as an event type. */
+/**
+ * Whether `value` names an event type of the `DispatchEvent` union, so a reader of a frame can
+ * narrow its `type` before it reads the frame as that event. `Object.hasOwn`, not `in`:
+ * `EVENT_TYPE_MEMBERS` inherits `Object.prototype`, so `in` would read `constructor` or
+ * `toString` as an event type.
+ */
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }

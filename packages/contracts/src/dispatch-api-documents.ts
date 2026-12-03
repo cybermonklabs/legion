@@ -320,7 +320,7 @@ export const DecisionKeptEventPayloadSchema = z
 
 export type DecisionKeptEventPayload = z.output<typeof DecisionKeptEventPayloadSchema>;
 
-/** `document.retired`: `docs.RetireDocument` retired the document, once, on its owner: the
+/** `document.retired`: one event on the document's owner per retirement by `docs.RetireDocument`: the
  *  document, the role it played until its retirement cleared it (absent where it had none), why
  *  it was retired, and the standing approval the retirement superseded (null where none stood). */
 export const DocumentRetiredEventPayloadSchema = z

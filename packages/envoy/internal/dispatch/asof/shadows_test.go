@@ -1139,3 +1139,50 @@ func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
 		})
 	}
 }
+
+// A release that knows no retirement can give a retired decisions document its role back.
+// The same cut still sees the document retired before, during, and after that rollback.
+func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first := made.Add(time.Hour)
+	cut := atCut(t, first.Add(time.Minute).Format(time.RFC3339))
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", 2, "Retired decisions", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	var id string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1, 'ASOF', $2, 'decisions.md', 'doc', $3, $4) returning id::text
+	`, key, refs.RetiredDecisionsSlug, w.encode(alice), made).Scan(&id); err != nil {
+		t.Fatalf("store the decisions document: %v", err)
+	}
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, first)
+	retirement := model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Role: "decisions", Reason: "Converted into the spec.",
+	}
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, first)
+	requireNullRole := func(stage string) {
+		t.Helper()
+		var role *string
+		if err := w.database.Pool.QueryRow(cut, `select role from artifacts where id = $1`, id).Scan(&role); err != nil {
+			t.Fatalf("%s: read the role at the cut: %v", stage, err)
+		}
+		if role != nil {
+			t.Errorf("%s: the role at the same cut is %q, want null", stage, *role)
+		}
+	}
+	requireNullRole("after the first retirement")
+	w.exec(`update artifacts set role = 'decisions' where id = $1`, id)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`,
+		id, first.Add(time.Hour))
+	requireNullRole("after the rollback upload repaired the role")
+	second := first.Add(2 * time.Hour)
+	w.exec(`update artifact_retirements set last_retired_at = $2 where artifact_id = $1`, id, second)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+	requireNullRole("after the second retirement")
+}

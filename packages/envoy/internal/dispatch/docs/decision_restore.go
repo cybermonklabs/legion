@@ -421,10 +421,9 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, fmt.Errorf("issue %s holds no spec to restore its answered asks to", issue)
 	}
 	r.spec = spec
-	// The issue's owner lock first, as every writer of its documents takes it (lockArtifactOwner),
-	// then the rows of its asks, then each document's live write: the decisions document's first,
-	// which the read of its room's removals opens (holdDecisionsRoomRemovals), then the spec's and
-	// each other document's.
+	// Lock the issue owner, then its ask rows, then open the decisions document's live write.
+	// readState opens it when settling rollback edits; otherwise holdDecisionsRoomRemovals
+	// opens it. The spec and any other documents follow.
 	if _, _, err := lockArtifactOwner(ctx, tx, spec.id); err != nil {
 		return result, err
 	}
@@ -537,11 +536,9 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	return result, nil
 }
 
-// readState reads, in the issue's transaction, the rows of every question ask of the issue,
-// locked as a writer of an ask's row takes it (`for no key update`), which of them hold an answer
-// on row and node (answered), which of them a person removed from the document its row names
-// (removed: their node's newest removed_by asserts), every document of the issue that stands, and
-// the blocks their block indexes hold: every block of the spec, and every ask block of each.
+// readState locks and reads the issue's question asks. Where settleDecisions, it settles
+// rollback edits into a version before reading the asks' stored answers and removals,
+// the standing documents, every block of the spec, and every document's ask blocks.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
@@ -725,12 +722,10 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 	return nil
 }
 
-// writeVersion writes the version of document the pass's live write left (snapshotVersion, as
-// SnapshotVersion writes it), with what the pass added to document (stepCasesFor) as the
-// decisions step's own write, and its artifact.version event, under which the version's block
-// index states its facts (graphstore.Caused) and its references are stamped, as every version a
-// route writes is. It records the version's number in *number and answers the event, NoEvent
-// where no version was written.
+// writeVersion snapshots the pass's live write (snapshotVersion, stepCasesFor) or settles
+// rollback edits (SettleVersion). Either way it records the version number, stamps the
+// references, and states the block index's facts under the artifact.version event.
+// It returns NoEvent if no version was written.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -38,6 +39,63 @@ func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
 	}
 	if owed, err := countDecisionStepOwed(ctx, issue.database.Pool); err != nil || owed.DecisionsDocuments != 1 || owed.Total != 1 {
 		issue.t.Fatalf("the step owes %+v (%v) after the rollback updates, want one decisions document", owed, err)
+	}
+}
+
+// The same step that counted zero must see a rollback edit even if it never saw the release
+// before serving. One edit appends a non-spec artifact.version; the other appends no event.
+func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		versioned bool
+	}{
+		{"version and event", true},
+		{"stored updates alone", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			issue, decisions := newRetiredDecisionsDocument(t)
+			step := NewDecisionStep(issue.database, "", nil)
+			if err := step.recountOwed(ctx, false); err != nil {
+				t.Fatalf("count before the rollback: %v", err)
+			}
+			if owed := step.Owed(); owed == nil || owed.Total != 0 || step.recount || step.countedIndexOwed {
+				t.Fatalf("before the rollback the cached count is %+v (recount %t, index owed %t), want a standing zero",
+					owed, step.recount, step.countedIndexOwed)
+			}
+			var newest int64
+			if err := issue.database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
+				t.Fatalf("read the event log before the rollback: %v", err)
+			}
+			issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica\n\nWe check its lag before switching.\n", tt.versioned)
+			if tt.versioned {
+				if err := joinedWrite(issue.service, func(ctx context.Context) error {
+					tx, _ := txFromContext(ctx)
+					_, err := issue.service.events.Append(ctx, tx, model.Event{
+						IssueKey: &issue.key, Type: "artifact.version", Actor: agentOfTheReleaseBefore,
+						Payload: map[string]string{"artifact_id": decisions},
+					})
+					return err
+				}); err != nil {
+					t.Fatalf("append the rollback version's event: %v", err)
+				}
+			}
+			var appended, indexOwed bool
+			if err := issue.database.Pool.QueryRow(ctx, `
+				select exists (select 1 from events where id > $1),
+				       exists (select 1 from document_block_versions where version is null)
+			`, newest).Scan(&appended, &indexOwed); err != nil || appended != tt.versioned || indexOwed {
+				t.Fatalf("after the rollback, event appended %t, index owed %t (%v); want event appended %t and no index owed",
+					appended, indexOwed, err, tt.versioned)
+			}
+			if err := step.recountOwed(ctx, false); err != nil {
+				t.Fatalf("count with the same step after the rollback: %v", err)
+			}
+			if owed := step.Owed(); owed == nil || owed.DecisionsDocuments != 1 || owed.Total != 1 {
+				t.Errorf("after the rollback the step counts %+v, want one decisions document owed", owed)
+			}
+		})
 	}
 }
 

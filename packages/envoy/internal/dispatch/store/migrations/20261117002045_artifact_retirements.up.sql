@@ -17,10 +17,9 @@
 -- keeping retired_at, or restores the old row unchanged. Deleting the document's artifacts row
 -- cascades to this table, so the release before can still remove a retired document.
 --
--- Rolling deploy. A new table nothing before this release names: the release before this one names
--- neither the column nor the table, so it lists a retired document as any other for as long as it
--- serves beside this one. Rolling back past this migration is an image rollback alone; the table
--- left behind is read by nothing that release runs.
+-- Rolling deploy. The release before names no artifact_retirements table, so it lists a retired
+-- document as any other while it serves beside this one. An image rollback leaves the table
+-- behind, but the release before does not read it.
 --
 -- The foreign key takes SHARE ROW EXCLUSIVE on artifacts, which waits for writers and for no read;
 -- no row is rewritten.

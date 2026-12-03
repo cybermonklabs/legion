@@ -155,15 +155,14 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 var wholeTableRead = regexp.MustCompile(`\b(from|join)\s+(issues|artifacts|asks|ask_followers|messages|comments|projects)\b`)
 
 // A tick with nothing owed and no other build live reads no table whole: it reads the live
-// processes, the newest event and whether a document's block index is owed, each one probe of an
-// index, and leaves the last count standing - every 30 s on every process, for as long as each
-// runs. graphcensus.AsksOwed and the count each read whole tables when nothing is owed, so neither
-// runs on such a tick.
+// processes, the newest event, whether a document's block index is owed, and whether a
+// retired decisions document is owed again. The last probe reads the retirements table and
+// looks up the documents by id. The full count and graphcensus.AsksOwed do not run.
 //
 // The step boots on an empty database, runs the tick that takes its catch-up's final pass and the
 // one that counts after it, and then three more ticks, every statement of which a tracer on the
-// step's pool records. None of those three reads a table of the probes', and the step's count still
-// stands at nothing owed. A project then stores a list of gated steps holding `decisions`, with
+// step's pool records. Each probes retirements and none counts whole documents, asks or projects.
+// The step still counts zero. A project then stores a list of gated steps holding `decisions`, with
 // the event its write appends, and the next tick counts it.
 func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	t.Parallel()
@@ -190,9 +189,23 @@ func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	if len(idle) == 0 {
 		t.Fatal("three ticks with nothing owed ran no statement the tracer saw, want the probes of each")
 	}
+	retirementProbes := 0
 	for _, statement := range idle {
+		if statement == retiredDecisionsOwed {
+			retirementProbes++
+			continue
+		}
 		if read := wholeTableRead.FindString(strings.ToLower(statement)); read != "" {
 			t.Errorf("a tick with nothing owed runs a statement that reads %q to the end:\n%s", read, statement)
+		}
+	}
+	if retirementProbes != 3 {
+		t.Errorf("three cached-zero ticks probed retirements %d times, want once per tick", retirementProbes)
+	}
+	plan := explainPlan(t, database, retiredDecisionsOwed)
+	for _, scan := range explaintest.ScansWithoutIndexCond(t, plan) {
+		if !strings.Contains(scan, "artifact_retirements") {
+			t.Errorf("the retirement probe reads %s without an index condition:\n%s", scan, plan)
 		}
 	}
 	if owed := step.Owed(); owed == nil || owed.Total != 0 {
@@ -665,6 +678,9 @@ func tickAfter(t *testing.T, ctx context.Context, step *DecisionStep, recorder *
 		if statement == decisionStepOwedMoved {
 			readEvents = true
 			continue
+		}
+		if statement == retiredDecisionsOwed {
+			continue // TestATickWithNothingOwedReadsNoTableWhole checks its index conditions.
 		}
 		if wholeTableRead.MatchString(strings.ToLower(statement)) {
 			whole = append(whole, statement)

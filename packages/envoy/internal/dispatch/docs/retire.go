@@ -149,23 +149,8 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if prior != nil {
 		first = &prior.first
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through)
-		values ($1, coalesce($2::timestamptz, now()), now(), `+retirementUpdateHead+`)
-	`, artifactID, first); err != nil {
+	if _, err := tx.Exec(ctx, insertArtifactRetirement, artifactID, first); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
-	}
-	// The decisions pass uses joinAtOnce: its live writes and room flushes already ran. If a
-	// caller queues writes instead, reread the mark after the ledger has stored every update.
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		if err := ledger.AfterWrites(func(batch *store.WriteBatch) error {
-			batch.Queue("record retiring document's stored updates", `
-				update artifact_retirements set updates_through = `+retirementUpdateHead+` where artifact_id = $1
-			`, artifactID)
-			return nil
-		}); err != nil {
-			return Retirement{}, err
-		}
 	}
 	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
@@ -193,10 +178,17 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 
 // retirementUpdateHead includes the newest stored update even when a pending prune has moved
 // the visible head to its ceiling. It also includes a checkpoint that outlived the rows.
-const retirementUpdateHead = `greatest(
-	coalesce((select max(version) from doc_updates where artifact_id = $1), 0),
-	coalesce((select ceiling from doc_checkpoints where artifact_id = $1), 0)
-)`
+func retirementUpdateHead(artifact string) string {
+	return `greatest(
+		coalesce((select max(version) from doc_updates where artifact_id = ` + artifact + `), 0),
+		coalesce((select ceiling from doc_checkpoints where artifact_id = ` + artifact + `), 0)
+	)`
+}
+
+// The decisions pass uses joinAtOnce, so its writes and room flushes have already run.
+var insertArtifactRetirement = `
+	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through)
+	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `)`
 
 // documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.

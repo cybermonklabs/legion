@@ -9,13 +9,10 @@ package asof
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
-//   - role: the row's, but for a document retired after the cut (public.artifact_retirements),
-//     whose retirement cleared its role (docs.RetireDocument): the role its first document.retired
-//     event records it held (model.DocumentRetiredEventPayload.Role), null where that event names
-//     none. The event is its owner's, an issue's or the project document's own, and is read
-//     through the owner's index (events_outbox_owner); only a document retired after the cut reads
-//     it. A role is set from the slug, at the insert or at the first version a release with the
-//     column writes (api/artifacts.go), and only the retirement clears it.
+//   - role: the row's if it was never retired. At or after its first retirement it is null,
+//     even if a later rollback upload has set a role. Before the first retirement the shadow
+//     reads the role recorded by that document.retired event. The event belongs to the issue
+//     or project document and is read through the owner's index (events_outbox_owner).
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -42,16 +39,17 @@ func artifactsShadow(cut string) string {
 		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
-		case when exists (
-			select 1 from public.artifact_retirements r
-			where r.artifact_id = a.id and r.retired_at > ` + cut + `
-		) then (
+		case
+			when retirement.artifact_id is null then a.role
+			when retirement.retired_at <= ` + cut + ` then null
+			else (
 			select nullif(r.payload->>'role', '') from public.events r
 			where r.type = 'document.retired'
 				and coalesce(r.issue_key, r.artifact_id::text, r.project_key) = coalesce(a.issue_key, a.id::text)
 				and r.payload->>'artifact_id' = a.id::text
-			order by r.id limit 1) else a.role end as role
+			order by r.id limit 1) end as role
 	from public.artifacts a
+	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
 }
 

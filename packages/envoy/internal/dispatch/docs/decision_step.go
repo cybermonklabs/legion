@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -507,10 +508,9 @@ func (s *DecisionStep) probe(ctx context.Context) (decisionStepWork, error) {
 // version of an issue's spec (artifact.version, which decisionStepOwedMoved reads the document
 // of), which can leave an answered ask's block out of it; an answer (ask.answered), which can
 // answer an ask whose block its spec no longer holds; and a project stored or changed
-// (project.created, project.updated), whose list of gated steps can hold `decisions`. No other
-// write moves the count up from zero: a rename keeps the document's slug, a resolution, a
-// reopening, a removal and a retirement only take from it, and the step's own phases count again
-// (recount).
+// (project.created, project.updated), whose list of gated steps can hold `decisions`. Rollback
+// edits of a retired decisions document are checked separately, even without an event
+// (retiredDecisionsOwed).
 // kept for one release: decisions-step
 const decisionStepOwedMovers = `('artifact.created', 'artifact.version', 'ask.answered', 'project.created', 'project.updated')`
 
@@ -518,11 +518,9 @@ const decisionStepOwedMovers = `('artifact.created', 'artifact.version', 'ask.an
 // one of decisionStepOwedMovers, and of those an artifact.version only where the document it names
 // (its payload's artifact_id, ArtifactVersionEventPayload) is an issue's spec. The read runs only
 // where the last count stood at zero (recountOwed). The first tick after a rollback counts
-// directly, including versions and updates the rolled-back release wrote. A tick that finds
-// another build live also recounts. While this build serves alone, a new decisions document
-// has an artifact.created, the step counts again after its own writes, and no document writer
-// adds a version to a retired document. An issue's spec can leave an answered ask's block out
-// in a new version. The probe reads the events through their
+// directly, including versions and updates the release before wrote. A tick that finds another
+// build live also recounts. If the release before writes and leaves between ticks,
+// retiredDecisionsOwed finds the edit. This event probe reads the events through their
 // primary key from $1 on, so it reads the events appended since and stops at the first that can
 // move the count, and the document of each version among them by its key. The document is looked
 // for by a scalar subquery, `(select … limit 1) is not null`, rather than by EXISTS, which
@@ -539,21 +537,40 @@ var decisionStepOwedMoved = `
 	                   limit 1) is not null)
 	        order by e.id limit 1) is not null`
 
-// recountOwed counts what the restore and the conversion owe (countDecisionStepOwed), which reads
-// whole tables, where the last count read something owed, and where it read nothing only when
-// something can have made it non-zero since: another build live (recount), a phase of this step
-// run (recount), or a write of this build or another that appends an event above countedThrough
-// that can move the count (decisionStepOwedMoved), the writer floor read before the last count or
-// the last read of the events. A document's block index the count waits for (a spec whose index is
-// owed is left out) moves with no event, so the count is read again while any is owed, and once
-// more after. Otherwise it reads the newest event and whether a block index is owed, each one probe
-// of an index, and where no event was appended since countedThrough, it leaves the last count
-// standing. Where one was, it marks the event log (writerFloor) and reads whether an event above
-// countedThrough can move the count (decisionStepOwedMoved), which reads only the events
+// retiredDecisionsOwed checks the same document and debt rules as decisions_documents(), but
+// only looks up artifacts named by a retirement. LIMIT 1 keeps that lookup keyed rather than
+// letting the planner join against a scan of artifacts. Stored updates need no event.
+// kept for one release: decisions-step
+const retiredDecisionsOwed = `select exists (
+	select 1 from artifact_retirements r
+	join lateral (
+	  select 1 from artifacts a
+	  where a.id = r.artifact_id and a.issue_key is not null and a.kind = 'doc'
+	    and (a.role = 'decisions' or (a.role is null and a.slug = '` + refs.RetiredDecisionsSlug + `'))
+	  limit 1
+	) a on true
+	where (
+	    exists (select 1 from artifact_versions v where v.artifact_id = r.artifact_id and v.created_at > r.last_retired_at)
+	    or exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)
+	    or exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)
+	  )
+)`
+
+// recountOwed counts what the restore and the conversion owe (countDecisionStepOwed). It reads
+// the full count while debt remains, after seeing another build live or running a phase
+// (recount), or when a bounded probe finds new debt.
+// A spec whose block index is owed is left out. That debt can move without an event, so the
+// count is read again while any index is owed, and once more after. Before keeping a cached
+// zero, the tick checks for debt on retired decisions documents, even without an event
+// (retiredDecisionsOwed). If that probe finds nothing and no event was appended since
+// countedThrough, it leaves the last count standing.
+//
+// If an event was appended, it marks the event log (writerFloor) and checks whether an event
+// above countedThrough can move the count (decisionStepOwedMoved), which reads only the events
 // appended since; where none is, every event at or below the floor was final before that read and
 // none of them can move the count, so countedThrough moves up to the floor and the last count
-// stands. The floor is read before the count and before that read, so an event either did not see
-// is above it; an event log reset (newest below countedThrough) is a change too.
+// stands. The floor is read first, so any event the count or the probe misses is above it.
+// An event log reset (newest below countedThrough) is a change too.
 // kept for one release: decisions-step
 func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	var newest int64
@@ -566,6 +583,13 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	}
 	last := s.owed.Load()
 	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed
+	if standing {
+		var retiredOwed bool
+		if err := s.database.Pool.QueryRow(ctx, retiredDecisionsOwed).Scan(&retiredOwed); err != nil {
+			return fmt.Errorf("read whether a retired decisions document is owed again: %w", err)
+		}
+		standing = !retiredOwed
+	}
 	if standing && newest == s.countedThrough {
 		return nil
 	}
