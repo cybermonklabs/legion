@@ -381,6 +381,17 @@
       "jj": false
     },
     {
+      "script": "dispatch-ask-repeat.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 15,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host; its prerequisite loop takes go, bun, curl, psql, openssl and python3, it runs the server with NATS off beside the e2e harness's fake Envoy listener, and it starts no container. Its cases ran in 15 s on a prebuilt binary, so the limit is the build of ./cmd/dispatch with headroom",
+      "jj": false
+    },
+    {
       "script": "tar-pin.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

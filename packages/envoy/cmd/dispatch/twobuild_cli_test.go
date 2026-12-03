@@ -17,6 +17,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +30,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -320,4 +326,410 @@ func key(t *testing.T, project, output string) string {
 		t.Fatalf("no %s issue key in %q", project, output)
 	}
 	return found
+}
+
+// ───── ask repeats ──────────────────────────────────────────────────────────
+
+// repeatQuestion is the question each ask-repeat row asks a second time. A copy of a question
+// whole scores 1.0, above any bar the check is set to.
+const repeatQuestion = "Should the nightly weighbridge cache keep the orchard build artifacts for thirty days or for seven days?"
+
+// repeatAnswer is the person's answer to the first ask of repeatQuestion: its first line is what a
+// refusal names.
+const repeatAnswer = "Keep the orchard artifacts thirty days.\nSeven days lost two bisects in the last quarter."
+
+// answeredRepeat is an answered ask as a refusal of its repeat names it: its id, its reference,
+// the first line of its answer and when it was answered, as RFC 3339 in UTC to the second.
+type answeredRepeat struct {
+	id, ref, firstLine, answeredAt string
+}
+
+// askAsAgent opens an ask of question on path (an issue's asks route) through p as the run's agent
+// session, forced past the repeat check when force is set, and answers what p answered.
+func askAsAgent(t *testing.T, p *dispatchProcess, path, question string, force bool) httpAnswer {
+	t.Helper()
+	body := map[string]any{"question": question, "actor": map[string]string{"kind": "session", "id": cliSession}}
+	if force {
+		body["force"] = true
+	}
+	return p.send(t, http.MethodPost, path, jsonBody(t, body), http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
+}
+
+// openAnsweredRepeat opens an ask of repeatQuestion on issue through p as the agent session, which
+// no earlier answer refuses, and answers it there as the test's person with repeatAnswer.
+func openAnsweredRepeat(t *testing.T, p *dispatchProcess, issue string) answeredRepeat {
+	t.Helper()
+	opened := askAsAgent(t, p, "/api/v1/issues/"+issue+"/asks", repeatQuestion, false)
+	var ask struct {
+		ID string `json:"id"`
+	}
+	if opened.status != http.StatusCreated || json.Unmarshal(opened.body, &ask) != nil || ask.ID == "" {
+		t.Fatalf("the first ask of the question on %s: status %d: %s", issue, opened.status, opened.body)
+	}
+	answered := p.call(t, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+		jsonBody(t, map[string]any{"selected": []string{}, "text": repeatAnswer, "expected_edited_at": nil}), http.StatusOK)
+	var read struct {
+		Answer struct {
+			At time.Time `json:"at"`
+		} `json:"answer"`
+	}
+	if err := json.Unmarshal(answered, &read); err != nil || read.Answer.At.IsZero() {
+		t.Fatalf("the answer to %s reads no time: %v: %s", ask.ID, err, answered)
+	}
+	firstLine, _, _ := strings.Cut(repeatAnswer, "\n")
+	return answeredRepeat{
+		id: ask.ID, ref: "dispatch://" + issue + "/ask/" + ask.ID, firstLine: firstLine,
+		answeredAt: read.Answer.At.UTC().Format(time.RFC3339),
+	}
+}
+
+// asksOf is the id of each ask of issue, as p lists them to the test's person.
+func asksOf(t *testing.T, p *dispatchProcess, issue string) []string {
+	t.Helper()
+	var asks []struct {
+		ID string `json:"id"`
+	}
+	getJSON(t, p, "/api/v1/issues/"+issue+"/asks", &asks)
+	ids := make([]string, len(asks))
+	for index, ask := range asks {
+		ids[index] = ask.ID
+	}
+	return ids
+}
+
+// requireNamesTheEarlierAnswer fails the test unless what a CLI printed names the earlier ask by its
+// reference, the first line of its answer, when it was answered, and `dispatch ask --force`: a
+// command built before the check prints the refusal's error text, which names all four, and one
+// built after prints its own lines, which name them too.
+func requireNamesTheEarlierAnswer(t *testing.T, what string, run cliRun, earlier answeredRepeat) {
+	t.Helper()
+	printed := run.stdout + run.stderr
+	for _, words := range []string{earlier.ref, earlier.firstLine, earlier.answeredAt, "dispatch ask --force"} {
+		if !strings.Contains(printed, words) {
+			t.Fatalf("%s names no %q:\n%s", what, words, run)
+		}
+	}
+}
+
+// previousHoldsTheRepeatCheck answers whether the previous build refuses a likely repeat, as its
+// own route table says (GET /api/v1): from this change on, the description of POST
+// /api/v1/issues/{key}/asks names POSSIBLE_REPEAT, and no build before it names that code there.
+func previousHoldsTheRepeatCheck(t *testing.T, builds *twoBuilds) bool {
+	t.Helper()
+	var index struct {
+		Routes []struct {
+			Method      string `json:"method"`
+			Path        string `json:"path"`
+			Description string `json:"description"`
+		} `json:"routes"`
+	}
+	getJSON(t, builds.previous(), "/api/v1", &index)
+	for _, route := range index.Routes {
+		if route.Method == http.MethodPost && route.Path == "/api/v1/issues/{key}/asks" {
+			return strings.Contains(route.Description, "POSSIBLE_REPEAT")
+		}
+	}
+	t.Fatalf("the %s's GET /api/v1 lists no POST /api/v1/issues/{key}/asks", builds.previousName())
+	return false
+}
+
+// stampedCommit is the commit go build stamped on binary (vcs.revision), or why it names none.
+func stampedCommit(binary string) string {
+	info, err := buildinfo.ReadFile(binary)
+	if err != nil {
+		return "unread: " + err.Error()
+	}
+	for _, setting := range info.Settings {
+		if setting.Key == "vcs.revision" {
+			return setting.Value
+		}
+	}
+	return "no vcs.revision stamped"
+}
+
+// The same repeated question, asked through this tree's command, is refused by this build, and by
+// the previous build exactly where that build holds the check, which the row reads from that
+// build's own route table: a release from before the check creates the repeat, and in the
+// dispatch-two-builds-same lane, whose previous build is this head, both builds refuse it. A refusal
+// exits 1, names the earlier ask, its answer's first line and when it was answered, and leaves the
+// issue's asks as they were; a create exits 0 and adds one ask.
+func TestARepeatIsRefusedByEachBuildThatHoldsTheCheck(t *testing.T) {
+	builds := newTwoBuilds(t)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	holds := previousHoldsTheRepeatCheck(t, builds)
+	project := uniqueProjectKey(t, "REP")
+	current.createProject(t, project, "Ask repeats")
+	issue, _ := current.createIssueIn(t, project, "A question asked twice", "The spec.")
+	earlier := openAnsweredRepeat(t, current, issue)
+
+	cli, home := currentCLI(t), t.TempDir()
+	answered := map[*dispatchProcess]string{}
+	for _, server := range []struct {
+		process *dispatchProcess
+		refuses bool
+	}{{current, true}, {previous, holds}} {
+		name := builds.buildName(server.process)
+		before := len(asksOf(t, current, issue))
+		run := cli.run(t, server.process, home, "ask", "--issue", issue, "--question", repeatQuestion)
+		after := len(asksOf(t, current, issue))
+		answered[server.process] = run.String()
+		switch {
+		case server.refuses && run.code != 1:
+			t.Fatalf("%s against the %s, which holds the repeat check, asked the question %s answered, want exit 1:\n%s", cli.name, name, earlier.ref, run)
+		case server.refuses && after != before:
+			t.Fatalf("the %s refused the repeat, and %s holds %d asks after it, want the %d before", name, issue, after, before)
+		case server.refuses:
+			requireNamesTheEarlierAnswer(t, cli.name+"'s refusal by the "+name, run, earlier)
+		case run.code != 0 || after != before+1:
+			t.Fatalf("%s against the %s, which holds no repeat check, want exit 0 and one ask more than the %d %s held; %s holds %d:\n%s", cli.name, name, before, issue, issue, after, run)
+		}
+	}
+	t.Logf("previous build %s (holds the check: %t) answered:\n%s\ncurrent build %s answered:\n%s",
+		builds.build.commit, holds, answered[previous], stampedCommit(builds.binary), answered[current])
+}
+
+// This tree's `dispatch ask --force` against the previous build creates the ask: a build without
+// the repeat check ignores the member, and one with it takes it as a force, recording on the ask
+// the earlier answer it went past.
+func TestThisTreesForcedAskIsCreatedByThePreviousBuild(t *testing.T) {
+	builds := newTwoBuilds(t)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	holds := previousHoldsTheRepeatCheck(t, builds)
+	project := uniqueProjectKey(t, "FRC")
+	current.createProject(t, project, "Forced asks")
+	issue, _ := current.createIssueIn(t, project, "A question forced past its answer", "The spec.")
+	earlier := openAnsweredRepeat(t, current, issue)
+
+	before := asksOf(t, previous, issue)
+	cli := currentCLI(t)
+	run := cli.run(t, previous, t.TempDir(), "ask", "--issue", issue, "--question", repeatQuestion, "--force")
+	if run.code != 0 {
+		t.Fatalf("%s against the %s: dispatch ask --force, want exit 0:\n%s", cli.name, builds.previousName(), run)
+	}
+	var created []string
+	for _, id := range asksOf(t, previous, issue) {
+		if !slices.Contains(before, id) {
+			created = append(created, id)
+		}
+	}
+	if len(created) != 1 {
+		t.Fatalf("the %s holds %d new asks on %s after the forced ask, want 1: %v", builds.previousName(), len(created), issue, created)
+	}
+	var read struct {
+		Forced *struct {
+			Past []struct {
+				Ref string `json:"ref"`
+			} `json:"past"`
+		} `json:"forced"`
+	}
+	answer := getJSON(t, previous, "/api/v1/asks/"+created[0], &read)
+	switch {
+	case holds && (read.Forced == nil || len(read.Forced.Past) != 1 || read.Forced.Past[0].Ref != earlier.ref):
+		t.Fatalf("the %s holds the check and reads the forced ask with no forced record of %s: %s", builds.previousName(), earlier.ref, answer)
+	case !holds && read.Forced != nil:
+		t.Fatalf("the %s holds no check and reads the forced ask with a forced record: %s", builds.previousName(), answer)
+	}
+	t.Logf("the %s (holds the check: %t) created %s:\n%s", builds.previousName(), holds, created[0], answer)
+}
+
+// nearCopyAskRow is the part of one near-copy check row the foreign-match row reads: the ask it
+// let in, the parent it names, and each candidate with its score.
+type nearCopyAskRow struct {
+	ID                   string                         `json:"id"`
+	Ask                  *string                        `json:"ask"`
+	Parent               *string                        `json:"parent"`
+	Candidates           []model.NearCopyCheckCandidate `json:"candidates"`
+	RestrictedCandidates []model.NearCopyCheckCandidate `json:"restricted_candidates"`
+}
+
+// makeProjectPrivate gives project to owner and makes it private, in one transaction on the
+// database both builds serve. No route of either build sets a project's visibility, so the row
+// writes it as the API's own tests do (access.SetOwner and access.SetVisibility), and each build
+// reads it live, as every request's viewer is read (access.Resolve).
+func makeProjectPrivate(t *testing.T, builds *twoBuilds, project, owner string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := builds.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the visibility write of %s: %v", project, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	by := model.Actor{Kind: "user", ID: owner}
+	broker := events.NewBroker()
+	if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
+		t.Fatalf("give %s to %s: %v", project, owner, err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
+		t.Fatalf("make %s private: %v", project, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the visibility write of %s: %v", project, err)
+	}
+}
+
+// This build records a forced ask past an answer on a parent in another project, a match the check
+// keeps out of the ask's own record (restricted_candidates alone, never forced.past), and that
+// project is then made private. A person who sees only the child's project reads, through the
+// previous build serving the same database, the child's events and the near-copy-check routes that
+// build serves, and through this build its four near-copy-check routes: none answers the earlier
+// ask's id, reference or first line, or the score of that match, and none names the parent as the
+// forced ask's row's parent or in that ask's ask.opened event. The parent's key stands in the
+// child's own record of its parent, which is no part of the forced ask, so the row reads the key in
+// those two places alone.
+func TestThePreviousBuildServesNoForeignMatchOfAForcedAsk(t *testing.T) {
+	builds := newTwoBuilds(t)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	parentProject, childProject := uniqueProjectKey(t, "PRV"), uniqueProjectKey(t, "PUB")
+	current.createProject(t, parentProject, "A parent project")
+	current.createProject(t, childProject, "A child project")
+	parent, _ := current.createIssueIn(t, parentProject, "A parent in another project", "The spec.")
+	created := current.call(t, http.MethodPost, "/api/v1/issues", jsonBody(t, map[string]any{
+		"project": childProject, "title": "A child under that parent", "spec": "The spec.", "parent": parent, "force": true,
+	}), http.StatusCreated)
+	var child struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(created, &child); err != nil || child.Key == "" {
+		t.Fatalf("create the child of %s: %v: %s", parent, err, created)
+	}
+	earlier := openAnsweredRepeat(t, current, parent)
+
+	// The agent token sees every public project, the parent's among them while it is public, so the
+	// check finds the parent's answer; a match of another project is restricted, whoever reads it.
+	asksPath := "/api/v1/issues/" + child.Key + "/asks"
+	if refused := askAsAgent(t, current, asksPath, repeatQuestion, false); refused.status != http.StatusConflict || !strings.Contains(string(refused.body), earlier.ref) {
+		t.Fatalf("the %s's check of the repeat on %s: status %d, want 409 POSSIBLE_REPEAT naming %s: %s", builds.currentName(), child.Key, refused.status, earlier.ref, refused.body)
+	}
+	forced := askAsAgent(t, current, asksPath, repeatQuestion, true)
+	var ask struct {
+		ID string `json:"id"`
+	}
+	if forced.status != http.StatusCreated || json.Unmarshal(forced.body, &ask) != nil || ask.ID == "" {
+		t.Fatalf("the forced ask on %s: status %d: %s", child.Key, forced.status, forced.body)
+	}
+	var written struct {
+		Checks []nearCopyAskRow `json:"checks"`
+	}
+	getJSON(t, current, "/api/v1/near-copy-checks?project="+childProject, &written)
+	rowID := ""
+	for _, row := range written.Checks {
+		if row.Ask != nil && *row.Ask == ask.ID {
+			rowID = row.ID
+			if len(row.RestrictedCandidates) != 1 || row.RestrictedCandidates[0].Key != earlier.ref {
+				t.Fatalf("the forced ask's near-copy row holds restricted candidates %+v, want %s alone", row.RestrictedCandidates, earlier.ref)
+			}
+		}
+	}
+	if rowID == "" {
+		t.Fatalf("the %s's near-copy record of %s holds no row of the forced ask %s", builds.currentName(), childProject, ask.ID)
+	}
+	makeProjectPrivate(t, builds, parentProject, dispatchTestLogin)
+
+	const reader = "bob"
+	secrets := []string{earlier.id, earlier.ref, earlier.firstLine}
+	for _, read := range []struct {
+		process *dispatchProcess
+		path    string
+		// rows reads the near-copy rows of an answer of the route; nil for the events route.
+		rows func([]byte) ([]nearCopyAskRow, error)
+	}{
+		{previous, "/api/v1/issues/" + child.Key + "/events?limit=200", nil},
+		{previous, "/api/v1/near-copy-checks?project=" + childProject, nearCopyPageRows("checks")},
+		{previous, "/api/v1/near-copy-checks/" + rowID, nearCopyItemRow},
+		{current, "/api/v1/near-copy-checks?project=" + childProject, nearCopyPageRows("checks")},
+		{current, "/api/v1/near-copy-checks/" + rowID, nearCopyItemRow},
+		{current, "/api/v2/projects/" + childProject + "/near-copy-checks", nearCopyPageRows("items")},
+		{current, "/api/v2/near-copy-checks/" + rowID, nearCopyItemRow},
+	} {
+		name := builds.buildName(read.process)
+		answer := read.process.send(t, http.MethodGet, read.path, "", asUser(reader))
+		if read.process == previous && read.rows != nil && answer.status == http.StatusNotFound {
+			t.Logf("the %s answers GET %s 404, a build before that route: %s", name, read.path, answer.body)
+			continue
+		}
+		if answer.status != http.StatusOK {
+			t.Fatalf("%s's GET %s through the %s: status %d: %s", reader, read.path, name, answer.status, answer.body)
+		}
+		for _, secret := range secrets {
+			if strings.Contains(string(answer.body), secret) {
+				t.Fatalf("%s's GET %s through the %s answers %q of the private parent's answer: %s", reader, read.path, name, secret, answer.body)
+			}
+		}
+		if read.rows == nil {
+			requireNoParentInTheForcedEvent(t, name, read.path, answer.body, ask.ID, parent)
+			continue
+		}
+		rows, err := read.rows(answer.body)
+		if err != nil {
+			t.Fatalf("%s's GET %s through the %s: %v: %s", reader, read.path, name, err, answer.body)
+		}
+		// The reader sees the child's project, so each route answers the forced ask's row: a route
+		// that answered none would prove nothing of what it serves.
+		seen := false
+		for _, row := range rows {
+			if row.ID != rowID {
+				continue
+			}
+			seen = true
+			if row.Parent != nil && *row.Parent == parent {
+				t.Fatalf("%s's GET %s through the %s names the forced ask's parent %s: %s", reader, read.path, name, parent, answer.body)
+			}
+			if len(row.Candidates)+len(row.RestrictedCandidates) != 0 {
+				t.Fatalf("%s's GET %s through the %s scores a match of the forced ask: %s", reader, read.path, name, answer.body)
+			}
+		}
+		if !seen {
+			t.Fatalf("%s's GET %s through the %s answers no row of the forced ask %s: %s", reader, read.path, name, ask.ID, answer.body)
+		}
+	}
+}
+
+// nearCopyPageRows reads the rows of a page of near-copy checks under member: /api/v1's `checks`,
+// /api/v2's `items`.
+func nearCopyPageRows(member string) func([]byte) ([]nearCopyAskRow, error) {
+	return func(body []byte) ([]nearCopyAskRow, error) {
+		var page map[string]json.RawMessage
+		if err := json.Unmarshal(body, &page); err != nil {
+			return nil, err
+		}
+		var rows []nearCopyAskRow
+		err := json.Unmarshal(page[member], &rows)
+		return rows, err
+	}
+}
+
+// nearCopyItemRow reads the one row of GET /api/v1/near-copy-checks/{id} and its /api/v2 twin.
+func nearCopyItemRow(body []byte) ([]nearCopyAskRow, error) {
+	var row nearCopyAskRow
+	err := json.Unmarshal(body, &row)
+	return []nearCopyAskRow{row}, err
+}
+
+// requireNoParentInTheForcedEvent fails the test unless the forced ask's ask.opened event, among
+// the events answered, names no parent key.
+func requireNoParentInTheForcedEvent(t *testing.T, name, path string, body []byte, askID, parent string) {
+	t.Helper()
+	var events []struct {
+		Type    string          `json:"type"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(body, &events); err != nil {
+		t.Fatalf("GET %s through the %s: %v: %s", path, name, err, body)
+	}
+	found := false
+	for _, event := range events {
+		if event.Type != "ask.opened" || !strings.Contains(string(event.Payload), askID) {
+			continue
+		}
+		found = true
+		if strings.Contains(string(event.Payload), parent) {
+			t.Fatalf("GET %s through the %s: the forced ask's ask.opened names %s: %s", path, name, parent, event.Payload)
+		}
+	}
+	if !found {
+		t.Fatalf("GET %s through the %s holds no ask.opened of the forced ask %s: %s", path, name, askID, body)
+	}
 }
