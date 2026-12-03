@@ -185,6 +185,9 @@ type AppContextOptions struct {
 	// BacklinkCounts is the process's definition of the issue's backlink count kept in the
 	// background, which cmd/dispatch builds and registers. See api.DepsInput.
 	BacklinkCounts *refs.BacklinkIdentity
+	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
+	// see api.DepsInput.
+	MergeWindowRepos []string
 	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
 	// client; empty URL means the feature is off. See api.DepsInput.
 	AgentSecretsURL       string
@@ -295,6 +298,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		BacklinkCounts:         opts.BacklinkCounts,
+		MergeWindowRepos:       opts.MergeWindowRepos,
 		App:                    opts.App,
 		GitHubAPIBase:          opts.GitHubAPIBase,
 		GitHubRate:             opts.GitHubRate,

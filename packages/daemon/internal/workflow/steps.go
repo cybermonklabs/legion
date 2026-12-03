@@ -315,23 +315,23 @@ func recordsSteps(issue record.Issue) bool { return claim.IsIssueKey(issue.Key) 
 // moment is unknown there. A merge whose merger's entry this visit to merging did not raise is one
 // GitHub had already made when the issue reached merging, which started no merger: an entry never
 // raised, or one raised before the retro's completion that brought the issue there, the one move
-// into merging (the table's retro row), which is an earlier visit's.
-func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase) (claim.Token, time.Time, error) {
+// into merging (the table's retro row), which is an earlier visit's. w is the walk of issue's run
+// as the caller read it, and the rows of both roles are read once.
+func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, at phase.Phase) (claim.Token, time.Time, error) {
 	worker := issue.WorkerAt(at)
 	if worker == claim.RoleArchitect {
 		agent, err := e.startAgent(ctx, tx, issue, at)
 		return agent, time.Time{}, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, worker)
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	row := phaseRowIn(rows, issue, w, worker)
 	if at == phase.Merging {
-		// The retro's completion is recorded on the row of the role that works the retro.
-		retro, err := e.phaseRow(ctx, tx, issue.Key, phase.RoleFor(phase.Retro))
-		if err != nil {
-			return "", time.Time{}, err
-		}
+		// The retro's completion is recorded on the row of the role that works the retro, its row
+		// at the retro.
+		retro := phaseRowIn(rows, issue, w, phase.RoleFor(phase.Retro))
 		if row.EntryRaisedAt.IsZero() || row.EntryRaisedAt.Before(retro.CompletedAt) {
 			return "", time.Time{}, nil
 		}
