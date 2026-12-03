@@ -330,6 +330,18 @@ func (c *Chains) IsRoot(key string) bool {
 	return c.Chain(key).Known() && len(c.Above(key)) == 0
 }
 
+// PendingAncestorStop reports an attached ancestor temporarily counted out of work.
+// An unlink is the exception: that decision explicitly lets its children run as roots.
+func (c *Chains) PendingAncestorStop(key string) bool {
+	for _, link := range c.Chain(key).Links {
+		if parent := c.records[link]; parent != nil && parent.StatusOwner != 0 &&
+			!parent.StatusUnlink && !InLegionsWork(*parent) && InWorkStatus(parent.DispatchStatus) {
+			return true
+		}
+	}
+	return false
+}
+
 // TopIssue is key's top issue (R15): the highest issue on its chain in Legion's work, the last of
 // Above, else key itself.
 func (c *Chains) TopIssue(key string) string {

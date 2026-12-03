@@ -1225,6 +1225,9 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	return err
 }
 
+// errLateStatusWrite is an executor result, not a Dispatch refusal or retry.
+var errLateStatusWrite = errors.New("status write's run or entry changed before send")
+
 // settleMoved settles the counts a status row made: those of the issues its option moved (Moved),
 // and its own issue's count on a permanent refusal. It runs when a row writes, finishes without
 // writing because it is late (outlived), superseded (statusMoved, rereadWanted), or outlived at its
@@ -1269,6 +1272,11 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 // where the settle took it, and ends without a write (readStands), the architect told already.
 // An outbox with no store settles nothing.
 func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write record.StatusWrite, err error) error {
+	if errors.Is(err, errLateStatusWrite) {
+		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Unsent: true}
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", movedSettledFactID(row), fact, r.handlers...)
+		return err
+	}
 	if r.pool == nil || err != nil && (!permanentRefusal(row, err) || write.HasOption() && dispatch.NoRoute(err)) {
 		return err
 	}
@@ -1349,6 +1357,9 @@ func (r *outbox) runPayload(ctx context.Context, row record.OutboxRow, payload r
 				return err
 			}
 		} else if late, err := r.outlived(ctx, row, payload); err != nil || late {
+			if write, ok := payload.(record.StatusWrite); err == nil && ok && write.TracksCount && write.CountsStatus() {
+				return errLateStatusWrite
+			}
 			return err
 		}
 	}

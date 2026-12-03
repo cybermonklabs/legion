@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // passRead is one read of what an admission pass judges (readPass): the project's live records,
@@ -51,6 +52,36 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	if err != nil {
 		return passRead{}, err
 	}
+	// A return recorded during a counted ancestor stop must not start until the
+	// stop is gone. Resume it before a pass can mistake the child for a root.
+	for {
+		resumed := false
+		for _, issue := range issues {
+			if issue.Parent == nil || issue.StatusOwner != 0 || !record.OutOfWorkflow(issue.Status) ||
+				!record.InWorkStatus(issue.DispatchStatus) || !facts.Chains.Chain(issue.Key).Known() ||
+				facts.Chains.PendingAncestorStop(issue.Key) {
+				continue
+			}
+			queued, err := a.store.CountedStatusWriteQueued(ctx, tx, issue.Key)
+			if err != nil {
+				return passRead{}, err
+			}
+			if queued {
+				continue // A row from before status ownership may still count this stop.
+			}
+			if err := a.engine.ReturnToWork(ctx, tx, issue, workflow.RecordedFact(issue, issue.DispatchStatus)); err != nil {
+				return passRead{}, err
+			}
+			resumed = true
+		}
+		if !resumed {
+			break
+		}
+		issues, slots, facts, err = a.readShared(ctx, tx)
+		if err != nil {
+			return passRead{}, err
+		}
+	}
 	// Every recorded issue in Legion's work that the pass finds a root holds its own gate from now
 	// on, and keeps it once it gets a parent in Legion's work (R15 of dispatch://INFRA-3320,
 	// record.Chains.HoldsOwnGate). An issue out of Legion's work is marked nothing, though nothing
@@ -60,9 +91,10 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	var roots []string
 	var provisional map[int64][]string
 	for _, issue := range issues {
-		if !issue.HoldsGate && record.InLegionsWork(issue) && facts.Chains.IsRoot(issue.Key) {
+		if !issue.HoldsGate && record.InLegionsWork(issue) && facts.Chains.IsRoot(issue.Key) && !facts.Chains.PendingAncestorStop(issue.Key) {
 			var owner int64
-			for _, ancestor := range facts.Chains.Chain(issue.Key).Links {
+			links := facts.Chains.Chain(issue.Key).Links
+			for _, ancestor := range links {
 				if parent, ok := facts.Chains.Record(ancestor); ok && parent.StatusUnlink && record.InWorkStatus(parent.DispatchStatus) {
 					owner = parent.StatusOwner
 					break
@@ -73,7 +105,9 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 					provisional = make(map[int64][]string)
 				}
 				provisional[owner] = append(provisional[owner], issue.Key)
-			} else {
+			} else if len(links) == 0 || issue.StatusOwner == 0 || record.InWorkStatus(issue.DispatchStatus) {
+				// A member's unconfirmed return can outlive a person's stop of
+				// its parent. That window does not make the member a root.
 				roots = append(roots, issue.Key)
 			}
 		}

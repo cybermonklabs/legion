@@ -20,6 +20,15 @@ body: |-
   `20261122154644_issue_holds_gate` adds `issues.holds_gate`. The old tree columns stay written,
   so the release before can run again: `docs/kubernetes.md`, "Rolling back the release that stores
   no tree", gives the step a rollback runs first.
+  When a queued status call counts an ancestor out of work without unlinking its
+  children, a person's return of a child is recorded without starting it or
+  assigning it its own gate. If the ancestor comes back into work, admission
+  resumes the child at the status Dispatch showed.
+  A move out of work that drops a queued caller's status write tells the caller
+  that the daemon will not send another attempt.
+  If the outbox skips a status row because its run or phase entry changed, it
+  restores Dispatch's observed status only where the row still owns the count.
+  It does not restore the old run or phase entry.
 time: 2026-11-22T22:26:12Z
 custom:
     Issue: pr4596

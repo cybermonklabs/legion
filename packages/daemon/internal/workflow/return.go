@@ -146,6 +146,17 @@ func (e *Engine) opensNewRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // again, which the look and the retro's task say it is not, and the claims and the pod the retro
 // kept are the returned work's.
 func (e *Engine) ReturnToWork(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	if record.OutOfWorkflow(issue.Status) && record.InWorkStatus(fact.Status) && fact.Parent != "" {
+		chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		if chains.PendingAncestorStop(issue.Key) {
+			// Remember Dispatch's return without starting a child against a live
+			// ancestor stop. The admission pass will take the return when it can.
+			return e.keepStatus(ctx, tx, issue, fact)
+		}
+	}
 	back, err := e.raiseReturns(ctx, tx, issue)
 	if err != nil {
 		return err

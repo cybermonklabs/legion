@@ -180,6 +180,9 @@ func shouldUndoStatusCount(issue record.Issue, counted string) bool {
 // changes nothing of an issue the drop undid or of the row's own issue, whose row the outbox
 // no longer holds.
 func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedSettled) (intake.Result, error) {
+	if fact.Unsent {
+		return intake.Result{}, e.undoUnsentRow(ctx, tx, fact.Issue, fact.Row)
+	}
 	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, fact.Kept); err != nil {
 		return intake.Result{}, err
 	}
@@ -203,6 +206,49 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 	e.logOnCommit(ctx, "workflow: each count a status write put that Dispatch did not write takes back the status Dispatch shows",
 		"issue", fact.Issue, "row", fact.Row, "refused", !fact.Kept, "undone", undone)
 	return intake.Result{}, nil
+}
+
+// undoUnsentRow restores only the statuses a late, unsent row still owns. Its
+// old generation and entry are not restored, and a dropped or legacy row has
+// no owned count to undo.
+func (e *Engine) undoUnsentRow(ctx context.Context, tx pgx.Tx, key string, id int64) error {
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
+	if err != nil || !queued || !write.TracksCount {
+		return err
+	}
+	if write.UnlinkChildren {
+		if err := e.store.SettleGateMarks(ctx, tx, id, false); err != nil {
+			return err
+		}
+	}
+	if err := e.undoUnsentCount(ctx, tx, key, id); err != nil {
+		return err
+	}
+	if write.Moved != nil {
+		for _, moved := range *write.Moved {
+			if err := e.undoUnsentCount(ctx, tx, moved.Issue, id); err != nil {
+				return err
+			}
+		}
+	}
+	return e.tellDroppedStatusCall(ctx, tx, key, record.DroppedStatusWrite{
+		Status: write.Status, Call: write.Call, Controller: write.Controller,
+	}, "The issue's run or phase entry changed before the write.")
+}
+
+func (e *Engine) undoUnsentCount(ctx context.Context, tx pgx.Tx, key string, id int64) error {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || issue.StatusOwner != id {
+		return err
+	}
+	if err := e.store.SetStatusOwner(ctx, tx, key, 0, false); err != nil {
+		return err
+	}
+	if issue.DispatchStatus == "" || issue.Status == issue.DispatchStatus {
+		return nil
+	}
+	issue.Status = issue.DispatchStatus
+	return e.store.PutIssue(ctx, tx, *issue)
 }
 
 // Rows queued before ownership was recorded can settle unowned counts only while
@@ -283,8 +329,24 @@ func (e *Engine) dropStatusWrites(ctx context.Context, tx pgx.Tx, issue string, 
 				return err
 			}
 		}
+		for _, row := range dropped {
+			if err := e.tellDroppedStatusCall(ctx, tx, issue, row, "The issue moved out of work."); err != nil {
+				return err
+			}
+		}
 	}
 	return e.undoDropped(ctx, tx, issue, dropped, nil)
+}
+
+func (e *Engine) tellDroppedStatusCall(ctx context.Context, tx pgx.Tx, issue string, row record.DroppedStatusWrite, why string) error {
+	if row.Call == "" {
+		return nil
+	}
+	reason := fmt.Sprintf("Legion did not send another attempt to write %s on %s for %s. %s", row.Status, issue, row.Call, why)
+	if row.Controller {
+		return e.enqueue(ctx, tx, issue, record.ControllerNotice{Kind: "message-refused", Reason: reason})
+	}
+	return e.notice(ctx, tx, issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason})
 }
 
 func droppedCountOwner(write record.DroppedStatusWrite) int64 {

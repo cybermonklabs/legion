@@ -1835,6 +1835,9 @@ type MovedSettled struct {
 	// (landed, or refused only the reason posted beside the status) or where the record has moved
 	// it since (superseded or late). False is that refusal, whose fact undoes the row's issue too.
 	Kept bool
+	// Unsent marks a tracked row whose fence prevented a send. Undo and Kept
+	// do not apply: take back all counts the row still owns, without moving runs.
+	Unsent bool
 }
 
 func (f MovedSettled) namedIssue() (string, bool) { return f.Issue, true }

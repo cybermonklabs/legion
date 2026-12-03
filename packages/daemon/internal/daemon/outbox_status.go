@@ -265,6 +265,9 @@ func (r *outbox) readStands(ctx context.Context, row record.OutboxRow, payload r
 		return false, err
 	}
 	if late, err := r.outlived(ctx, row, payload); err != nil || late {
+		if err == nil && payload.TracksCount && payload.CountsStatus() {
+			return false, errLateStatusWrite
+		}
 		return false, err
 	}
 	return rule.recordStands(ctx, r, row, payload, read)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -134,17 +133,8 @@ func (e *Engine) prepareCallDrops(ctx context.Context, tx pgx.Tx, call intake.St
 		}
 		keep := map[string]bool{}
 		for _, row := range slices.Backward(dropped) {
-			if row.Call != "" {
-				reason := fmt.Sprintf("Legion did not send another attempt to write %s on %s for %s. A later status call replaced it.", row.Status, request.Key, row.Call)
-				var err error
-				if row.Controller {
-					err = e.enqueue(ctx, tx, request.Key, record.ControllerNotice{Kind: "message-refused", Reason: reason})
-				} else {
-					err = e.notice(ctx, tx, request.Key, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason})
-				}
-				if err != nil {
-					return nil, nil, err
-				}
+			if err := e.tellDroppedStatusCall(ctx, tx, request.Key, row, "A later status call replaced it."); err != nil {
+				return nil, nil, err
 			}
 			if issue.StatusOwner == row.Row && !record.OutOfWorkflow(issue.Status) {
 				if _, err := e.undoRefusedStatus(ctx, tx, issue, row.Status, row.Row); err != nil {
