@@ -154,8 +154,9 @@ const liveFixtureLimit = 8 << 30
 // reading, and, where secondBand is not 0, a second band line that far after it; and the kill's
 // ended line and the kill's processes line, which the grower has left. Each line names the spared
 // process, the three holders, the go command and, in the band lines, the grower, each of its size
-// within 5% of what it said it holds, and sums the role over every process of the run, the hundred
-// small ones in the rest.
+// within 5% of what it said it holds, the holders and the small ones python3s about 5 MiB over their
+// bytes (liveHolderScript), and sums the role over every process of the run, the hundred small ones
+// in the rest.
 func liveV2Fixture(secondBand time.Duration) liveV2Run {
 	const limit = liveFixtureLimit
 	start := time.Date(2026, 12, 3, 4, 0, 0, 0, time.UTC)
@@ -190,10 +191,10 @@ func liveV2Fixture(secondBand time.Duration) liveV2Run {
 			{key: procKey{pid: 1}, size: 3 << 20, executable: "bash"},
 		}
 		for _, pid := range v.holders {
-			ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: liveRole}, size: v.bytes[pid] + 3<<20, executable: "memoryguard.test"})
+			ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: liveRole}, size: v.bytes[pid] + 5<<20, executable: "python3.13"})
 		}
 		for _, pid := range v.smalls {
-			ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: liveRole}, size: 5 << 20, executable: "memoryguard.test"})
+			ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: liveRole}, size: 7 << 20, executable: "python3.13"})
 		}
 		if grower {
 			ps = append(ps, scannedProcess{key: procKey{pid: v.grower}, class: Class{Role: liveRole}, size: 2330 << 20, executable: "memoryguard.test"})

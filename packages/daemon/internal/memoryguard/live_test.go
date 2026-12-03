@@ -31,8 +31,7 @@ import (
 // The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
 // measurement Jobs of INFRA-3557 and the live checks of INFRA-7466 set and CI does not.
 // liveHolderEnv is the test's own: it makes the copy of the test binary the test starts a holder
-// (holdMemory), the one holder of a scenario liveRunEnv names and each process a built-in scenario
-// starts.
+// (holdMemory), the one holder of a scenario liveRunEnv names and a built-in scenario's grower.
 const (
 	liveEnv = "LEGION_MEMORY_GUARD_LIVE"
 	// liveGuardEnv is `on`, the guard at its defaults or at liveSettingsEnv's, or `off`, no guard
@@ -117,7 +116,8 @@ const (
 // liveGrowStep every liveGrowEvery up to the mark (runV2). liveV7Scenario is v7's, R7's step after a
 // give-up: the spared process holds liveV7SparedPercent of the limit and liveV7Holders holders the
 // guard may end hold liveV7HolderBytes each, so the guard gives the rise up with nothing to end, and
-// once it has said so one grower starts (runV7).
+// once it has said so one grower starts (runV7). Each holder and each small one is a python3 running
+// liveHolderScript; the grower is the test binary again (holdMemory).
 const (
 	liveV2Scenario = "v2-processes"
 	liveV7Scenario = "v7-after-stop"
@@ -160,6 +160,27 @@ const (
 
 // liveV2HolderBytes is what v2's three holders hold, each a process the guard may end.
 var liveV2HolderBytes = []int{200 << 20, 400 << 20, 800 << 20}
+
+// liveHolderScript is a built-in scenario's holder and small process, run as `python3 -c` with
+// the bytes it holds as its argument: it maps them anonymous and private, as liveHold maps the
+// test's own, writes one byte of every page so each is resident, says so on stdout (`held
+// bytes=…`), and sleeps until it is killed. Python's mmap of no file maps shared by default, whose
+// pages are shared memory rather than the AnonPages the guard reads, so it asks for a private map.
+// Each is a python3 and not the test binary again because a copy of the Go test binary holds about
+// 13.5 MiB of anonymous memory of its own: in v2's Job at 86145be8 (infra7466-v2-head-lg9ss,
+// 2026-12-03) the processes line read each 2 MiB one at about 15.5 MiB, some of them past the line's
+// 16 MiB floor, and the 200 MiB holder at 223,854,592 B, 6.7% over its bytes. This script measured
+// in an issue pod under gVisor reads 7,452 kB of smaps Anonymous holding 2 MiB and 209,880 kB
+// holding 200 MiB, about 5 MiB over its bytes, 2.5% of the smallest holder's.
+const liveHolderScript = `import mmap, sys, time
+n = int(sys.argv[1])
+m = mmap.mmap(-1, n, flags=mmap.MAP_PRIVATE)
+for o in range(0, n, mmap.PAGESIZE):
+    m[o] = 1
+print("held bytes=%d" % n, flush=True)
+while True:
+    time.sleep(3600)
+`
 
 // TestMemoryGuardLiveSandbox runs the real guard, with the pidfd kill and the wall clock, on this
 // machine's own /proc and memory cgroup, against one scenario: liveRunEnv's, or a built-in one
@@ -397,8 +418,10 @@ type liveRun struct {
 	out *liveLog
 	cfg liveConfig
 	ctx context.Context
-	// limit is the container's limit, as printStart read it.
-	limit uint64
+	// limit is the container's limit, as printStart read it, and python the python3 a built-in
+	// scenario's holders run (runBuiltIn).
+	limit  uint64
+	python string
 
 	holder    *liveChild
 	guard     *Guard
@@ -1339,10 +1362,15 @@ type liveCheck struct {
 }
 
 // runBuiltIn runs a built-in scenario (liveScenarioEnv) once the test's own process holds its
-// spared bytes: it starts the processes that hold still and waits until each holds its bytes
-// (startHolders), starts the guard after them, so its first reading reads them, waits for the
-// guard's started line, and goes on as the scenario does (runV2, runV7).
+// spared bytes: it finds the python3 its holders run, starts the processes that hold still and
+// waits until each holds its bytes (startHolders), starts the guard after them, so its first reading
+// reads them, waits for the guard's started line, and goes on as the scenario does (runV2, runV7).
 func (r *liveRun) runBuiltIn() string {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		return fmt.Sprintf("no python3 to run the scenario's holders with: %v", err)
+	}
+	r.python = python
 	if reason := r.startHolders(); reason != "" {
 		return reason
 	}
@@ -1360,8 +1388,8 @@ func (r *liveRun) runBuiltIn() string {
 }
 
 // startHolders starts the built-in scenario's processes that the guard may end and that hold
-// still, each the test binary again as a holder (startHeld), and waits until each holds its bytes:
-// v2's three holders, and after them its liveSmalls small ones, or v7's liveV7Holders holders.
+// still, each a python3 holder (startHeld), and waits until each holds its bytes: v2's three
+// holders, and after them its liveSmalls small ones, or v7's liveV7Holders holders.
 func (r *liveRun) startHolders() string {
 	if r.cfg.scenario != liveV2Scenario {
 		return r.startBatch("holder", slices.Repeat([]int{liveV7HolderBytes}, liveV7Holders), &r.holders)
@@ -1405,12 +1433,14 @@ func (r *liveRun) startBatch(kind string, sizes []int, pids *[]int) string {
 }
 
 // startHeld starts one holder of a built-in scenario, a process the guard may end that holds n
-// bytes (holderCommand), takes its pid as the scenario's for the classifier as soon as it has
-// started, and answers a channel closed once it says it holds them. The test's cleanup kills it.
+// bytes, a python3 running liveHolderScript, takes its pid as the scenario's for the classifier as
+// soon as it has started, and answers a channel closed once it says it holds them (heldLines). The
+// test's cleanup kills it.
 func (r *liveRun) startHeld(kind string, n int) (*liveChild, <-chan struct{}, error) {
 	ready := make(chan struct{})
 	var once sync.Once
-	cmd, onLine := r.holderCommand(kind, n, false, func() { once.Do(func() { close(ready) }) })
+	cmd := exec.Command(r.python, "-c", liveHolderScript, strconv.Itoa(n))
+	onLine := r.heldLines(kind, cmd, false, func() { once.Do(func() { close(ready) }) })
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	child, err := startLiveChild(r.out, kind, cmd, onLine)
 	if err != nil {
@@ -1421,12 +1451,14 @@ func (r *liveRun) startHeld(kind string, n int) (*liveChild, <-chan struct{}, er
 	return child, ready, nil
 }
 
-// startGrower starts the built-in scenario's grower (holderCommand, from no bytes) as the run's
-// scenario, in a process group of its own, with the sampler beside it (runScenario), so the waits
-// for the guard's kill read its end as they read a liveRunEnv scenario's, and takes its pid as the
-// scenario's for the classifier.
+// startGrower starts the built-in scenario's grower, the test binary again as a holder of no bytes
+// that grows (holdMemory), as the run's scenario, in a process group of its own, with the sampler
+// beside it (runScenario), so the waits for the guard's kill read its end as they read a liveRunEnv
+// scenario's, and takes its pid as the scenario's for the classifier.
 func (r *liveRun) startGrower() string {
-	cmd, onLine := r.holderCommand("grower", 0, true, func() {})
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
+	cmd.Env = append(os.Environ(), liveHolderEnv+"=1", liveHolderBytesEnv+"=0", liveHolderGrowEnv+"=1")
+	onLine := r.heldLines("grower", cmd, true, func() {})
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
 	if reason := r.runScenario("grower", cmd, onLine); reason != "" {
 		return reason
@@ -1435,17 +1467,12 @@ func (r *liveRun) startGrower() string {
 	return ""
 }
 
-// holderCommand is the test binary again as a holder of n bytes (holdMemory), or with grow the
-// grower, which starts from n, and the function its relay hands each line of the process's output:
-// each line that says what the process holds is printed with the process's kind, pid and bytes,
-// the grower's bytes are kept after each step (growth), and the first such line calls held.
-func (r *liveRun) holderCommand(kind string, n int, grow bool, held func()) (*exec.Cmd, func(string)) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestMemoryGuardLiveSandbox$")
-	cmd.Env = append(os.Environ(), liveHolderEnv+"=1", liveHolderBytesEnv+"="+strconv.Itoa(n))
-	if grow {
-		cmd.Env = append(cmd.Env, liveHolderGrowEnv+"=1")
-	}
-	return cmd, func(line string) {
+// heldLines is the function cmd's relay hands each line of the process's output, a built-in
+// scenario's process of kind, the grower where grow is set: each line that says what the process
+// holds is printed with the process's kind, pid and bytes, the grower's bytes are kept after each
+// step (growth), and the first such line calls held.
+func (r *liveRun) heldLines(kind string, cmd *exec.Cmd, grow bool, held func()) func(string) {
+	return func(line string) {
 		said, first, ok := liveHeldBytes(line)
 		if !ok {
 			return
