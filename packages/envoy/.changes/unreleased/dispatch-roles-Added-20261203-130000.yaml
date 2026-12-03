@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  Dispatch's server runs as roles. The setting `DISPATCH_ROLES` names one or more of `api`, `rooms`
+  and `worker`, or `all`, the default, which starts what every process started before. `api`
+  serves every HTTP route but the document socket, and the live socket; `rooms` serves the
+  document socket (`/ws/doc/{room}`) and its schema admission; `worker` runs every background loop
+  that works for the whole fleet; every role runs room sync and serves `/healthz`, `/livez` and
+  `/metrics`. A process reserves only the lease callers of its roles and opens only the pools of
+  its roles, and a value that holds another word stops the boot naming it. Each pool size is a
+  setting with today's size as its default and a floor below which the boot stops:
+  `DISPATCH_POOL_SIZE_SHARED` (64), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
+  `_EVENT_HORIZON` (2), `_OUTBOX` (2), `_TEXT_TREES` (2) and `_LEASES` (the callers the roles
+  declare). Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection
+  demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
+  runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
+  `suggestion-outcomes`, which takes one more connection of the lease pool
+  (`store.LeasePoolSize` 33), so a process running `all` opens up to 124 connections to Postgres
+  (`store.ConnectionsPerProcess`), envoy-infra's `dispatchConnectionsPerPod` is 124 to match, and
+  CI's and the worker image's test Postgres allow 1,015. Each pass of the maintenance sweep and of
+  the delivery resume starts no statement, round or send after one interval, and each delete of
+  the four sweeps removes at most 1,000 rows. `envoy-infra`'s `gcp:Dispatch` takes `roles`, a list
+  of entries, each rendered as a Deployment of its own with its replica count or a
+  HorizontalPodAutoscaler, and counts each entry's pods at one time by its own demand.
+time: 2026-12-03T13:00:00Z
+custom:
+    Issue: INFRA-7369
