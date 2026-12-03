@@ -233,7 +233,7 @@ func splitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid st
 		"where it is the merge base's, first merge the target's last commit before the move with an ordinary merge "+
 		"(`git merge \"$(git log -1 --format=%%H --diff-filter=A origin/main -- %s)^\"`), then run legion-carry; "+
 		"where the copy is right, the splitter of map %s (%s) is at fault, and its move's author fixes it with a new move",
-		splitShort(oid), shared, dir, m.ID, dir)
+		gitx.Short(oid), shared, dir, m.ID, dir)
 	out, err := runSplitter(ctx, r, m, oid)
 	if err != nil {
 		var failed *splitterFailure
@@ -242,7 +242,7 @@ func splitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid st
 		}
 		return nil, &refuse.Refusal{Kind: "splitter-failed", Subject: shared,
 			Reason: fmt.Sprintf("the splitter of map %s (%s) failed on %s as blob %s holds it: %v; it wrote:\n  %s",
-				m.ID, strings.Join(m.Splitter, " "), shared, splitShort(oid), failed.err, strings.Join(failed.lines, "\n  ")),
+				m.ID, strings.Join(m.Splitter, " "), shared, gitx.Short(oid), failed.err, strings.Join(failed.lines, "\n  ")),
 			Next: next}
 	}
 	records, problems, outside := parseSplit(out, m)
@@ -253,7 +253,7 @@ func splitRecords(ctx context.Context, r *gitx.Repo, m manifest.Manifest, oid st
 		}
 		return nil, &refuse.Refusal{Kind: kind, Subject: shared,
 			Reason: fmt.Sprintf("the splitter of map %s (%s) wrote, for %s as blob %s holds it, output the carry cannot place:\n  %s",
-				m.ID, strings.Join(m.Splitter, " "), shared, splitShort(oid), strings.Join(all, "\n  ")),
+				m.ID, strings.Join(m.Splitter, " "), shared, gitx.Short(oid), strings.Join(all, "\n  ")),
 			Next: next}
 	}
 	return records, nil
@@ -412,11 +412,4 @@ func splitFileAbove(files map[string]gitx.Entry, p string) string {
 		}
 	}
 	return ""
-}
-
-func splitShort(oid string) string {
-	if len(oid) > 12 {
-		return oid[:12]
-	}
-	return oid
 }
