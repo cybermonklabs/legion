@@ -76,3 +76,27 @@ func TestAPodItsNodeNeverStartedPastItsBoundLacksNoTaskBranch(t *testing.T) {
 		t.Errorf("PodLacksTaskBranch of a pod its node never started, past its start bound = %q, %t; want \"\", false: a launch replaces that pod", uid, lacks)
 	}
 }
+
+// A zero TaskBranch entry holds no pod below it (Contracts.TaskBranch, Contracts.BelowTaskBranch),
+// including a pod whose recorded contract is empty or unreadable, a negative record, and a pod
+// that records no maker.
+func TestAZeroTaskBranchEntryHoldsNoPodBelowIt(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219, TaskBranch: 0}
+	for _, tc := range []struct {
+		name string
+		pod  PodContract
+	}{
+		{name: "unreadable contract", pod: PodContract{Present: true, Recorded: "not-a-number"}},
+		{name: "empty recorded contract", pod: PodContract{Present: true, Recorded: ""}},
+		{name: "negative recorded contract", pod: PodContract{Present: true, Recorded: "-1"}},
+		{name: "recording no maker", pod: PodContract{Present: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := contracts.BelowTaskBranch(tc.pod); got {
+				t.Errorf("Contracts%+v.BelowTaskBranch(%+v) = true, want false: zero holds no pod below it", contracts, tc.pod)
+			}
+		})
+	}
+}

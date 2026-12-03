@@ -610,8 +610,11 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 // does: a pod that records no contract counts as made at the first floor, which stands below every
 // entry since the record began, and a record this daemon cannot read as a number is below, since
 // nothing shows the pod's shim adopts a task's branch. A pod recorded at or above TaskBranch is not
-// below, whatever image it runs.
+// below, whatever image it runs. A zero TaskBranch holds no pod below it.
 func (c Contracts) BelowTaskBranch(pod PodContract) bool {
+	if c.TaskBranch <= 0 {
+		return false
+	}
 	if !pod.Present {
 		return c.FirstFloor < c.TaskBranch
 	}
