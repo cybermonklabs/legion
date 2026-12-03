@@ -150,7 +150,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		written, stored = moved, s.plan
-		role := phase.RoleFor(steps[0])
+		// The role the start starts, read after arrive, on the walk moveTask moved to the task's
+		// first step: the role that step names (Walk.endingRole), at step a role the deployment
+		// defines, as transition reads the role it starts.
+		role := s.walk.endingRole(steps[0])
 		if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 			return err
 		}

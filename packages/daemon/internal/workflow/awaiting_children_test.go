@@ -1011,9 +1011,10 @@ func TestTheFirstStepOfATaskThatComesDueWhileItsParentWaitsIsHeld(t *testing.T) 
 //     testing.
 //
 // The fault it catches is a return that writes the status of the phase of the first task it sends
-// and then the status of the phase its tasks put the parent in (its control,
-// p4-children-one-status.patch: the status of b's reviewing first, under which Dispatch
-// is written needs_review and then the right status, two writes, the first one wrong).
+// and then the status of the phase its tasks put the parent in (its control: ReturnFromChildren
+// writing Dispatch the status of reviewing, the phase b's start goes back to, before the status of
+// the phase tasksStanding reads, under which Dispatch is written needs_review and then the right
+// status, two writes, the first one wrong).
 func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

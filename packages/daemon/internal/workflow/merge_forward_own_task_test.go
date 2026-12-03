@@ -39,8 +39,8 @@ var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 // request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
 // ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
 // of its own head. The phases row of each step of b up to at names b's agent of it, as b's entries
-// wrote them. It answers the engine the test drives, under a deployment that defines b's agents
-// (definingAgents).
+// wrote them. It answers the engine the test drives, returnEngine; each agent is named on its
+// plan step (seedTasks).
 func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)

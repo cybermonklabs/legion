@@ -169,8 +169,8 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 }
 
 // The start of a step of a role the deployment defines names that role's claim as its agent: the
-// checker's at step 2 of `implementer checker`, the role read on the scope of the task that stands
-// there (standingScope, record.Issue.WorkerAt).
+// checker's at step 2 of `implementer checker`, the role read on the walk of the task that stands
+// there (standingScope, Walk.endingRole).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -193,6 +193,36 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	})
 	if got != want {
 		t.Fatalf("the agent of the checker's step = %q, want %q", got, want)
+	}
+}
+
+// The start of a step of a role the deployment defines names the role of its own task's step, even
+// where another task stands at step too: of tasks a, `implementer checker`, and b, `implementer
+// critic`, each running at its step 2, the start of b's step names the critic's claim, the role of
+// b's own step (Walk.endingRole), not the checker's, whose step, a's, runs first in task id order.
+//
+// The fault it catches is the role read from the running steps of the copy read for b, which keeps
+// every task's (its control: startAgent naming the claim of issue.WorkerAt(at), the checker's).
+func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"implementer", "checker"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "critic"}, agents: []claim.Agent{"implementer-2", "critic"}, state: record.TaskRunning, place: stepPlace(2)})
+	want, err := claim.NewToken("legion", root.Key, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got claim.Token
+	onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		var err error
+		got, err = engine.startAgent(ctx, tx, s, phase.Step)
+		return err
+	})
+	if got != want {
+		t.Fatalf("the agent of task b's critic step = %q, want %q, the critic's own claim", got, want)
 	}
 }
 

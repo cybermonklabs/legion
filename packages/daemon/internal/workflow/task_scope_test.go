@@ -1,52 +1,13 @@
 package workflow
 
 import (
-	"context"
+	"reflect"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
-
-// claimPlans are the two plans the planned-start checks run on: one task a, `implementer
-// reviewer`, at its implementer, and the same with a second task b of agents of its own.
-var claimPlans = []struct {
-	name  string
-	tasks []planTask
-}{
-	{"a plan of one task", []planTask{
-		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-	}},
-	{"a plan of two tasks", []planTask{
-		{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
-	}},
-}
-
-// stopEveryTask stops each task of plan of key by its owner, so no task runs and the root stands
-// held for its stopped tasks.
-func stopEveryTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, plan []planTask) {
-	t.Helper()
-	apply := applyFacts(t, pool, engine)
-	for _, task := range plan {
-		mustTake(t, "the owner's stop of "+task.id, apply("stop-"+task.id, ownersStop(t, root, task.id)))
-	}
-}
-
-// promotedStart starts the implementer of task of root's plan as a re-admitted tree's promotion
-// does (StartPromotedWorker), on the task's scope, which raises the entry of its step and writes
-// the claim of its step's agent on the implementer's phases row.
-func promotedStart(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, task planTask) {
-	t.Helper()
-	onTask(t, pool, engine, key, task.id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		_, err := engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false)
-		return err
-	})
-}
 
 // A parent whose plan of one task has no acceptance step is held before its retro for the issues
 // beneath it on its task too (arrive's holdTask): of LEGION-208's one task a, `implementer
@@ -75,9 +36,9 @@ func TestAOneTaskParentHeldForItsChildrenHoldsItsTask(t *testing.T) {
 	if task.State != record.TaskHeld || task.Place != retro || task.HoldReason != record.HoldForChildren {
 		t.Fatalf("task a of %s after its approval = %s at %+v (hold %q), want held at its retro for its children", root.Key, task.State, task.Place, task.HoldReason)
 	}
-	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil ||
-		*held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-		t.Fatalf("%s after a's approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held ||
+		!reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(engine.now())}) {
+		t.Fatalf("%s after a's approval stands in %s with hold %+v, want held from retro for its children since the engine's %s", root.Key, held.Phase, held.Hold, engine.now())
 	}
 
 	childLeavesDone(t, pool, engine)

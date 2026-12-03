@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # edited-migrations-base picks the base the edited-migrations check compares a run's tree with
-# (.github/workflows/ci-job-envoy-go-build.yaml, the step "Check that no migration a database
-# may have run is edited without its replaces line"), fetches it into the checkout, and prints
-# its sha. actions/checkout leaves the tree one commit deep, and the check reads the base's files
-# with git, so the base has to be fetched before the check runs.
+# (.github/workflows/ci-job-envoy-go-build.yaml), fetches it into the checkout, and prints its sha.
+# The pmdoc differential takes the base output of that check. actions/checkout leaves the tree
+# one commit deep, and both checks read the base's files with git, so fetch it before they run.
 # ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
 # request (pull_request_review) and on a dispatch of a branch that selects by its diff, and hands
 # the base it prints to the filter generation as CI_FILTERS_BASE

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -90,8 +91,9 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 		t.Fatalf("the owner's stop of a was refused: %+v", result.Refusal)
 	}
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) || held.Status != "in_progress" {
-		t.Fatalf("%s after the stop stands in %s (hold %+v) with status %q, want held from implementing for the stopped task, keeping in_progress", root.Key, held.Phase, held.Hold, held.Status)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) || held.Status != "in_progress" {
+		t.Fatalf("%s after the stop stands in %s (hold %+v) with status %q, want held from implementing for the stopped task since the engine's %s, keeping in_progress",
+			root.Key, held.Phase, held.Hold, held.Status, engine.now())
 	}
 	statuses := len(statusWrites(t, pool, root.Key))
 
@@ -145,5 +147,37 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
 			}
 		})
+	}
+}
+
+// The gate's opening starts the role of a ready task's first step whatever role it names, a role
+// the deployment defines among them: of the plan `critic implementer`, whose critic's step runs as
+// step, the gate's opening moves task a to its step 1 and the issue into step, and starts the
+// critic there once, for task a. The role is read on the task's walk at its first step
+// (startReady, Walk.endingRole), the step's own role.
+//
+// The fault it catches is a gate's opening that starts no worker where the phase of the first step
+// names no role (its control: startReady reading the role of the phase alone,
+// phase.RoleFor(steps[0]), which is none at step, so no critic starts).
+func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T) {
+	t.Parallel()
+	const critic = claim.Role("critic")
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
+	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
+		t.Fatalf("store the type of the critic: %v", err)
+	}
+
+	firstStep(t, pool, engine, root.Key)
+
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Step || issue.Hold != nil {
+		t.Fatalf("%s after its gate opened stands in %s (hold %+v), want step, task a's first step, with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, critic); len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].PlanTask != "a" {
+		t.Fatalf("the critic's starts after the gate opened = %+v, want one, of step, for task a", starts)
 	}
 }

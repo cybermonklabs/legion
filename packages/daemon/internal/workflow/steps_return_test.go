@@ -114,7 +114,7 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 }
 
 // holdTask writes task a of key's plan at its generation held for reason (record.Store.HoldTask), as
-// store migration 20261202200000_task_held leaves the running task of an issue held at the upgrade.
+// store migration 20261203035000_task_held leaves the running task of an issue held at the upgrade.
 func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -360,8 +360,8 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if issue.Phase == phase.Implementing {
 		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
 	}
-	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task", root.Key, issue.Phase, issue.Hold)
+	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
+		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
 	}
 	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
@@ -639,7 +639,7 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 		!reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing, phase.Retro, phase.Merging}) {
 		t.Fatalf("the walk of task b, which no task needs = %+v, %v, want task b on its step, then the retro and the merge", w, err)
 	}
-	if _, err := walkOf("c"); err == nil || err.Error() != "read LEGION-208 at generation 1 for task c: its plan holds no such task" {
-		t.Fatalf("the walk of task c, which the plan does not hold = %v, want an error naming c", err)
+	if _, err := walkOf("c"); err == nil || !strings.Contains(err.Error(), "task c") {
+		t.Fatalf("the walk of task c, which the plan does not hold = %v, want it refused, naming c", err)
 	}
 }

@@ -628,15 +628,15 @@ export const secondaryButtonGroupDisabledText =
   "group-refused:text-slate-400 dark:group-refused:text-slate-600";
 
 /** A text box that grows with its text up to half the height of the window (`field-sizing`), and
- *  past that scrolls. Below `xl` (1280 px at a 16 px default font) it is no less than two of its
- *  lines tall: there the touch floor's `min-height: 44px` (`styles.css`) replaces the box's own
- *  `min-h-24` and is one line, and `field-sizing: content` reads no `rows`, so an empty box, and
- *  in WebKit an empty box even with a placeholder, is drawn one line tall. Tailwind builds
- *  `max-xl:` as `@media (width < 80rem)`, the floor's own query, so the two switch at one width
- *  at every default font size. The minimum is `!important` because the floor is in no cascade
- *  layer, and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField`
- *  box. */
-export const growingField = "field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!";
+ *  past that scrolls. Below `xl` where a pointer is coarse, the touch floor's `min-height: 44px`
+ *  replaces the box's own `min-h-24` and is one line tall. `field-sizing: content` ignores `rows`,
+ *  so an empty box is drawn one line tall, even with a placeholder in WebKit. The two-line
+ *  minimum uses `touch-floor` (`styles.css`), so it and the floor switch together at every
+ *  default font size. The minimum is `!important` because the floor is in no cascade layer,
+ *  and `1rem + 2px` accounts for `MentionField`'s `py-2` and `border`. With a mouse alone the
+ *  box keeps its own `min-h-24`. */
+export const growingField =
+  "field-sizing-content max-h-[50vh] touch-floor:min-h-[calc(2lh+1rem+2px)]!";
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
@@ -753,9 +753,9 @@ export const pageWaitingBg = "bg-page-waiting";
 
 /** The header's small bordered control (the prototype's `.hbtn`): Details, the overflow menu and
  *  the phone's `☰`. From `md` up its 20 px line, `md:py-px` and its border make it 24 px tall,
- *  and below `md`, `min-h-6` lifts it to 24 px; but below 1280 px the 44 px floor that
- *  `styles.css` gives every control outranks those classes, so the control is 24 px tall from
- *  1280 px up and 44 px below, until the header's own rule lowers that floor. 24 px is the least
+ *  and below `md`, `min-h-6` lifts it to 24 px. Below 1280 px, where a pointer of the device
+ *  is coarse, the 44 px floor in `styles.css` outranks those classes until the header's own rule
+ *  lowers that floor. 24 px is the least
  *  a touch target may be (WCAG 2.5.8), and ruling 3 gives the header's controls that size at
  *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
  *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
@@ -921,7 +921,8 @@ export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
  *  refusal's Retry and Discard draft - with its words centred in its target. The target's 24 by
  *  24 px at every width (WCAG 2.2's 2.5.8, which `pageComposer`'s 22 px chips and 20 px clear
  *  control fall short of) is one rule of `styles.css`, which holds every button of the box to it,
- *  Send and Stop trying too, and below 1280 px puts it in place of the 44 px floor. */
+ *  Send and Stop trying too. Below 1280 px, where a pointer of the device is coarse, this rule
+ *  replaces the 44 px floor. */
 export const pageComposerControl = "inline-flex items-center justify-center";
 
 /** The quiet line of what the focused row's reader can do with it, under its words (the

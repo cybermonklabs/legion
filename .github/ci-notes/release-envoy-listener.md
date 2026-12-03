@@ -184,15 +184,14 @@ the ref job says the run is on main: a workflow_dispatch from another branch bui
 and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branch's image once the
 run has ended green (.github/ci-notes/image-candidate.md).
 
-The push is `skopeo copy --all --preserve-digests` from the oci-archive to `<image>@<digest>`,
-by digest and with no tag, as each leg pushed before, and image_index adds the tag. skopeo is the
-runner image's own (Skopeo 1.13.3 on ubuntu-24.04), which the credentials check does not count as
-dependency code; crane would need `./.github/actions/install-crane`, which it does. `--all` copies
-the archive's index, its platform manifest and its attestation manifest; `--preserve-digests`
-refuses any conversion, so the bytes pushed are the bytes the leg built. A destination by digest
-makes skopeo refuse an archive whose manifest has another digest ("Digest of source image's manifest
-would not match destination reference"), and the job then reads the manifest back from the
-registry and hashes it, failing by name when the registry holds other bytes at that digest.
+The job uses the runner's Skopeo to copy the archive to `<image>@<digest>` without a tag.
+`--all --preserve-digests` copies the platform and attestation manifests and their index without changing their bytes.
+Skopeo refuses an archive whose manifest does not match the destination digest.
+The job tries the copy at most three times, waiting one second after the first failure and two seconds after the second.
+The shell retries the whole copy because Skopeo 1.13.3 can replace a manifest-list upload error with a format-conversion error that its copy retry does not recognize.
+The job then reads the manifest back with up to two retries and refuses bytes whose hash differs from the expected digest.
+Both operations remain within the ten-minute job limit.
+The index job adds the tag only after the push and the digest check succeed.
 
 ## Why the digest artifact is not named legion-envoy
 

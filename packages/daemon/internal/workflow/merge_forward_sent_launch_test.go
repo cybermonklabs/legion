@@ -42,7 +42,7 @@ func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool
 		if err := json.Unmarshal(payload, &ask); err != nil {
 			return err
 		}
-		reached, err := workerClaimOf(ctx, engine.store, tx, record.Issue{Key: "LEGION-208", Project: "LEGION"}, ask.Role)
+		reached, err := engine.workerClaim(ctx, tx, record.Issue{Key: "LEGION-208", Project: "LEGION"}, ask.Role)
 		if err != nil {
 			return err
 		}

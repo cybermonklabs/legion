@@ -580,10 +580,9 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // acceptance, which reads the settlement as the evidence its sign_off or its move back weighs,
 // whatever the other tasks do. Without that wake an approved issue whose checks settle after its
 // architect's pod was released waits until something else wakes the architect, since the outbox
-// ends a role message to a released role undelivered (the daemon's outbox.roleMessage):
-// INFRA-5570 waited so on 2026-11-28 from its checks going green at 22:07Z until another agent
-// woke its sub-architect at 23:05Z. A head that settles again as each of its checks finishes wakes
-// the pod no second time, because the role's resume is still open.
+// ends a role message to a released role undelivered (the daemon's outbox.roleMessage). A head that
+// settles again as each of its checks finishes wakes the pod no second time, because the role's
+// resume is still open.
 // It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
 // task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //
@@ -703,7 +702,8 @@ func settledOn(detail string) string {
 	return "your pull request's head: " + detail
 }
 
-// acceptanceSettled is the detail of the task of an architect a settlement woke (settlementWaker).
+// acceptanceSettled is the detail of the task of an architect a settlement woke
+// (settlementWakeRoles).
 // It names first the pull request and the issue the settlement is of (acceptanceHead), since an
 // architect can own the acceptance of an issue beneath its own; then what the settlement came to,
 // as settlementDetail says it but with each check name and each commit status context quoted
@@ -1037,38 +1037,19 @@ func OpenWorkers(issue record.Issue) []claim.Role {
 }
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
-// order: none while the issue is held, whose hold holds each step it runs, and each other that is
-// not held by its own task (record.RunningStep.Held) and whose role is not the architect, whose
-// steps (the owner's acceptance) are the architect's own turn rather than a worker's. An issue
-// that stands at no step has none (record.RunningOf: admitted, awaiting_person, awaiting_children,
-// verifying and done), a stopped task's step is no running step, and a held issue's or a held
-// task's steps come back only with a release of the hold. For an issue of one task it answers the
-// one step whose role works the phase it stands in, and none where no worker does. It is the one
-// statement of "the steps that take work" each path that brings a worker back to its work reads.
+// order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
+// awaiting_children, verifying and done), a stopped task's step is no running step, and a held
+// issue's or a held task's steps come back only with a release of the hold. For an issue of one
+// task it answers the one step whose role works the phase it stands in, and none where no worker
+// does. Whether a step takes work is record.Issue.TakesWork.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
-		if takesWork(issue, step) {
+		if issue.TakesWork(step) {
 			open = append(open, step)
 		}
 	}
 	return open
-}
-
-// takesWork says whether step, a running step of issue, takes work (OpenStepsOf).
-func takesWork(issue record.Issue, step record.RunningStep) bool {
-	return issue.Hold == nil && !step.Held && step.Role != claim.RoleArchitect
-}
-
-// FirstOpenStep is the first of issue's steps that take work (OpenStepsOf), in task id order,
-// and false where none does, with no slice built.
-func FirstOpenStep(issue record.Issue) (record.RunningStep, bool) {
-	for _, step := range issue.Running {
-		if takesWork(issue, step) {
-			return step, true
-		}
-	}
-	return record.RunningStep{}, false
 }
 
 // OpenRoleSteps is the first of issue's steps that take work (OpenStepsOf) of each role that

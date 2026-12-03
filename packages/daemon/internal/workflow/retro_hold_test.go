@@ -131,8 +131,8 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 
 		held := issueOf(t, pool, engine, "LEGION-208")
-		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children", held.Phase, held.Hold)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(stepClock)}) {
+			t.Fatalf("LEGION-208 after the approval stands in %s with hold %+v, want held from retro for its children since %s", held.Phase, held.Hold, stepClock)
 		}
 		if task := taskOf(t, pool, engine, "LEGION-208"); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
 			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {
@@ -220,7 +220,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	})
 
 	// The task of a parent held for its children at the upgrade to the release that holds a task
-	// where it stands stands held with it (store migration 20261202200000_task_held). The child's
+	// where it stands stands held with it (store migration 20261203035000_task_held). The child's
 	// leave starts the retro and writes that task running again at its retro, so its step reads as
 	// no held one.
 	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {
@@ -345,8 +345,8 @@ func TestAParentWhoseSignOffIsNotItsLastStepIsHeldBeforeItsRetro(t *testing.T) {
 		approveReview(t, pool, engine)
 
 		held := issueOf(t, pool, engine, root.Key)
-		if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
+		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(stepClock)}) {
+			t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children since %s", root.Key, held.Phase, held.Hold, stepClock)
 		}
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldForChildren ||
 			task.Place != (record.TaskPlace{Kind: record.PlaceRetro}) {

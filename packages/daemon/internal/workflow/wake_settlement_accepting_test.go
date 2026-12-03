@@ -213,10 +213,10 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 // icebox, backlog or done) has no acceptance an architect owes, so a settlement of its pull
 // request wakes no architect. The row is a child in backlog with no architect of its own, whose
 // acceptance the root's released architect would own: wakeReleased reads only the standing of the
-// owner and of the tree root, both in the workflow, so settlementWaker's own check is what keeps
-// the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
+// owner and of the tree root, both in the workflow, so settlementWakeRoles's own check is what
+// keeps the wake away. The settlement still applies, so the row's empty outbox is the wake rule's.
 //
-// Negative control: without the InWorkflow check in settlementWaker, the settlement wakes the
+// Negative control: without the InWorkflow check in settlementWakeRoles, the settlement wakes the
 // root's architect.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
@@ -243,8 +243,8 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 // TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
 //
 // The fault it catches is a settlement that wakes the owner of an acceptance only while no step
-// takes work (its control: settlementWaker answering the workers of the steps that take work alone
-// wherever one does, under which only b's implementer wakes).
+// takes work (its control: settlementWakeRoles answering the workers of the steps that take work
+// alone wherever one does, under which only b's implementer wakes).
 func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

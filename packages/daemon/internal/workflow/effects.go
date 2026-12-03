@@ -963,7 +963,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	return startOrOwe(ctx, tx, e.store, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move, s.plan)
+	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move, s.plan)
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
@@ -1026,10 +1026,11 @@ const (
 // `awaiting_merge` cutover left released (cutoverMergerRepair) all come through here, and all five
 // come through Engine.started, so each of them waits where the phase it starts holds a row. The mark
 // is this function's and not the caller's: it is the one reading of the phase the start carries
-// (record.PhaseKeepsSlot), never a decision of one request. Every caller writes the phase on the
-// record before it calls, so the payload's phase is the phase the issue stands in. The row
-// carries its task while it waits, so the delivery is made as soon as the slot comes and the
-// worker is up.
+// under a slot rule (record.SlotRule.PhaseKeepsSlot) — the daemon's own here, and the engine's
+// own for every start Engine.started writes (Config.SlotRule) — never a decision of one request.
+// Every caller writes the phase on the record before it calls, so the payload's phase is the
+// phase the issue stands in. The row carries its task while it waits, so the delivery is made as
+// soon as the slot comes and the worker is up.
 //
 // A start the rule leaves unmarked stands in no waiting line — Store.OwedStarts lists a marked
 // row alone, since that line is about slot-waiting — and it is coalesced like every other start
@@ -1094,21 +1095,24 @@ const (
 // for in any case. The work of an entry that same ready worker stands below is sent through
 // SendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
-	return startOrOwe(ctx, tx, store, issue, payload, at, newsOfTheIssue, nil)
+	return startOrOwe(ctx, tx, store, record.MainRule, issue, payload, at, newsOfTheIssue, nil)
 }
 
-// startOrOwe is StartOrOwe told whether the start is news of its issue (movement). The starts
-// that are not are written through here all the same, so they take the slot mark, the one
-// statement that writes a start and the refusal of a start with no task or no phase from the one
-// implementation rather than from a second start path that would have to keep in step with this
-// one.
-func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time,
-	move movement, stored *record.StoredPlan,
+// startOrOwe is StartOrOwe under rule, told whether the start is news of its issue (movement).
+// The starts that are not are written through here all the same, so they take the slot mark, the
+// one statement that writes a start and the refusal of a start with no task or no phase from the
+// one implementation rather than from a second start path that would have to keep in step with
+// this one. rule is the slot rule whose phases mark the start (record.SlotRule.PhaseKeepsSlot):
+// the engine's own for every start it writes (Engine.started, Config.SlotRule), so an engine under
+// a rule that keeps a slot in another phase writes the start of that phase waiting for one, and
+// the daemon's own for the exported StartOrOwe its tests call.
+func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.SlotRule, issue string, payload record.SuperviseRequest,
+	at time.Time, move movement, stored *record.StoredPlan,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue)
 	}
-	payload.NeedsSlot = record.PhaseKeepsSlot(payload.Phase)
+	payload.NeedsSlot = rule.PhaseKeepsSlot(payload.Phase)
 	row, err := startRowOnPlan(ctx, tx, store, issue, payload, at, stored)
 	if err != nil {
 		return err
@@ -1217,14 +1221,17 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // the sweep's send of such an entry again renders the resume from at its send. Every raise writes
 // it, so a raise that names no wait clears the one an earlier entry's resume left.
 //
-// It also takes the baseline of what the issue's holder knows of the approved design: an issue
-// with no holder row (record.DesignTold) is starting its first working phase of its generation —
-// the row goes with the generation (record.Store.ClearGeneration), and the upgrade's seed aside,
-// this is where it is first written — so its row is written at the versions its tree's gate stands
-// approved at now (record.Store.BaselineTold). Its work starts from those versions, so nothing of
-// them is news to it, and a member released after an approval is owed nothing of it. A row
-// already there is left as it stands: a later entry's holder inherits what the issue's earlier
-// holders took, and is owed what was approved since (record.OwedNews).
+// It also writes the record of what the step's agent knows of the approved design, by the fresh
+// agent's rule (baselineTold, record.Store.BaselineAgentTold): each agent of the issue owns its own
+// record (record.DesignTold.Agent). An agent with a record of the session its claim runs keeps it,
+// so an agent that comes back to its task is owed what it never took (record.OwedNews). An agent
+// with none, or with one of another session, is fresh: its record is written from what the agent
+// of its task's step that ran last before it took, so a fresh agent inherits what the agent before
+// it took and is owed what was approved since; where the task ran no step of another agent, from
+// the issue's own record; and where there is none either — the first working phase of the issue's
+// generation, since the records go with the generation (record.Store.ClearGeneration) — at the
+// versions its tree's gate stands approved at now. Its work starts from those versions, so nothing
+// of them is news to it, and a member released after an approval is owed nothing of it.
 //
 // A root architect's entry (EnterArchitect) takes no such baseline. It is no working phase of its
 // root: the root's holder is the worker of its first phase past admitted, which the news holds to
@@ -1279,18 +1286,25 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		return row.Entry, row.EntryTask, nil
 	}
 	w := s.walk
-	if err := e.store.BaselineTold(ctx, tx, issue.Key, record.AudienceHolder, issue.Tree, e.now()); err != nil {
+	// The claim of the step's agent, which a record key that is no issue key names none of.
+	var token claim.Token
+	if recordsSteps(issue) {
+		if token, err = stepClaim(issue, issue.Key, role); err != nil {
+			return 0, "", err
+		}
+	}
+	agent := claim.Agent(role)
+	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {
+		agent = agentOf(w, place)
+	}
+	if err := e.baselineTold(ctx, tx, issue, w, agent, token); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start
 	// and the promotion's start of a mid-phase member (StartPromotedWorker). The architect's own
 	// entry, which answered above, is no step of the issue's task.
 	if step, ok := standingStep(w, issue); ok {
-		agent, err := stepClaim(issue, issue.Key, role)
-		if err != nil {
-			return 0, "", err
-		}
-		if err := e.startStep(ctx, tx, issue, step, agent); err != nil {
+		if err := e.startStep(ctx, tx, issue, step, token); err != nil {
 			return 0, "", err
 		}
 	}
