@@ -584,14 +584,17 @@ const WITH_RAIL_ROOM = `
   [data-issue-page] [aria-label="Open navigation"] { display: none !important; }
 `;
 
-// Mirror the box-changing declarations of styles.css's touch floor, its `@media (width < 80rem)`
-// blocks. The touch floor belongs to the shell, so compare without it when only the
-// reference window has it. Keep other window rules in the comparison. The floor also sets the
-// copy control's height, `--copy-box`, which an ask header's lines take: a reference window here
-// is at least 896 px, past `md`, where the page without the floor draws that box 2rem tall. And
-// it holds a text box that grows with its text (`growingField`, `web/src/theme/classes.ts`) to two
-// of its lines, an `!important` utility that only a later rule of its own layer outranks: without
-// the floor the box keeps its own `min-h-24`, 6rem.
+// Mirror the box-changing declarations of the touch floor: styles.css's
+// `@media (width < 80rem) and (any-pointer: coarse)` blocks and the classes of its `touch-floor`
+// variant. It holds only where a pointer of the device is coarse, which a desktop row's browser
+// reports as fine, so there this style takes nothing off; it holds the reading wherever a row's
+// browser does report a coarse pointer. The touch floor belongs to the shell, so compare without
+// it when only the reference window has it. Keep other window rules in the comparison. The floor
+// also sets the copy control's height, `--copy-box`, which an ask header's lines take: a
+// reference window here is at least 896 px, past `md`, where the page without the floor draws
+// that box 2rem tall. And it holds a text box that grows with its text (`growingField`,
+// `web/src/theme/classes.ts`) to two of its lines, an `!important` utility that only a later rule
+// of its own layer outranks: without the floor the box keeps its own `min-h-24`, 6rem.
 const WITHOUT_TOUCH_FLOOR = `
   input, select, textarea,
   [data-issue-page] [data-issue-header] :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
@@ -612,7 +615,7 @@ const WITHOUT_TOUCH_FLOOR = `
   label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: revert-layer; }
   :root { --copy-box: 2rem; }
   @layer utilities {
-    [class~="min-h-24"][class~="max-xl:min-h-[calc(2lh+1rem+2px)]!"] { min-height: 6rem !important; }
+    [class~="min-h-24"][class~="touch-floor:min-h-[calc(2lh+1rem+2px)]!"] { min-height: 6rem !important; }
   }
 `;
 

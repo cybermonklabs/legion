@@ -126,7 +126,8 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
           covered the control, which then could not be pressed again to close it. At 760 px and
           below in frame width, the panel is fixed at the anchor's height and fills the page
           between its insets. From 761 px it is absolute at the anchor, at the prototype's menu
-          width. Actions keep the shell's 44 px touch floor wherever it applies. */}
+          width. Each action is 44 px tall below 1280 px of frame by its own classes, with any
+          pointer. */}
       <div className="absolute top-full left-0">
         <div
           className={`fixed left-[calc(var(--issue-rail-width,0px)+0.875rem)] z-30 mt-1 flex w-[calc(100cqw-var(--issue-rail-width,0px)-1.75rem)] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] @min-[761px]/frame:absolute @min-[761px]/frame:inset-x-auto @min-[761px]/frame:top-0 @min-[761px]/frame:left-0 @min-[761px]/frame:w-64 ${pageHairBorder} ${pagePaperBg}`}

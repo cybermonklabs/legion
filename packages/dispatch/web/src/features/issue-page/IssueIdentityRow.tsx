@@ -53,7 +53,8 @@ export function IssueIdentityRow({
             {/* No `dispatch-inline-link`: that class is for a link inside a sentence's line box,
                 and this link is a flex item of row one, where the class's 6 px of padding below
                 1280 px makes the row 30 px tall and the band 69 px, not the 63 px the band is
-                held to. The header's own rule in `styles.css` takes the 44 px floor off it. */}
+                held to. Where a pointer of the device is coarse, the header's rule in
+                `styles.css` takes the 44 px floor off the link. */}
             <Link
               className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
               to={buildIssuePath({ key: parent, kind: "issue" })}

@@ -80,8 +80,8 @@ function heldListing() {
 // Root reads and writes a directory whatever its mode, so only another user can be refused.
 const asRoot = process.getuid?.() === 0
 
-/** The timeout of each row that waits for an event, given to its `test`: the package's own
- *  `--timeout=60000` (`bun run test`), stated here so the row keeps it under any runner. */
+/** The timeout of each row that waits for an event, given to its `test` so the row keeps it under
+ *  any runner: 60 s, inside the package's own `--timeout=150000` (`bun run test`). */
 const WAITING_ROW_TIMEOUT_MS = 60_000
 
 /** How long before its timeout a waiting row's waits give up. It covers the time from Bun starting
