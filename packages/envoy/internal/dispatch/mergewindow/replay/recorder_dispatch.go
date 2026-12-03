@@ -122,6 +122,12 @@ type birth struct {
 type issueRead struct {
 	issue  Issue
 	failed error
+	moves  []issueMove
+}
+
+type issueMove struct {
+	n    int
+	move attributionMove
 }
 
 // resolvedAt is Dispatch's attribution of a pull request at one time, as the recorder asked it:
@@ -139,19 +145,41 @@ type resolvedAt struct {
 // its body's `Dispatch:` trailer or its title names that Dispatch held then. It wants each issue
 // named, for readIssues.
 func (r *recorder) readAttribution(ctx context.Context) error {
+	type job struct {
+		p *pullRead
+		t time.Time
+	}
+	var jobs []job
 	for _, p := range r.pulls {
 		for _, t := range r.attributionTimes(p) {
-			resolved, err := r.resolve(ctx, p, t)
-			if err != nil {
-				if fatal(ctx, err) {
-					return err
-				}
-				r.note("the Dispatch issue of #%d at %s: unread: %v", p.Number, stamp(t), err)
-			}
-			p.resolved = append(p.resolved, resolved)
-			if resolved.key != "" {
-				r.want(resolved.key)
-			}
+			jobs = append(jobs, job{p: p, t: t})
+		}
+	}
+	r.resolveAttempts = len(jobs)
+	type result struct {
+		resolved resolvedAt
+		err      error
+	}
+	results := make([]result, len(jobs))
+	err := r.runParallel(ctx, len(jobs), func(ctx context.Context, sub *recorder, i int) error {
+		resolved, err := sub.resolve(ctx, jobs[i].p, jobs[i].t)
+		if err != nil && fatal(ctx, err) {
+			return err
+		}
+		results[i] = result{resolved: resolved, err: err}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i, j := range jobs {
+		res := results[i]
+		if res.err != nil {
+			r.note("the Dispatch issue of #%d at %s: unread: %v", j.p.Number, stamp(j.t), res.err)
+		}
+		j.p.resolved = append(j.p.resolved, res.resolved)
+		if res.resolved.key != "" {
+			r.want(res.resolved.key)
 		}
 	}
 	return nil
@@ -232,21 +260,50 @@ func (r *recorder) resolve(ctx context.Context, p *pullRead, t time.Time) (resol
 }
 
 // heldAt is whether Dispatch held the issue key at t: whether it holds it now, created by t.
+// Concurrent resolves for the same key share one in-flight read; a failed read is evicted so a
+// later caller retries as sequential execution would.
 func (r *recorder) heldAt(ctx context.Context, key string, t time.Time) (bool, error) {
-	b, ok := r.births[key]
-	if !ok {
-		var answer dispatchIssue
-		err := r.get(ctx, "/api/v1/issues/"+url.PathEscape(key), &answer)
-		switch {
-		case errors.Is(err, ErrNotFound):
-		case err != nil:
-			return false, err
-		default:
-			b = birth{at: answer.CreatedAt, held: true}
+	for {
+		r.births.mu.Lock()
+		entry, ok := r.births.entries[key]
+		if !ok {
+			entry = &birthEntry{done: make(chan struct{})}
+			r.births.entries[key] = entry
+			r.births.mu.Unlock()
+
+			var answer dispatchIssue
+			err := r.get(ctx, "/api/v1/issues/"+url.PathEscape(key), &answer)
+			switch {
+			case errors.Is(err, ErrNotFound):
+				entry.b = birth{}
+			case err != nil:
+				entry.err = err
+				r.births.mu.Lock()
+				delete(r.births.entries, key)
+				r.births.mu.Unlock()
+				close(entry.done)
+				return false, err
+			default:
+				entry.b = birth{at: answer.CreatedAt, held: true}
+			}
+			close(entry.done)
+			return entry.b.held && !entry.b.at.After(t), nil
 		}
-		r.births[key] = b
+		r.births.mu.Unlock()
+
+		select {
+		case <-entry.done:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+		if entry.err != nil {
+			if fatal(ctx, entry.err) {
+				return false, entry.err
+			}
+			continue
+		}
+		return entry.b.held && !entry.b.at.After(t), nil
 	}
-	return b.held && !b.at.After(t), nil
 }
 
 // want asks readIssues to read the issue key.
@@ -260,23 +317,55 @@ func (r *recorder) want(key string) {
 // attribution moves name, until every one is read. It then folds each pull request's attribution
 // over time.
 func (r *recorder) readIssues(ctx context.Context) error {
+	population := make(map[int]bool, len(r.pulls))
+	for _, p := range r.pulls {
+		population[p.Number] = true
+	}
 	for len(r.wanted) > 0 {
-		key := r.wanted[0]
-		r.wanted = r.wanted[1:]
-		// The key is held before its reads, so the moves its own log names do not want it again.
-		r.issues[key] = &issueRead{}
-		read, err := r.readIssue(ctx, key)
-		if err != nil {
-			if fatal(ctx, err) {
-				return err
-			}
-			r.note("the issue %s: unread: %v", key, err)
-			read = &issueRead{failed: err}
+		wave := r.wanted
+		r.wanted = nil
+		// Hold every key of the wave before reading, so moves or parents within the wave do not
+		// queue a key twice.
+		for _, key := range wave {
+			r.issues[key] = &issueRead{}
 		}
-		r.issues[key] = read
-		for _, s := range read.issue.States {
-			if s.Parent != "" {
-				r.want(s.Parent)
+		reads := make([]*issueRead, len(wave))
+		err := r.runParallel(ctx, len(wave), func(ctx context.Context, sub *recorder, i int) error {
+			key := wave[i]
+			read, err := sub.readIssue(ctx, key, population)
+			if err != nil {
+				if fatal(ctx, err) {
+					return err
+				}
+				sub.note("the issue %s: unread: %v", key, err)
+				read = &issueRead{failed: err}
+			}
+			reads[i] = read
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for i, key := range wave {
+			read := reads[i]
+			r.issues[key] = read
+			for _, m := range read.moves {
+				if !slices.ContainsFunc(r.moves[m.n], func(held attributionMove) bool {
+					return held.At.Equal(m.move.At) && held.From == m.move.From && held.To == m.move.To
+				}) {
+					r.moves[m.n] = append(r.moves[m.n], m.move)
+				}
+				for _, named := range []string{m.move.From, m.move.To} {
+					if named != "" {
+						r.want(named)
+					}
+				}
+			}
+			read.moves = nil
+			for _, s := range read.issue.States {
+				if s.Parent != "" {
+					r.want(s.Parent)
+				}
 			}
 		}
 	}
@@ -290,7 +379,7 @@ func (r *recorder) readIssues(ctx context.Context) error {
 // readIssue reads the issue key: its state at From (as of From), and its event log, paged by seq,
 // from which each whole-issue event gives its fields at the event's time and each attribution
 // move of a pull request of the population is kept.
-func (r *recorder) readIssue(ctx context.Context, key string) (*issueRead, error) {
+func (r *recorder) readIssue(ctx context.Context, key string, population map[int]bool) (*issueRead, error) {
 	var atFrom dispatchIssue
 	err := r.get(ctx, "/api/v1/issues/"+url.PathEscape(key)+"?"+url.Values{"as_of": {stamp(r.rec.From)}}.Encode(), &atFrom)
 	foundAtFrom := err == nil
@@ -298,14 +387,7 @@ func (r *recorder) readIssue(ctx context.Context, key string) (*issueRead, error
 		return nil, err
 	}
 	issue := Issue{Key: key, Project: atFrom.Project, Number: atFrom.Number}
-	population := map[int]bool{}
-	for _, p := range r.pulls {
-		population[p.Number] = true
-	}
-	var moves []struct {
-		n    int
-		move attributionMove
-	}
+	var moves []issueMove
 	after := 0
 	for {
 		query := url.Values{"order": {"asc"}, "after": {strconv.Itoa(after)}, "limit": {strconv.Itoa(eventPage)}, "exclude_types": {excludedEventTypes}}
@@ -341,10 +423,10 @@ func (r *recorder) readIssue(ctx context.Context, key string) (*issueRead, error
 					return nil, fmt.Errorf("decode the %s event %d of %s: %w", e.Type, e.Seq, key, err)
 				}
 				if strings.EqualFold(payload.Repo, r.rec.Repo) && population[payload.Number] {
-					moves = append(moves, struct {
-						n    int
-						move attributionMove
-					}{payload.Number, attributionMove{At: e.CreatedAt, Seq: e.Seq, From: deref(payload.From), To: deref(payload.To)}})
+					moves = append(moves, issueMove{
+						n:    payload.Number,
+						move: attributionMove{At: e.CreatedAt, Seq: e.Seq, From: deref(payload.From), To: deref(payload.To)},
+					})
 				}
 			}
 		}
@@ -382,19 +464,7 @@ func (r *recorder) readIssue(ctx context.Context, key string) (*issueRead, error
 			return nil, fmt.Errorf("Dispatch answers %s with the priority %d at %s, outside 0 to 3", key, *s.Priority, stamp(s.At))
 		}
 	}
-	for _, m := range moves {
-		if !slices.ContainsFunc(r.moves[m.n], func(held attributionMove) bool {
-			return held.At.Equal(m.move.At) && held.From == m.move.From && held.To == m.move.To
-		}) {
-			r.moves[m.n] = append(r.moves[m.n], m.move)
-		}
-		for _, named := range []string{m.move.From, m.move.To} {
-			if named != "" {
-				r.want(named)
-			}
-		}
-	}
-	return &issueRead{issue: issue}, nil
+	return &issueRead{issue: issue, moves: moves}, nil
 }
 
 // deref is *s, "" for nil.

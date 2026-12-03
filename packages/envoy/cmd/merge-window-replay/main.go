@@ -4,7 +4,7 @@
 // Subcommands:
 //
 //	record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz>
-//	         [--reserve 0.4] [--gh-owners-dir <dir>]
+//	         [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--read-timeout 2m] [--cache <dir>]
 //	collect  --record <file> --database <url> --out <needed.json.gz>
 //	answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz>
 //	         --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
@@ -12,7 +12,6 @@
 //	replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
 //
 // No token is ever read, printed, or put on a command line by this command. Progress output prints
-// counts and elapsed times only, never a token, a question, or a commit message.
 package main
 
 import (
@@ -46,7 +45,7 @@ import (
 const usageText = `Usage: merge-window-replay <subcommand> [flags]
 
 Subcommands:
-  record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz> [--reserve 0.4] [--gh-owners-dir <dir>]
+  record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz> [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--read-timeout 2m] [--cache <dir>]
   collect  --record <file> --database <url> --out <needed.json.gz>
   answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz> --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
   fold     --record <file> --answers <file>... --out <file>
@@ -104,14 +103,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog
 func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) error {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	var repo, fromRaw, toRaw, outPath, ghOwnersDir string
+	var repo, fromRaw, toRaw, outPath, ghOwnersDir, cacheDir string
 	var reserve float64
+	var concurrency int
+	var readTimeout time.Duration
 	fs.StringVar(&repo, "repo", "", "repository as owner/name (required)")
 	fs.StringVar(&fromRaw, "from", "", "window start in RFC3339 (required)")
 	fs.StringVar(&toRaw, "to", "", "window end in RFC3339 (required)")
 	fs.StringVar(&outPath, "out", "", "output record path, .json or .json.gz (required)")
 	fs.Float64Var(&reserve, "reserve", 0.4, "fraction of GraphQL rate limit kept in reserve, in (0, 1)")
 	fs.StringVar(&ghOwnersDir, "gh-owners-dir", "", "directory holding per-owner gh config subdirectories")
+	fs.IntVar(&concurrency, "concurrency", 8, "maximum independent GitHub or Dispatch reads in flight")
+	fs.DurationVar(&readTimeout, "read-timeout", defaultReadTimeout, "deadline for each gh or dispatch read call")
+	fs.StringVar(&cacheDir, "cache", "", "directory caching successful reads so a failed run resumes; holds the repository's history (0700/0600) and stays on this machine")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -124,6 +128,12 @@ func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log
 	if reserve <= 0 || reserve >= 1 || math.IsNaN(reserve) {
 		return fmt.Errorf("--reserve must be between 0 and 1, got %v", reserve)
 	}
+	if concurrency < 1 {
+		return fmt.Errorf("--concurrency must be >= 1, got %d", concurrency)
+	}
+	if readTimeout <= 0 {
+		return fmt.Errorf("--read-timeout must be > 0, got %s", readTimeout)
+	}
 	from, err := time.Parse(time.RFC3339Nano, fromRaw)
 	if err != nil {
 		return fmt.Errorf("parse --from: %w", err)
@@ -133,15 +143,27 @@ func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log
 		return fmt.Errorf("parse --to: %w", err)
 	}
 
-	gh := newGHGitHubReader(repo, ghOwnersDir)
-	d := &dispatchCLIReader{}
-	return executeRecord(ctx, gh, d, gh.Points, repo, from, to, outPath, reserve, stdout, log)
+	rawGH := newGHGitHubReader(repo, ghOwnersDir)
+	rawGH.readTimeout = readTimeout
+	rawD := &dispatchCLIReader{readTimeout: readTimeout}
+	var gh replay.GitHubReader = rawGH
+	var d replay.DispatchReader = rawD
+	if cacheDir != "" {
+		cache, err := newReadCache(cacheDir, log)
+		if err != nil {
+			return err
+		}
+		gh = &cachedGitHubReader{inner: rawGH, cache: cache}
+		d = &cachedDispatchReader{inner: rawD, cache: cache}
+	}
+	return executeRecord(ctx, gh, d, rawGH.Points, repo, from, to, outPath, reserve, concurrency, stdout, log)
 }
 
-func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.DispatchReader, points func() int64, repo string, from, to time.Time, outPath string, reserve float64, stdout io.Writer, log *slog.Logger) error {
+func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.DispatchReader, points func() int64, repo string, from, to time.Time, outPath string, reserve float64, concurrency int, stdout io.Writer, log *slog.Logger) error {
 	started := time.Now()
 	rec, err := replay.RecordWindow(ctx, gh, d, repo, from, to, replay.RecordOptions{
 		ReserveFraction: reserve,
+		Concurrency:     concurrency,
 		Log:             log,
 	})
 	if err != nil {

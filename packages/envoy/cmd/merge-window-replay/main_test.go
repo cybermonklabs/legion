@@ -2,9 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testexec"
 	"log/slog"
 	"net/url"
 	"os"
@@ -13,12 +19,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/testexec"
 )
 
 func requireDatabaseInCI(t *testing.T) string {
@@ -546,16 +546,21 @@ func TestCommandFlagsAndHelpers(t *testing.T) {
 		t.Errorf("answer mismatched --repo: code=%d err=%q", code, errOut)
 	}
 
-	// record refuses out-of-range --reserve.
+	// record refuses out-of-range --reserve, --concurrency, and --read-timeout.
 	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--reserve", "1.0"); code != 1 || !strings.Contains(errOut, "--reserve") {
 		t.Errorf("record --reserve 1.0: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--concurrency", "0"); code != 1 || !strings.Contains(errOut, "--concurrency") {
+		t.Errorf("record --concurrency 0: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--read-timeout", "0s"); code != 1 || !strings.Contains(errOut, "--read-timeout") {
+		t.Errorf("record --read-timeout 0s: code=%d err=%q", code, errOut)
 	}
 
 	// replay refuses malformed --window.
 	if code, _, errOut := invoke("replay", "--record", "r.json.gz", "--database", "postgres://localhost/db", "--window", "not-a-span"); code != 1 || !strings.Contains(errOut, "--window") {
 		t.Errorf("replay bad --window: code=%d err=%q", code, errOut)
 	}
-
 	// expandMultiValueFlag handles space-separated --answers followed by --out.
 	got := expandMultiValueFlag([]string{"--record", "r.json", "--answers", "a1.json", "a2.json", "--out", "o.json"}, "answers")
 	want := []string{"--record", "r.json", "--answers", "a1.json", "--answers", "a2.json", "--out", "o.json"}
@@ -571,4 +576,239 @@ func TestCommandFlagsAndHelpers(t *testing.T) {
 	if gotURL, wantURL := withDatabase(*u, "mwr_123"), "postgres://user:pass@127.0.0.1:5432/mwr_123?sslmode=disable&options=-c%20statement_timeout%3D5000"; gotURL != wantURL {
 		t.Errorf("withDatabase = %q, want %q", gotURL, wantURL)
 	}
+}
+
+// TestRecorderReadCacheAndDeadline exercises the command's read cache and per-call deadline:
+// two reads of the same path/query through the cached reader call the underlying binary once
+// (preserving GraphQL rateLimit and REST next links, and caching Dispatch 404s as ErrNotFound);
+// failed reads are not cached; cache directories are 0700 and files 0600; and a call past its
+// deadline is killed (with its process group) and answers a deadline error.
+func TestRecorderReadCacheAndDeadline(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	countGH := filepath.Join(tmp, "gh_calls.txt")
+	countDispatch := filepath.Join(tmp, "dispatch_calls.txt")
+	stubGH := filepath.Join(tmp, "gh")
+	ghScript := fmt.Sprintf(`#!/bin/sh
+set -e
+echo x >> %q
+if [ "$1" = "api" ] && [ "$2" = "graphql" ] && [ "$3" = "--input" ] && [ "$4" = "-" ]; then
+  body=$(cat)
+  case "$body" in
+    *fail_gql*)
+      printf '{"errors":[{"message":"transient gql"}]}'
+      exit 1
+      ;;
+    *hang_gql*)
+      sleep 30 &
+      wait
+      ;;
+    *)
+      printf '{"data":{"rateLimit":{"cost":3,"limit":5000,"remaining":4997,"resetAt":"2026-06-01T10:00:00Z"},"viewer":{"login":"cached"}}}'
+      exit 0
+      ;;
+  esac
+fi
+if [ "$1" = "api" ] && [ "$2" = "-i" ]; then
+  case "$3" in
+    repos/acme/app/ok)
+      printf 'HTTP/2.0 200 OK\r\nLink: <https://api.github.com/repositories/42/ok?page=2>; rel="next"\r\n\r\n[{"id":1}]'
+      exit 0
+      ;;
+    repos/acme/app/fail)
+      printf 'HTTP/2.0 502 Bad Gateway\r\n\r\n{"message":"bad gateway"}'
+      exit 1
+      ;;
+    repos/acme/app/hang)
+      sleep 30 &
+      wait
+      ;;
+  esac
+fi
+echo "unexpected args: $*" >&2
+exit 2
+`, countGH)
+	if err := testexec.WriteFile(stubGH, []byte(ghScript), 0o755); err != nil {
+		t.Fatalf("WriteFile(stub gh): %v", err)
+	}
+
+	stubDispatch := filepath.Join(tmp, "dispatch")
+	dispatchScript := fmt.Sprintf(`#!/bin/sh
+set -e
+echo x >> %q
+if [ "$1" = "api" ] && [ "$2" = "--path" ]; then
+  case "$3" in
+    /api/v1/ok)
+      printf '{"key":"RPL-1"}'
+      exit 0
+      ;;
+    /api/v1/missing)
+      echo 'NOT_FOUND: missing' >&2
+      exit 1
+      ;;
+    /api/v1/fail)
+      echo 'INTERNAL: boom' >&2
+      exit 1
+      ;;
+    /api/v1/hang)
+      sleep 30 &
+      wait
+      ;;
+  esac
+fi
+echo "unexpected args: $*" >&2
+exit 2
+`, countDispatch)
+	if err := testexec.WriteFile(stubDispatch, []byte(dispatchScript), 0o755); err != nil {
+		t.Fatalf("WriteFile(stub dispatch): %v", err)
+	}
+
+	countLines := func(path string) int {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return 0
+			}
+			t.Fatal(err)
+		}
+		return bytes.Count(b, []byte("\n"))
+	}
+
+	cacheDir := filepath.Join(tmp, "cache")
+	cache, err := newReadCache(cacheDir, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("newReadCache: %v", err)
+	}
+	info, err := os.Stat(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("cache dir perm = %o, want 0700", perm)
+	}
+
+	rawGH := newGHGitHubReader("acme/app", "")
+	rawGH.ghBin = stubGH
+	rawGH.readTimeout = 200 * time.Millisecond
+	gh := &cachedGitHubReader{inner: rawGH, cache: cache}
+
+	// Two REST reads of the same path call gh once and preserve body and next link.
+	body1, next1, err := gh.REST(t.Context(), "repos/acme/app/ok")
+	if err != nil {
+		t.Fatalf("REST #1: %v", err)
+	}
+	body2, next2, err := gh.REST(t.Context(), "repos/acme/app/ok")
+	if err != nil {
+		t.Fatalf("REST #2: %v", err)
+	}
+	if string(body1) != `[{"id":1}]` || string(body2) != string(body1) || next1 != "repos/acme/app/ok?page=2" || next2 != next1 {
+		t.Fatalf("REST cached mismatch: (%s, %q) vs (%s, %q)", body1, next1, body2, next2)
+	}
+	if got := countLines(countGH); got != 1 {
+		t.Fatalf("gh calls after two identical REST reads = %d, want 1", got)
+	}
+
+	// Two GraphQL reads with identical query and variables call gh once and keep rateLimit intact.
+	vars := map[string]any{"owner": "acme", "n": 1}
+	gql1, err := gh.GraphQL(t.Context(), "query Test { viewer { login } }", vars)
+	if err != nil {
+		t.Fatalf("GraphQL #1: %v", err)
+	}
+	gql2, err := gh.GraphQL(t.Context(), "query Test { viewer { login } }", map[string]any{"n": 1, "owner": "acme"})
+	if err != nil {
+		t.Fatalf("GraphQL #2: %v", err)
+	}
+	if !bytes.Equal(gql1, gql2) || !strings.Contains(string(gql2), `"rateLimit"`) {
+		t.Fatalf("GraphQL cached mismatch or missing rateLimit: %s vs %s", gql1, gql2)
+	}
+	if got := countLines(countGH); got != 2 {
+		t.Fatalf("gh calls after two identical GraphQL reads = %d, want 2", got)
+	}
+
+	// Failed REST and GraphQL reads are never cached.
+	for range 2 {
+		if _, _, err := gh.REST(t.Context(), "repos/acme/app/fail"); err == nil {
+			t.Fatal("expected REST fail error")
+		}
+	}
+	for range 2 {
+		if _, err := gh.GraphQL(t.Context(), "query fail_gql { x }", nil); err == nil {
+			t.Fatal("expected GraphQL fail error")
+		}
+	}
+	if got := countLines(countGH); got != 6 {
+		t.Fatalf("gh calls after failed reads = %d, want 6 (failed reads must not be cached)", got)
+	}
+
+	// Cached Dispatch reader: caches 200 and 404 (replay.ErrNotFound), does not cache 500.
+	rawD := &dispatchCLIReader{dispatchBin: stubDispatch, readTimeout: 200 * time.Millisecond}
+	d := &cachedDispatchReader{inner: rawD, cache: cache}
+
+	for range 2 {
+		b, err := d.Get(t.Context(), "/api/v1/ok")
+		if err != nil || string(b) != `{"key":"RPL-1"}` {
+			t.Fatalf("Get(ok) = (%s, %v)", b, err)
+		}
+	}
+	for range 2 {
+		if _, err := d.Get(t.Context(), "/api/v1/missing"); !errors.Is(err, replay.ErrNotFound) {
+			t.Fatalf("Get(missing) err = %v, want replay.ErrNotFound", err)
+		}
+	}
+	for range 2 {
+		if _, err := d.Get(t.Context(), "/api/v1/fail"); err == nil || errors.Is(err, replay.ErrNotFound) {
+			t.Fatalf("Get(fail) err = %v, want non-ErrNotFound error", err)
+		}
+	}
+	if got := countLines(countDispatch); got != 4 {
+		t.Fatalf("dispatch calls = %d, want 4 (1 ok + 1 missing + 2 fail)", got)
+	}
+
+	// Every file in the cache directory has mode 0600 and no temp files remain.
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 4 {
+		t.Fatalf("cache entries = %d, want 4", len(entries))
+	}
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), ".tmp-") {
+			t.Errorf("leftover temp file in cache: %s", ent.Name())
+		}
+		fi, err := ent.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("cache file %s perm = %o, want 0600", ent.Name(), perm)
+		}
+	}
+
+	// Calls past the read deadline are killed (including spawned child sleep) and return an error
+	// wrapping context.DeadlineExceeded well before the 30s sleep finishes.
+	checkTimeout := func(name string, fn func() error) {
+		t.Helper()
+		started := time.Now()
+		err := fn()
+		elapsed := time.Since(started)
+		if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: err = %v, want context.DeadlineExceeded", name, err)
+		}
+		if elapsed > 3*time.Second {
+			t.Errorf("%s took %s, expected prompt kill at ~200ms", name, elapsed)
+		}
+	}
+	checkTimeout("gh REST hang", func() error {
+		_, _, err := gh.REST(t.Context(), "repos/acme/app/hang")
+		return err
+	})
+	checkTimeout("gh GraphQL hang", func() error {
+		_, err := gh.GraphQL(t.Context(), "query hang_gql { x }", nil)
+		return err
+	})
+	checkTimeout("dispatch Get hang", func() error {
+		_, err := d.Get(t.Context(), "/api/v1/hang")
+		return err
+	})
 }

@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -661,5 +664,96 @@ func TestRecorderRefusesAnAnswerOutOfOrder(t *testing.T) {
 				t.Fatalf("RecordWindow answered %v, want a refusal naming %q", err, row.refusal)
 			}
 		})
+	}
+}
+
+// lockedFake serializes access to recorderFake and adds small, varied delays before reads so
+// concurrent workers complete out of order.
+type lockedFake struct {
+	mu    sync.Mutex
+	inner *recorderFake
+	seq   atomic.Int64
+}
+
+func (l *lockedFake) jitter() {
+	// Vary latency in reverse-modulo order so later-started jobs frequently finish before earlier ones.
+	d := time.Duration(3-(l.seq.Add(1)%4)) * time.Millisecond
+	if d > 0 {
+		time.Sleep(d)
+	}
+}
+
+func (l *lockedFake) GraphQL(ctx context.Context, query string, variables map[string]any) (json.RawMessage, error) {
+	l.jitter()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.inner.GraphQL(ctx, query, variables)
+}
+
+func (l *lockedFake) REST(ctx context.Context, path string) (json.RawMessage, string, error) {
+	l.jitter()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.inner.REST(ctx, path)
+}
+
+func (l *lockedFake) Get(ctx context.Context, path string) (json.RawMessage, error) {
+	l.jitter()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.inner.Get(ctx, path)
+}
+
+// TestRecorderConcurrencyProducesIdenticalRecord verifies that RecordWindow produces the exact
+// same encoded record bytes with Concurrency 1 and Concurrency 8, even when concurrent reads finish
+// out of order, and that progress logs cover every phase without leaking commit SHAs, titles,
+// bodies, or query text.
+func TestRecorderConcurrencyProducesIdenticalRecord(t *testing.T) {
+	runOnce := func(concurrency int) ([]byte, string) {
+		fake := &lockedFake{inner: recorderFixture(t)}
+		var logBuf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		var waitMu sync.Mutex
+		var waits []time.Time
+		opt := RecordOptions{
+			Concurrency: concurrency,
+			Now:         func() time.Time { return recorderReadAt },
+			Wait: func(_ context.Context, until time.Time) error {
+				waitMu.Lock()
+				waits = append(waits, until)
+				waitMu.Unlock()
+				return nil
+			},
+			Log: log,
+		}
+		rec, err := RecordWindow(context.Background(), fake, fake, "o/r", at(0), at(time.Hour), opt)
+		if err != nil {
+			t.Fatalf("RecordWindow(Concurrency=%d): %v", concurrency, err)
+		}
+		var encoded bytes.Buffer
+		if err := EncodeRecord(&encoded, rec); err != nil {
+			t.Fatalf("EncodeRecord(Concurrency=%d): %v", concurrency, err)
+		}
+		return encoded.Bytes(), logBuf.String()
+	}
+
+	seqBytes, seqLog := runOnce(1)
+	parBytes, parLog := runOnce(8)
+
+	if !bytes.Equal(seqBytes, parBytes) {
+		t.Fatalf("encoded record differs between Concurrency 1 and 8:\n--- concurrency=1 ---\n%s\n--- concurrency=8 ---\n%s", seqBytes, parBytes)
+	}
+
+	for _, logText := range []string{seqLog, parLog} {
+		for _, phase := range []string{"population", "pull requests", "rules", "activity", "checks", "attribution", "issues", "projects"} {
+			if !strings.Contains(logText, phase) {
+				t.Errorf("progress log missing phase %q:\n%s", phase, logText)
+			}
+		}
+		for _, forbidden := range []string{h1, h2, m1, "first body", "second title", "Fixes the thing", "RecorderPulls"} {
+			if strings.Contains(logText, forbidden) {
+				t.Errorf("progress log leaked %q:\n%s", forbidden, logText)
+			}
+		}
 	}
 }

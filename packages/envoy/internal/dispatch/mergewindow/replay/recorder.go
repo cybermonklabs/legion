@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,8 +59,13 @@ type RecordOptions struct {
 	Wait func(ctx context.Context, until time.Time) error
 	// Now is the recorder's clock, which gives ReadAt and each backoff's start. Nil is time.Now.
 	Now func() time.Time
-	// Log logs each wait; nil logs nothing.
+	// Log logs each phase and wait; nil logs nothing.
 	Log *slog.Logger
+	// Concurrency is how many independent GitHub or Dispatch reads may run at once: per-pull-request
+	// queries and their pages, batched check runs, attribution resolves, and issue reads. Population
+	// and activity walks always run sequentially. <= 1 runs sequentially. The recorded output is the
+	// same whatever Concurrency is. When > 1, Wait and Now may be called concurrently.
+	Concurrency int
 }
 
 const (
@@ -85,8 +91,9 @@ type recorder struct {
 	activity map[string][]activityItem
 	coverage time.Time
 	// births is the creation time of each issue key the attribution's fallback asked about
-	// (held), and issues each issue read with its ancestors, wanted the keys still to read.
-	births map[string]birth
+	// (held), guarded for concurrent resolves, and issues each issue read with its ancestors,
+	// wanted the keys still to read.
+	births *birthsCache
 	issues map[string]*issueRead
 	wanted []string
 	// moves is each issue.pull_request_attribution_changed event of the issues read, by pull
@@ -94,6 +101,23 @@ type recorder struct {
 	moves  map[int][]attributionMove
 	notes  []string
 	unread []Unread
+	// phaseCounts holds counts reported by phases at their end (for progress logging only).
+	activityItems   int
+	checkHeads      int
+	checkBatches    int
+	resolveAttempts int
+}
+
+// birthsCache guards and deduplicates concurrent reads of an issue key's creation time.
+type birthsCache struct {
+	mu      sync.Mutex
+	entries map[string]*birthEntry
+}
+
+type birthEntry struct {
+	done chan struct{}
+	b    birth
+	err  error
 }
 
 // RecordWindow records the window [from, to) of repo (owner/name) from GitHub's history and
@@ -130,25 +154,48 @@ func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo s
 	r := &recorder{
 		gh: gh, d: d, opt: opt, owner: owner, name: name,
 		rec:    &Record{Version: RecordVersion, Repo: repo, From: from, To: to, ReadAt: readAt},
-		births: map[string]birth{}, issues: map[string]*issueRead{}, moves: map[int][]attributionMove{},
+		births: &birthsCache{entries: map[string]*birthEntry{}},
+		issues: map[string]*issueRead{}, moves: map[int][]attributionMove{},
 	}
 	steps := []struct {
-		what string
-		read func(context.Context) error
+		phase  string
+		what   string
+		read   func(context.Context) error
+		counts func() []any
 	}{
-		{"the pull requests", r.readPopulation},
-		{"the pull requests' histories", r.readPulls},
-		{"the required checks", r.readRequiredChecks},
-		{"the repository activity", r.readActivity},
-		{"the check runs", r.readCheckRuns},
-		{"Dispatch's attribution", r.readAttribution},
-		{"the Dispatch issues", r.readIssues},
-		{"the Dispatch projects", r.readProjects},
+		{"population", "the pull requests", r.readPopulation, func() []any {
+			return []any{"pulls", len(r.pulls)}
+		}},
+		{"pull requests", "the pull requests' histories", r.readPulls, func() []any {
+			return []any{"pulls", len(r.pulls), "unread", len(r.unread)}
+		}},
+		{"rules", "the required checks", r.readRequiredChecks, func() []any {
+			return []any{"required_checks", len(r.rec.RequiredChecks)}
+		}},
+		{"activity", "the repository activity", r.readActivity, func() []any {
+			return []any{"items", r.activityItems, "main_heads", len(r.rec.Main)}
+		}},
+		{"checks", "the check runs", r.readCheckRuns, func() []any {
+			return []any{"heads", r.checkHeads, "batches", r.checkBatches}
+		}},
+		{"attribution", "Dispatch's attribution", r.readAttribution, func() []any {
+			return []any{"pulls", len(r.pulls), "resolves", r.resolveAttempts, "issues_wanted", len(r.wanted)}
+		}},
+		{"issues", "the Dispatch issues", r.readIssues, func() []any {
+			return []any{"issues", len(r.issues), "unread", len(r.unread)}
+		}},
+		{"projects", "the Dispatch projects", r.readProjects, func() []any {
+			return []any{"projects", len(r.rec.Projects)}
+		}},
 	}
 	for _, step := range steps {
+		started := time.Now()
+		r.logInfo("recording phase started", "phase", step.phase)
 		if err := step.read(ctx); err != nil {
 			return nil, fmt.Errorf("record %s from %s to %s: read %s: %w", repo, stamp(from), stamp(to), step.what, err)
 		}
+		attrs := append([]any{"phase", step.phase, "seconds", roundSeconds(time.Since(started))}, step.counts()...)
+		r.logInfo("recording phase finished", attrs...)
 	}
 	r.finish()
 	if err := r.rec.Validate(); err != nil {
@@ -297,6 +344,117 @@ func (r *recorder) get(ctx context.Context, path string, out any) error {
 		}
 		return nil
 	})
+}
+
+// logInfo emits an Info log line when opt.Log is set. Callers pass only phase names, counts, and
+// elapsed durations: never commit SHAs, titles, bodies, or query text.
+func (r *recorder) logInfo(msg string, args ...any) {
+	if r.opt.Log != nil {
+		r.opt.Log.Info(msg, args...)
+	}
+}
+
+func roundSeconds(d time.Duration) float64 {
+	return math.Round(d.Seconds()*100) / 100
+}
+
+// concurrency returns the bounded worker count for concurrent read phases, at least 1.
+func (r *recorder) concurrency() int {
+	if r.opt.Concurrency <= 1 {
+		return 1
+	}
+	return r.opt.Concurrency
+}
+
+// task returns a shallow copy of r with empty notes and unread buffers so an independent read job
+// can record findings without touching shared slices; join appends them back to r in order.
+func (r *recorder) task() *recorder {
+	sub := *r
+	sub.notes = nil
+	sub.unread = nil
+	return &sub
+}
+
+func (r *recorder) join(sub *recorder) {
+	r.notes = append(r.notes, sub.notes...)
+	r.unread = append(r.unread, sub.unread...)
+}
+
+// runParallel runs fn(ctx, sub, i) for i in [0, n) with at most r.concurrency() goroutines at once.
+// Each job gets its own task recorder sub; after all jobs finish without error, their notes and
+// unreads are joined onto r in index order 0..n-1 so output is independent of completion order.
+// On the first non-nil error, the derived context is canceled and that first error is returned.
+func (r *recorder) runParallel(ctx context.Context, n int, fn func(ctx context.Context, sub *recorder, i int) error) error {
+	if n == 0 {
+		return nil
+	}
+	workers := min(r.concurrency(), n)
+	if workers <= 1 {
+		for i := range n {
+			sub := r.task()
+			if err := fn(ctx, sub, i); err != nil {
+				return err
+			}
+			r.join(sub)
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	subs := make([]*recorder, n)
+	nextIdx := 0
+	var mu sync.Mutex
+	var firstErr error
+	setErr := func(err error) {
+		mu.Lock()
+		if firstErr == nil {
+			firstErr = err
+			cancel()
+		}
+		mu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				mu.Lock()
+				if firstErr != nil || nextIdx >= n {
+					mu.Unlock()
+					return
+				}
+				i := nextIdx
+				nextIdx++
+				mu.Unlock()
+
+				sub := r.task()
+				subs[i] = sub
+				if err := fn(ctx, sub, i); err != nil {
+					setErr(err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		if sub != nil {
+			r.join(sub)
+		}
+	}
+	return nil
 }
 
 // note records what the recorder found and holds as no fact.

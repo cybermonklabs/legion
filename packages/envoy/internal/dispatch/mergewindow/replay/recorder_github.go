@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -414,11 +415,22 @@ func (r *recorder) search(ctx context.Context, query string, found map[int]ghPul
 // readPulls reads each pull request's own query and its connections, and folds them into its
 // history but its heads, checks and attribution.
 func (r *recorder) readPulls(ctx context.Context) error {
-	for _, p := range r.pulls {
-		if err := r.readPull(ctx, p); err != nil {
+	total := len(r.pulls)
+	started := time.Now()
+	var done atomic.Int64
+	err := r.runParallel(ctx, total, func(ctx context.Context, sub *recorder, i int) error {
+		p := r.pulls[i]
+		if err := sub.readPull(ctx, p); err != nil {
 			return err
 		}
-		r.buildPull(p)
+		sub.buildPull(p)
+		if n := done.Add(1); n%50 == 0 && int(n) < total {
+			r.logInfo("recording pull requests", "done", n, "total", total, "seconds", roundSeconds(time.Since(started)))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	r.note("each review's WriteAccess is whether its author is among the writers GitHub's latestOpinionatedReviews(writersOnly: true) answered at ReadAt, not at the review's time; an author whose every review is a comment is never among them")
 	r.note("each pull request's Bodies hold its body as GitHub answered it at ReadAt, from its opening")
@@ -861,6 +873,7 @@ func (r *recorder) readActivity(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	r.activityItems = len(items)
 	r.activity = map[string][]activityItem{}
 	for k := len(items) - 1; k >= 0; k-- {
 		r.activity[items[k].Ref] = append(r.activity[items[k].Ref], items[k])
@@ -1255,22 +1268,45 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		}
 		r.note("the checks at %s: unread: %v", short(sha), err)
 	}
+	type checkBatchResult struct {
+		err  error
+		repo map[string]*ghCommitChecks
+	}
+	var batches [][]string
 	for start := 0; start < len(shas); start += checkBatch {
-		batch := shas[start:min(start+checkBatch, len(shas))]
+		batches = append(batches, shas[start:min(start+checkBatch, len(shas))])
+	}
+	r.checkHeads = len(shas)
+	r.checkBatches = len(batches)
+	results := make([]checkBatchResult, len(batches))
+	err := r.runParallel(ctx, len(batches), func(ctx context.Context, sub *recorder, i int) error {
 		var answer struct {
 			Repository map[string]*ghCommitChecks `json:"repository"`
 		}
-		if err := r.graphQL(ctx, checksQuery(batch, names), map[string]any{"owner": r.owner, "name": r.name}, &answer); err != nil {
+		err := sub.graphQL(ctx, checksQuery(batches[i], names), map[string]any{"owner": r.owner, "name": r.name}, &answer)
+		if err != nil {
 			if fatal(ctx, err) {
 				return err
 			}
+			results[i] = checkBatchResult{err: err}
+			return nil
+		}
+		results[i] = checkBatchResult{repo: answer.Repository}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i, batch := range batches {
+		res := results[i]
+		if res.err != nil {
 			for _, sha := range batch {
-				unread(sha, err)
+				unread(sha, res.err)
 			}
 			continue
 		}
 		for k, sha := range batch {
-			runs, err := headRuns(sha, names, answer.Repository[fmt.Sprintf("c%d", k)])
+			runs, err := headRuns(sha, names, res.repo[fmt.Sprintf("c%d", k)])
 			if err != nil {
 				unread(sha, err)
 				continue
