@@ -1448,8 +1448,8 @@ func stillDue(context.Context) error { return nil }
 
 // slotsDriftOf is why the pod podUID of issue has drifted from the slots its plan names
 // (PodSlotsDrift), each reason's phrase. A plan that cannot be read fails the test, and so does a
-// reason of another kind than runtime.DriftRoles, which breaks the pod: the agent of a slot the pod
-// lacks cannot start in it, so its update round opens at once.
+// reason of another kind than runtime.DriftRoles: the agent of a slot the pod lacks cannot start in
+// it, so a slot drift drains and opens a round at once (runtime.DriftRoles is Drains and StartWaits).
 func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue, podUID string) []string {
 	t.Helper()
 	drifted, err := r.PodSlotsDrift(ctx, issue, podUID)

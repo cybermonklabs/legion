@@ -248,6 +248,16 @@ type podUpdateRigOptions struct {
 	reviewerPods   func(*fake.Runtime) func(issue string) (sandbox.PodContract, bool)
 }
 
+// sweptRuntime wraps rt as a podRolesRuntime where the rig answers what a pod lacks or the plan's
+// slot drift (podLacks, slotsDrift), and returns rt plain otherwise. newPodUpdateRigWith and
+// restart both read it, so the two build the sweep's runtime the one way.
+func sweptRuntime(rt *fake.Runtime, podLacks map[claim.Role]string, slotsDrift func(issue, podUID string) (runtime.DriftReasons, error)) runtime.Runtime {
+	if podLacks == nil && slotsDrift == nil {
+		return rt
+	}
+	return podRolesRuntime{Runtime: rt, lacks: podLacks, slotsDrift: slotsDrift}
+}
+
 // newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
@@ -319,10 +329,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	// is given of the workflow: the rows a sweep writes, the repository an issue's record holds
 	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
-	var swept runtime.Runtime = rt
-	if opts.podLacks != nil || opts.slotsDrift != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: opts.podLacks, slotsDrift: opts.slotsDrift}
-	}
+	swept := sweptRuntime(rt, opts.podLacks, opts.slotsDrift)
 	s := &supervision{
 		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
 		// deployment's: that is what the Claude Code role's exemption from the stale-plugin
@@ -2069,10 +2076,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
-	var swept runtime.Runtime = rt
-	if r.podLacks != nil || r.slotsDrift != nil {
-		swept = podRolesRuntime{Runtime: rt, lacks: r.podLacks, slotsDrift: r.slotsDrift}
-	}
+	swept := sweptRuntime(rt, r.podLacks, r.slotsDrift)
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision

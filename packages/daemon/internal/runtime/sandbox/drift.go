@@ -871,13 +871,14 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
 }
 
-// livePodOf is the issue's live pod (livePod, which also reads the runtime's clock),
-// and nil where the issue has no Sandbox, no live pod, or one livePod excludes (a suspended Sandbox
-// among them, its pod on its way out). It is the one read the by-issue answers of what the pod
-// lacks take, PodSlotsDrift and PodLacks, so each answers from one observation; the launch's
-// refusal reads the pod relaunch already holds, not this. An error naming the issue's Sandbox
-// (issueSandboxName) or decoding it (storedSandbox) is returned, so the by-issue answer carries it
-// rather than reading a failed read as no pod.
+// livePodOf is the issue's live pod (livePod, which also reads the runtime's clock), and nil where
+// the issue has no Sandbox, no live pod, or one livePod excludes (a suspended Sandbox among them,
+// its pod on its way out). It is the one read the by-issue answers of what the pod lacks take,
+// PodSlotsDrift and PodLacks, so each answers from one observation; the launch's refusal reads the
+// pod relaunch already holds, not this. An error naming the issue's Sandbox (issueSandboxName) or
+// decoding it (storedSandbox) is returned: PodSlotsDrift carries it to the round, which reads the
+// pod as unread, and PodLacks answers no lack on it, so a start whose Sandbox cannot be read goes
+// on to its launch, whose own read of the Sandbox fails (relaunch, decodeSandbox).
 func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
@@ -949,8 +950,7 @@ func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod)
 // whose claim runs in slot on a step of role (podLack over builtRoles), and that pod's uid, both
 // from one observation of the pod (livePodOf), so no replacement between two reads pairs one pod's
 // missing names with another's uid. The uid is "" where the pod lacks neither name. A Sandbox that
-// cannot be read is no pod here, as it is of a launch; the by-issue PodSlotsDrift, not this,
-// carries the read's error to the round.
+// cannot be read answers no lack, by livePodOf's rule.
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	pod, _ := r.livePodOf(issue)
 	if pod == nil {
@@ -964,7 +964,7 @@ func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (str
 }
 
 // podLack is what pod was built without of a launch whose claim runs in slot on a step of role
-// (runtime.PodLacks over builtRoles of the pod's own spec), the one rule the sweep's PodLacks and
+// (runtime.PodLacks over builtRoles of the pod's own spec), the one rule PodLacks and
 // the launch's refusal (relaunch) read.
 func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {
 	built := builtRoles(pod.Spec)
