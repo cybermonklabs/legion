@@ -18,6 +18,7 @@ import { installIntersectionObserver } from "../../../__tests__/intersection-obs
 import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
+import { shortCommit } from "../../../lib/commits";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
@@ -50,7 +51,6 @@ import { blockReads, Publisher, publishedNames } from "../projection-fixture";
 import { ViewStage } from "../slots/stage";
 import { useVerificationReads } from "../slots/view-verification";
 import { targetNaming, treeContext } from "../target-naming";
-import { shortCommit } from "./statement-state";
 import {
   type FailedRead,
   queryTyped,

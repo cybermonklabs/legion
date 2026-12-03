@@ -770,9 +770,8 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 // A machine keeps the names of the session its claim records that the store answered as the
 // claim's, and asks the store nothing more of them (holdRecorded). Once the claim forgets that
 // session, an operator's release may free those names and another claim take them
-// (ReleaseNames), so forgetSession empties the cache (review F2 of #4220's round 4): a later
-// registration of the forgotten session on the same machine asks the store again and is refused,
-// recording and enrolling nothing.
+// (ReleaseNames), so forgetMemory empties the cache: a later registration of the forgotten session
+// on the same machine asks the store again and is refused, recording and enrolling nothing.
 //
 // The control (the pull request records the run): forgetSession keeping the cache; the
 // registration is admitted under the other claim's session.
