@@ -137,8 +137,11 @@ func TestReplayFindsAVerdictThatBreaksARule(t *testing.T) {
 		m := merges[0]
 		held := m.Verdict != nil && m.Verdict.Kind == mergewindow.Held &&
 			slices.ContainsFunc(m.Verdict.Holders, func(h mergewindow.Holder) bool { return h.Number == 5 })
-		if m.Merged != 6 || m.Broken != 5 || !m.Queued || m.Unchecked != "" || !held {
-			t.Errorf("R4 lists %+v, want #6's merge breaking #5, with #6 held by #5 when it entered the queue:\n%s", m, report)
+		if m.Merged != 6 || m.Broken != 5 || !m.Queued || m.Unchecked != "" || !held || m.BaseFrom != BaseFromMergeCommit {
+			t.Errorf("R4 lists %+v, want #6's merge breaking #5 with BaseFrom %q, held by #5 when it entered the queue:\n%s", m, BaseFromMergeCommit, report)
+		}
+		if want := "(base from " + BaseFromMergeCommit + ")"; !strings.Contains(report.String(), want) {
+			t.Errorf("report does not name %q:\n%s", want, report)
 		}
 	})
 	for _, fault := range Faults() {
@@ -198,5 +201,162 @@ func TestReplayNamesAnUnreadFact(t *testing.T) {
 	}
 	if len(judgement.Breaks) > 0 {
 		t.Errorf("the true evaluator breaks a rule:\n%s", text)
+	}
+}
+
+// R4 judges each merge at the default branch's head just before the push that carried it, not
+// just before GitHub's later MergedEvent (when the default branch already holds the merge commit
+// and landing the merged head there adds no conflict). Where the merge commit is never a head of
+// the default branch (a merge group whose head is a later commit), R4 falls back to the head
+// before the newest default-branch push at or before the merged event and marks BaseFrom
+// accordingly.
+func TestMergesJudgesAtTheBaseBeforeThePush(t *testing.T) {
+	t.Parallel()
+	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
+	base0, base1 := sha('a'), sha('b')
+	head1, head2 := sha('1'), sha('2')
+	mergeCommit, groupHead := sha('c'), sha('d')
+	p1, p2 := 1, 2
+	mergedAt := at(30 * time.Minute)
+	pushAt := at(29*time.Minute + 55*time.Second)
+	enteredAt := at(20 * time.Minute)
+	postAt := at(15 * time.Minute)
+
+	makeRecord := func(t *testing.T, main []MainAt, conflictBaseIdx, cleanBaseIdx int, answered bool) *Record {
+		t.Helper()
+		rec := &Record{
+			Version: RecordVersion, Repo: "o/r", From: at(0), To: at(time.Hour), DefaultBranch: "main",
+			Main: main,
+			Issues: []Issue{
+				{Key: "KK-1", Project: "KK", Number: 1, States: []IssueAt{{At: at(-2 * time.Hour), Priority: &p1, Rank: "a"}}},
+				{Key: "KK-2", Project: "KK", Number: 2, States: []IssueAt{{At: at(-2 * time.Hour), Priority: &p2, Rank: "b"}}},
+			},
+			Pulls: []Pull{
+				{
+					Number: 1, HeadRef: "b1", Opened: at(-time.Hour),
+					States:      []StateAt{{At: at(-time.Hour), State: "open"}},
+					Heads:       []HeadAt{{At: at(-time.Hour), SHA: head1}},
+					Bases:       []BaseAt{{At: at(-time.Hour), Ref: "main"}},
+					Reviews:     []Review{{ID: 1, Author: "alice", State: "APPROVED", Commit: head1, SubmittedAt: at(5 * time.Minute), WriteAccess: true}},
+					Attribution: []AttributionAt{{At: at(-time.Hour), Issue: "KK-1"}},
+				},
+				{
+					Number: 2, HeadRef: "b2", Opened: at(-time.Hour),
+					States:      []StateAt{{At: at(-time.Hour), State: "open"}, {At: mergedAt, State: "merged"}},
+					Heads:       []HeadAt{{At: at(-time.Hour), SHA: head2}},
+					Bases:       []BaseAt{{At: at(-time.Hour), Ref: "main"}},
+					Reviews:     []Review{{ID: 2, Author: "alice", State: "APPROVED", Commit: head2, SubmittedAt: at(6 * time.Minute), WriteAccess: true}},
+					Queue:       []QueueStay{{Entered: enteredAt, Left: &mergedAt, Reason: "merged"}},
+					Attribution: []AttributionAt{{At: at(-time.Hour), Issue: "KK-2"}},
+					MergeCommit: mergeCommit,
+				},
+			},
+		}
+		if answered {
+			rec.Commits = []string{base0, base1, head1, head2, mergeCommit, groupHead}
+			rec.Paths = []string{"a.txt"}
+			bases := []int{conflictBaseIdx, cleanBaseIdx}
+			slices.Sort(bases)
+			rec.Answers = []BaseAnswers{
+				{
+					Base:  conflictBaseIdx,
+					Added: [][3]int{{0, 3, 2}},
+					Other: []Answer{{Question: [3]int{0, 3, 2}, Verdict: string(conflicts.VerdictConflict), Files: []int{0}, FileCount: 1}},
+				},
+				{Base: cleanBaseIdx},
+			}
+			rec.AnswerSets = []AnswerSet{{Commit: sha('f'), Method: conflicts.MethodVersion, Bases: bases}}
+		}
+		if err := rec.Validate(); err != nil {
+			t.Fatalf("record validate: %v", err)
+		}
+		return rec
+	}
+
+	res := &Result{Posts: []Post{{
+		At: postAt, Head: head2, Method: http.MethodPost, Conclusion: "failure",
+		Verdict: &mergewindow.HeadVerdict{
+			Head: head2, Conclusion: "failure",
+			PullRequests: []mergewindow.PullRequestVerdict{{Number: 2, Kind: mergewindow.Held, Holders: []mergewindow.Holder{{Number: 1, Layer: 1}}}},
+		},
+	}}}
+
+	for _, tc := range []struct {
+		name         string
+		main         []MainAt
+		conflictIdx  int
+		cleanIdx     int
+		wantAt       time.Time
+		wantBase     string
+		wantBaseFrom string
+	}{
+		{
+			name:         "merge commit pushed before merged event",
+			main:         []MainAt{{At: at(-2 * time.Hour), SHA: base0}, {At: pushAt, SHA: mergeCommit}},
+			conflictIdx:  0,
+			cleanIdx:     4,
+			wantAt:       pushAt,
+			wantBase:     base0,
+			wantBaseFrom: BaseFromMergeCommit,
+		},
+		{
+			name:         "merge group falls back to default branch push",
+			main:         []MainAt{{At: at(-2 * time.Hour), SHA: base0}, {At: at(10 * time.Minute), SHA: base1}, {At: pushAt, SHA: groupHead}},
+			conflictIdx:  1,
+			cleanIdx:     5,
+			wantAt:       pushAt,
+			wantBase:     base1,
+			wantBaseFrom: BaseFromDefaultBranchPush,
+		},
+		{
+			name:         "merge commit pushed within slack after merged event",
+			main:         []MainAt{{At: at(-2 * time.Hour), SHA: base0}, {At: mergedAt.Add(3 * time.Second), SHA: mergeCommit}},
+			conflictIdx:  0,
+			cleanIdx:     4,
+			wantAt:       mergedAt,
+			wantBase:     base0,
+			wantBaseFrom: BaseFromMergeCommit,
+		},
+		{
+			name:         "merge commit after slack falls back to default branch push",
+			main:         []MainAt{{At: at(-2 * time.Hour), SHA: base0}, {At: at(10 * time.Minute), SHA: base1}, {At: pushAt, SHA: groupHead}, {At: mergedAt.Add(11 * time.Minute), SHA: mergeCommit}},
+			conflictIdx:  1,
+			cleanIdx:     5,
+			wantAt:       pushAt,
+			wantBase:     base1,
+			wantBaseFrom: BaseFromDefaultBranchPush,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rec := makeRecord(t, tc.main, tc.conflictIdx, tc.cleanIdx, true)
+			got := Merges(rec, res)
+			if len(got) != 1 {
+				t.Fatalf("Merges returned %d pairs (%+v), want 1 (#2 breaking #1 at base %s)", len(got), got, short(tc.wantBase))
+			}
+			m := got[0]
+			if m.Merged != 2 || m.Broken != 1 || !m.At.Equal(tc.wantAt) || m.Base != tc.wantBase || m.BaseFrom != tc.wantBaseFrom ||
+				!m.Queued || !m.Entered.Equal(enteredAt) || m.Unchecked != "" || !slices.Equal(m.Files, []string{"a.txt"}) ||
+				m.Verdict == nil || m.Verdict.Kind != mergewindow.Held {
+				t.Fatalf("Merges returned %+v, want #2 breaking #1 at %s onto %s (%s)", m, stamp(tc.wantAt), short(tc.wantBase), tc.wantBaseFrom)
+			}
+			report := NewReport(rec, res, Judgement{}, got).String()
+			wantFragment := fmt.Sprintf("onto %s (base from %s)", short(tc.wantBase), tc.wantBaseFrom)
+			if !strings.Contains(report, wantFragment) {
+				t.Errorf("report does not contain %q:\n%s", wantFragment, report)
+			}
+
+			// Confirm Collect's neededBuilder receives the R4 conflict question at the corrected base.
+			unanswered := makeRecord(t, tc.main, tc.conflictIdx, tc.cleanIdx, false)
+			nb := newNeededBuilder()
+			merges(unanswered, res, nb)
+			needed := nb.build(unanswered.Repo)
+			wantQ := conflicts.Question{Head: head2, Protected: head1}
+			if !slices.ContainsFunc(needed.Bases, func(b NeededBase) bool {
+				return b.Base == tc.wantBase && slices.Contains(b.Questions, wantQ)
+			}) {
+				t.Errorf("Collect's merges did not ask %+v at base %s; got bases %+v", wantQ, short(tc.wantBase), needed.Bases)
+			}
+		})
 	}
 }

@@ -11,19 +11,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// BrokenMerge is one merge R4 of dispatch://INFRA-7584/spec lists: pull request Merged merged at
-// At, moving the default branch from Base, and its head MergedHead adds a conflict to the head
-// BrokenHead of the ready pull request Broken, which ranked above it (MergedRank, BrokenRank)
-// and was ready from ReadySince through the merge, at or before Merged's last entry to the merge
-// queue (Entered; At itself where Queued is false, for a merge with no queue stay). Files are the
-// files the record's answer names. Post is the place in Result.Posts of the newest post with a
-// structured verdict at MergedHead before that entry, the window's verdict when it entered, and
-// Verdict Merged's line of it; -1 and nil where none was posted. Unchecked says what the record
-// lacks where it cannot decide whether the pair belongs on the list ("" where it decides it does).
+// The two rules by which R4 picks the default branch's head before a merge (BrokenMerge.BaseFrom).
+const (
+	BaseFromMergeCommit       = "merge commit"
+	BaseFromDefaultBranchPush = "default branch push"
+)
+
+// BrokenMerge is one merge R4 of dispatch://INFRA-7584/spec lists: pull request Merged moved the
+// default branch from Base at At (BaseFrom says how R4 found that moment: BaseFromMergeCommit
+// where the default branch moved to Merged's merge commit, or BaseFromDefaultBranchPush where the
+// merge commit was never a head of the default branch, as for an earlier member of a merge group,
+// and R4 took the newest default-branch push at or before the merged event), and its head
+// MergedHead adds a conflict to the head BrokenHead of the ready pull request Broken, which ranked
+// above it (MergedRank, BrokenRank) and was ready from ReadySince through the merge, at or before
+// Merged's last entry to the merge queue (Entered; At itself where Queued is false, for a merge
+// with no queue stay). Files are the files the record's answer names. Post is the place in
+// Result.Posts of the newest post with a structured verdict at MergedHead before that entry, the
+// window's verdict when it entered, and Verdict Merged's line of it; -1 and nil where none was
+// posted. Unchecked says what the record lacks where it cannot decide whether the pair belongs on
+// the list ("" where it decides it does).
 type BrokenMerge struct {
 	Merged, Broken         int
 	At                     time.Time
 	Base                   string
+	BaseFrom               string
 	MergedHead, BrokenHead string
 	Entered                time.Time
 	Queued                 bool
@@ -58,10 +69,14 @@ func (b BrokenMerge) VerdictText() string {
 // Merges lists each merge of rec's window [From, To) that turned a ready pull request's clean
 // head into a conflict, where the merged pull request had lower delivery rank and entered the
 // queue after the broken one became ready (R4), with the verdict res posted on the merged pull
-// request at that entry. For a pull request m merged into the default branch at tm, the facts are
-// those just before tm, when the default branch's head was B: each other pull request r based on
-// the default branch, open and ready then, whose delivery rank is above m's, ready from a time at
-// or before m's last queue entry before tm through tm, and to whose head the record answers that
+// request at that entry. For a pull request m merged into the default branch, the merge's moment
+// tm is when the default branch moved to carry it: the earliest Main entry whose SHA is m's merge
+// commit at or before m's merged event plus 10 minutes (GitHub marks merged after pushing), or,
+// where the merge commit is never a head of the default branch (a merge group whose head is a
+// later commit), the newest default-branch push at or before m's merged event. The facts are those
+// just before tm, when the default branch's head was B: each other pull request r based on the
+// default branch, open and ready then, whose delivery rank is above m's, ready from a time at or
+// before m's last queue entry before tm through tm, and to whose head the record answers that
 // landing m's head on B adds a conflict. A pair whose facts the record leaves open, and none
 // decided against it, is listed with Unchecked set.
 func Merges(rec *Record, res *Result) []BrokenMerge { return merges(rec, res, nil) }
@@ -84,8 +99,42 @@ func merges(rec *Record, res *Result, needed *neededBuilder) []BrokenMerge {
 	return list
 }
 
-// brokenBy is every pair R4 lists for the merge of p at at, its lookups told to needed.
-func brokenBy(rec *Record, res *Result, p *Pull, at time.Time, needed *neededBuilder) []BrokenMerge {
+// mergeCommitSlack is how long after a pull request's merged event a matching Main entry for its
+// merge commit still counts as the push that carried it.
+const mergeCommitSlack = 10 * time.Minute
+
+// mergeMoment is when the default branch moved to carry p's merge at mergedAt, and which rule
+// gave the base (BaseFromMergeCommit or BaseFromDefaultBranchPush). Where Main holds p.MergeCommit
+// at or before mergedAt plus mergeCommitSlack, that earliest entry's time is used (capped at
+// mergedAt so p is still open just before it); else the newest default-branch push at or before
+// mergedAt (or mergedAt itself where the record holds no push by then).
+func mergeMoment(rec *Record, p *Pull, mergedAt time.Time) (time.Time, string) {
+	if p.MergeCommit != "" {
+		limit := mergedAt.Add(mergeCommitSlack)
+		for _, m := range rec.Main {
+			if m.At.After(limit) {
+				break
+			}
+			if m.SHA == p.MergeCommit {
+				if m.At.After(mergedAt) {
+					return mergedAt, BaseFromMergeCommit
+				}
+				return m.At, BaseFromMergeCommit
+			}
+		}
+	}
+	if len(rec.Main) > 1 {
+		if m, ok := last(rec.Main[1:], func(m MainAt) time.Time { return m.At }, mergedAt); ok {
+			return m.At, BaseFromDefaultBranchPush
+		}
+	}
+	return mergedAt, BaseFromDefaultBranchPush
+}
+
+// brokenBy is every pair R4 lists for the merge of p whose merged event is at mergedAt, its
+// lookups told to needed.
+func brokenBy(rec *Record, res *Result, p *Pull, mergedAt time.Time, needed *neededBuilder) []BrokenMerge {
+	at, baseFrom := mergeMoment(rec, p, mergedAt)
 	before := at.Add(-time.Nanosecond)
 	m := newMoment(rec, before, needed)
 	merged := m.pull(p.Number)
@@ -123,7 +172,7 @@ func brokenBy(rec *Record, res *Result, p *Pull, at time.Time, needed *neededBui
 			answer, _ := m.answerAt(conflicts.Question{Head: merged.s.Head, Protected: r.s.Head})
 			files = answer.Files
 		}
-		list = append(list, BrokenMerge{Merged: merged.n, Broken: r.n, At: at, Base: m.base, MergedHead: merged.s.Head, BrokenHead: r.s.Head,
+		list = append(list, BrokenMerge{Merged: merged.n, Broken: r.n, At: at, Base: m.base, BaseFrom: baseFrom, MergedHead: merged.s.Head, BrokenHead: r.s.Head,
 			Entered: entered, Queued: queued, ReadySince: since, MergedRank: rankText(merged.rank), BrokenRank: rankText(r.rank),
 			Files: files, Post: post, Verdict: verdict, Unchecked: strings.Join(c.open, "; ")})
 	}
