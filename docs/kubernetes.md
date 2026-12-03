@@ -3343,11 +3343,12 @@ So a rollback runs the way back while no daemon of the database runs, then start
 
 1. Stop every daemon of the database, for every project.
 
-2. Run the newer ways back in the order below, for the versions the database recorded.
+2. Run the newer ways back in descending version order, for the versions the database recorded.
    Use one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it.
-   If the database recorded `20261202074000`, run its way back first (the transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent)).
-   It deletes each queued `agent_message` row and restores `20261202072600`'s 41-kind check.
+   If the database recorded `20261203030000_merged_into_issue_base`, run its [rollback transaction](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) first.
    If the database recorded `20261202160500_branch_refusals`, run its [rollback transaction](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) next.
+   If the database recorded `20261202074000`, run its way back next (the transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent)).
+   It deletes each queued `agent_message` row and restores `20261202072600`'s 41-kind check.
    If the database recorded `20261202072700_pull_requests_by_task`, run the way back in the last paragraph of its migration's header next.
    It reads `plan_tasks.branch`, which the task copies' way back drops.
    If recorded, run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql` next.
@@ -4100,8 +4101,10 @@ An earlier release serves `holdReason` as the record holds it, and its plugin re
 
 At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back below in one `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1` session, with `<PROJECT>` the key of the project whose daemon rolls back.
 Each later migration that adds a column to one of the three tables and carries a way back of its own in its header runs that way back first, newest first, and the block below runs after them, so the roll-forward's `Migrate` runs each of those migrations again after this release's and adds its column again to the table it creates.
-If the database recorded `20261202074000`, first run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
+Run the following ways back in descending version order.
+If the store recorded `20261203030000_merged_into_issue_base`, first run its [rollback transaction](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges) in that session.
 If the store recorded `20261202160500_branch_refusals`, next run its [rollback transaction](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) in that session.
+If the database recorded `20261202074000`, next run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
 If the store recorded `20261202072700_pull_requests_by_task`, next run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql` in that session.
 It reads `plan_tasks.branch`, which the task copies' way back drops.
 If the database recorded `20261202072600`, next run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql` in that session.
@@ -4237,8 +4240,10 @@ The column says that a person confirmed that the issue's work never merged.
 An earlier release knows none of the three, and it decodes an outbox row strictly (`DisallowUnknownFields` in `record/outbox.go`).
 
 Stop every project's daemon on the database before running any way back or pinning the earlier image.
-If the database recorded `20261202074000`, first run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
+Run the newer ways back in descending version order.
+If the database recorded `20261203030000_merged_into_issue_base`, first run its [rollback transaction](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
 If it recorded `20261202160500_branch_refusals`, next run its [rollback transaction](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+If it recorded `20261202074000`, next run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
 If it recorded `20261202072700_pull_requests_by_task`, next run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql`.
 It reads `plan_tasks.branch`, which the task copies' way back drops.
 If it recorded `20261202072600`, next run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql`.
@@ -4299,8 +4304,10 @@ It adds the merge snapshot and the close wait's columns to `issues` (`merge_numb
 An earlier release knows no phase `verifying`, and decodes an outbox row strictly, so it fails a row of a kind, a notice kind or a field it does not know at every attempt (`DisallowUnknownFields` in `record/outbox.go`).
 
 Stop every project's daemon on the database before running any way back or pinning the earlier image.
-If the database recorded `20261202074000`, first run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
+Run the newer ways back in descending version order.
+If the database recorded `20261203030000_merged_into_issue_base`, first run its [rollback transaction](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
 If it recorded `20261202160500_branch_refusals`, next run its [rollback transaction](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+If it recorded `20261202074000`, next run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
 If it recorded `20261202072700_pull_requests_by_task`, next run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql`, which reads `plan_tasks.branch`.
 If it recorded `20261202072600`, next run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql`.
 If it recorded `20261201223438_merged_new_work`, run the way back of [Rolling back the release that adds the request kind, the merge read kind and the never-merged column](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) next.
@@ -4716,8 +4723,11 @@ It adds the columns `claims.serving_retro_run` and `pending_task_deliveries.retr
 It writes the outbox's kind check (`outbox_kind_check`) again, as the list of `20261126163320_state_events` with `retro_bound` added, so the three state kinds, `merge_holds_changed` and every other kind of that list, of each of which a database the release before migrated can hold a pending row, stay in it.
 Its version stands above that list's, and so above the lists of `20261126110259_merge_holds_changed`, `20261122154643_outbox_kinds_with_the_basis_seeds`, `20261119203047_design_news`, `20261119003157_conflict_reads_and_merge_forward`, `20261117023932_outbox_kinds_with_the_plan_record` and `20261117000528_outbox_kinds_with_the_step_record`, none of which names `retro_bound`.
 The six later lists keep `retro_bound`: `20261129041016_drop_merge_holds`, `20261201022639_project_controller_publish`, `20261201223437_done_by_checks`, `20261201223438_merged_new_work`, `20261202072600_task_copies` and `20261202074000_outbox_kinds_with_the_agent_message`, which writes the check last.
-If the store recorded `20261202074000`, run its way back first (the transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent)): it deletes queued `agent_message` rows, restores `20261202072600`'s check and deletes `20261202074000`'s version row.
+Run the newer ways back in descending version order.
+If the store recorded `20261203030000_merged_into_issue_base`, first run its [rollback transaction](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
 If it recorded `20261202160500_branch_refusals`, next run its [rollback transaction](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+If it recorded `20261202074000`, run its way back next (the transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent)):
+it deletes queued `agent_message` rows, restores `20261202072600`'s check and deletes `20261202074000`'s version row.
 If it recorded `20261202072700_pull_requests_by_task`, next run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql`, which reads `plan_tasks.branch`.
 If it recorded `20261202072600`, next run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql`.
 If recorded, run the ways back for [merged new work](#rolling-back-the-release-that-adds-the-request-kind-the-merge-read-kind-and-the-never-merged-column) and [done by checks](#rolling-back-the-release-that-closes-an-issue-when-its-checks-pass) next, in that order.
@@ -5624,10 +5634,11 @@ A rollback of a store that #5285's release migrated runs the way back of the lin
 A rollback of a store that the release that counts each step's models migrated runs [its way back](#rolling-back-the-release-that-counts-each-steps-models), which deletes the row of 20261125171320, before every other way back here, the next line's among them.
 A rollback of a store that the release that releases a left session's claim migrated runs the way back in the header of `20261127193428_claim_left.up.sql` first, with every daemon of the database stopped, which deletes each queued `claim_release` row that carries `session`, drops `issues.claim_left` and deletes that version's row ([Rolling back the release that releases a left session's claim](#rolling-back-the-release-that-releases-a-left-sessions-claim)).
 A rollback of a store that the release that removes the project merge holds migrated runs the way back in the header of `20261129041016_drop_merge_holds.up.sql` too, with every daemon of the database stopped, before or after the line above's, since the two touch no row in common: it writes the outbox's kind check again with `merge_holds_changed` and deletes that version's row ([Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds)).
-Before restoring an older outbox check, run the newer ways back in the order below, with every daemon of the database stopped.
-If the store recorded `20261202074000`, first run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
-It deletes queued `agent_message` rows, restores `20261202072600`'s kind check and deletes `20261202074000`'s version row.
+Before restoring an older outbox check, run the newer ways back in descending order, with every daemon of the database stopped.
+If the store recorded `20261203030000_merged_into_issue_base` and the rollback goes below it, first run its [rollback transaction](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
 If the store recorded `20261202160500_branch_refusals` and the rollback goes below it, next run its [rollback transaction](rollbacks/20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
+If the store recorded `20261202074000`, next run the rollback transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent).
+It deletes queued `agent_message` rows, restores `20261202072600`'s kind check and deletes `20261202074000`'s version row.
 If the store recorded `20261202072700_pull_requests_by_task` and the rollback goes below it, next run the way back in the last paragraph of its migration's header.
 It reads `plan_tasks.branch`, which the task copies' way back drops.
 If the store recorded `20261202072600` and the rollback goes below it, next run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql`.
@@ -5645,7 +5656,7 @@ It deletes the queued rows the release before cannot decode, drops `run_retros`,
 Then run the way back for the release that releases a left session's claim, #4194's statement and #5285's steps above.
 On a store that started at the run-retros release, the highest version still recorded is `20261126163320_state_events`.
 The answer migrations `20261202073000` through `20261202073007` carry no way back, so their version rows stay after the rollback.
-If the store still records `20261202160500`, it reports that version; otherwise, if it recorded `20261202073007`, it reports `20261202073007`.
+The store reports the newest version it still records: `20261203030000` if its row remains, otherwise `20261202160500` if its row remains, otherwise `20261202073007` if the store recorded it.
 
 To roll a release at contract 94 back to contract 87, stop the daemon and run the eleven statements below.
 On a store that a release at contract 146 migrated, run the contract 146 block above first; on one that cybermonklabs/legion#3995 migrated, its four statements before that block; on one that cybermonklabs/legion#4115 migrated, the three statements of [Rolling back the project pause](#rolling-back-the-project-pause) after those four statements and before that block, once that section's first two steps are done; and on one that cybermonklabs/legion#4464 migrated, its own block after those four statements and before that block.
@@ -5785,7 +5796,9 @@ That statement was run on 2026-11-26 at 01:26Z against PostgreSQL 18.7, on a scr
 20261129041016_drop_merge_holds, of dispatch://INFRA-6534, deletes queued `merge_holds_changed` rows and queued `notice` rows of the kind `merge-holds-changed`, and writes the outbox check without `merge_holds_changed`, after `20261126164240_run_retros`.
 It touches none of the six columns, so the phase-entry block holds over it.
 To roll back past it, follow [Rolling back the release that removes the project merge holds](#rolling-back-the-release-that-removes-the-project-merge-holds).
-That procedure runs the newer ways back where recorded: `20261202074000` (the transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent)), `20261202160500_branch_refusals`, `20261202072700_pull_requests_by_task`, `20261202072600_task_copies`, `20261201223438_merged_new_work` and `20261201223437_done_by_checks`, in that order.
+That procedure runs the newer ways back where recorded, in descending version order:
+first [`20261203030000_merged_into_issue_base`](rollbacks/20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges), then `20261202160500_branch_refusals`, then `20261202074000` (the transaction in step 2 of [Rolling back below the release that answers for a stopped agent](rollbacks/20261202073000_answer_tool_calls.md#rolling-back-below-the-release-that-answers-for-a-stopped-agent)),
+then `20261202072700_pull_requests_by_task` before `20261202072600_task_copies`, then `20261201223438_merged_new_work` and `20261201223437_done_by_checks`.
 It runs the controller-publication cleanup before restoring the check with `merge_holds_changed` and deleting this version's row.
 20261129140936_pull_request_conflict_notice adds `pull_requests.conflict_notice`, null on existing rows.
 The phase entry block does not touch the column.

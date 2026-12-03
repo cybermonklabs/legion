@@ -37,11 +37,11 @@ const (
 // was not taken. Each is seeded alone, so a list is held to its own rows and the two others print
 // empty. It deletes the rows the release before cannot read, the requests, the merge reads and
 // the merge-unread notices, and keeps every other notice. The store starts with every embedded
-// migration except pull requests by task and the answer loop's agent-message kind. The
-// answer-record migrations carry no way back. The ways back of branch refusals and task copies
-// run before this one, newest first: task copies writes outbox_kind_check last, over the seeded
-// merge read, which its list keeps. The reference schema also leaves out the three migrations
-// whose ways back ran.
+// migration except pull requests by task and the answer loop's agent-message kind. The eight
+// earlier answer migrations carry no way back. The ways back of the stacked merge record, branch
+// refusals and task copies run before this one, newest first. Task copies writes the last
+// outbox_kind_check in this starting schema, over the seeded merge read, which its list keeps.
+// The reference schema also leaves out this migration and the three rolled back before it.
 //
 // The negative controls are the migration absent, where each of the three is refused after
 // migrateThrough as before and the test fails at the first, and the way back without its restore
@@ -85,7 +85,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 	}
 
 	released := emptyStore(t)
-	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion, branchRefusalsVersion)
+	migrateAllBut(t, released, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, agentMessageKindVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion)
 	releasedShape := schemaShape(t, released)
 	for _, tc := range []struct {
 		name  string
@@ -113,6 +113,7 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 			execAll(t, store, doneByChecksIssue("ACME-1", "ACME-1", "done", "todo", 2, 2))
 			execAll(t, store, tc.seed...)
 			conn := openWayBackConn(t, store)
+			runTheMergedIntoIssueBaseWayBack(t, conn)
 			if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 				t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 			}
@@ -150,9 +151,9 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store starts
 // with every embedded migration except pull requests by task and the answer loop's agent-message
-// kind. The answer-record migrations carry no way back. The ways back of branch refusals and
-// task copies run first, newest first. The reference schema also leaves out branch refusals,
-// task copies, merged new work and done by checks.
+// kind. The eight earlier answer migrations carry no way back. The ways back of the stacked merge
+// record, branch refusals and task copies run first, newest first. The reference schema also
+// leaves out those three, merged new work and done by checks.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
 // defects table and the whole transaction rolls back with SQLSTATE 42P01.
@@ -163,6 +164,7 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 	}

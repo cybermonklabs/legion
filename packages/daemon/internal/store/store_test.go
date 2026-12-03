@@ -811,11 +811,13 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 }
 
 // closeWaitUpgradeVersions are the migrations left out to test upgrading from before the close
-// wait's outbox lists. The eight answer-record migrations are already applied and do not write
-// outbox_kind_check.
+// wait's outbox lists. In version order they are done by checks, merged new work, task copies,
+// pull requests by task, the agent-message kind, branch refusals and the stacked merge record.
+// The eight answer-record migrations are already applied and do not write outbox_kind_check.
+// The close-wait rollback tests also compare their result with a store that leaves these out.
 var closeWaitUpgradeVersions = []int{
 	doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion,
-	agentMessageKindVersion, branchRefusalsVersion,
+	agentMessageKindVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion,
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
@@ -1163,8 +1165,9 @@ var thisRelease = map[int]bool{
 	pullRequestsByTaskVersion: true,
 	20261202073006:            true,
 	agentMessageKindVersion:   true,
-	// Branch refusals write no kind list.
-	branchRefusalsVersion: true,
+	// Branch refusals and the stacked merge record write no kind list.
+	branchRefusalsVersion:      true,
+	mergedIntoIssueBaseVersion: true,
 }
 
 const idleRelease = 20261101222956

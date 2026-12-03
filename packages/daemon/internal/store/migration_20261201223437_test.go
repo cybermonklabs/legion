@@ -338,12 +338,14 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The store starts with every
 // embedded migration except pull requests by task and the answer loop's agent-message kind. The
-// answer-record migrations are already applied and carry no way back. The ways back of branch
-// refusals, task copies and merged new work run first, newest first. Of these, only merged new work
-// changes the table of defects, and task copies writes outbox_kind_check last. Block B leaves
-// exactly the schema without those three migrations and done by checks: each column, constraint,
-// function, index and version recorded. The outbox check is 20261201022639's,
-// project_controller_publish among its kinds, which block B puts back whole.
+// eight earlier answer migrations are already applied and carry no way back. The ways back of
+// the stacked merge record, branch refusals, task copies and merged new work run first, newest
+// first. Of these, only merged new work changes this migration's table of defects. Task copies
+// writes the last outbox_kind_check in this starting schema. Block B restores each column,
+// constraint, function, index and version recorded to the schema with closeWaitUpgradeVersions
+// left out. That includes 20261201022639's outbox check, with project_controller_publish among
+// its kinds. A difference shows what the block leaves of this migration or takes from the
+// earlier store.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks.
@@ -354,6 +356,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 	}
@@ -413,6 +416,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		runTheMergedIntoIssueBaseWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 		}
@@ -491,11 +495,12 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // A database with the close-wait upgrade versions left out, upgraded with this release, ends at
 // the schema of a fresh database: each column, constraint, function, index and version recorded.
 // The upgrade applies done by checks, merged new work, task copies, pull requests by task, the
-// agent-message kind and branch refusals in version order. The eight earlier answer migrations
-// are already applied: they do not rewrite outbox_kind_check or depend on the versions left out.
-// If a migration rewrote the same object at an earlier version than one already applied, this
-// comparison would show the two definitions. The task copies and pull requests by task tests
-// also upgrade from databases through the version before their own.
+// agent-message kind, branch refusals and the stacked merge record in version order. The eight
+// earlier answer migrations are already applied: they do not rewrite outbox_kind_check or depend
+// on the versions left out. If one of the missing migrations ran below another migration that
+// already wrote the same object, the fresh database would hold the later definition and the
+// upgraded database the earlier one. The test reports both. The task copies and pull requests by
+// task tests also upgrade from databases through the version before their own.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)

@@ -226,6 +226,9 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // of these versions. The upgrade applies them regardless of its newest version: Store.apply
 // asks whether each version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
+	// The baseline predates the stacked merge record, which writes no kind list.
+	mergedIntoIssueBaseVersion: true,
+
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true, projectControllerPublishVersion: true, 20261201022640: true,
 	doneByChecksVersion: true, mergedNewWorkVersion: true, migrations.TaskCopies: true,
@@ -696,11 +699,12 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 	}
 }
 
-// A database from main at 1df7a8a2 has recorded 20261202160500_branch_refusals, its newest
-// migration, which sorts above all nine answer migrations. It holds a queued outbox row of each
-// of the forty-one kinds that main's last rewrite of the check (20261202072600) admits, including
-// task_branch, the three close-wait kinds, project_controller_publish, retro_bound and the three
-// state kinds. It also holds a claim whose retry forgot the session OpenAI refused for cyber
+// A database from main at 312132e2 has recorded 20261203030000_merged_into_issue_base, its newest
+// migration, which sorts above all nine answer migrations. Neither it nor branch refusals
+// rewrites the outbox kind check. The database holds a queued outbox row of each of the forty-one
+// kinds that main's last rewrite (20261202072600) admits, including task_branch, the three
+// close-wait kinds, project_controller_publish, retro_bound and the three state kinds.
+// It also holds a claim whose retry forgot the session OpenAI refused for cyber
 // policy, which the claim still names as its abandoned session. The upgrade applies the nine
 // missing migrations in version order:
 // 20261202073000 through 20261202073007, then 20261202074000. 20261202073006 backfills
@@ -720,8 +724,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 	)
 	var seeded []string
 	upgradeFrom(t, releaseDatabase{
-		name:   "main at 1df7a8a2",
-		newest: branchRefusalsVersion,
+		name:   "main at 312132e2",
+		newest: mergedIntoIssueBaseVersion,
 		lacks: []int{
 			20261202073000, 20261202073001, 20261202073002, 20261202073003,
 			20261202073004, 20261202073005, 20261202073006, 20261202073007,

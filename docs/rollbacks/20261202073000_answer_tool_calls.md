@@ -35,7 +35,10 @@ Before you start an older image without the answer loop, stop the listener from 
    The final read prints `answering: false`.
    If the command fails or does not print that line, do not start the older image.
 
-2. Run the following transaction before you start the older image.
+2. Run the ways back in descending version order for the versions the database recorded and the rollback goes past.
+   If the older image predates stacked merge records and the database recorded `20261203030000`, first run the [stacked merges rollback transaction](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
+   If the older image predates branch refusals and the database recorded `20261202160500`, run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) next.
+   If the database recorded `20261202074000`, run the following transaction next, before you start the older image.
    Use the connection procedure in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand).
    This is the rollback transaction in the header of `20261202074000_outbox_kinds_with_the_agent_message.up.sql`.
 
@@ -59,7 +62,6 @@ Before you start an older image without the answer loop, stop the listener from 
    The delete removes queued messages to released agents, including their wakes.
    The transaction restores the 41-kind list from `20261202072600_task_copies` and keeps queued `task_branch` and `project_controller_publish` rows.
    Removing the version row makes roll-forward restore `agent_message` after the older kind lists.
-   If the older image predates branch refusals and the database recorded `20261202160500`, run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) next.
    If the older image predates pull requests by task and the database recorded `20261202072700`, run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql` before the task copies' way back.
    It reads `plan_tasks.branch`, which the task copies' way back drops.
    If the older image also predates task copies and the database recorded `20261202072600`, run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql` next.
@@ -82,5 +84,5 @@ Before you start an older image without the answer loop, stop the listener from 
 Leave the answer tables and the other answer migration records in place.
 Migrations `20261202073000` through `20261202073007` create the answer records and add their fields, including `claims.cyber_policy_sessions`.
 In version order they follow `20261202072700_pull_requests_by_task` and precede `20261202074000`, the only answer migration that changes the outbox kind list.
-`20261202160500_branch_refusals` sorts after all nine, yet a database can record it before any of them, since a release before this one migrates it.
-After step 2, a database that still records `20261202160500` reports it as its highest version; otherwise, one that recorded `20261202073007` reports `20261202073007`.
+`20261203030000_merged_into_issue_base` and `20261202160500_branch_refusals` both sort after all nine, yet a database can record either before any answer migration.
+After step 2, the database reports the newest version it still records: `20261203030000` if its row remains, otherwise `20261202160500` if its row remains, otherwise `20261202073007` if the store recorded it.
