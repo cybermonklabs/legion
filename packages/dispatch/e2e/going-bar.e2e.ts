@@ -344,12 +344,17 @@ test("the bar opened on a project page that has not settled survives that page's
     );
 
     await page.goto("/projects/CORE");
+    // `goto` can return before the bundle mounts `AppShell`'s keyboard listener and before the
+    // route asks for its architecture sources. Waiting for both guarantees the listener is mounted
+    // while the redirect is still held.
+    await expect(page.getByTestId("app-shell")).toBeVisible();
+    const heldSources = await sources.held;
     await page.locator("body").focus();
     await openBar(page, ["/"]);
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 
-    await (await sources.held).continue();
+    await heldSources.continue();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
 
     // The redirect has landed and the bar is still there, and still the same box to type in:
