@@ -243,8 +243,8 @@ func TestTaskValueLogOfARetakeAfterAFailedTakeNamesRetake(t *testing.T) {
 	wantAttr(t, writes[1], "cause", TaskValueRetake)
 }
 
-// The take charge line names the wait the charge is for, beside its bound: the first
-// wait's and the second's, and 0s for a refused adoption, which is charged at the shim's answer.
+// The wait-ended line names the wait and its bound: the first wait's and the second's,
+// and 0s for a refused adoption, whose wait ends at the shim's answer.
 func TestChargeLogNamesItsWaitAndBound(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -275,11 +275,11 @@ func TestChargeLogNamesItsWaitAndBound(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := waitsHarness(t)
 			tc.walk(h)
-			charges := h.records.of(takeChargedLine)
-			if len(charges) == 0 {
-				t.Fatal("the walk charged nothing")
+			ended := h.records.of(takeWaitEndedLine)
+			if len(ended) == 0 {
+				t.Fatal("the walk recorded no wait ending")
 			}
-			for _, r := range charges {
+			for _, r := range ended {
 				wantAttr(t, r, "claim", string(testToken))
 				wantAttr(t, r, "wait", tc.wait)
 				wantAttr(t, r, "bound", tc.bound.String())

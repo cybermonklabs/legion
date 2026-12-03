@@ -432,7 +432,7 @@ func (h *takeHarness) helloOf(whole, streaming bool) {
 
 func (h *takeHarness) charges() []string {
 	var whys []string
-	for _, r := range h.records.of(takeChargedLine) {
+	for _, r := range h.records.of(takeWaitEndedLine) {
 		if why, ok := r.attr("why"); ok {
 			whys = append(whys, why.String())
 		}

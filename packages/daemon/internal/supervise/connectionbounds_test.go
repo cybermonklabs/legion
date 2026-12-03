@@ -1,14 +1,14 @@
 package supervise
 
 // Three bounds judge the worker by the frames its connection carries: the turn-start wait (TimerTurnStart),
-// the wait for a take's report (TimerReport), with nothing held as with work held, and R5's first
-// wait over a value the worker reported seeing (TimerTake). Each runs only while the claim's
+// the wait for a take's report (TimerReport), with nothing held as with work held, and the wait
+// for a take of a value the worker reported seeing (TimerTake). Each runs only while the claim's
 // connection shows the machine every frame of its turns: a close disarms all three, none fires
 // while no connection stands, and each is armed again whole once the agent answers the ask a
 // reconnect hello makes, or a turn start or end frame arrives on the new connection. Each test is
 // one row of the plan's table, named so the check that row names selects it (c2's Take, c5's
 // Charge, c3's Relaunch); the row's number heads its comment. The rows of each bound are in a file
-// of their own: R5's first wait (connectionbounds_firstwait_test.go), its second wait
+// of their own: the wait for a take (connectionbounds_firstwait_test.go), the turn-start wait
 // (connectionbounds_secondwait_test.go), the wait for a take's report
 // (connectionbounds_report_test.go) and the reconnect deadline
 // (connectionbounds_reconnect_test.go).
@@ -26,8 +26,9 @@ import (
 )
 
 // longReconnect sets the reconnect deadline (the registration deadline's bound, Timeouts.Boot ×
-// RegistrationIntervals) past both of R5's bounds, for a row that lets a whole bound pass while no
-// connection stands: at the daemon's defaults that deadline comes first, and relaunches the worker.
+// RegistrationIntervals) past the take and turn-start bounds, so a test can let either bound
+// pass with no connection. At the daemon's defaults the reconnect deadline comes first and
+// relaunches the worker.
 func longReconnect(d *Deps) { d.Timeouts.Boot = turnStartBound }
 
 // dueOf is when timer kind fires, and whether it is armed.
@@ -88,7 +89,7 @@ func TestTakeOrReportBeforeTheHelloAfterADaemonStartArmsNoBound(t *testing.T) {
 // daemon start restores with a process has no connection the daemon reads until that hello
 // (viewNoHello), so the take accepted then arms none of the three bounds; the hello and the
 // agent's answer arm them. The negative control is the commit under this change, where such a
-// claim started with its view whole, so the take armed R5's second wait over no connection.
+// claim started with its view whole, so the take armed the turn-start wait over no connection.
 func TestTakeOfAClaimRestoredBeforeItsReadyArmsNoBoundBeforeItsHello(t *testing.T) {
 	for _, restored := range []ClaimState{StateLaunching, StateShimConnected, StateRegistered} {
 		t.Run(string(restored), func(t *testing.T) {
@@ -226,7 +227,7 @@ func heldStaleRelaunch(t *testing.T, h *takeHarness) {
 	h.wantState(StateLaunching)
 }
 
-// secondWaitGivesBackACutTurn is R5's second wait over a take marked as one whose turn may have
+// secondWaitGivesBackACutTurn is the turn-start wait over a take marked as one whose turn may have
 // run unseen (blindTurnEnded, Machine.turnUnseen), with the agent's answer making the view whole:
 // the bound passes with no turn started, the worker is charged, and the take goes back as a cut
 // turn with its note (turnStartBoundOver, takeBack), the process kept.
@@ -244,7 +245,7 @@ func secondWaitGivesBackACutTurn(t *testing.T, h *takeHarness, number uint64) {
 	}
 }
 
-// Row 35: R5's second wait took back a take marked as one whose turn may have run unseen, and
+// Row 35: the turn-start wait took back a take marked as one whose turn may have run unseen, and
 // kept the process (secondWaitGivesBackACutTurn). A let-go of that process then comes before the
 // next take — the reconnect deadline of a hello no answer followed, a death, a retirement or a
 // held stale-plugin relaunch. Its record says the task's turn was cut off (EndedWork.TaskTurn),
@@ -288,7 +289,7 @@ func TestTakeTheSecondWaitGaveBackAsACutTurnKeepsItsNoteThroughALaterLetGo(t *te
 	}
 }
 
-// Row 36: R5's second wait took back a take marked as one whose turn may have run unseen, and
+// Row 36: the turn-start wait took back a take marked as one whose turn may have run unseen, and
 // kept the process (secondWaitGivesBackACutTurn); the worker takes the task again. A death before
 // that take's turn starts cuts off no turn of the task: the worker ran nothing of that take, and
 // the view showed every frame of its turns, so the let-go's record says the task's turn was not
@@ -319,7 +320,7 @@ func TestTakeAcceptedAgainAfterTheSecondWaitGaveItBackAsACutTurnIsInNoTurnCutOff
 	}
 }
 
-// Row 37: R5's second wait sends a take awaiting its turn, marked as one whose turn may have run
+// Row 37: the turn-start wait sends a take awaiting its turn, marked as one whose turn may have run
 // unseen, back as a cut turn, and keeps the process (secondWaitGivesBackACutTurn). The daemon then
 // restarts before any let-go, and a let-go of the process comes before the task's next take: the
 // restored claim's reconnect deadline, a death, or a held stale-plugin relaunch. The let-go's
@@ -694,7 +695,7 @@ func TestTurnLogPinnedMessagesAreUnchanged(t *testing.T) {
 		takeUndecidedLine: undecidedLiteral,
 		takenBackLine:     takenBackLiteral,
 		taskFinishedLine:  finishedLine,
-		takeChargedLine:   takeChargeLiteral,
+		takeWaitEndedLine: takeWaitEndedText,
 		viewCutLine:       viewCutLiteral,
 		viewWholeLine:     viewWholeLiteral,
 	} {
@@ -728,7 +729,7 @@ func TestTurnLogPinnedMessagesAreUnchanged(t *testing.T) {
 		lines []string
 	}{
 		{h, []string{startedLine, endedLine, writtenLine, seenLiteral, deletedLine, answeredLine, takenBackLiteral,
-			finishedLine, takeChargeLiteral}},
+			finishedLine, takeWaitEndedText}},
 		{dies, []string{"supervise: process died"}},
 		{reconnects, []string{viewCutLiteral, viewWholeLiteral}},
 	} {

@@ -408,11 +408,11 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	return m.launch(ctx, noEnd)
 }
 
-const takeChargedLine = "supervise: a take's wait is charged"
+const takeWaitEndedLine = "supervise: a take's wait ended"
 
 // chargeTake uses the prompt budgets but records the take wait and its bound.
 func (m *Machine) chargeTake(ctx context.Context, o runtime.Outcome, wait, why string) error {
-	m.log.Warn(takeChargedLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why)
+	m.log.Warn(takeWaitEndedLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why)
 	return m.chargePrompt(ctx, o)
 }
 

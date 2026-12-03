@@ -551,7 +551,7 @@ func TestTakeAfterAProviderErrorCarriesItsNote(t *testing.T) {
 }
 
 // A take from a claim a restart restored working, holding an owed task no take of it accepted,
-// whose turn this daemon has heard nothing of, is the worker's word that its host is idle (R3):
+// whose turn this daemon has heard nothing of, is the worker's word that its host is idle:
 // it is accepted, and the turn that follows is the take's own.
 func TestTakeFromAClaimRestoredWorkingIsTheWorkersWordThatItIsIdle(t *testing.T) {
 	restored := fixture(StateWorking)
@@ -1118,7 +1118,7 @@ const (
 	undecidedLiteral  = "supervise: a take could not be decided or recorded; it is refused at its revision, and the value is written again under its number once the task is free to take"
 	takenBackLiteral  = "supervise: a task was taken back"
 	finishedLine      = "supervise: a task was finished"
-	takeChargeLiteral = "supervise: a take's wait is charged"
+	takeWaitEndedText = "supervise: a take's wait ended"
 )
 
 // decisionFailsHarness is a ready claim queued a phase task whose take's decision fails: the
@@ -1272,11 +1272,11 @@ const (
 	turnStartBound = 1500 * time.Second
 )
 
-// withWaits sets R5's two bounds on deps, as the daemon sets them from its configuration.
+// withWaits sets Timeouts.Take and Timeouts.TurnStart, as the daemon sets them from its configuration.
 func withWaits(d *Deps) { d.Timeouts.Take, d.Timeouts.TurnStart = takeBound, turnStartBound }
 
-// waitsHarness is newHarness with R5's two bounds set, and whatever else set changes of the
-// machine's deps before it is built.
+// waitsHarness is newHarness with the take and turn-start bounds set, and whatever else set
+// changes of the machine's deps before it is built.
 func waitsHarness(t *testing.T, set ...func(*Deps)) *takeHarness {
 	t.Helper()
 	return newTakeHarnessOf(t, queuedClaim(), append([]func(*Deps){withWaits}, set...)...)
