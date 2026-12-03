@@ -1,5 +1,13 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { type ReactNode, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { useSettled } from "../../hooks/useSettled";
 import {
@@ -143,6 +151,71 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
     }
     return pills;
   }, [engine, issue, text, reading]);
+}
+
+/** The events a press ends at, each read on the window: its `pointerup`; its `pointercancel`,
+ *  which a press the browser cancels sends in place of a release, as a touch it turns into a
+ *  scroll does; and its `contextmenu`, since a menu that opens as the button goes down takes the
+ *  `pointerup` itself. */
+const PRESS_ENDS = ["pointerup", "pointercancel", "contextmenu"] as const;
+
+/**
+ * The draft's pills as the composer draws them (`drawn`), and what it calls as a pointer goes
+ * down in it (`holdThroughPress`). While a press that began in the composer is down, the pills
+ * stay as they were drawn when it began, and the pills read meanwhile (`useDraftPills`) are drawn
+ * once the press has ended and its click has run.
+ *
+ * The pills come once the typing has rested and the page's reads have answered, which can be
+ * while a press is down. The References section (`DraftPills`) stands above the upload's refusal
+ * and Send, so one drawn then moves every control under it, an upload's Retry and Send among
+ * them, from under the pointer: the pointer goes down on one control and comes up on another,
+ * and the click goes to neither.
+ *
+ * The press's end is read on the window in the capture phase (`PRESS_ENDS`), so it is read
+ * wherever the pointer comes up and whatever stops the event on its way. A mouse press's click
+ * is dispatched after its `pointerup` in the same task, so the pills are let go one task later,
+ * and the listeners go with them. A press that begins while the pills are held keeps them held
+ * until its own end. A press that sends the page none of those events keeps them held until the
+ * next one the window reads.
+ */
+export function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
+  readonly drawn: readonly ReferencePill[];
+  readonly holdThroughPress: () => void;
+} {
+  const [held, setHeld] = useState<readonly ReferencePill[]>();
+  const drawn = held ?? pills;
+  // The pills on screen, set as each render is committed: a press holds what the reader sees,
+  // and the handler below is one function for the composer's whole life.
+  const onScreen = useRef(drawn);
+  useLayoutEffect(() => {
+    onScreen.current = drawn;
+  }, [drawn]);
+  // What stops following the press under way, drawing nothing: it takes the listeners off the
+  // window and drops the release that press's end has queued.
+  const stopFollowing = useRef<(() => void) | undefined>(undefined);
+  const holdThroughPress = useCallback(() => {
+    // A press that begins while the pills are held takes the hold over, so a release the press
+    // before it queued does not let them go under this one.
+    stopFollowing.current?.();
+    setHeld(onScreen.current);
+    let release: number | undefined;
+    const stop = () => {
+      window.clearTimeout(release);
+      for (const end of PRESS_ENDS) window.removeEventListener(end, ended, true);
+      stopFollowing.current = undefined;
+    };
+    const ended = () => {
+      release ??= window.setTimeout(() => {
+        stop();
+        setHeld(undefined);
+      }, 0);
+    };
+    for (const end of PRESS_ENDS) window.addEventListener(end, ended, true);
+    stopFollowing.current = stop;
+  }, []);
+  // A composer that goes while its pills are held takes the listeners and the release with it.
+  useEffect(() => () => stopFollowing.current?.(), []);
+  return { drawn, holdThroughPress };
 }
 
 /** A pill drawn by the renderer's own portal content (`RefLink`) inside the pill's link, so it

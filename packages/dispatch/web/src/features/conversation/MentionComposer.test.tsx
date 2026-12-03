@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { DispatchWritingBox } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a key and an edit into the control a send holds disabled, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a key and an edit into the control a send holds disabled, the same-batch pairs inside act, a press held down while the clock moves, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { createRef, type ReactNode, useState } from "react";
@@ -469,6 +469,72 @@ test("an emptied draft takes its pills with it at once", async () => {
     ]);
     await user.clear(field);
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+// A press under way keeps the pills as they were drawn when it began. The reading settles while
+// the pointer is down on Send, and the References section it brings, which would move Send from
+// under the pointer, is drawn a task after the pointer comes up: a mouse press's click follows
+// its pointerup in the same task, so it has run by then. The clock is the test's, so the reading
+// settles inside the press, and the task after the release runs only when the row moves the clock.
+test("pills the draft's reading draws while a press is down wait until that press's click has run", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.paste("See CORE-2");
+    const send = screen.getByRole("button", { name: "Send" });
+    // user-event lets the clock through as each of its calls ends, so a release it sent would
+    // run the task after it in the same call: the press is fired, which moves no clock.
+    fireEvent.pointerDown(send);
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    // The same press's release, fired as its start is.
+    fireEvent.pointerUp(send);
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    await jump(1);
+    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([
+      { href: "/issues/CORE-2", name: "CORE-2 Warm the cache" },
+    ]);
+  } finally {
+    realClock();
+    view.unmount();
+  }
+});
+
+// Where the context menu opens as the right button goes down, the menu takes the pointerup, so
+// the page hears the press go down and the contextmenu and nothing after them. The press ends
+// there: the pills it held are drawn a task after the contextmenu, rather than staying as they
+// were until some later press is released.
+test("a press whose context menu takes its pointerup lets go of the pills a task after the menu", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.paste("See CORE-2");
+    // user-event sends no contextmenu without a pointerup, and lets the clock through as each
+    // of its calls ends.
+    fireEvent.pointerDown(field, { button: 2 });
+    await settleRefPickerSearch("fake");
+    await tick(20);
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    // The same press's menu, fired as its start is.
+    fireEvent.contextMenu(field, { button: 2 });
+    expect(screen.queryByRole("region", { name: "References" })).toBeNull();
+    await jump(1);
+    expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([
+      { href: "/issues/CORE-2", name: "CORE-2 Warm the cache" },
+    ]);
   } finally {
     realClock();
     view.unmount();

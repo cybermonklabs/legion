@@ -137,7 +137,7 @@ import {
   plainDelivery,
   TITLES_JOINER,
 } from "./delivery";
-import { DraftPills, draftSource, useDraftPills } from "./draft-pills";
+import { DraftPills, draftSource, useDraftPills, usePillsHeldThroughPress } from "./draft-pills";
 import type { HeldSend } from "./held-sends";
 import { DraftOffer, KeptDraftOffers } from "./KeptDraftOffers";
 import { type GoneReplyWords, type KeptReplyWords, keptAwayLine } from "./KeptReply";
@@ -989,6 +989,10 @@ export function MentionComposer({
   // with the record the write will have (`draftSource`). A compact box - an inline reply, an
   // edit - and the issue page's line show no pills and ask nothing for them.
   const pills = useDraftPills(compact || outlined ? "" : body, draftSource(owner, replyTo, anchor));
+  // A press that begins in the composer keeps them as they are drawn until its click has run
+  // (`usePillsHeldThroughPress`): a References section drawn while the press is down would move
+  // an upload's Retry and Send from under the pointer.
+  const pillsThroughPress = usePillsHeldThroughPress(pills);
   const editBody = edit?.body;
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
@@ -2267,7 +2271,7 @@ export function MentionComposer({
           <p className={`text-xs ${textMutedOnSurfaceMuted}`}>
             Paste or drop a picture to show it inline, or any other file to attach it.
           </p>
-          <DraftPills pills={pills} />
+          <DraftPills pills={pillsThroughPress.drawn} />
         </>
       )}
       {sendState}
@@ -2317,6 +2321,7 @@ export function MentionComposer({
       aria-label={outline?.names?.form ?? "Comment composer"}
       className={outlined ? pageComposer.box : composerFormClass}
       data-issue-composer={outlined ? "" : undefined}
+      onPointerDownCapture={pillsThroughPress.holdThroughPress}
       onSubmit={submit}
       ref={formRef}
     >
