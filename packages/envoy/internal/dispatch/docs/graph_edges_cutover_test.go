@@ -374,7 +374,7 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy, movedBy string, wa
 		if marker, own := statedRowTests[declared.projects]; own {
 			test = marker
 		}
-		if !test.MatchString(arm.text) {
+		if !test.MatchString(strings.Join(strings.Fields(arm.text), " ")) {
 			t.Errorf("arm %d (%s) over the moved kind %s carries no `%s` test, so it answers rows the store answers too:\n%s",
 				index+1, arm.relation, declared.projects, test, arm.text)
 		}
@@ -445,7 +445,7 @@ func requireTheStatedArmsTestTheirRows(t *testing.T, read []graphEdgesArm) {
 		if !known {
 			t.Fatalf("arm %d (%s) is declared stated as %s, which names no per-row test", index+1, read[index].relation, declared.stated)
 		}
-		if !test.MatchString(read[index].text) {
+		if !test.MatchString(strings.Join(strings.Fields(read[index].text), " ")) {
 			t.Errorf("arm %d (%s), whose rows the store answers as %s while they carry their marker, carries no `%s` test, so it answers rows the store answers too:\n%s",
 				index+1, read[index].relation, declared.stated, test, read[index].text)
 		}
