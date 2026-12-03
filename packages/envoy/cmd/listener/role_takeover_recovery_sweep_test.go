@@ -202,8 +202,7 @@ collect:
 
 func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
 	// Not parallel: this control starts a three-server NATS cluster.
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	rig, cluster := newRecoveryCrashRig(t)
 	stream, err := rig.harness.client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the recovery stream: %v", err)
@@ -240,8 +239,7 @@ func TestTakeoverClaimDrainUsesClaimTimeInsteadOfRecordRefresh(t *testing.T) {
 
 func TestTakeoverRecoveryClaimDrainLeavesPostHourTraversalToTheSweep(t *testing.T) {
 	// Not parallel: this control starts a three-server NATS cluster.
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	rig, cluster := newRecoveryCrashRig(t)
 	const previous, role = "ses_recovery_claim_drain_previous", "recovery-claim-drain"
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -271,8 +269,7 @@ func TestTakeoverRecoveryClaimDrainLeavesPostHourTraversalToTheSweep(t *testing.
 
 func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.T) {
 	// Not parallel: this proof starts a three-server NATS cluster.
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	rig, _ := newRecoveryCrashRig(t)
 	const previous, holder, role = "ses_recovery_refreshed_previous", "ses_recovery_refreshed_holder", "recovery-refreshed-record"
 	rig.gone(previous)
 	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
@@ -351,8 +348,7 @@ func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.
 
 func TestTakeoverRecoveryReservesBothLastSequenceRequests(t *testing.T) {
 	// Not parallel: this proof starts a three-server NATS cluster.
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	rig, cluster := newRecoveryCrashRig(t)
 	const previous, holder, role = "ses_recovery_request_previous", "ses_recovery_request_holder", "recovery-request-reservation"
 	rig.gone(previous)
 	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
@@ -790,8 +786,7 @@ func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
 
 func TestTakeoverRecoveryPlantedPastNextAddsOneAPIErrors(t *testing.T) {
 	// Not parallel: this control reads every server's monitoring endpoint.
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	rig, cluster := newRecoveryCrashRig(t)
 	before := recoveryClusterAPIErrors(t, cluster)
 	response, err := rig.lane.Request("$JS.API.STREAM.MSG.GET."+bus.Stream,
 		[]byte(`{"seq":1,"next_by_subj":"notifications.agent.r17-planted-empty"}`), 5*time.Second)
@@ -818,8 +813,7 @@ func TestTakeoverRecoveryPlantedPastNextAddsOneAPIErrors(t *testing.T) {
 
 func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []recoveryCohortPass {
 	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	rig, cluster := newRecoveryCrashRig(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	claimedAt := rig.clock.Now().Add(-age).UnixMilli()
