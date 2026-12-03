@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   ACCEPT_WINDOW,
   DAY,
-  INBOX_PRESS_ROUTES,
   ISSUE_RUM_VIEW,
   type JournalEvent,
   LIVE_RUM_VIEW,
@@ -150,6 +150,8 @@ const firstScreens = [
   ["live-first", "dispatch.first-screen", live, undefined, 70],
 ] as const;
 
+const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
+
 const namedPresses = [
   ["inbox-open", "dispatch.inbox.open", "/", ROUTES.ask, "GET", 200, 20, undefined],
   ["issue-a-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 40, issues[0]],
@@ -206,7 +208,7 @@ function pressServerBase(step: (typeof namedPresses)[number][0]): number {
   return 10;
 }
 
-function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number] = ROUTES.ask) {
+function pressExamples(n: number, inboxRoute: (typeof inboxPressRoutes)[number] = ROUTES.ask) {
   const at = window.from + 5000 * n;
   return namedPresses.flatMap(
     ([step, name, view, defaultRoute, method, status, offset, key], i) => {
@@ -810,6 +812,18 @@ test("press projection keeps only approved IDs, route roles and timing fields", 
   ]) {
     expect(projectRequest({ ...raw, jsonPayload: { ...jsonPayload, ...patch } })).toBeUndefined();
   }
+  for (const patch of [
+    { request_id: undefined },
+    { request_id: "not-a-timing-id" },
+    { method: "POST" },
+    { caller_kind: "session" },
+    { aborted: true },
+    { route: ROUTES.inbox, path: ROUTES.inbox },
+  ]) {
+    expect(
+      projectRequest({ ...raw, jsonPayload: { ...fields, status: 304, ...patch } })
+    ).toBeUndefined();
+  }
   const serialized = JSON.stringify(structured);
   expect(serialized).not.toContain(jsonPayload.path);
   expect(serialized).not.toContain("private");
@@ -997,8 +1011,8 @@ function fixtureAccessFilters(from: string, to: string) {
     const pattern = `(^| )${fold ? `(?i:${literal})` : literal}( |$)`;
     return `(textPayload =~ ${JSON.stringify(pattern)} OR jsonPayload.${field}="${value}")`;
   };
-  const match = (clauses: string[], method: string, caller: string, status: number) =>
-    `((${clauses.join(" OR ")}) AND ${term("method", method)} AND ${term("caller_kind", caller)} AND (${term("status", String(status))} OR jsonPayload.status=${status}))`;
+  const match = (clauses: string[], method: string, caller: string, status: number, extra = "") =>
+    `((${clauses.join(" OR ")}) AND ${term("method", method)} AND ${term("caller_kind", caller)} AND (${term("status", String(status))} OR jsonPayload.status=${status})${extra})`;
   const prefix =
     `resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND timestamp >= "${from}" AND timestamp < "${to}" AND ` +
     '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND';
@@ -1022,9 +1036,17 @@ function fixtureAccessFilters(from: string, to: string) {
     match([route(ROUTES.accept)], "POST", "session", 200),
     match([route(ROUTES.acceptV2)], "PUT", "session", 200),
   ];
+  const revalidation = match(
+    inboxPressRoutes.map(route),
+    "GET",
+    "user",
+    304,
+    ' AND (textPayload:" request_id=" OR jsonPayload.request_id:*)'
+  );
   return {
     first: `${prefix} (${firstScreen})`,
     supplement: `${prefix} (${supplement.join(" OR ")})`,
+    telemetrySupplement: `${prefix} (${supplement.join(" OR ")} OR ${revalidation})`,
   };
 }
 
@@ -1452,7 +1474,7 @@ const [resource, action, filter, ...flags] = process.argv.slice(2);
 if (resource !== "logging" || action !== "read") process.exit(1);
 if (flags.includes("--view=fixture-view")) {
   if (filter === ${JSON.stringify(requestFilters.first)}) console.log("[]");
-  else if (filter === ${JSON.stringify(requestFilters.supplement)}) {
+  else if (filter === ${JSON.stringify(requestFilters.telemetrySupplement)}) {
     console.log(${JSON.stringify(JSON.stringify(requests))});
   } else process.exit(1);
 } else {
@@ -1618,7 +1640,13 @@ test("Cloud and file reads time exact press joins and attribute historical issue
   const postExamples = Array.from({ length: 40 }, (_, i) =>
     pressExamples(i + 1, ROUTES.live)
   ).flat();
-  const postRequests = postExamples.map(({ request }) => request);
+  // Revalidate the configured login's p90 Inbox press on a route the first screen also reads.
+  const postRequests = postExamples.map(({ request }) =>
+    request.insertId === "press-inbox-open-18"
+      ? { ...request, jsonPayload: { ...request.jsonPayload, status: 304 } }
+      : request
+  );
+  const revalidation = required(postRequests.find(({ jsonPayload }) => jsonPayload.status === 304));
   const askLists = Object.fromEntries(
     issues.map((key) => [
       `${origin}/api/v1/issues/${key}/asks?state=all`,
@@ -1640,7 +1668,7 @@ test("Cloud and file reads time exact press joins and attribute historical issue
   );
   const historicalRequests = [
     ...postRequests.filter(({ jsonPayload }) => jsonPayload.method === "POST"),
-    ...INBOX_PRESS_ROUTES.flatMap((route) =>
+    ...inboxPressRoutes.flatMap((route) =>
       Array.from({ length: 40 }, (_, i) => required(pressExamples(i + 1, route)[0]).request)
     ),
     ...[uuid(9001), uuid(9002), "private-not-an-id"].map((id, i) => ({
@@ -1667,13 +1695,17 @@ test("Cloud and file reads time exact press joins and attribute historical issue
     stamp(window.from - 20_000),
     stamp(window.to + ACCEPT_WINDOW)
   );
-  const isSharedRead = ({ jsonPayload }: { jsonPayload: { method: string; route: string } }) =>
-    jsonPayload.method === "GET" && jsonPayload.route === ROUTES.live;
+  const isSharedRead = ({
+    jsonPayload,
+  }: {
+    jsonPayload: { method: string; route: string; status: number };
+  }) =>
+    jsonPayload.method === "GET" && jsonPayload.route === ROUTES.live && jsonPayload.status === 200;
   const responses = {
     [historyFilters.first]: historicalRequests.filter(isSharedRead),
     [historyFilters.supplement]: historicalRequests.filter((entry) => !isSharedRead(entry)),
     [postFilters.first]: postRequests.filter(isSharedRead),
-    [postFilters.supplement]: postRequests.filter((entry) => !isSharedRead(entry)),
+    [postFilters.telemetrySupplement]: postRequests.filter((entry) => !isSharedRead(entry)),
   };
   const gcloud = join(directory, "gcloud");
   const git = join(directory, "git");
@@ -1738,7 +1770,15 @@ globalThis.fetch = async (url, options) => {
     ),
     Bun.write(offline, NO_EXTERNAL_IO),
     Bun.write(postFile, postRequests.map(slogLine).join("\n")),
-    Bun.write(historicalFile, historicalRequests.map(slogLine).join("\n")),
+    Bun.write(
+      historicalFile,
+      [
+        ...historicalRequests,
+        { ...revalidation, jsonPayload: { ...revalidation.jsonPayload, web_build: undefined } },
+      ]
+        .map(slogLine)
+        .join("\n")
+    ),
   ]);
   await Promise.all([chmod(gcloud, 0o755), chmod(git, 0o755)]);
   const post = postRollFlags(origin, merge, server);
@@ -1839,7 +1879,7 @@ globalThis.fetch = async (url, options) => {
         expect(evidence).toContain(`insertId="${ranked.insertId}"`);
         expect(evidence).toContain(`@context.request_id:${ranked.jsonPayload.request_id}`);
       }
-      for (const endpoint of step === "inbox-open" ? INBOX_PRESS_ROUTES : [route]) {
+      for (const endpoint of step === "inbox-open" ? inboxPressRoutes : [route]) {
         const part = `Server ${method} ${endpoint}`;
         const cloudRow = timingRow(historyCloud.stdout, title, part, cohort);
         const fileRow = timingRow(historyLocal.stdout, title, part, cohort);
@@ -1861,14 +1901,16 @@ globalThis.fetch = async (url, options) => {
       );
     }
   }
-  expect(
-    timingRow(
-      historyCloud.stdout,
-      "Agent live first screen",
-      "Server GET session messages",
-      "All people"
-    )
-  ).toContain("| 40 | 30.5 | 46 | 50 |");
+  for (const run of [postCloud, postLocal]) {
+    expect(
+      timingRow(run.stdout, "Agent live first screen", "Server GET session messages", "All people")
+    ).toContain("| 39 | 31 | 47 | 50 |");
+  }
+  for (const run of [historyCloud, historyLocal]) {
+    expect(
+      timingRow(run.stdout, "Agent live first screen", "Server GET session messages", "All people")
+    ).toContain("| 40 | 30.5 | 46 | 50 |");
+  }
   expect(deliveryRow(historyCloud.stdout, deliveryParts[0], "All people")).toContain(
     "| 0 | — | — | — |"
   );

@@ -142,7 +142,7 @@ const maxPluginReceiptToAcceptMS = 60_000
 var envoyStoreTimeRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
-	if input == nil || len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
+	if len(input.EnvoyStoredAt) == 0 || len(input.PluginReceiptToAcceptMS) == 0 {
 		return time.Time{}, 0
 	}
 	var stamp string
@@ -206,7 +206,8 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.acceptDeliveryAs(w, r, actor, &input)
+	storedAt, elapsedMs := input.logTiming()
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
 }
 
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
@@ -214,7 +215,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 // who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
 // attempt with the message's stored body, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input *acceptDeliveryInput) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -340,7 +341,6 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	storedAt, elapsedMs := input.logTiming()
 	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
 	if s.deliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {

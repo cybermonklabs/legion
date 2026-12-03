@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import { DISPATCH_TIMING_ID_HEADER } from "@legion/contracts/dispatch-api-limits";
 
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import {
   beginNamedPress,
-  DISPATCH_TIMING_ID,
   identifyBrowserUser,
   registerNamedWrite,
   startBrowserVisit,
@@ -46,7 +46,7 @@ test("a named comment whose saved row a live update drew before the POST answere
     );
   };
   const saved = (id: string) =>
-    Response.json({ id }, { headers: { [DISPATCH_TIMING_ID]: timingId }, status: 201 });
+    Response.json({ id }, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 });
   const draw = (id: string) => {
     const row = document.createElement("div");
     row.dataset.issueCommentResult = id;

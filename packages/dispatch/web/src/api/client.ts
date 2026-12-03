@@ -26,13 +26,15 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_ASKS_HEADER,
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+  DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
 import {
   cancelNamedWriteResult,
-  DISPATCH_TIMING,
-  DISPATCH_TIMING_ID,
   finishNamedRequest,
   type InboxPressRoute,
   type NamedPress,
@@ -737,7 +739,7 @@ export function agentMessageRequest(
 ) {
   return writeRequest(
     "post",
-    "/api/v1/agents/{session_id}/messages",
+    DISPATCH_TIMING_POST_ROUTES["dispatch.agent-live.send"],
     { session_id: sessionID },
     input
   );
@@ -1018,7 +1020,7 @@ export class DispatchApiClient {
                 timing.press,
                 timing.route,
                 timing.attemptAt,
-                response.headers.get(DISPATCH_TIMING_ID)
+                response.headers.get(DISPATCH_TIMING_ID_HEADER)
               );
               if (sendKey !== undefined) recordNamedWriteAnswer(timing.press, result);
             } else {
@@ -1110,7 +1112,7 @@ export class DispatchApiClient {
       try {
         const named = timing !== undefined && prepareNamedRequest(timing.press);
         const outgoing: RequestInit = named
-          ? { ...sent, headers: [...sent.headers, [DISPATCH_TIMING, "1"]] }
+          ? { ...sent, headers: [...sent.headers, [DISPATCH_TIMING_HEADER, "1"]] }
           : sent;
         if (timing !== undefined) {
           timing.attemptAt = named ? startNamedRequest(timing.press) : undefined;
@@ -1673,7 +1675,7 @@ export class DispatchApiClient {
   }
 
   answerAsk(id: string, input: Body<"/api/v1/asks/{id}/answer", "post">, bounds: WriteBounds) {
-    const route = "/api/v1/asks/{id}/answer";
+    const route = DISPATCH_TIMING_POST_ROUTES["dispatch.issue.answer"];
     return this.send(writeRequest("post", route, { id }, input), bounds, route);
   }
 
@@ -1685,7 +1687,7 @@ export class DispatchApiClient {
   }
 
   getAsk(id: string, press?: NamedPress) {
-    return this.#inboxRead("/api/v1/asks/{id}", { id }, undefined, press);
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
@@ -1742,7 +1744,7 @@ export class DispatchApiClient {
     press?: NamedPress
   ): Promise<CommentWithTrees[]> {
     const answer = await this.#inboxRead(
-      "/api/v1/issues/{key}/comments",
+      DISPATCH_TIMING_GET_ROUTES.issueComments,
       { key },
       { artifact },
       press
@@ -1776,7 +1778,7 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/comments", "post">,
     bounds: WriteBounds
   ) {
-    const route = "/api/v1/issues/{key}/comments";
+    const route = DISPATCH_TIMING_POST_ROUTES["dispatch.issue.comment"];
     return this.send(writeRequest("post", route, { key }, input), bounds, route);
   }
 
@@ -1843,13 +1845,13 @@ export class DispatchApiClient {
     return this.send(
       agentMessageRequest(sessionID, input),
       bounds,
-      "/api/v1/agents/{session_id}/messages"
+      DISPATCH_TIMING_POST_ROUTES["dispatch.agent-live.send"]
     );
   }
 
   listAgentMessages(sessionID: string, press?: NamedPress) {
     return this.#inboxRead(
-      "/api/v1/agents/{session_id}/messages",
+      DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
       press
@@ -1888,7 +1890,7 @@ export class DispatchApiClient {
    *  with its deliveries and its replies. */
   async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
     const answer = await this.#inboxRead(
-      "/api/v1/issues/{key}/messages",
+      DISPATCH_TIMING_GET_ROUTES.issueMessages,
       { key },
       undefined,
       press
@@ -2125,7 +2127,7 @@ export class DispatchApiClient {
   }
 
   listArtifactComments(id: string, press?: NamedPress) {
-    return this.#inboxRead("/api/v1/artifacts/{id}/comments", { id }, undefined, press);
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.artifactComments, { id }, undefined, press);
   }
 
   createArtifactComment(

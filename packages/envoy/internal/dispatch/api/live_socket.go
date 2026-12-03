@@ -263,7 +263,7 @@ func (socket *liveSocket) receivePong(payload string, at time.Time, wait time.Du
 		}
 		socket.pingSent = time.Time{}
 	}
-	// As before, even an unsolicited pong keeps a healthy connection alive. Only an exact
+	// Even an unsolicited pong keeps a healthy connection alive. Only an exact
 	// match measures RTT.
 	socket.endReadsInLocked(wait)
 }

@@ -96,11 +96,6 @@ const fieldBytes = 256
 // still reads.
 const StatusClientClosed = 499
 
-const (
-	browserTimingHeader   = "Dispatch-Timing"
-	browserTimingIDHeader = "Dispatch-Timing-Id"
-)
-
 // callerKey carries the request's recorder, which the authentication layer names the caller on.
 // A nil *recorder under it masks the request's recorder (Detached).
 type callerKey struct{}
@@ -133,8 +128,9 @@ type recorder struct {
 	written        int64
 	// Browser timing is opt-in. Only the final writer assigns the ID, outside the keyed answer
 	// whose headers a replay keeps.
-	browserTiming   bool
-	browserTimingID string
+	browserTiming    bool
+	browserTimingGET bool
+	browserTimingID  string
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -209,8 +205,12 @@ func (rec *recorder) WriteHeader(status int) {
 // startResponse records the first final status just before the response headers go out.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
-	if !rec.browserTiming || status < http.StatusOK || status >= http.StatusMultipleChoices ||
-		rec.closedByClient || rec.request.Err() != nil {
+	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
+		return
+	}
+	// A browser revalidating a cached response must replace its old timing ID.
+	if (status < http.StatusOK || status >= http.StatusMultipleChoices) &&
+		!(rec.browserTimingGET && status == http.StatusNotModified) {
 		return
 	}
 	rec.mu.Lock()
@@ -224,7 +224,7 @@ func (rec *recorder) startResponse(status int) {
 		return
 	}
 	rec.browserTimingID = uuid.NewString()
-	header.Set(browserTimingIDHeader, rec.browserTimingID)
+	header.Set(contracts.DispatchTimingIDHeader, rec.browserTimingID)
 }
 
 func (rec *recorder) Write(body []byte) (int, error) {
@@ -339,10 +339,11 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
 	start := clk.Now()
 	rec := &recorder{
-		ResponseWriter: w,
-		kind:           KindAnonymous,
-		request:        r.Context(),
-		browserTiming:  wantsBrowserTiming(r, route),
+		ResponseWriter:   w,
+		kind:             KindAnonymous,
+		request:          r.Context(),
+		browserTiming:    wantsBrowserTiming(r, route),
+		browserTimingGET: r.Method == http.MethodGet,
 	}
 	completed := false
 	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
@@ -637,8 +638,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
-	if rec.browserTimingID != "" && kind == KindUser && status >= http.StatusOK &&
-		status < http.StatusMultipleChoices && !aborted && rec.request.Err() == nil {
+	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, "request_id", rec.browserTimingID)
 	}
 	if aborted {
@@ -650,26 +650,11 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 // wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.
 // No caller-supplied value becomes part of the ID.
 func wantsBrowserTiming(r *http.Request, route string) bool {
-	values := r.Header.Values(browserTimingHeader)
+	values := r.Header.Values(contracts.DispatchTimingHeader)
 	if len(values) != 1 || values[0] != "1" {
 		return false
 	}
-	switch r.Method {
-	case http.MethodGet:
-		switch route {
-		case "/api/v1/asks/{id}", "/api/v1/artifacts/{id}/comments",
-			"/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages",
-			"/api/v1/agents/{session_id}/messages":
-			return true
-		}
-	case http.MethodPost:
-		switch route {
-		case "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments",
-			"/api/v1/agents/{session_id}/messages":
-			return true
-		}
-	}
-	return false
+	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
 // peerAddress is the connection's own address without its port: the hop that reached Dispatch,

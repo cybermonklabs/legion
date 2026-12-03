@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -440,7 +441,7 @@ func (w *timingResponseWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseRecorder, body)
 }
 
-func TestBrowserTimingIDJoinsOnlySuccessfulPersonRequests(t *testing.T) {
+func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 	const suppliedID = "6b8adbc8-9422-4055-9250-4d858c646d17"
 	const read = "/api/v1/asks/{id}"
 	const write = "/api/v1/issues/{key}/comments"
@@ -452,7 +453,12 @@ func TestBrowserTimingIDJoinsOnlySuccessfulPersonRequests(t *testing.T) {
 		replayed, want            bool
 	}{
 		{"read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
 		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
+		{"not modified POST", http.MethodPost, write, KindUser, []string{"1"}, http.StatusNotModified, false, false},
+		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},
+		{"not modified without a person", http.MethodGet, read, KindAnonymous, []string{"1"}, http.StatusNotModified, false, false},
+		{"not modified replay", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, true, false},
 		{"legacy header alone", http.MethodGet, read, KindUser, nil, http.StatusOK, false, false},
 		{"raw text", http.MethodGet, read, KindUser, []string{"caller text"}, http.StatusOK, false, false},
 		{"wrong value", http.MethodGet, read, KindUser, []string{"01"}, http.StatusOK, false, false},
@@ -468,9 +474,9 @@ func TestBrowserTimingIDJoinsOnlySuccessfulPersonRequests(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			logged := capture(t)
 			request := httptest.NewRequest(tt.method, "/fixture", nil)
-			request.Header.Set("Dispatch-Timing-Id", suppliedID)
+			request.Header.Set(contracts.DispatchTimingIDHeader, suppliedID)
 			for _, value := range tt.values {
-				request.Header.Add("Dispatch-Timing", value)
+				request.Header.Add(contracts.DispatchTimingHeader, value)
 			}
 			response := httptest.NewRecorder()
 			HandlerFunc(tt.route, func(w http.ResponseWriter, r *http.Request) {
@@ -491,7 +497,7 @@ func TestBrowserTimingIDJoinsOnlySuccessfulPersonRequests(t *testing.T) {
 			if strings.Contains(got, suppliedID) || strings.Contains(got, "caller text") {
 				t.Fatalf("request header text reached the log: %s", got)
 			}
-			ids := result.Header.Values("Dispatch-Timing-Id")
+			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
 			if !tt.want {
 				if len(ids) != 0 || strings.Contains(got, " request_id=") {
 					t.Fatalf("nonjoining request returned %q or logged a timing ID: %s", ids, got)
@@ -567,6 +573,10 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			cancel()
 			w.WriteHeader(http.StatusOK)
 		}, http.StatusOK, false, false},
+		{"client canceled before revalidation", func(w http.ResponseWriter, cancel context.CancelFunc) {
+			cancel()
+			w.WriteHeader(http.StatusNotModified)
+		}, http.StatusNotModified, false, false},
 		{"client canceled after the headers", func(w http.ResponseWriter, cancel context.CancelFunc) {
 			w.WriteHeader(http.StatusOK)
 			cancel()
@@ -581,7 +591,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/asks/fixture", nil)
-			request.Header.Set("Dispatch-Timing", "1")
+			request.Header.Set(contracts.DispatchTimingHeader, "1")
 			response := &timingResponseWriter{ResponseRecorder: httptest.NewRecorder()}
 			handler := HandlerFunc("/api/v1/asks/{id}", func(w http.ResponseWriter, r *http.Request) {
 				Note(r.Context(), KindUser, "fixture")
@@ -596,7 +606,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			if aborted != nil && aborted != http.ErrAbortHandler {
 				t.Fatalf("unexpected panic: %v", aborted)
 			}
-			if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values("Dispatch-Timing-Id")) != 0) {
+			if response.early != nil && (response.early.Get("Link") == "" || len(response.early.Values(contracts.DispatchTimingIDHeader)) != 0) {
 				t.Fatalf("the 103 headers = %v, want Link and no timing ID", response.early)
 			}
 			result := response.Result()
@@ -606,7 +616,7 @@ func TestBrowserTimingIDFollowsTheFinalResponse(t *testing.T) {
 			}
 			got := line(t, logged)
 			carries(t, got, fmt.Sprintf(" status=%d ", tt.status))
-			ids := result.Header.Values("Dispatch-Timing-Id")
+			ids := result.Header.Values(contracts.DispatchTimingIDHeader)
 			if (tt.published && len(ids) != 1) || (!tt.published && len(ids) != 0) {
 				t.Errorf("response timing IDs = %q, want header: %v", ids, tt.published)
 			}

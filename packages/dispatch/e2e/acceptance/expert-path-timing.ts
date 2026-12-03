@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { shellQuote } from "../local-instance-support";
 import {
   ACCEPT_WINDOW,
@@ -6,7 +7,6 @@ import {
   assetPattern,
   commitPattern,
   DAY,
-  INBOX_PRESS_ROUTES,
   inWindow,
   issuePattern,
   type JournalEvent,
@@ -432,23 +432,26 @@ function requestMatch(
   return `(${routes.join(" OR ")}) AND ${logField("method", method)} AND ${logField("caller_kind", kind)} AND (${logField("status", String(status))} OR jsonPayload.status=${status})`;
 }
 
+type RequestLogGroup = "first-screen" | "supplement" | "telemetry-supplement";
+
 function accessFilter(
   log: Logging,
   window: Window,
   issues: ReadOptions["issues"],
-  firstScreen: boolean
+  group: RequestLogGroup
 ): string {
   const prefix = `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request")`;
-  if (firstScreen) {
+  if (group === "first-screen") {
     const reads = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
     for (const key of issues) reads.push(logField("path", `/api/v1/issues/${key}`, true));
     // Keep this predicate identical to the saved historical first-screen read.
     return `${prefix} AND ((${requestMatch(reads, "GET", "user", 200)}))`;
   }
   // The live messages GET belongs to the first group, even when an Inbox press uses it.
+  const timedReads = Object.values(DISPATCH_TIMING_GET_ROUTES);
   const groups = [
     requestMatch(
-      INBOX_PRESS_ROUTES.filter((route) => route !== ROUTES.live).map(logRoute),
+      timedReads.filter((route) => route !== ROUTES.live).map(logRoute),
       "GET",
       "user",
       200
@@ -463,6 +466,12 @@ function accessFilter(
     requestMatch([logRoute(ROUTES.accept)], "POST", "session", 200),
     requestMatch([logRoute(ROUTES.acceptV2)], "PUT", "session", 200),
   ];
+  if (group === "telemetry-supplement") {
+    // Revalidations can supply a press's server time, never a first-screen read.
+    groups.push(
+      `${requestMatch(timedReads.map(logRoute), "GET", "user", 304)} AND (textPayload:" request_id=" OR jsonPayload.request_id:*)`
+    );
+  }
   return `${prefix} AND (${groups.map((group) => `(${group})`).join(" OR ")})`;
 }
 
@@ -490,7 +499,7 @@ async function readRequestGroup(
   log: Logging,
   window: Window,
   issues: ReadOptions["issues"],
-  firstScreen: boolean,
+  group: RequestLogGroup,
   queries: string[],
   projected: RequestRow[]
 ): Promise<void> {
@@ -498,7 +507,7 @@ async function readRequestGroup(
   let to = window.to;
   for (let reads = 0; reads < 128; reads++) {
     const range = { from: window.from, to };
-    const filter = accessFilter(log, range, issues, firstScreen);
+    const filter = accessFilter(log, range, issues, group);
     const { out } = await readCommand(
       ["gcloud", "logging", "read", filter, ...flags],
       "Cloud Logging request read"
@@ -527,7 +536,9 @@ async function readRequestGroup(
     }
     for (let i = 0; i < kept; i++) {
       const row = projectRequest(raw[i]);
-      if (row !== undefined && firstScreenRequest(row, issues) === firstScreen) projected.push(row);
+      if (row !== undefined && firstScreenRequest(row, issues) === (group === "first-screen")) {
+        projected.push(row);
+      }
     }
     const count =
       cutoff === undefined
@@ -548,11 +559,19 @@ async function cloudRequests(
   log: Logging,
   window: Window,
   issues: ReadOptions["issues"],
+  withRum: boolean,
   queries: string[]
 ) {
   const projected: RequestRow[] = [];
-  await readRequestGroup(log, window, issues, true, queries, projected);
-  await readRequestGroup(log, window, issues, false, queries, projected);
+  await readRequestGroup(log, window, issues, "first-screen", queries, projected);
+  await readRequestGroup(
+    log,
+    window,
+    issues,
+    withRum ? "telemetry-supplement" : "supplement",
+    queries,
+    projected
+  );
   return projected;
 }
 
@@ -1019,7 +1038,13 @@ async function run(argv: string[]): Promise<string> {
       "- Request and listener Send logs: local file passed with `--log-file`. No Cloud Logging read."
     );
   } else if (opts.logging !== undefined) {
-    requests = await cloudRequests(opts.logging, requestReadWindow, opts.issues, queries);
+    requests = await cloudRequests(
+      opts.logging,
+      requestReadWindow,
+      opts.issues,
+      opts.rum !== undefined,
+      queries
+    );
     listeners = [];
   } else return fail("Select a request log source.");
   const pairs = matchDeliveryRequests(requests, opts.requestWindow, opts.rum?.build);

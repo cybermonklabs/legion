@@ -848,7 +848,7 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, nil)
+	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0)
 }
 
 // deliveryAttemptV2 is the attempt number names of message messageID, and where the message has no

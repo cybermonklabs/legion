@@ -1,3 +1,8 @@
+import {
+  type DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_POST_ROUTES,
+} from "@legion/contracts/dispatch-api-limits";
+
 import { DISPATCH_TURN_PREFIX, dispatchId } from "../features/agent-view/dispatch-marks";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 
@@ -9,26 +14,14 @@ const FIRST_SCREEN_TARGETS = {
 } as const;
 const FIRST_SCREEN_ELEMENT_WAIT_MS = 1_000;
 
-const WRITE_PRESS_ROUTES = {
-  "dispatch.agent-live.send": "/api/v1/agents/{session_id}/messages",
-  "dispatch.issue.answer": "/api/v1/asks/{id}/answer",
-  "dispatch.issue.comment": "/api/v1/issues/{key}/comments",
-} as const;
-
 export type InboxPressRoute =
-  | "/api/v1/agents/{session_id}/messages"
-  | "/api/v1/artifacts/{id}/comments"
-  | "/api/v1/asks/{id}"
-  | "/api/v1/issues/{key}/comments"
-  | "/api/v1/issues/{key}/messages";
+  (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES];
 
-type WritePressName = keyof typeof WRITE_PRESS_ROUTES;
+type WritePressName = keyof typeof DISPATCH_TIMING_POST_ROUTES;
 type PressName = WritePressName | "dispatch.inbox.open";
-export type PressRoute = InboxPressRoute | (typeof WRITE_PRESS_ROUTES)[WritePressName];
+export type PressRoute = InboxPressRoute | (typeof DISPATCH_TIMING_POST_ROUTES)[WritePressName];
 const PRESS_LIMIT_MS = 15_000;
 const PRESS_LIMIT = 32;
-export const DISPATCH_TIMING = "Dispatch-Timing";
-export const DISPATCH_TIMING_ID = "Dispatch-Timing-Id";
 const TIMING_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 type Screen = keyof typeof FIRST_SCREEN_TARGETS;
@@ -453,7 +446,7 @@ export function takeNamedWrite(key: string, route: string): NamedPress | undefin
   if (
     press === undefined ||
     press.name === "dispatch.inbox.open" ||
-    WRITE_PRESS_ROUTES[press.name] !== route
+    DISPATCH_TIMING_POST_ROUTES[press.name] !== route
   ) {
     return;
   }

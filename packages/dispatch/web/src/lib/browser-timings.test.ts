@@ -1,6 +1,10 @@
 import { expect, jest, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum";
 import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 
 import { realClock } from "../__tests__/fake-clock";
 import { nextFrame } from "../__tests__/frames";
@@ -10,8 +14,6 @@ import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
   captureNamedAnswer,
-  DISPATCH_TIMING,
-  DISPATCH_TIMING_ID,
   displayTiming,
   finishNamedRequest,
   identifyBrowserUser,
@@ -230,7 +232,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
   const body = { body: "Not telemetry", delivery: "steer" } as const;
   const id = "00000000-0000-4000-8000-000000000001";
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-  const timingHeaders = { [DISPATCH_TIMING_ID]: timingId };
+  const timingHeaders = { [DISPATCH_TIMING_ID_HEADER]: timingId };
   const send = (key: string, response: Promise<Response>) => {
     registerNamedWrite(
       key,
@@ -243,8 +245,8 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     );
     return createApiClient((_input, init) => {
       const headers = new Headers(init?.headers);
-      expect(headers.get(DISPATCH_TIMING)).toBe("1");
-      expect(headers.has(DISPATCH_TIMING_ID)).toBe(false);
+      expect(headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
+      expect(headers.has(DISPATCH_TIMING_ID_HEADER)).toBe(false);
       return response;
     }).createAgentMessage(session, body, { key });
   };
@@ -293,9 +295,9 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     const notFresh: [key: string, headers: HeadersInit][] = [
       ["replay", { ...timingHeaders, "Idempotency-Replayed": "?1" }],
       ["old-server", {}],
-      ["invalid-id", { [DISPATCH_TIMING_ID]: "not a UUID" }],
-      ["upper-case-id", { [DISPATCH_TIMING_ID]: timingId.toUpperCase() }],
-      ["multiple-ids", { [DISPATCH_TIMING_ID]: `${timingId}, ${timingId}` }],
+      ["invalid-id", { [DISPATCH_TIMING_ID_HEADER]: "not a UUID" }],
+      ["upper-case-id", { [DISPATCH_TIMING_ID_HEADER]: timingId.toUpperCase() }],
+      ["multiple-ids", { [DISPATCH_TIMING_ID_HEADER]: `${timingId}, ${timingId}` }],
       ["redirect", timingHeaders],
     ];
     for (const [index, [key, headers]] of notFresh.entries()) {
@@ -330,7 +332,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", undefined, undefined, null);
     front.replaceChildren();
-    drawn.resolve(saved(beforeLeaving, { [DISPATCH_TIMING_ID]: confirmedTimingId }));
+    drawn.resolve(saved(beforeLeaving, { [DISPATCH_TIMING_ID_HEADER]: confirmedTimingId }));
     await confirming;
     expect(mark).toHaveBeenCalledTimes(2);
     expect(mark).toHaveBeenLastCalledWith(
@@ -398,7 +400,7 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
           { status: 404 }
         );
       }
-      return Response.json(answer, { headers: { [DISPATCH_TIMING_ID]: timingId } });
+      return Response.json(answer, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
     },
     undefined,
     async () => {}
@@ -418,8 +420,13 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
     expect((await client.getAsk("fixture", retried)).ask.id).toBe(answer.ask.id);
     expect(retried?.attempted).toBe(true);
     expect(retried?.request).toBeUndefined();
-    expect(requests.map((headers) => headers.get(DISPATCH_TIMING))).toEqual([null, "1", "1", null]);
-    expect(requests.some((headers) => headers.has(DISPATCH_TIMING_ID))).toBe(false);
+    expect(requests.map((headers) => headers.get(DISPATCH_TIMING_HEADER))).toEqual([
+      null,
+      "1",
+      "1",
+      null,
+    ]);
+    expect(requests.some((headers) => headers.has(DISPATCH_TIMING_ID_HEADER))).toBe(false);
   } finally {
     identifyBrowserUser(undefined);
     history.replaceState(null, "", originalURL);

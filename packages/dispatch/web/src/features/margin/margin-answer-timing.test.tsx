@@ -1,4 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  DISPATCH_TIMING_HEADER,
+  DISPATCH_TIMING_ID_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -6,12 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
-import {
-  DISPATCH_TIMING,
-  DISPATCH_TIMING_ID,
-  identifyBrowserUser,
-  startBrowserVisit,
-} from "../../lib/browser-timings";
+import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -94,7 +93,7 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
     if (url.pathname !== answerPath) {
       throw new Error(`unexpected request ${url.pathname}`);
     }
-    return Response.json(answeredAsk, { headers: { [DISPATCH_TIMING_ID]: timingId } });
+    return Response.json(answeredAsk, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId } });
   }
   answerFetch.preconnect = () => {};
   const fetchAnswer = spyOn(globalThis, "fetch").mockImplementation(answerFetch);
@@ -130,7 +129,7 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
       return sent[1];
     });
     expect(write?.method).toBe("POST");
-    expect(new Headers(write?.headers).has(DISPATCH_TIMING)).toBe(false);
+    expect(new Headers(write?.headers).has(DISPATCH_TIMING_HEADER)).toBe(false);
     for (const _ of [0, 1, 2, 3]) await nextFrame();
     expect(mark.mock.calls.map(([name]) => name)).not.toContain("dispatch.issue.answer");
   } finally {

@@ -1,3 +1,8 @@
+import {
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_POST_ROUTES,
+} from "@legion/contracts/dispatch-api-limits";
+
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
 export const LISTENER_SEND = "listener send";
@@ -26,34 +31,18 @@ export const ROUTES = {
   inbox: "/api/v1/inbox",
   replies: "/api/v1/me/replies",
   issue: "/api/v1/issues/{key}",
-  ask: "/api/v1/asks/{id}",
-  askAnswer: "/api/v1/asks/{id}/answer",
-  issueComments: "/api/v1/issues/{key}/comments",
-  issueMessages: "/api/v1/issues/{key}/messages",
-  artifactComments: "/api/v1/artifacts/{id}/comments",
-  live: "/api/v1/agents/{session_id}/messages",
+  ...DISPATCH_TIMING_GET_ROUTES,
+  askAnswer: DISPATCH_TIMING_POST_ROUTES["dispatch.issue.answer"],
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
 } as const;
 
-export const INBOX_PRESS_ROUTES = [
-  ROUTES.ask,
-  ROUTES.issueComments,
-  ROUTES.issueMessages,
-  ROUTES.artifactComments,
-  ROUTES.live,
-] as const;
+const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
 
-export function isInboxPressRoute(route: unknown): route is (typeof INBOX_PRESS_ROUTES)[number] {
-  return INBOX_PRESS_ROUTES.some((allowed) => route === allowed);
+function isInboxPressRoute(route: unknown): route is (typeof inboxPressRoutes)[number] {
+  return inboxPressRoutes.some((allowed) => route === allowed);
 }
-
-export const PRESS_WRITES = {
-  "dispatch.issue.answer": ROUTES.askAnswer,
-  "dispatch.issue.comment": ROUTES.issueComments,
-  "dispatch.agent-live.send": ROUTES.live,
-} as const;
 
 export interface Window {
   from: number;
@@ -263,7 +252,7 @@ export interface RequestRow {
   dbCalls: number | undefined;
   dbWait: number | undefined;
   rosterWait: number | undefined;
-  kind: "read" | "write" | "send" | "accept";
+  kind: "read" | "revalidation" | "write" | "send" | "accept";
   session: string | undefined;
   message: string | undefined;
   envelope: string | undefined;
@@ -291,7 +280,9 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
   let askId: string | undefined;
   let session: string | undefined;
   let message: string | undefined;
-  if (method === "GET" && status === 200 && fields.caller_kind === "user") {
+  const timingId = text(fields.request_id, timingIdPattern);
+  const revalidated = status === 304 && timingId !== undefined && isInboxPressRoute(route);
+  if (method === "GET" && (status === 200 || revalidated) && fields.caller_kind === "user") {
     switch (route) {
       case ROUTES.inbox:
       case ROUTES.replies:
@@ -322,7 +313,8 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       default:
         return;
     }
-    kind = "read";
+    // A 304 can join a named press, but is not a whole read for first-screen or historical rows.
+    kind = revalidated ? "revalidation" : "read";
   } else if (method === "POST" && fields.caller_kind === "user") {
     if (route === ROUTES.askAnswer && status === 200) {
       askId = text(
@@ -394,9 +386,10 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     askId,
     requestId:
       (kind === "read" && isInboxPressRoute(route)) ||
+      kind === "revalidation" ||
       kind === "write" ||
       (kind === "send" && route === ROUTES.live)
-        ? text(fields.request_id, timingIdPattern)
+        ? timingId
         : undefined,
     route,
     session,
@@ -677,10 +670,10 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     name === "dispatch.inbox.open"
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
       : name === "dispatch.agent-live.send"
-        ? view === LIVE_RUM_VIEW && requestRoute === PRESS_WRITES[name]
+        ? view === LIVE_RUM_VIEW && requestRoute === DISPATCH_TIMING_POST_ROUTES[name]
         : (name === "dispatch.issue.answer" || name === "dispatch.issue.comment") &&
           view === ISSUE_RUM_VIEW &&
-          requestRoute === PRESS_WRITES[name];
+          requestRoute === DISPATCH_TIMING_POST_ROUTES[name];
   return {
     id,
     at,
