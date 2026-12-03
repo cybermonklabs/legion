@@ -411,3 +411,41 @@ func TestTheTwentyFourHourRuleHoldsOnARestoredDatabase(t *testing.T) {
 		t.Fatalf("a repeat after the sweep: status=%d replayed=%t, %d comments; want it run as a new write", after.Code, replayed(after), countComments(database))
 	}
 }
+
+// A round trip's refusal of a text is replayed under its key as it was given: its status, its
+// code and its words, and contracts.TextRefusalHeader, which is how `dispatch artifact` tells
+// Dispatch's refusal of the text from a call that failed (packages/envoy-client's
+// dispatch-commands/stored-text.ts). The cap of nothing a route that writes nothing keeps
+// (keyedNoWriteAnswerKept) is for its answer of the text, whose bytes are the round trips' 87% of
+// kept answers; a refusal is a few hundred bytes, and a refusal answered ANSWER_NOT_KEPT is one
+// no client asks again (contracts' answerNotKept reads a 2xx alone), so `dispatch artifact` would
+// refuse its upload as a check that could not run, in place of Dispatch's refusal of the text.
+// The base build replays the refusal; this test fails until the head does too.
+func TestARefusedRoundTripRepeatsItsRefusalUnderItsKey(t *testing.T) {
+	t.Parallel()
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
+	refused := map[string]map[string]any{
+		"POST /api/v1/markdown/round-trip":       {"markdown": "a\x00b"},
+		"POST /api/v1/markdown/file-round-trip":  {"file": []byte("a\x00b")},
+		"POST /api/v2/markdown-round-trips":      {"markdown": "a\x00b"},
+		"POST /api/v2/markdown-file-round-trips": {"file": []byte("a\x00b")},
+	}
+	for name, body := range refused {
+		method, target, _ := strings.Cut(name, " ")
+		key := "refused" + strings.ReplaceAll(target, "/", "-")
+		first := keyedRequest(t, handler, method, target, body, "alice", key)
+		firstCode, firstText := refusalOf(t, first)
+		if first.Code != http.StatusBadRequest || firstCode != "NUL_CHARACTER" || first.Header().Get(contracts.TextRefusalHeader) == "" {
+			t.Fatalf("%s of a text holding NUL: status=%d code=%s %s=%q; want Dispatch's 400 NUL_CHARACTER refusal of the text, marked",
+				name, first.Code, firstCode, contracts.TextRefusalHeader, first.Header().Get(contracts.TextRefusalHeader))
+		}
+		again := keyedRequest(t, handler, method, target, body, "alice", key)
+		code, text := refusalOf(t, again)
+		if again.Code != first.Code || !replayed(again) || code != firstCode || text != firstText ||
+			again.Header().Get(contracts.TextRefusalHeader) != first.Header().Get(contracts.TextRefusalHeader) {
+			t.Errorf("%s's repeat of its refusal under key %s: status=%d replayed=%t code=%s %s=%q %q; want the refusal replayed: %d %s %s=%q %q",
+				name, key, again.Code, replayed(again), code, contracts.TextRefusalHeader, again.Header().Get(contracts.TextRefusalHeader), text,
+				first.Code, firstCode, contracts.TextRefusalHeader, first.Header().Get(contracts.TextRefusalHeader), firstText)
+		}
+	}
+}
