@@ -20,17 +20,21 @@ captures the raw notification envelopes, and proves that the shared TypeScript
 renderer prints the full direct message once, with no separate summary line
 repeating its first line.
 
-It also proves the three answers a sender gets when a send cannot be delivered:
-a send to a session the store does not hold is refused `404 {"error":"no live
-session <id>","state":"gone"}`; each send leaves exactly one `listener send`
-record in `listener.log`, INFO when accepted and WARN when refused, carrying
-`target_session`, `event_id`, `source`, `source_session`, `payload_summary`,
-`outcome` and `status`; and a send whose bus is gone is refused `503` with
-`{"error":"envoy: the message bus did not answer: …"}` and `Retry-After: 1`
-inside the sending client's five-second deadline, both over curl and through
-`createEnvoyClient`, which raises an `EnvoySendUnconfirmedError` naming its resend key, with
-the listener's 503 `EnvoyApiError` as its last answer, rather than timing out. The
-bus-down step runs last, because it ends the run's NATS.
+The script checks the INFO caller record for the accepted direct send and the
+WARN records for a send to an unknown session and a role publish without a
+source session. It matches the route, the target session or topic, and the
+outcome and HTTP status in `listener.log`. Each record carries a generated
+`request_id`, the loopback `peer` address and port, and `credential: "none"`.
+None carries a message, payload, payload summary, or payload reference.
+The response and bus-envelope checks still verify the message contents.
+
+When NATS stops, the listener refuses a send with `503`,
+`{"error":"envoy: the message bus did not answer: …"}` and `Retry-After: 1`.
+The script checks the refusal over curl and through `createEnvoyClient` within
+the client's five-second deadline. The client raises an
+`EnvoySendUnconfirmedError` with its resend key and the listener's 503
+`EnvoyApiError`, rather than timing out. This step runs last because it stops
+the run's NATS.
 
 ```bash
 packages/envoy/scripts/e2e-local.sh
