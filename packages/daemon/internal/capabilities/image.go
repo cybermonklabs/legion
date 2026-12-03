@@ -683,8 +683,10 @@ func (img Image) counted(r ran) ran {
 // environment with img's over it — the gate environment, which is what a pane's Oh My Pi starts
 // with — in img's working directory, which under a pane user is the one directory below the
 // state directory that user writes. attempt is the run's own budget over the caller's context,
-// as the command run here has, and it rides in the request as the helper's deadline, so a helper
-// whose daemon is gone ends the command's group itself.
+// as the command run here has, and the switch holds the helper to it or to the run op's own bound
+// (paneuser.Bounds), whichever ends first; that end rides in the request as the helper's deadline,
+// so a helper whose daemon is gone ends the command's group itself, and a helper that does not
+// stop at it is ended by the switch.
 //
 // The helper's own words for a command that never reached an exit of its own are the run's error,
 // as procgroup's are for a command this process ran, except where the budget passed: that is this

@@ -1,0 +1,240 @@
+// Package paneusertest is the pane user's helper as a test stands it in: a switch whose helper is a
+// shell script of the test's own, run as the test's own user (StandIn), and the two helpers every
+// act that waits on the pane user is held to — one the pane user stopped with SIGSTOP (Stops), and
+// one that writes a line with no end (WritesAnEndlessLine) — with the short bound such a row gives
+// the op it sends (Bound) and the reads of its verdict: the act answered within that bound
+// (Ended), it failed naming the op and the bound (NamesTheBound), and its helper is gone (Gone).
+package paneusertest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// RowBound is the bound a row gives the op it sends (Bound): long enough for a helper that answers
+// to answer, short enough that a row reads the end in a second.
+const RowBound = time.Second
+
+// Past is how long past its op's bound an act may answer and still pass a row (Ended): the stop a
+// helper is given once its bound passes, its end where it does not stop, and a loaded machine.
+// An act that waits on the pane user past its bound waits for ever, so it fails the row either way.
+const Past = 20 * time.Second
+
+// Bound gives op the bound span for the rest of t (paneuser.Bounds), and procgroup's grace and
+// delay short spans of their own, since every end of a helper spends both after the bound, so a
+// row reads an end in a second or two rather than in the product's. All three are variables of
+// the whole test binary, so t may not be parallel: t.Setenv, which refuses a parallel test, holds
+// it to that.
+func Bound(t *testing.T, op string, span time.Duration) {
+	t.Helper()
+	t.Setenv("LEGION_PANEUSERTEST_BOUND", op)
+	bound, ok := paneuser.Bounds[op]
+	if !ok {
+		t.Fatalf("paneuser.Bounds names no op %q", op)
+	}
+	set(t, bound, span)
+	set(t, &procgroup.StopGraceBound, 200*time.Millisecond)
+	set(t, &procgroup.WaitDelayBound, 500*time.Millisecond)
+}
+
+// set gives *variable value until t ends.
+func set(t *testing.T, variable *time.Duration, value time.Duration) {
+	previous := *variable
+	*variable = value
+	t.Cleanup(func() { *variable = previous })
+}
+
+// Helper is one stand-in helper: the switch that runs it, and the file each run of it writes its
+// pid to first.
+type Helper struct {
+	Switch paneuser.Switch
+	pids   string
+}
+
+// endEnv makes this test binary, run by a stand-in for the end op, the real end
+// (paneuser.EndSession) rather than the tests (init).
+const endEnv = "LEGION_PANEUSERTEST_END"
+
+// graceEnv and delayEnv hand that run the stop's grace and delay of the test that started it
+// (procgroup.StopGraceBound and WaitDelayBound), which Bound shortens, so the end gives a
+// stand-in the stop a row's own Host gives it.
+const (
+	graceEnv = "LEGION_PANEUSERTEST_GRACE"
+	delayEnv = "LEGION_PANEUSERTEST_DELAY"
+)
+
+// StandIn is a helper whose every op but the end is the shell script body, run as this process's
+// own user through a switch with no sudo, as paneuser.NewSwitch's empty sudo runs it. The script
+// writes its pid to a file first, which Gone reads, and t's cleanup kills that process where it is
+// still there, so a row that failed leaves nothing running. The end op (paneuser.OpEnd) is the
+// real one: the script runs this test binary for it, which init turns into the end, so a row
+// reads the daemon's real end of a helper that will not stop.
+func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
+	t.Helper()
+	dir := t.TempDir()
+	h := &Helper{pids: filepath.Join(dir, "pid")}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("this test binary: %v", err)
+	}
+	legion := filepath.Join(dir, "legion")
+	script := "#!/bin/sh\n" +
+		"if [ \"$3\" = " + paneuser.OpEnd + " ]; then\n" +
+		"export " + endEnv + "=1 " + graceEnv + "=" + procgroup.StopGraceNow().String() + " " + delayEnv + "=" + procgroup.WaitDelayNow().String() + "\n" +
+		"exec " + quoted(self) + "\n" +
+		"fi\n" +
+		"echo $$ >" + quoted(h.pids) + "\n" + body
+	if err := execfile.Write(legion, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host, err := paneuser.NewSwitch(account, []string{"PATH=" + os.Getenv("PATH")}, "", legion)
+	if err != nil {
+		t.Fatalf("the stand-in's switch: %v", err)
+	}
+	h.Switch = host
+	t.Cleanup(func() {
+		if pid, ok := h.pid(); ok {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return h
+}
+
+// init makes this test binary the end op's helper where a stand-in ran it for that op (endEnv):
+// it reads the request on its standard input as `legion worker-shim host end` reads it, ends the
+// session it names (paneuser.EndSession) and answers its done line, and exits before any test
+// runs.
+func init() {
+	if os.Getenv(endEnv) == "" {
+		return
+	}
+	os.Exit(serveEnd())
+}
+
+func serveEnd() int {
+	for name, bound := range map[string]*time.Duration{graceEnv: &procgroup.StopGraceBound, delayEnv: &procgroup.WaitDelayBound} {
+		if span, err := time.ParseDuration(os.Getenv(name)); err == nil {
+			*bound = span
+		}
+	}
+	var asked paneuser.Request
+	if err := json.NewDecoder(os.Stdin).Decode(&asked); err != nil {
+		fmt.Fprintf(os.Stderr, "read the end request: %v\n", err)
+		return 1
+	}
+	var wanted paneuser.EndRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		fmt.Fprintf(os.Stderr, "read the end request's body: %v\n", err)
+		return 1
+	}
+	ctx := context.Background()
+	if !asked.Deadline.IsZero() {
+		var passed context.CancelFunc
+		ctx, passed = context.WithDeadline(ctx, asked.Deadline)
+		defer passed()
+	}
+	done := paneuser.ActLine{Kind: paneuser.LineDone}
+	if err := paneuser.EndSession(ctx, wanted.Session); err != nil {
+		done.Error = err.Error()
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(done); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// Stops is a helper that writes each of lines, one protocol line each, and then stops itself with
+// SIGSTOP, as any process of the pane user's may stop it. It ignores SIGTERM, which a SIGCONT
+// would otherwise let end it, and SIGPIPE, so only a kill ends it.
+func Stops(lines ...string) string {
+	return written(lines) + "trap '' TERM PIPE\nkill -STOP $$\nexec sleep 600\n"
+}
+
+// WritesAnEndlessLine is a helper that writes each of lines and then a line that never ends, a
+// byte every 50 ms and no newline, far below the length the switch refuses a line at. It ignores
+// SIGPIPE and its input, so neither the close of its input nor of its output stops it.
+func WritesAnEndlessLine(lines ...string) string {
+	return written(lines) + "trap '' PIPE\nwhile :; do printf x 2>/dev/null; sleep 0.05; done\n"
+}
+
+// written is the script that writes lines, one a line.
+func written(lines []string) string {
+	var script strings.Builder
+	for _, line := range lines {
+		script.WriteString("printf '%s\\n' " + quoted(line) + "\n")
+	}
+	return script.String()
+}
+
+// quoted is value as one single-quoted shell word.
+func quoted(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+
+// Ended runs act, which sends op through a stand-in, and answers its error, failing t unless act
+// answered within op's bound and Past.
+func Ended(t *testing.T, op string, act func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- act() }()
+	within := paneuser.Bound(op) + Past
+	return testwait.ReceiveWithin(t, within, "the "+op+" act's answer", "it waits on a helper of the pane user's past the op's bound", done)
+}
+
+// NamesTheBound fails t unless err is the end of op's bound: a paneuser.BoundError of op and its
+// bound, whose words name both.
+func NamesTheBound(t *testing.T, err error, op string) {
+	t.Helper()
+	var bound *paneuser.BoundError
+	switch {
+	case err == nil:
+		t.Fatalf("the %s act answered no error, want the end of its bound", op)
+	case !errors.As(err, &bound) || bound.Op != op || bound.Bound != paneuser.Bound(op):
+		t.Fatalf("the %s act answered %v, want the end of its bound of %s", op, err, paneuser.Bound(op))
+	case !strings.Contains(err.Error(), op) || !strings.Contains(err.Error(), paneuser.Bound(op).String()):
+		t.Fatalf("the %s act answered %q, which does not name both the op and its bound of %s", op, err, paneuser.Bound(op))
+	}
+}
+
+// Gone fails t unless the process the helper's last run wrote its pid as is gone: no process of
+// that pid, or one that has exited and is not yet reaped. It reads once, with no wait: a call
+// whose bound ended its helper answers once that helper is gone, so a row reads it right after
+// the act answered.
+func (h *Helper) Gone(t *testing.T) {
+	t.Helper()
+	pid, ok := h.pid()
+	if !ok {
+		t.Fatal("the stand-in helper never ran: it wrote no pid")
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return
+	}
+	// The state follows the process's name, which ends at the last ')': a name may hold one.
+	state := strings.TrimSpace(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+	if !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") {
+		t.Errorf("the stand-in helper, pid %d, is still there (state %.1s) after its act answered", pid, state)
+	}
+}
+
+// pid is the pid the helper's last run wrote, and false where none has run.
+func (h *Helper) pid() (int, bool) {
+	read, err := os.ReadFile(h.pids)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(read)))
+	return pid, err == nil && pid > 0
+}

@@ -1,40 +1,32 @@
-package paneuser
+package paneuser_test
 
 import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 )
 
 // switchTo is a Switch whose helper is the shell script body: `legion worker-shim host <op>` is
-// that script, run as this process's own user, which is what a switch with no sudo runs.
-func switchTo(t *testing.T, body string) Switch {
+// that script, run as this process's own user, which is what a switch with no sudo runs, and the
+// end of a helper that does not stop is the real one (paneusertest.StandIn).
+func switchTo(t *testing.T, body string) paneuser.Switch {
 	t.Helper()
-	legion := filepath.Join(t.TempDir(), "legion")
-	if err := execfile.Write(legion, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	host, err := NewSwitch(Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()},
-		[]string{"PATH=" + os.Getenv("PATH")}, "", legion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return host
+	return paneusertest.StandIn(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}, body).Switch
 }
 
 // hosted runs the self-test op through host and answers how it ended, failing t where the call
 // outlives bound: a Host that holds its caller is the defect each row below reads, so a row that
 // waited for it without a bound would hold the whole run.
-func hosted(t *testing.T, ctx context.Context, bound time.Duration, host Switch, answer func(line []byte) error) error {
+func hosted(t *testing.T, ctx context.Context, bound time.Duration, host paneuser.Switch, answer func(line []byte) error) error {
 	t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- host.Host(ctx, OpSelfTest, nil, answer) }()
+	go func() { done <- host.Host(ctx, paneuser.OpSelfTest, nil, answer) }()
 	select {
 	case err := <-done:
 		return err
@@ -53,7 +45,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 
 	t.Run("a helper that runs on past the context's end", func(t *testing.T) {
 		t.Parallel()
-		host := switchTo(t, "#!/bin/sh\nsleep 30\n")
+		host := switchTo(t, "sleep 30\n")
 		ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer stop()
 		started := time.Now()
@@ -70,7 +62,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 		t.Parallel()
 		// The helper answers and exits at once, and leaves a process of the pane user's holding
 		// its output: the daemon may signal none of them.
-		host := switchTo(t, "#!/bin/sh\necho '{\"kind\":\"done\"}'\nsleep 30 &\n")
+		host := switchTo(t, "echo '{\"kind\":\"done\"}'\nsleep 30 &\n")
 		var lines []string
 		started := time.Now()
 		err := hosted(t, context.Background(), 15*time.Second, host, func(line []byte) error {
@@ -91,7 +83,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 	t.Run("a line past the bound", func(t *testing.T) {
 		t.Parallel()
 		// One line of 8 MiB and no newline in it, which the daemon must refuse rather than hold.
-		host := switchTo(t, "#!/bin/sh\nyes 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' | tr -d '\\n' | head -c 8388608\n")
+		host := switchTo(t, "yes 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' | tr -d '\\n' | head -c 8388608\n")
 		var read int
 		err := hosted(t, context.Background(), 60*time.Second, host, func(line []byte) error {
 			read += len(line)

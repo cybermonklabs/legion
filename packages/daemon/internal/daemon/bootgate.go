@@ -294,7 +294,9 @@ func (g pluginGate) verify(ctx context.Context) error {
 // a boot without one logs; the act's answer is the gate's refusal, or none.
 //
 // The daemon asks that helper for nothing while it runs: it holds no lock of the daemon's, mints
-// no token and reads no file the daemon owns.
+// no token and reads no file the daemon owns. The boot's budget does not bound the gate, and the
+// gate op's own bound does (paneuser.Bounds, PaneAct): a helper the pane user stopped holds the
+// boot to that bound, and is then ended, rather than for good.
 func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
 	asked := paneuser.GateRequest{
 		Env: g.env, WorkDir: g.workDir, Invocation: g.invocation, Prefix: g.prefix,

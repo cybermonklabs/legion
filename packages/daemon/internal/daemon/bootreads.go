@@ -496,7 +496,9 @@ func daemonGroups() []int {
 }
 
 // run makes both reads, the self-test first: what the second asks about is only worth asking
-// once the daemon knows the helper is the pane user at all.
+// once the daemon knows the helper is the pane user at all. Both are held to the probe's own
+// budget, and the switch holds each to its op's bound too (paneuser.Bounds), ending a helper that
+// does not stop at the first of the two to pass.
 func (p paneUserProbe) run(ctx context.Context) error {
 	bound := p.cfg.SlowCommandTimeout
 	if bound <= 0 {

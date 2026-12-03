@@ -44,6 +44,7 @@ var hostOps = map[string]func(*hostSession, context.Context, paneuser.Request) e
 	paneuser.OpWarmCodegraph:       (*hostSession).warmCodegraph,
 	paneuser.OpFindSession:         (*hostSession).findSession,
 	paneuser.OpCarrySession:        (*hostSession).carrySession,
+	paneuser.OpEnd:                 (*hostSession).end,
 }
 
 // hostOpNames is every op this command makes, in name order, as its usage names them: the ops of
@@ -68,9 +69,11 @@ func hostOpNames() []string {
 // The first thing it does with the request is set PATH from it: sudo replaces the environment's
 // PATH with its own secure_path, so without this the omp, the mise and the codegraph this helper
 // and its children find would not be the ones a pane finds. Every child runs in a process group
-// of its own, which this command ends when the request's deadline passes or when the daemon
-// closes its input. That close is how a helper is stopped: the daemon runs as another user and
-// may signal no process of the pane user's.
+// of its own, which this command ends when the request's deadline passes, when the daemon
+// closes its input, or when it is sent SIGTERM. That close is how a helper is stopped: the daemon
+// runs as another user and may signal no process of the pane user's. A helper that does not stop
+// — one a process of the pane user's stopped with SIGSTOP — is ended by another helper of this
+// command, the end op, which the daemon runs as the same user (end).
 func newWorkerShimHostCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "host <op>",
@@ -561,6 +564,20 @@ func (s *hostSession) carrySession(ctx context.Context, asked paneuser.Request) 
 		done.Path = path
 	}
 	return s.finish(done, broke, err)
+}
+
+// end ends the helper of another op that the daemon told to stop and that did not stop, with every
+// process of this user's in that helper's session (paneuser.EndSession): the daemon runs as
+// another user and may signal none of them, so it asks this user to. The session is the one the
+// daemon's own child leads, named by that child's pid, which the daemon read of its own child
+// and not of anything a helper wrote. It asks the daemon nothing and answers its done line, whose
+// error says what it could not end.
+func (s *hostSession) end(ctx context.Context, asked paneuser.Request) error {
+	var wanted paneuser.EndRequest
+	if err := json.Unmarshal(asked.Body, &wanted); err != nil {
+		return fmt.Errorf("read the end request: %w", err)
+	}
+	return s.finish(paneuser.ActLine{Kind: paneuser.LineDone}, nil, paneuser.EndSession(ctx, wanted.Session))
 }
 
 // theSessionsBytes is the session a carry writes, as this helper reads it: each Read answers

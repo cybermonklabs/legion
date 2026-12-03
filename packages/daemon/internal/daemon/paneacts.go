@@ -393,6 +393,13 @@ type PaneAnswers struct {
 // let go of — the store lock, a checkout place — is let go of here, however the act ended: a
 // helper killed mid-act must not leave a repository's lock held for the life of the daemon.
 //
+// The act runs under its op's bound (paneuser.WithBound), the tighter of it and ctx's own end,
+// which the switch holds the helper to and which every wait of the daemon's own an answer makes
+// is held to too: a wait for the store lock that another act holds ends at that bound, so no act
+// holds its helper's answer, or the goroutine reading it, past the bound (lockWithin). At the
+// bound the switch ends a helper that will not stop before it answers, and what that helper held
+// is let go of only then.
+//
 // A helper that ends without its done line ended mid-act, which is the act's error; an act that
 // answers an error of its own is that error here. The exchange is ordered, and a line out of its
 // order, or one carrying what the act may not name (readable), ends the act, naming the op and
@@ -403,6 +410,8 @@ type PaneAnswers struct {
 // against a real helper is cmd/legion's test, which drives this end of it
 // (TestTheRealSwitchRoundTripsEachOpWithTheHost).
 func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, answers PaneAnswers) (paneuser.ActLine, error) {
+	ctx, unbound := paneuser.WithBound(ctx, op)
+	defer unbound()
 	replies := &paneuser.Replies{}
 	act := &paneActRun{op: op, answers: answers, replies: replies}
 	defer act.letGo()
@@ -414,6 +423,10 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 		return paneuser.ActLine{}, err
 	case !act.answered:
 		return paneuser.ActLine{}, fmt.Errorf("the %s helper ended before it answered", op)
+	case act.answer.Error != "" && ctx.Err() != nil:
+		// A helper told to stop at the bound answers what its stop did, in its own words, which
+		// name no bound: the act failed because the bound passed.
+		return act.answer, fmt.Errorf("%w: %s", context.Cause(ctx), act.answer.Error)
 	case act.answer.Error != "":
 		return act.answer, errors.New(act.answer.Error)
 	}
@@ -458,7 +471,9 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 			return a.outOfOrder(line.Kind, "it already holds it")
 		}
 		if a.answers.Store != nil {
-			a.answers.Store.Lock()
+			if err := lockWithin(ctx, a.answers.Store); err != nil {
+				return fmt.Errorf("the %s act waited for the repository's store lock: %w", a.op, err)
+			}
 		}
 		a.locked = true
 		return a.replies.Send(paneuser.ActReply{Kind: line.Kind})
@@ -614,6 +629,28 @@ func (a *paneActRun) letGo() {
 	if a.release != nil {
 		a.releasePlace()
 	}
+}
+
+// lockWithin takes store, or answers ctx's cause once ctx ends first: the store lock of a
+// repository another act holds, whose helper the pane user may have stopped, is waited for no
+// longer than the act that asks for it may run. A lock that comes after that end is let go of
+// again at once, by the goroutine that took it, so a wait given up holds nothing.
+func lockWithin(ctx context.Context, store sync.Locker) error {
+	taken := make(chan struct{})
+	go func() {
+		store.Lock()
+		close(taken)
+	}()
+	select {
+	case <-taken:
+		return nil
+	case <-ctx.Done():
+	}
+	go func() {
+		<-taken
+		store.Unlock()
+	}()
+	return context.Cause(ctx)
 }
 
 // ConfigureCloneCredentials brings every shared clone under stateDir, one per repository, to the

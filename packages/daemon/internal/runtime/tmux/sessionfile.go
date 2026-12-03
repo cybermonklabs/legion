@@ -568,7 +568,9 @@ func CarrySession(wanted paneuser.CarrySessionRequest, from io.Reader) (string, 
 // where the deployment names no pane user, and, where it names one, as that user in
 // `legion worker-shim host find-session`, whose answer the launch reads as it reads its own
 // search's. What that user cannot read holds no session its Oh My Pi could resume, which is why
-// the search is that user's to make and not this daemon's.
+// the search is that user's to make and not this daemon's. A launch's context has no deadline of
+// its own, so the switch holds the helper to the find-session op's bound (paneuser.Bounds), and
+// ends a helper that does not stop at it.
 func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if r.pane == nil {
 		return findSession(wanted)
@@ -695,7 +697,8 @@ func theDaemonsOwnPaneSession(source, id string, mine []paneuser.SearchedDir) (*
 //
 // It is exported because the round trip of this protocol against a real helper is cmd/legion's
 // test, which drives this end of it (TestTheRealSwitchRoundTripsEachOpWithTheHost), as
-// internal/daemon's PaneAct is.
+// internal/daemon's PaneAct is. The switch holds the helper to the carry-session op's bound
+// (paneuser.Bounds), as it holds every helper to its op's.
 func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.CarrySessionRequest, from io.Reader) (string, error) {
 	replies := &paneuser.Replies{}
 	part := make([]byte, carriedPart)

@@ -1666,6 +1666,37 @@ fails rather than hanging; `omp_launch_prefix` must ask nothing.
 A pane under a pane user cannot reach the daemon's private tmux server, so its session registers
 with no tmux place and, on Claude Code, no window title; nothing else of the session changes.
 
+Every act the daemon makes as the pane user waits on a helper of that user's, which a pane can stop with SIGSTOP or keep writing a line that never ends, so each act runs under a bound the daemon sets: its own, or its caller's deadline where that comes first.
+The bound rides in the helper's request, and a helper that is not stopped ends itself and every child it started when the bound passes.
+At the bound the daemon closes the helper's input, which is how a helper is told to stop, and reads what it answers in the time an orderly stop takes, two seconds.
+The daemon starts each helper's sudo in a session of its own, whose id is the pid of that sudo, so the helper and everything it starts are in that session unless they leave it, and no other process can join it.
+A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion worker-shim host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
+The end names the session by the pid of the sudo the daemon started, which the daemon has not yet reaped, and never by a pid a helper wrote, so it signals no process that was not started for that act.
+The codegraph build a provision starts leaves the session on purpose, and no end reaches it.
+The act then fails with a reason that names the helper's op and its bound, and the store lock and the checkout place it held are let go once its helper has been ended.
+An act's wait for the store lock of its repository is spent within that act's own bound, so an act queued behind a stopped helper waits no longer than its bound either, and one that gives up takes the lock from nobody.
+The acts, the op each sends and its bound:
+
+- The outbox's provision of a workspace, its provision of the reviewer's own clone, the removal of each, and a launch's read of whether its workspace needs a provision (`workspace`): four hours, which holds the 3 h 20 min the daemon's own process lets the first provision of a repository run (22 commands under the slow-command budget of five minutes each, the clone under 30 minutes and the checkout under an hour) and the act's waits for the store lock and a checkout place.
+
+- The outbox's start of a provisioned workspace's codegraph build (`warm-codegraph`): one minute, since the act ends once the build has started and the build itself runs on in a session of its own.
+
+- The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
+
+- The boot gate's whole plugin verification (`gate`): one hour, which holds the gate's own retries of a transient failure at the default `slow_command_timeout_seconds` for 45 minutes; a gate still failing transiently at the bound fails the boot.
+
+- The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`): one minute each, or `slow_command_timeout_seconds` where that is less.
+
+- Each command of the boot's capability reads and role overlays' checks (`run`): two minutes, which holds the minute each such command is given of its own.
+
+- A launch's search for the session it resumes (`find-session`): two minutes.
+
+- A launch's carry of a session into the pane user's own sessions directory (`carry-session`): ten minutes.
+
+- The end of a helper that did not stop (`end`): one minute.
+
+A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
+
 `legion controller start` keeps a state directory of its own (`$XDG_STATE_HOME/legion` by
 default).
 Under a pane user it must not be the daemon's state directory: the controller writes its own

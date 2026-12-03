@@ -14,9 +14,11 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
 // The ops a daemon sends through a Switch. Each is one act the daemon may no longer make in its
@@ -67,7 +69,107 @@ const (
 	// bytes on the helper's own input, part by part, and the helper answers the path it wrote
 	// (ActLine).
 	OpCarrySession = "carry-session"
+	// OpEnd ends the helper of another op that the daemon told to stop and that did not stop by
+	// itself, with every process of the pane user's in that helper's session (EndRequest,
+	// EndSession): the daemon may signal no process of that user's, so it asks that user, through
+	// the same rule. It answers one done line (ActLine), whose error says what it could not end.
+	OpEnd = "end"
 )
+
+// Bounds is each op's bound: the longest the daemon lets one helper of that op run (Host). At the
+// bound the helper is told to stop, ended with every process of its session where it does not
+// (OpEnd), and the act fails with a BoundError naming the op and the bound, so nothing the daemon
+// holds for the act — the store lock, a checkout place — outlives it. A caller's own deadline
+// that comes first ends the op first. Each is a variable registered with programbound, so a test
+// that reads an op's end sets a short one of its own.
+//
+// Each bound is chosen from the act's own time. "Took" is a run through the real helper in a
+// development pod, cmd/legion's TestTheRealSwitchRoundTripsEachOpWithTheHost, whose rows took the
+// times given; the rest of each bound is for what that run does not show: sudo's own start, which
+// a PAM module or a directory lookup can stretch to seconds, a loaded host, and, for an act whose
+// time follows a repository's size, the bounds the daemon's own process gives the same work.
+var Bounds = map[string]*time.Duration{
+	// A minute each: the self-test answered in 0.13 s, and the can-read of two files in 0.21 s.
+	// The boot's probe holds the two to slow_command_timeout_seconds as well, where that is less.
+	OpSelfTest: new(time.Minute),
+	OpCanRead:  new(time.Minute),
+	// Two minutes: every caller of the run, a capability read or a role overlay's check, gives
+	// its command a minute of its own (internal/capabilities' commandTimeout), which ends the
+	// command first and names it; this holds that minute and the helper's stop of the command's
+	// group after it. A program that printed two lines ran in 0.21 s.
+	OpRun: new(2 * time.Minute),
+	// Four hours: the daemon's own process lets the first provision of a repository run about
+	// 3 h 20 min — 22 commands under the slow-command budget (workspace.CommandTimeout, five
+	// minutes each), its clone under workspace.CloneTimeout (30 minutes) and its checkout under
+	// workspace.CheckoutTimeout (an hour), counted with a recording runner over
+	// workspace.Provision on the host's path — and the rest is the act's waits for the store lock
+	// and a checkout place, which it spends under the same bound. A later provision of the
+	// repository runs 21 or 18 commands and no clone, and a removal three. The provision of the
+	// round-trip's one-commit repository took 1.60 s, a review clone 0.42 s and a removal 0.19 s.
+	OpWorkspace: new(4 * time.Hour),
+	// Ten minutes: the fix-up of two clones took 1.34 s, and each clone costs it three git
+	// configuration reads and, where one is stale, six writes. The boot waits on it.
+	OpConfigureCredential: new(10 * time.Minute),
+	// An hour: the gate retries a transient failure (bootprobe.Daemon) after 10 s, doubling to
+	// its longest wait of 5 minutes after six failures, 610 s of waits in all, and seven attempts
+	// at the default probe budget (slow_command_timeout_seconds, 300 s) are 2,100 s more: 45
+	// minutes. A gate still failing transiently at the bound fails the boot, which its supervisor
+	// starts again. The round-trip's gate, over a stand-in Oh My Pi, passed in 0.51 s.
+	OpGate: new(time.Hour),
+	// A minute: the warm-up answers once the detached build has started, which took 0.84 s. The
+	// build runs in a session of its own and is bound by nothing here.
+	OpWarmCodegraph: new(time.Minute),
+	// Two minutes: the search of the round-trip's sessions directories took 0.63 s, and a launch
+	// waits on it.
+	OpFindSession: new(2 * time.Minute),
+	// Ten minutes: the round-trip carried its session in 0.42 s, 256 KiB a part (the tmux
+	// runtime's carriedPart). A session is an agent's whole transcript, and ten minutes carries a
+	// gigabyte of one at under 2 MB/s.
+	OpCarrySession: new(10 * time.Minute),
+	// A minute: the end of a helper gives it the time an orderly stop takes (procgroup's
+	// StopGrace and WaitDelay, two seconds), then stops and kills what is left, which takes a few
+	// scans of /proc.
+	OpEnd: new(time.Minute),
+}
+
+func init() {
+	for _, bound := range Bounds {
+		programbound.Register(bound)
+	}
+}
+
+// Bound is op's bound as an op that starts now takes it (programbound.Of), and 0 for an op that
+// Bounds does not name, which no helper runs (Host).
+func Bound(op string) time.Duration {
+	bound, ok := Bounds[op]
+	if !ok {
+		return 0
+	}
+	return programbound.Of(bound)
+}
+
+// WithBound is ctx ended at op's bound where that comes before ctx's own end, with a BoundError as
+// its cause. Host runs every op under it, and a caller whose answer function waits on something
+// of the daemon's own — PaneAct's wait for the store lock — runs that wait under it too, so the
+// wait ends with the op and never holds the helper's answer past it.
+func WithBound(ctx context.Context, op string) (context.Context, context.CancelFunc) {
+	bound := Bound(op)
+	return context.WithTimeoutCause(ctx, bound, &BoundError{Op: op, Bound: bound})
+}
+
+// BoundError is the end of an op that reached its bound (Bounds) rather than an answer: which op,
+// and the bound, which every failure of the act carries. It is a deadline, so errors.Is reads it as
+// context.DeadlineExceeded, as it reads the end of a caller's own deadline.
+type BoundError struct {
+	Op    string
+	Bound time.Duration
+}
+
+func (e *BoundError) Error() string {
+	return fmt.Sprintf("the %s helper had not finished when its bound of %s passed", e.Op, e.Bound)
+}
+
+func (e *BoundError) Unwrap() error { return context.DeadlineExceeded }
 
 // Switch is how the daemon makes an act as the pane user: it sends one op with its request and
 // reads the helper's answer lines, one JSON object a line, in the order the helper wrote them.
@@ -84,12 +186,14 @@ const (
 // the one way back: the answer function cannot return a reply, since a line that asks nothing
 // expects none.
 //
-// The context's end stops the op, not the helper: the daemon runs as another user and may signal
-// none of the pane user's processes, so a helper is told to stop by the close of its input,
-// which is what it watches, and one that does not stop is left behind. Host then reads no more
-// of its output, waits for none of it and answers the context's error, so nothing the pane user
-// holds open holds an act of the daemon's. The deadline of ctx rides in the request as well, so
-// a helper whose daemon is gone ends itself, and every child it started, when that passes.
+// Every op runs under a bound the daemon sets, the tighter of its caller's deadline and the op's
+// own (Bounds, WithBound), which rides in the request too, so the helper ends itself, and every
+// child it started, when it passes. At that end Host closes the helper's input, which is how a
+// helper is told to stop, and reads what it answers in the time an orderly stop takes. A helper
+// that has not exited by then — one the pane user stopped with SIGSTOP, or one writing a line
+// with no end — is ended with every process below it (OpEnd), and Host answers the end's cause:
+// for the op's own bound a BoundError, which names the op and the bound. So nothing the pane user
+// holds open or keeps running holds an act of the daemon's past that bound.
 type Switch interface {
 	Host(ctx context.Context, op string, request any, answer func(line []byte) error) error
 }
@@ -107,12 +211,21 @@ type Request struct {
 	// mise and codegraph a pane finds are not the ones the helper would find without this.
 	Path string `json:"path"`
 	// Deadline is when the helper ends itself and the process group of every child it started,
-	// zero for none. It is the deadline of the context the daemon called Host with, so a helper
-	// outlives neither its op nor the daemon that asked for it.
+	// zero for none. It is the op's bound or the deadline of the context the daemon called Host
+	// with, whichever comes first (WithBound), so a helper outlives neither its op nor the daemon
+	// that asked for it.
 	Deadline time.Time `json:"deadline"`
 	// Body is the op's own request, as that op's own type: a CanReadRequest, a RunRequest, or
 	// nothing at all for an op that asks for one thing (self-test).
 	Body json.RawMessage `json:"body,omitempty"`
+}
+
+// EndRequest is the end op (OpEnd): the session of the helper to end, which is the pid of the
+// process the daemon started for that helper's op — sudo, or the helper itself where a switch has
+// no sudo — and which leads a session of its own (Host). The daemon has not reaped that process
+// when it asks, so no other session holds the id.
+type EndRequest struct {
+	Session int `json:"session"`
 }
 
 // SelfTestAnswer is the one line the self-test op answers: who the helper turned out to be, and
@@ -520,19 +633,21 @@ func (s *commandSwitch) argv(op string) []string {
 //
 // Everything the helper does is the pane user's to choose: how long it takes, how long anything
 // it started holds its output open, and how long a line of that output is. So this call holds
-// to its own context and to lineBound, and a helper that outlives either is left behind rather
-// than waited for — the daemon may signal no process of that user's, so there is nothing else
-// to do with one.
+// to the op's bound (WithBound) and to lineBound, and a helper still there once this call is
+// done with it is ended with every process of its session (end): the daemon may signal no
+// process of that user's itself, so the end is an op of its own, run as that user.
 func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
+	if _, bounded := Bounds[op]; !bounded {
+		return fmt.Errorf("this daemon sends no op %q to the pane user %s: every op it sends has a bound (paneuser.Bounds)", op, s.account.Name)
+	}
+	ctx, unbound := WithBound(ctx, op)
+	defer unbound()
 	body, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("the %s request for the pane user %s: %w", op, s.account.Name, err)
 	}
-	asked := Request{Op: op, Path: s.path, Body: body}
-	if deadline, ok := ctx.Deadline(); ok {
-		asked.Deadline = deadline
-	}
-	line, err := json.Marshal(asked)
+	deadline, _ := ctx.Deadline()
+	line, err := json.Marshal(Request{Op: op, Path: s.path, Deadline: deadline, Body: body})
 	if err != nil {
 		return fmt.Errorf("the %s request for the pane user %s: %w", op, s.account.Name, err)
 	}
@@ -542,9 +657,17 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// user, which this daemon may not signal, and a kill that fails EPERM would leave the wait
 	// with nothing to stop. WaitDelay is what the wait below gives a child of the helper's that
 	// holds a pipe of os/exec's own open after the helper has exited.
+	//
+	// The process this call starts — sudo, or the helper where this switch has no sudo — leads a
+	// session of its own, whose id is its pid, which this call knows of its own child: the helper
+	// and everything it starts are in that session unless they leave it, and no process joins a
+	// session it was not started in. That is how the end of a helper that will not stop (end)
+	// tells the processes started for this op from every other process of the pane user's,
+	// reading no pid a helper wrote.
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = s.environ
 	cmd.WaitDelay = procgroup.WaitDelayNow()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	said := &head{bound: stderrKept}
 	cmd.Stderr = said
 	input, err := cmd.StdinPipe()
@@ -563,13 +686,14 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	var once sync.Once
 	closeInput := func() { once.Do(func() { _ = input.Close() }) }
 	defer closeInput()
-	// The context's end closes the input, which is how a helper of another user is told to stop,
-	// and bounds this call's read of its output by what an orderly stop takes: a helper told to
-	// stop ends the group of every child it started — the grace such a group gets between its
-	// signals, and the delay after it — and answers what it was going to answer, as a run ended
-	// at the request's own deadline answers that its group was ended. Nothing it writes past
-	// that is read, so neither a helper that will not stop nor a process of the pane user's
-	// holding its output open holds this call.
+	// The context's end — the op's bound, or the caller's own end where that comes first —
+	// closes the input, which is how a helper of another user is told to stop, and bounds this
+	// call's read of its output by what an orderly stop takes: a helper told to stop ends the
+	// group of every child it started — the grace such a group gets between its signals, and
+	// the delay after it — and answers what it was going to answer, as a run ended at the
+	// request's own deadline answers that its group was ended. Nothing it writes past that is
+	// read, so neither a helper that will not stop nor a process of the pane user's holding its
+	// output open holds this call.
 	stopWatching := context.AfterFunc(ctx, func() {
 		closeInput()
 		_ = answers.SetReadDeadline(time.Now().Add(procgroup.StopGraceNow() + procgroup.WaitDelayNow()))
@@ -582,20 +706,12 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// This end keeps no writer of the pipe, so the read ends as soon as the helper and everything
 	// it started have closed theirs.
 	_ = toTheDaemon.Close()
-	waited := make(chan error, 1)
+	exited, reap := watchExit(cmd)
 	var gone atomic.Bool
 	go func() {
-		err := cmd.Wait()
-		if errors.Is(err, exec.ErrWaitDelay) {
-			// The helper exited and something it started held its standard error open past the
-			// delay, which os/exec then closed. That is no failure of the act: the answers came
-			// on this call's own pipe, and only what the helper said on its standard error,
-			// which a failed run quotes from, can have been cut short.
-			err = nil
-		}
+		<-exited
 		gone.Store(true)
 		_ = answers.SetReadDeadline(time.Now().Add(procgroup.WaitDelayNow()))
-		waited <- err
 	}()
 
 	var answerErr error
@@ -631,33 +747,107 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// The caller is done with this op, however it ended: the helper is told to stop by the close
 	// of its input, and is waited for no longer than whatever still holds a pipe of its own
 	// gets. A helper that answered and went as its own deadline passed is a helper that ended,
-	// so what the wait says outranks the end of that span wherever the two come together.
+	// so what the wait says outranks the end of that span wherever the two come together. A
+	// helper still there then is ended, and so is every process of its session, before this call
+	// answers: whatever the caller holds for the act, a repository's store lock among them, it
+	// lets go of once this call has answered, and no helper of that act is left to act on.
 	closeInput()
-	ending := time.NewTimer(procgroup.WaitDelayNow())
-	defer ending.Stop()
-	var waitErr error
-	ended := false
-	select {
-	case waitErr = <-waited:
-		ended = true
-	case <-ending.C:
-		select {
-		case waitErr = <-waited:
-			ended = true
-		default:
+	ended := within(exited, procgroup.WaitDelayNow())
+	endedHere := !ended
+	var unended error
+	if endedHere {
+		if unended = s.end(op, cmd.Process.Pid); unended == nil {
+			ended = within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow())
+			if !ended {
+				unended = errors.New("every process of its session was ended, and it is still there")
+			}
 		}
 	}
+	var waitErr error
+	if ended {
+		waitErr = reap()
+		if errors.Is(waitErr, exec.ErrWaitDelay) {
+			// The helper exited and something it started held its standard error open past the
+			// delay, which os/exec then closed. That is no failure of the act: the answers came
+			// on this call's own pipe, and only what the helper said on its standard error,
+			// which a failed run quotes from, can have been cut short.
+			waitErr = nil
+		}
+	} else {
+		// Nothing more ends it from here: it is reaped whenever it does end.
+		go func() { _ = reap() }()
+	}
+	left := ""
+	if unended != nil {
+		left = fmt.Sprintf("; the helper did not stop, and it could not be ended: %v", unended)
+	}
 	switch {
-	case answerErr != nil:
-		return answerErr
-	case ended && waitErr == nil:
+	case ended && !endedHere && waitErr == nil && answerErr == nil:
 		return nil
 	case ctx.Err() != nil:
-		return fmt.Errorf("%s as the pane user %s: %w", op, s.account.Name, ctx.Err())
-	case !ended:
-		return fmt.Errorf("%s as the pane user %s: the helper's output ended and the helper did not", op, s.account.Name)
+		// The bound, or the caller's own end where that came first, cut the op short: that is
+		// what ended it, whatever the cut then made the answer function or the read say.
+		return fmt.Errorf("%s as the pane user %s: %w%s", op, s.account.Name, context.Cause(ctx), left)
+	case answerErr != nil && left != "":
+		return fmt.Errorf("%w%s", answerErr, left)
+	case answerErr != nil:
+		return answerErr
+	case endedHere && left == "":
+		return fmt.Errorf("%s as the pane user %s: the helper's output ended and the helper did not, so it was ended with every process of its session", op, s.account.Name)
+	case endedHere:
+		return fmt.Errorf("%s as the pane user %s: the helper's output ended and the helper did not%s", op, s.account.Name, left)
 	}
 	return fmt.Errorf("%s as the pane user %s: %w%s", op, s.account.Name, waitErr, said.firstLine())
+}
+
+// within is whether done closes within span.
+func within(done <-chan struct{}, span time.Duration) bool {
+	timer := time.NewTimer(span)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}
+}
+
+// end ends the helper of op that this switch started as session, which did not stop when it was
+// told to, with every process of the pane user's in that session: the end op (OpEnd), run as the
+// pane user through this same switch, under its own bound. session is the pid of the process
+// Host started, the session's leader, which Host has not reaped, so no other session can have
+// taken its id. An end helper that does not stop is not ended in turn: its own bound ends the
+// wait for it, and the error says so.
+func (s *commandSwitch) end(op string, session int) error {
+	if op == OpEnd {
+		return errors.New("it is the end of another helper, which nothing ends but its own bound")
+	}
+	var answer ActLine
+	answered := false
+	err := s.Host(context.Background(), OpEnd, EndRequest{Session: session}, func(line []byte) error {
+		if answered {
+			return errors.New("the end helper answered more than once, and an end answers one line")
+		}
+		answered = true
+		if err := json.Unmarshal(line, &answer); err != nil {
+			return fmt.Errorf("read what the end helper answered: %w", err)
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return err
+	case !answered || answer.Kind != LineDone:
+		return errors.New("the end helper ended before it answered")
+	case answer.Error != "":
+		return errors.New(answer.Error)
+	}
+	return nil
 }
 
 // lineBound is the longest answer line this daemon reads from a helper, and lineRead how much of
