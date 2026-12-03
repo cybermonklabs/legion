@@ -221,8 +221,8 @@ var jjDryRunQuiet = []string{"--config", "ui.quiet=false"}
 // snapshotted says how the real push runs after it.
 type jjStep struct {
 	push   jjPush
-	next   string   // the jj each command of the step runs, and the push after them
-	env    []string // the environment of each, the loop guard's variable set
+	next   string
+	env    []string
 	table  map[legionclaim.Role]runtime.GitIdentity
 	stderr io.Writer
 	// jjRun is what the current run of the step's reads and rewrites keeps (once), which rewrite

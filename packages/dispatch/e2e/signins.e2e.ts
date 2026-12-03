@@ -7,6 +7,7 @@ import { withAlice } from "./users";
  *  them. Bob's is seeded beside them on a machine account of its own, so the page proves it
  *  shows one person's sign-ins and not the broker's whole table. */
 const aliceLaptop: FakeSignIn = {
+  approve: true,
   created_at: "2026-10-28T09:00:00Z",
   last_used_at: "2026-11-01T18:30:00Z",
   machine: "workstations@example-project.iam.gserviceaccount.com",
@@ -15,6 +16,7 @@ const aliceLaptop: FakeSignIn = {
   thumbprint: "aaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkk",
 };
 const aliceBuildBox: FakeSignIn = {
+  approve: false,
   created_at: "2026-10-30T11:15:00Z",
   last_used_at: "2026-11-02T07:45:00Z",
   machine: "builders@example-project.iam.gserviceaccount.com",
@@ -23,6 +25,7 @@ const aliceBuildBox: FakeSignIn = {
   thumbprint: "lllmmmmnnnnooooppppqqqqrrrrssssttttuuuuvvv",
 };
 const bobLaptop: FakeSignIn = {
+  approve: false,
   created_at: "2026-10-29T10:00:00Z",
   last_used_at: "2026-11-01T10:00:00Z",
   machine: "reviewers@example-project.iam.gserviceaccount.com",
@@ -39,8 +42,9 @@ const bobLaptop: FakeSignIn = {
 // afterwards can only have come from the broker's own record. Bob's sign-in is in the broker the
 // whole time and never on her page: Dispatch names the person from its own session, so nobody
 // reads anyone else's.
-// @pr: Sign-in and tokens: a person reads their own machines and no one else's, and Revoke ends one on the broker.
-test("the sign-ins section lists a person's own machines and Revoke ends one on the broker @pr", async ({
+// The sign-in with approve is marked and revoked. The one without approve stays, unmarked.
+// @pr: Sign-in and tokens: a person reads their own machines and their approve scope, and Revoke ends one on the broker.
+test("the sign-ins section marks the sign-in holding approve, and Revoke ends one on the broker @pr", async ({
   browser,
 }) => {
   await withAlice(browser, async (page) => {
@@ -57,18 +61,20 @@ test("the sign-ins section lists a person's own machines and Revoke ends one on 
     await expect(signIns.getByRole("row").filter({ hasText: bobLaptop.machine })).toHaveCount(0);
     // The box key is what tells two of one person's machines apart, so the row shows it.
     await expect(laptopRow.getByText(`key ${aliceLaptop.thumbprint.slice(0, 12)}…`)).toBeVisible();
+    await expect(laptopRow.getByRole("cell", { name: "approve", exact: true })).toBeVisible();
+    await expect(buildBoxRow.getByRole("cell", { name: "approve", exact: true })).toHaveCount(0);
 
     page.once("dialog", (dialog) => void dialog.accept());
-    await buildBoxRow.getByRole("button", { name: "Revoke" }).click();
-    await expect(buildBoxRow).toHaveCount(0);
-    await expect(laptopRow).toHaveCount(1);
+    await laptopRow.getByRole("button", { name: "Revoke" }).click();
+    await expect(laptopRow).toHaveCount(0);
+    await expect(buildBoxRow).toHaveCount(1);
 
     await page.reload();
     const reloaded = page.getByRole("region", { name: "Sign-ins" });
     await expect(reloaded.getByRole("row")).toHaveCount(2);
-    await expect(reloaded.getByRole("row").filter({ hasText: aliceLaptop.machine })).toHaveCount(1);
     await expect(reloaded.getByRole("row").filter({ hasText: aliceBuildBox.machine })).toHaveCount(
-      0
+      1
     );
+    await expect(reloaded.getByRole("row").filter({ hasText: aliceLaptop.machine })).toHaveCount(0);
   });
 });

@@ -5,7 +5,7 @@ body: |-
   `20261202160500_branch_refusals` adds the table `branch_refusals`, which records the first
   branch row of each issue and generation that GitHub refused for good, and no later one. The
   record reads and writes it (`RefuseBranch`, `BranchRefusals` and `ClearBranchRefusals`), and
-  contract entry `20261127213144` carries `branchRefused` on an issue's state. `legion state`
+  contract entry `20261202200044` carries `branchRefused` on an issue's state. `legion state`
   prints the block of refused issue branches, `refused issue branches: none` where there are
   none. docs/rollbacks/20261202160500_branch_refusals.md gives the migration's way back, under
   "Rolling back the release that ends a branch row GitHub refuses for good".
