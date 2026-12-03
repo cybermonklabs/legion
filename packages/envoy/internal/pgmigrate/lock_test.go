@@ -2634,25 +2634,24 @@ func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
 			case secondDial <- struct{}{}:
 			default:
 			}
-			// Return after proving the cutting reading started at D, leaving the watch with no
-			// wait and no recorded error from the pre-D cut.
-			return nil, context.Canceled
+			<-ctx.Done()
+			return nil, ctx.Err()
 		}
 		w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
 		defer w.stop()
-		// Arm the first pre-D tick at 200ms and advance to it.
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
 		fake.Advance(interval)
 		testwait.Receive(t, "the pre-D dial to start", dialStarted)
-		// Both the watch's deadline timer and the pre-D reading's deadline must be armed at D.
 		fake.AwaitArmedCountAt(t, "the watch's deadline timer and the pre-D reading's deadline", deadline, 2)
-		// Advance to D: the pre-D dial must be cancelled by its D deadline, and the watch must
-		// immediately start its cutting reading at D.
 		fake.Advance(budget - interval)
 		if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
 		}
 		testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
+		_, _, watchErr := w.stop()
+		if watchErr != nil {
+			t.Fatalf("watchErr = %v, want nil (pre-D dial cut at D must not record a watch failure)", watchErr)
+		}
 	})
 
 	t.Run("pre-D reading cut by D leaves no watch failure in LockTimeoutError", func(t *testing.T) {

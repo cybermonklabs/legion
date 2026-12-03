@@ -156,7 +156,7 @@ type exclusiveReading struct {
 // constraint … foreign key, validate constraint and the other subcommands alterTableCmd.lighter
 // lists; a lock table in a lighter mode; a plain vacuum; comment; select … for update; and insert
 // (where no statement calls a function outside pg_catalog or runs a function or trigger a pending
-// migration created or replaced). The kinds in exclusiveFree take none either.
+// migration created, replaced or enabled). The kinds in exclusiveFree take none either.
 //
 // A statement of any other kind, a do block, a call and a statement of an extension among them,
 // runs code the census does not read or is of a kind it does not know, and so is a drop with
@@ -211,9 +211,16 @@ type exclusiveReader struct {
 	pendingTriggers []pendingTrigger
 	// pendingInh records the normalized name (keyName) of each relation that a pending migration
 	// creates as a partitioned table, partition or inheritance child, or names in PARTITION OF,
-	// INHERITS, ATTACH PARTITION or INHERIT, so a write to an inheritance tree with a pending
-	// trigger fails closed when either side cannot be placed in the pre-migration catalog.
-	pendingInh map[string]bool
+	// INHERITS, ATTACH PARTITION or INHERIT, and pendingInhOIDs records the OID of each existing
+	// member of those relations' inheritance or partition families in the pre-migration catalog.
+	// Together they mark every tree a pending migration changes so writes and enabled triggers on
+	// those trees fail closed.
+	pendingInh     map[string]bool
+	pendingInhOIDs map[uint32]bool
+	// pendingInhUnplaced reports that a pending migration changed an inheritance or partition tree
+	// while its session settings were changed, so the census did not read that tree's existing
+	// members: every later write that can fire a pending trigger fails closed.
+	pendingInhUnplaced bool
 	// pendingChecks maps pendingCheckKey(table, name) of a named NOT VALID check constraint added
 	// by a pending migration to its unread function call descriptions, if any, so a later VALIDATE
 	// CONSTRAINT refuses it. An unnamed NOT VALID check with unread calls is refused where it is
@@ -272,16 +279,52 @@ func pendingCheckKey(table rangeVar, name string) string {
 	return table.keyName() + "\x00" + name
 }
 
-// markPendingInh records rel as part of an inheritance or partition tree touched by a pending
-// migration.
-func (r *exclusiveReader) markPendingInh(rel rangeVar) {
+// markPendingInh records rel and every existing member of its pre-migration inheritance or
+// partition family as part of a tree changed by a pending migration.
+func (r *exclusiveReader) markPendingInh(rel rangeVar) error {
 	if rel.Relname == "" {
-		return
+		return nil
 	}
 	if r.pendingInh == nil {
 		r.pendingInh = map[string]bool{}
 	}
 	r.pendingInh[rel.keyName()] = true
+	if slices.Contains(r.created, rel) {
+		return nil
+	}
+	if r.searchPathOff || r.localSearchPathOff {
+		r.pendingInhUnplaced = true
+		return nil
+	}
+	family, err := r.relationFamily(rel)
+	if err != nil {
+		return err
+	}
+	if len(family) == 0 {
+		return nil
+	}
+	if r.pendingInhOIDs == nil {
+		r.pendingInhOIDs = map[uint32]bool{}
+	}
+	for _, oid := range family {
+		r.pendingInhOIDs[oid] = true
+	}
+	return nil
+}
+
+// relationFamily returns the OIDs of rel and every inheritance ancestor and descendant of it in
+// the pre-migration catalog.
+func (r *exclusiveReader) relationFamily(rel rangeVar) ([]uint32, error) {
+	var family []uint32
+	_, err := r.catalogRead(func(tx pgx.Tx) error {
+		rows, err := tx.Query(r.ctx, relationFamilyQuery, rel.sanitized())
+		if err != nil {
+			return err
+		}
+		family, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
+		return err
+	})
+	return family, err
 }
 
 // tableObject names a trigger, a rule or a policy of kind (the parse tree's object type) on the
@@ -519,7 +562,7 @@ func (r *exclusiveReader) createsOnTable(body json.RawMessage, kind, field, name
 
 // dml checks a SelectStmt, InsertStmt, UpdateStmt, DeleteStmt or MergeStmt for function calls
 // outside pg_catalog (or created/replaced by a pending migration) and writes that fire a trigger
-// created or replaced by a pending migration.
+// created, replaced or enabled by a pending migration.
 func (r *exclusiveReader) dml(node string, body json.RawMessage) ([]exclusiveLock, []string, error) {
 	calls, err := r.checkCalls(body)
 	if err != nil {
@@ -579,7 +622,7 @@ func (r *exclusiveReader) recordFunction(body json.RawMessage) (string, error) {
 		triggers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingTrigger, error) {
 			var t pendingTrigger
 			err := row.Scan(&t.oid, &t.display, &t.events)
-			t.keyName = strings.TrimPrefix(strings.ToLower(t.display), "public.")
+			t.keyName = rangeVarOfRegclass(t.display).keyName()
 			return t, err
 		})
 		return err
@@ -629,12 +672,13 @@ func (r *exclusiveReader) recordTrigger(body json.RawMessage) (string, error) {
 // recordEnabledTrigger records triggers enabled by alter table … enable trigger on table (and its
 // partitions and child tables when inh is true), so a later write that fires one is refused.
 func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype, name string) error {
-	if slices.Contains(r.created, table) {
-		return nil
-	}
+	created := slices.Contains(r.created, table)
+	searchOff := r.searchPathOff || r.localSearchPathOff
 	named := subtype == "AT_EnableTrig" || subtype == "AT_EnableAlwaysTrig" || subtype == "AT_EnableReplicaTrig"
 	var triggers []pendingTrigger
-	if !(r.searchPathOff || r.localSearchPathOff) {
+	var oid uint32
+	display := table.keyName()
+	if !created && !searchOff {
 		_, err := r.catalogRead(func(tx pgx.Tx) error {
 			rows, err := tx.Query(r.ctx, triggersOnTableQuery, table.sanitized(), inh, name)
 			if err != nil {
@@ -643,7 +687,7 @@ func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype
 			triggers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingTrigger, error) {
 				var t pendingTrigger
 				err := row.Scan(&t.oid, &t.display, &t.events)
-				t.keyName = strings.TrimPrefix(strings.ToLower(t.display), "public.")
+				t.keyName = rangeVarOfRegclass(t.display).keyName()
 				t.enabled = true
 				return t, err
 			})
@@ -652,26 +696,27 @@ func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype
 		if err != nil {
 			return err
 		}
-	}
-	if len(triggers) > 0 {
-		r.pendingTriggers = append(r.pendingTriggers, triggers...)
-		return nil
-	}
-	if named && slices.Contains(r.onTable, tableObject("OBJECT_TRIGGER", table, name)) {
-		return nil
-	}
-	if r.searchPathOff || r.localSearchPathOff || named {
-		var oid uint32
-		display := table.keyName()
-		if !(r.searchPathOff || r.localSearchPathOff) {
-			targets, err := r.targets(targetQuery, table.sanitized(), false)
-			if err != nil {
-				return err
-			}
-			if len(targets) > 0 {
-				oid, display = targets[0].oid, targets[0].relation
-			}
+		targets, err := r.targets(targetQuery, table.sanitized(), false)
+		if err != nil {
+			return err
 		}
+		if len(targets) > 0 {
+			oid, display = targets[0].oid, targets[0].relation
+		}
+	}
+	r.pendingTriggers = append(r.pendingTriggers, triggers...)
+	inPendingInh := r.pendingInh[table.keyName()] || (oid != 0 && r.pendingInhOIDs[oid])
+	needFallback := inh && (inPendingInh || created)
+	if !needFallback {
+		if len(triggers) > 0 {
+			return nil
+		}
+		if named && slices.Contains(r.onTable, tableObject("OBJECT_TRIGGER", table, name)) {
+			return nil
+		}
+		needFallback = searchOff || named
+	}
+	if needFallback {
 		r.pendingTriggers = append(r.pendingTriggers, pendingTrigger{
 			oid:     oid,
 			keyName: table.keyName(),
@@ -994,28 +1039,26 @@ func (r *exclusiveReader) checkWrite(rel rangeVar, events int) ([]string, error)
 		return nil, nil
 	}
 	needFamily := slices.ContainsFunc(r.pendingTriggers, func(pt pendingTrigger) bool {
-		return pt.events&events != 0 && pt.oid != 0
+		return pt.events&events != 0 && (pt.oid != 0 || len(r.pendingInhOIDs) > 0)
 	})
 	var family []uint32
 	if needFamily && !slices.Contains(r.created, rel) && !(r.searchPathOff || r.localSearchPathOff) {
-		_, err := r.catalogRead(func(tx pgx.Tx) error {
-			rows, err := tx.Query(r.ctx, relationFamilyQuery, rel.sanitized())
-			if err != nil {
-				return err
-			}
-			family, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
-			return err
-		})
+		var err error
+		family, err = r.relationFamily(rel)
 		if err != nil {
 			return nil, err
 		}
 	}
 	keyName := rel.keyName()
+	relInPendingInh := r.pendingInh[keyName] || slices.ContainsFunc(family, func(oid uint32) bool {
+		return r.pendingInhOIDs[oid]
+	})
 	var unread []string
 	for _, pt := range r.pendingTriggers {
 		if pt.events&events == 0 {
 			continue
 		}
+		ptInPendingInh := r.pendingInh[pt.keyName] || (pt.oid != 0 && r.pendingInhOIDs[pt.oid])
 		switch {
 		case r.searchPathOff || r.localSearchPathOff:
 			unread = append(unread, pt.refusal())
@@ -1023,7 +1066,7 @@ func (r *exclusiveReader) checkWrite(rel rangeVar, events int) ([]string, error)
 			unread = append(unread, pt.refusal())
 		case (pt.oid == 0 || len(family) == 0) && pt.keyName == keyName:
 			unread = append(unread, pt.refusal())
-		case (pt.oid == 0 || len(family) == 0) && r.pendingInh[pt.keyName] && r.pendingInh[keyName]:
+		case r.pendingInhUnplaced || ptInPendingInh && relInPendingInh:
 			unread = append(unread, "a write to an inheritance tree with a pending trigger the census cannot place")
 		}
 	}
@@ -1302,8 +1345,12 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []s
 		case "AT_AddInherit":
 			var parent rangeVar
 			if json.Unmarshal(cmd.Def["RangeVar"], &parent) == nil {
-				r.markPendingInh(table)
-				r.markPendingInh(parent)
+				if err = r.markPendingInh(table); err != nil {
+					return nil, nil, err
+				}
+				if err = r.markPendingInh(parent); err != nil {
+					return nil, nil, err
+				}
 			}
 		case "AT_AttachPartition", "AT_DetachPartition":
 			var partition struct {
@@ -1318,8 +1365,12 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []s
 			}
 			attach := cmd.Subtype == "AT_AttachPartition"
 			if attach {
-				r.markPendingInh(table)
-				r.markPendingInh(partition.Name.rangeVar)
+				if err = r.markPendingInh(table); err != nil {
+					return nil, nil, err
+				}
+				if err = r.markPendingInh(partition.Name.rangeVar); err != nil {
+					return nil, nil, err
+				}
 			}
 			how := "detached"
 			if attach {
@@ -1394,10 +1445,14 @@ func (r *exclusiveReader) createTable(body json.RawMessage) ([]exclusiveLock, st
 		defer func() { r.created = append(r.created, create.Relation) }()
 	}
 	if create.Partspec != nil || create.Partbound != nil || len(create.InhRelations) > 0 {
-		r.markPendingInh(create.Relation)
+		if err := r.markPendingInh(create.Relation); err != nil {
+			return nil, "", err
+		}
 		for _, raw := range create.InhRelations {
 			if parent, ok := relationOf(raw); ok {
-				r.markPendingInh(parent.rangeVar)
+				if err := r.markPendingInh(parent.rangeVar); err != nil {
+					return nil, "", err
+				}
 			}
 		}
 	}
@@ -1595,12 +1650,13 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 	reached := reachedByForeignKeys(emptied, keys)
 	for _, name := range slices.Sorted(maps.Keys(reached)) {
 		through := reached[name]
-		u, err := r.checkWrite(rangeVarOfKeyName(name), triggerTruncate)
+		rel := rangeVarOfRegclass(name)
+		u, err := r.checkWrite(rel, triggerTruncate)
 		if err != nil {
 			return nil, nil, err
 		}
 		unread = append(unread, u...)
-		targets, err := r.targets(targetQuery, name, true)
+		targets, err := r.targets(targetQuery, rel.sanitized(), true)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1977,12 +2033,47 @@ func (v rangeVar) keyName() string {
 	return strings.ToLower(name)
 }
 
-// rangeVarOfKeyName rebuilds a rangeVar from a keyName (schema.rel or rel).
-func rangeVarOfKeyName(name string) rangeVar {
-	if schema, rel, ok := strings.Cut(name, "."); ok {
-		return rangeVar{Schemaname: schema, Relname: rel}
+// rangeVarOfRegclass parses a PostgreSQL regclass::text value (schema.rel or rel, with any part
+// double-quoted and internal quotes doubled) into a rangeVar whose parts preserve identifier case.
+func rangeVarOfRegclass(s string) rangeVar {
+	var parts []string
+	var part strings.Builder
+	inQuotes := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuotes {
+			if c == '"' {
+				if i+1 < len(s) && s[i+1] == '"' {
+					part.WriteByte('"')
+					i++
+				} else {
+					inQuotes = false
+				}
+			} else {
+				part.WriteByte(c)
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inQuotes = true
+		case '.':
+			parts = append(parts, part.String())
+			part.Reset()
+		default:
+			part.WriteByte(c)
+		}
 	}
-	return rangeVar{Relname: name}
+	parts = append(parts, part.String())
+	switch len(parts) {
+	case 1:
+		return rangeVar{Relname: parts[0]}
+	case 2:
+		return rangeVar{Schemaname: parts[0], Relname: parts[1]}
+	case 3:
+		return rangeVar{Catalogname: parts[0], Schemaname: parts[1], Relname: parts[2]}
+	}
+	return rangeVar{Relname: s}
 }
 
 // heldRelations reads the oid of each relation of the list that the database holds, as the
