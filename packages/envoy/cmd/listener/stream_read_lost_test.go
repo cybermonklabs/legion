@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -71,7 +72,9 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 		defer close(restarted)
 		_, _ = delivery.consumers.RestartAtFloor(ctx, restarting, agent)
 	}()
-	waitFor(t, "the restart's stream read to be dropped", func() bool { return relay.droppedRequests() == 1 })
+	testwait.Next(t, "the relay to drop the restart's stream read", &relay.swallowed, func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.STREAM.INFO."+bus.Stream)
+	})
 
 	body, err := json.Marshal(listenerwire.SubscribeRequest{SessionID: registering, Topics: []string{contracts.LegacyAgentSubject(registering)}, SelfSubscribed: true,
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"}})

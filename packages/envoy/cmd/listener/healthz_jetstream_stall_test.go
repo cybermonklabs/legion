@@ -47,10 +47,9 @@ type subjectStallRelay struct {
 	mu       sync.Mutex
 	prefixes []string
 	conns    []net.Conn
-	// limited is set by stallFirst, which drops only left more requests; dropped counts every
-	// request the relay has dropped.
-	limited       bool
-	left, dropped int
+	// limited is set by stallFirst, which drops only left more requests.
+	limited bool
+	left    int
 }
 
 func startSubjectStallRelay(t *testing.T, uri string) *subjectStallRelay {
@@ -135,7 +134,6 @@ func (r *subjectStallRelay) stalls(subject string) bool {
 		}
 		r.left--
 	}
-	r.dropped++
 	return true
 }
 
@@ -155,13 +153,6 @@ func (r *subjectStallRelay) stallFirst(n int, prefixes ...string) {
 	r.prefixes = prefixes
 	r.limited = true
 	r.left = n
-}
-
-// droppedRequests is how many requests the relay has dropped.
-func (r *subjectStallRelay) droppedRequests() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.dropped
 }
 
 func (r *subjectStallRelay) close() {

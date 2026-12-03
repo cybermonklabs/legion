@@ -47,7 +47,7 @@ type State struct {
 	// served whole and says by this which contract it was built at.
 	Contract            *ContractView        `json:"contract,omitempty"`
 	Admission           Admission            `json:"admission"`
-	Issues              map[string]Issue     `json:"issues"` // the issue record, keyed by issue key
+	Issues              map[string]Issue     `json:"issues"`
 	PendingStatusWrites []PendingStatusWrite `json:"pendingStatusWrites"`
 	// HeldOutboxRows is every due lifecycle outbox row held behind its issue's running lifecycle
 	// row (record.Store.HeldRows), in the order the store lists them: next_at, then id. Never null;
@@ -743,6 +743,13 @@ type Admission struct {
 	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
+	// Slots is what the slots in use are spent on (SlotsReading): the holders counted by what
+	// each is doing (record.HolderState), the two readings of started work that waits without a
+	// slot, the holders that rank below the first issue that waits for one, and the sentence
+	// `legion state` prints for it as the first line after its admission count. The controller's
+	// tick notice carries the same reading (record.Notice.Slots). Absent where the daemon read
+	// none.
+	Slots *SlotsReading `json:"slots,omitempty"`
 	// treesHidden is set on the copy the state route serves a caller whose plugin is older than
 	// the contract that added Trees (api's withoutTrees, below shaping.go's treeContract): that
 	// reader knows no `trees` and refuses the key as surely when it is empty as when it names a
@@ -765,6 +772,11 @@ type BlockedIssue = record.BlockedIssue
 // record.BlockedIssue: the state's `admission.held` and the controller tick's notice are the
 // same list read two ways, and the row is declared once, under both.
 type HeldIssue = record.HeldIssue
+
+// SlotsReading is the state's reading of the slots in use. It is record.SlotsReading, as
+// BlockedIssue is record.BlockedIssue: the state's `admission.slots` and a tick controller
+// notice's `slots` are one reading read two ways, and it is declared once, under both.
+type SlotsReading = record.SlotsReading
 
 // MarshalJSON keeps `active`, `waiting`, `trees`, `blocked` and `held` arrays on the wire, empty
 // rather than `null` — except on an admission whose trees are hidden, which carries no `trees`
@@ -819,6 +831,11 @@ type Issue struct {
 	Key        string      `json:"key"`
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
+	// StepRole is the role that works the issue's running step where the issue stands at step or
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
+	// phase names, so the phase alone does not say who works the issue. Absent at every other
+	// phase, whose role the phase names (phase.RoleFor).
+	StepRole string `json:"stepRole,omitempty"`
 	// Status is the status the daemon means the issue to have and writes to Dispatch
 	// (record.Issue.Status). It is not the status Dispatch shows: that is
 	// record.Issue.DispatchStatus, which this state does not carry. The two differ while a status
@@ -831,6 +848,14 @@ type Issue struct {
 	// find the members of a tree that lingers. Absent on an issue the workflow does not record
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
+	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's,
+	// the two keys the line orders its starting part by and a holder is placed against the first
+	// issue that waits for a slot by (record.RankLess over the root's record and then the
+	// issue's), so a reader can check `admission.slots`' count of holders below that issue from
+	// the body alone. Absent where the record holds no rank, and on an issue the workflow does
+	// not record.
+	Rank     string `json:"rank,omitempty"`
+	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
 	// own rule answers it (record.TreeRuns): its lifecycle stands open under the workflow, the
 	// root does not linger, and the root does not wait in the line for that tree to be opened
@@ -977,7 +1002,8 @@ type Issue struct {
 	MemoryDrawMode string     `json:"memoryDrawMode,omitempty"`
 	MemoryDrawnAt  *time.Time `json:"memoryDrawnAt,omitempty"`
 	// PhaseEntry is the number of the phase entry the role of the issue's current phase stands on
-	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase), and GivenEntry the
+	// (record.PhaseRow.Entry, the role phase.RoleFor names for that phase, and at step the role
+	// of the running step, StepRole), and GivenEntry the
 	// entry of the last task that role's claim was queued (supervise.Claim.GivenEntry). The daemon
 	// sends the entry's own work to a role whose given number is below the entry its row names, on
 	// every admission pass and on a sweep of its own each minute (workflow.OwedEntry, admit's
@@ -1068,6 +1094,12 @@ type Issue struct {
 	// in this state's own snapshot. Absent from every issue of the body served a caller below the
 	// verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
+	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
+	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
+	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
+	// from every issue of the body served a caller below the branch-refused entry
+	// (withoutBranchRefused).
+	BranchRefused *BranchRefusedView `json:"branchRefused,omitempty"`
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (record.Issue.ClaimLeft): absent where the record holds none, since a release
 	// that takes the claim, or that finds none, clears it, and absent on an issue the workflow does
@@ -1075,6 +1107,17 @@ type Issue struct {
 	// every issue of the body the route serves a caller below claimLeftContract (shapeIssue,
 	// withoutClaimLeft).
 	ClaimLeft *ClaimLeftView `json:"claimLeft,omitempty"`
+}
+
+// BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
+// the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error as the
+// row kept it, and when it was refused.
+type BranchRefusedView struct {
+	Row    int64              `json:"row"`
+	Write  record.BranchWrite `json:"write"`
+	Kind   string             `json:"kind"`
+	Reason string             `json:"reason"`
+	At     time.Time          `json:"at"`
 }
 
 // PodHoldView is one pod's standing hold as the state shows it (store.PodHold): Reason, the idle
@@ -1840,10 +1883,14 @@ func GatedStepViewsOf(steps []record.DesignStep, gates map[record.DesignStep]rec
 	return views
 }
 
-// SlotView is the admission slot the issue occupies and when it took it.
+// SlotView is the admission slot the issue occupies and when it took it, and what the issue is
+// doing with it: its holder state (record.HolderState, the word `admission.slots` counts it
+// under) and when it entered that state, absent where the record holds no such time.
 type SlotView struct {
-	Index      int       `json:"index"`
-	AdmittedAt time.Time `json:"admittedAt"`
+	Index      int        `json:"index"`
+	AdmittedAt time.Time  `json:"admittedAt"`
+	State      string     `json:"state,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
 }
 
 // WaitingLineField is the name `waitingLine` carries on the wire, read from here by a test that
@@ -2282,9 +2329,11 @@ func WakesWaitingOf(held []supervise.WaitingWake, queued []WakeWaiting) []WakeWa
 // `GET /legion/v1/state?view=observed` (stateSeqContract's entry): what Dispatch reads of a daemon
 // and nothing more. Daemon, Settings and Admission are the full state's own blocks, read in the
 // same kind of repeatable-read snapshot: the same DaemonInfo, stateSeq, stateId and stateRun
-// included, the same settings, and the same admission block, unfiltered and in the same order.
-// Issues lists every issue the full state lists, and each carries only the members Dispatch
-// observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
+// included, the same settings, and the same admission block, unfiltered and in the same order, but
+// for one key: `slots`, the slots reading (Admission.Slots), which only the full state serves,
+// since it is for `legion state` alone and reading it costs the holders' claims and the stranded
+// judgement. Issues lists every issue the full state lists, and each carries only the members
+// Dispatch observes (ObservedIssue). The route serves it at the caller's contract (shaping.go's
 // observedFor).
 type ObservedState struct {
 	Daemon    DaemonInfo               `json:"daemon"`
@@ -2305,11 +2354,13 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 
 // ObservedIssue is one issue of the observed view: the members of the full view's issue (Issue) that
 // Dispatch observes, each spelled and valued as the full view spells and values it. Tree, Slot,
-// WaitingOn and Architect are absent where the full view leaves them absent, and Workers is absent
-// where the full view's `workers` is empty. The full view's other members are not served.
+// WaitingOn, StepRole and Architect are absent where the full view leaves them absent, and Workers
+// is absent where the full view's `workers` is empty. The full view's other members are not
+// served.
 type ObservedIssue struct {
 	Key       string                        `json:"key"`
 	Phase     phase.Phase                   `json:"phase"`
+	StepRole  string                        `json:"stepRole,omitempty"`
 	Tree      string                        `json:"tree,omitempty"`
 	Slot      *ObservedSlot                 `json:"slot,omitempty"`
 	WaitingOn *WaitingOnView                `json:"waitingOn,omitempty"`
@@ -2336,15 +2387,18 @@ type ObservedWorker struct {
 }
 
 // observedOf is state's observed view, issue for issue: each member Dispatch observes, as the full
-// view serves it, and the full view's daemon block, settings and admission block. It is the one
-// reading of which members of the full view the observed view carries: the route serves the
-// observed view through it (shaping.go's observedFor), and the observed view's golden is written
-// through it (TestObservedStateGolden).
+// view serves it, and the full view's daemon block, settings and admission block, the last but for
+// its slots reading (Admission.Slots), which only the full view serves. It is the one reading of
+// which members of the full view the observed view carries: the route serves the observed view
+// through it (shaping.go's observedFor), and the observed view's golden is written through it
+// (TestObservedStateGolden).
 func observedOf(state State) ObservedState {
-	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: state.Admission,
+	admission := state.Admission
+	admission.Slots = nil
+	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

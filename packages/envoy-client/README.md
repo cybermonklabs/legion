@@ -349,13 +349,41 @@ means carrying the patch to the new version.
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
 accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory (its `monitorUrl` is natsd's
-monitoring port); and `runFreezeScenario`, the freeze both plugins' stall tests put their session
-through. The stack's listener answers `consumer`, so the scenario checks consumer delivery across
-the freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject
-again (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent
-during the freeze and one sent after it are each shown once, neither as a replay. A test that
-uses the stack runs only with `LEGION_E2E_ENVOY_STACK=1`.
+`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
+`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+`runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
+`exited()` names natsd or the listener once either has exited, with its exit code or signal, and
+each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
+poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
+its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
+that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
+`stop` it answers, which aborts a start still running and stops a stack that started, so a
+`beforeAll` the guard cut off leaves nothing running.
+The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
+freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
+(`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
+freeze and one sent after it are each shown once, neither as a replay. A test that uses the stack
+runs only with `LEGION_E2E_ENVOY_STACK=1`. This package's two stall files run from this directory
+through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
+(`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
+(`test/session-stall.ts`, whose name `bun test` does not discover). Each script is the command its
+step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
+command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
+first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
+the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
+558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+
+`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
+`listener` built from this checkout (from `packages/envoy`,
+`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
+and builds nothing, and refuses to start when the value is not absolute or either binary is not a
+regular file there. The `envoy-session-stall` job links the two once into such a directory before
+its pool starts and sets the variable on each step whose suite starts this stack, so none of those
+suites links them beside rows that read real clocks. The stall scripts' guards are sized on stacks
+started that way, so run them as the job does: link the two first and add
+`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
+longer under load than the guard leaves it.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -1343,13 +1371,16 @@ person, as the Go client does:
   that is no list fails the call naming the variable. The machine's own trade names no project.
 
 Dispatch gives the token that names a person the `person` scope, so the session writes as that
-person. Dispatch gives `approve` to one broker-issued token only: the approve-only token that the
-secrets broker spends through Cipher's proxy and never releases to the box, which this client
-sends only a review with (`dispatch review`, below). Dispatch gives `p0` to one broker-issued
-token only: a Dispatch sign-in's whose person ticked `p0` (`dispatch login --device --scope`,
-below), never this trade's. So an answer to an approval request, a machine login's decision and a
-personal token's mint need the person's browser, or a personal token (`DISPATCH_TOKEN`) the person
-gave `approve`.
+person. Dispatch gives `approve` to two broker-issued tokens: a confirmed box sign-in's
+`person approve` token, which this client sends reviews and approval-ask answers with straight to
+Dispatch, and the approve-only token that the secrets broker spends through Cipher's proxy and
+never releases to the box, which this client sends only a review with (`dispatch review`, below).
+Dispatch gives `p0` to one broker-issued token only: a Dispatch sign-in's whose person ticked `p0`
+(`dispatch login --device --scope`, below), never this trade's. So an answer to an approval
+request needs a token that holds `approve`: a confirmed box sign-in's, the person's browser, or a
+personal token (`DISPATCH_TOKEN`) the person gave `approve`. A machine login's decision and a
+personal token's mint need the person's browser, or a personal token the person gave `approve`:
+Dispatch refuses a confirmed box sign-in's token there.
 
 A browser sign-in, a personal token with `p0`, or a Dispatch sign-in with `p0` can make work P0.
 These credentials can set priority `0`, move an issue under a P0 parent, clear its priority to inherit P0,
@@ -2370,16 +2401,18 @@ the build that answers `/healthz` may not be the one that refused, so run the co
 minute later before reading the refusal as an older Dispatch. In a rollout, a send that a newer
 build took but whose answer was lost, and was then sent again to an older build, may still have
 recorded the review, at the version named: `dispatch doc-read` shows the document's approval.
-A review records an approval or a request for changes in the person's name, so it works only with
-a token that names a person who holds `approve`. A session whose Dispatch credential is the
-person's `agent-secrets login` sign-in (no `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN` or envoy.json
-`dispatch.token`, which are read first unless `DISPATCH_TOKEN_BROKER=1`) sends the review through Cipher's
-proxy: it trades the sign-in for the approve capability's placeholder and sends the review with
-it, and the secrets broker spends an approve-only token that never reaches the box. A broker that
-serves no approve capability refuses that trade `400 invalid_request`, saying so, and nothing
-reaches Dispatch. Otherwise the review needs a personal token (`DISPATCH_TOKEN`) the person gave
-`approve`: a broker token sent directly never holds it, and Dispatch refuses any other token with
-`403 OAUTH_SCOPE_REQUIRED` or `403 SIGN_IN_REQUIRED`. `--version` is the version
+A review records an approval or a request for changes in the person's name.
+It needs a token that names a person and holds `approve`.
+The client reads `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN` or envoy.json's `dispatch.token` before it trades a box sign-in, unless `DISPATCH_TOKEN_BROKER=1`.
+When the box sign-in's token holds `approve`, the client sends the review straight to Dispatch.
+Every other box sign-in uses Cipher's proxy if the broker serves the approve capability.
+The client trades that sign-in for a placeholder, and the broker spends an approve-only token without releasing it to the box.
+If the broker serves no approve capability, it refuses that trade with `400 invalid_request`, and no review reaches Dispatch.
+The command tells the person to run `agent-secrets login --approve` and confirm the request in Dispatch.
+A personal token whose owner gave it `approve` also goes straight to Dispatch.
+Dispatch refuses a direct review without the required scope or sign-in with `403 OAUTH_SCOPE_REQUIRED` or `403 SIGN_IN_REQUIRED`.
+
+`--version` is the version
 the caller read, and it must be the version the review would record: the document's latest
 settled version, or the version an open approval request names for the document. Dispatch
 refuses any other version with `409 REVIEW_VERSION_MOVED`,
