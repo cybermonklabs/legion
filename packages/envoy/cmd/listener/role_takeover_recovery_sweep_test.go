@@ -18,6 +18,7 @@ import (
 )
 
 func TestTakeoverRecoveryRequestBudgetChargesBeforeEachRequest(t *testing.T) {
+	t.Parallel()
 	budget := newTakeoverRecoveryRequestBudget()
 	for range takeoverRecoveryRequestLimit {
 		if !budget.take() {
@@ -36,6 +37,7 @@ func TestTakeoverRecoveryRequestBudgetChargesBeforeEachRequest(t *testing.T) {
 }
 
 func TestTakeoverRecoveryScanRotatesAtTwoBatches(t *testing.T) {
+	t.Parallel()
 	if takeoverRecoveryScanBatchLimit != 1024 || takeoverRecoveryScanBatchesPerPass != 2 {
 		t.Fatalf("the recovery scan limits are batch=%d batches=%d, want 1024 and 2", takeoverRecoveryScanBatchLimit, takeoverRecoveryScanBatchesPerPass)
 	}
@@ -64,6 +66,7 @@ func TestTakeoverRecoveryScanRotatesAtTwoBatches(t *testing.T) {
 }
 
 func TestTakeoverRecoveryScanUsesOnlyReservedNames(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		machine string
 		edge    bool
@@ -83,6 +86,7 @@ func TestTakeoverRecoveryScanUsesOnlyReservedNames(t *testing.T) {
 }
 
 func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.T) {
+	// Not parallel: this proof starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {
@@ -135,6 +139,7 @@ func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
 }
 
 func TestTakeoverClaimDrainUsesClaimTimeInsteadOfRecordRefresh(t *testing.T) {
+	t.Parallel()
 	claimedAt := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	now := claimedAt.Add(roleKeepWindow + time.Nanosecond)
 	postHour := bus.StoredTakeoverRecord{
@@ -190,6 +195,7 @@ func TestTakeoverRecoveryClaimDrainLeavesPostHourTraversalToTheSweep(t *testing.
 }
 
 func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.T) {
+	// Not parallel: this proof starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
 	const previous, holder, role = "ses_recovery_refreshed_previous", "ses_recovery_refreshed_holder", "recovery-refreshed-record"
@@ -269,6 +275,7 @@ func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.
 }
 
 func TestTakeoverRecoveryReservesBothLastSequenceRequests(t *testing.T) {
+	// Not parallel: this proof starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
 	const previous, holder, role = "ses_recovery_request_previous", "ses_recovery_request_holder", "recovery-request-reservation"
@@ -309,6 +316,7 @@ func TestTakeoverRecoveryReservesBothLastSequenceRequests(t *testing.T) {
 }
 
 func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
+	// Not parallel: its subtests start three-server NATS clusters.
 	t.Run("capacity", func(t *testing.T) {
 		cluster := testnats.StartCluster(t, 3)
 		client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
@@ -540,6 +548,7 @@ func TestTakeoverRecoveryCapacityRefusalWarnsOncePerSweep(t *testing.T) {
 // Each five-minute sweep must retry only those unobserved subjects so the quiet tail receives a
 // scan before the recovery deadline.
 func TestTakeoverRecoveryRetriesUnobservedSubjectsAfterAPartialPull(t *testing.T) {
+	// Not parallel: this proof starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {
@@ -609,6 +618,7 @@ func TestTakeoverRecoveryRetriesUnobservedSubjectsAfterAPartialPull(t *testing.T
 }
 
 func TestTakeoverRecoveryScanLeavesFourConsumerSlotsFree(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name         string
 		maxConsumers int
@@ -630,6 +640,7 @@ func TestTakeoverRecoveryScanLeavesFourConsumerSlotsFree(t *testing.T) {
 }
 
 func TestTakeoverRecoverySharesFormerHolderRecordsAcrossSweeps(t *testing.T) {
+	t.Parallel()
 	records := []bus.StoredTakeoverRecord{
 		{Subject: bus.TakeoverSubject("recovery-share-a", "ses_recovery_share", "a")},
 		{Subject: bus.TakeoverSubject("recovery-share-b", "ses_recovery_share", "b")},
