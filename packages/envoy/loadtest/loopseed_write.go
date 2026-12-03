@@ -228,10 +228,12 @@ func (s *loopIDStore) held() map[string]int { return maps.Clone(s.loaded) }
 
 // --- what the seed sends -------------------------------------------------------------------
 
-// loopIssueTitle names one proposal's issue. The proposal's own name is the loop's, and the index
-// makes two proposals of one name two issues.
-func loopIssueTitle(pr *loopProposal) string {
-	return fmt.Sprintf("%s (proposal %04d)", pr.Name, pr.Index)
+// loopIssueTitle names one proposal's issue. The proposal's own name is the loop's, the index
+// makes two proposals of one name two issues, and the plan's identity (loopPlanID) makes two
+// plans' issues of one proposal two titles, while every run and resume of one plan names its
+// issue alike.
+func loopIssueTitle(planID string, pr *loopProposal) string {
+	return fmt.Sprintf("%s (proposal %04d, plan %s)", pr.Name, pr.Index, planID)
 }
 
 // loopIssueSpec is the issue's own primary document (spec.md, which every Dispatch issue is
@@ -470,8 +472,10 @@ type loopSend struct {
 	localID func(body []byte) string
 	// match finds what the write made when it landed with no answer to give
 	// (callResult.landed): readBack's element whose field match holds what the write's body holds
-	// under match. Every title, name and body the seed writes is one object's own. An empty match is
-	// a write whose localID reads no answer at all (a resolve, the project).
+	// under match. An issue title carries its plan's identity, so no other plan's issue in the
+	// project shares it; a document name and a comment body are unique on their issue, which is the
+	// plan's own. An empty match is a write whose localID reads no answer at all (a resolve, the
+	// project).
 	match string
 }
 
@@ -677,7 +681,7 @@ func (w *loopWriter) proposal(ctx context.Context, index int) error {
 	key, ok, err := w.send(ctx, loopSend{
 		kind: loopKindIssue, path: loopIssuePath(index), route: "POST /api/v1/issues",
 		method: "POST", url: "/api/v1/issues",
-		body: map[string]any{"project": w.project, "title": loopIssueTitle(pr),
+		body: map[string]any{"project": w.project, "title": loopIssueTitle(w.planID, pr),
 			"spec": loopIssueSpec(pr), "force": true, "actor": loopSeedActorBody},
 		localID: localOfKey,
 		match:   "title",
