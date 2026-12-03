@@ -407,14 +407,10 @@ export function useDialog<T extends HTMLElement>({
         return;
       }
       const opener = giveBackTo?.element;
-      if (opener !== undefined && !opener.isConnected && giveBackTo?.readLoss != null) {
-        // The owner may already have placed focus in its layout effect.
-        if (
-          (!focusLost() && container?.contains(document.activeElement) !== true) ||
-          giveBackTo.readLoss()
-        ) {
-          return;
-        }
+      if (giveBackTo?.readLoss != null) {
+        // The owner can hand focus on before the next commit removes the opener.
+        if (!focusLost() && container?.contains(document.activeElement) !== true) return;
+        if (!giveBackTo.element.isConnected && giveBackTo.readLoss()) return;
       }
       const returnTo = opener === undefined ? undefined : markedAncestors.get(opener);
       if (

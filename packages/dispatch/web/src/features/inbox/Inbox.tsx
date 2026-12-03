@@ -1133,13 +1133,15 @@ export function Inbox({
     rows: byId,
     showDismissed,
   });
+  const answerRecorded = (id: string) => answered.current === id;
   const leftByReader = (id: string) =>
     writtenHere.current.has(id) ||
     bulkSnoozing > 0 ||
     dismissedHere(id) ||
     dismissWrite.pending.has(id) ||
-    answered.current === id;
+    answerRecorded(id);
   const paneSelection = usePaneSelection({
+    answerRecorded,
     bulkSnoozing,
     candidates,
     columns,
@@ -1237,7 +1239,7 @@ export function Inbox({
     dismissRows,
     inboxRef,
     leftByReader,
-    answerRecorded: (id) => answered.current === id,
+    answerRecorded,
     listScroller,
     mode,
     paneRef,
@@ -1851,8 +1853,14 @@ export function Inbox({
   const heldBefore = heldUnder.current;
   const heldUnderWords =
     heldBefore !== undefined && heldBefore.id === handId && heldBefore.words === typed;
+  // A write that removed this row releases it as it settles, even under a resting pointer.
+  // While the write is live the anchor can still keep the row so its control can show a refusal.
+  const ownRemoval =
+    handId !== undefined &&
+    !byId.has(handId) &&
+    typeof writtenHere.current.get(handId) === "number";
   const seen =
-    handId === undefined || handId === answered.current || dismissedHere(handId)
+    handId === undefined || handId === answered.current || dismissedHere(handId) || ownRemoval
       ? undefined
       : presented.current.find(
           (placed) =>

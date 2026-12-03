@@ -34,6 +34,8 @@ type SelectMode = "column-default" | "push" | "replace";
 type AddressReading = "answered" | "listed" | "unlisted";
 
 export interface PaneSelectionOptions {
+  /** Whether the reader's answer has been recorded, even before the Inbox read removes it. */
+  answerRecorded: (id: string) => boolean;
   /** How many rows a bulk snooze is deferring; zero while none is out. */
   bulkSnoozing: number;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
@@ -123,6 +125,7 @@ export interface PaneSelection {
  * is no selection and nothing is written.
  */
 export function usePaneSelection({
+  answerRecorded,
   bulkSnoozing,
   candidates,
   columns,
@@ -505,6 +508,9 @@ export function usePaneSelection({
     }
     const back = returnTo.current;
     returnTo.current = undefined;
+    // A recorded answer can close the reading view before its row leaves the list. Only
+    // the Inbox's write hand-off places focus then; this return would focus the stale row.
+    if (answerRecorded(left)) return;
     const row = rowElement(left) ?? (back === undefined ? null : rowElement(back));
     if (row === null) {
       return;

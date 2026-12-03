@@ -9,10 +9,11 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { InboxRow, Issue } from "../../api/types";
+import type { ArtifactReview, InboxRow, Issue } from "../../api/types";
 import { pressArmed } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -280,6 +281,97 @@ test("below 1280 px Decline to answer of the last ask keeps the focus off the pa
     stopFocusFixup();
     unmount();
     declineAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below 1280 px Request changes on the last approval leaves focus on the Inbox", async () => {
+  const user = userEvent.setup();
+  const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
+    approval: {
+      artifact_id: "artifact-1",
+      documents: null,
+      name: "spec.md",
+      requested_version: 4,
+      version: 4,
+    },
+    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+    kind: "approval",
+  });
+  const reread = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    approval: { latest_version: 4, state: "awaiting" },
+    created_at: only.created_at,
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-1",
+    issue_key: "CORE-1",
+    kind: "doc",
+    name: "spec.md",
+    primary: true,
+    project: "CORE",
+    ref_key: "CORE-1/spec",
+    session_id: null,
+    slug: "spec",
+    versions: [],
+  });
+  const written = Promise.withResolvers<ArtifactReview>();
+  const createReview = spyOn(api, "createArtifactReview").mockReturnValue(written.promise);
+  const review: ArtifactReview = {
+    actor: { id: "alice", kind: "user" },
+    artifact_id: "artifact-1",
+    ask_id: only.id,
+    content_sha256: null,
+    content_sha256_source: null,
+    created_at: only.created_at,
+    id: "review-1",
+    kind: "person",
+    reason: "Name the rollback step.",
+    state: "changes_requested",
+    version: 4,
+  };
+  const { unmount } = renderInbox();
+  try {
+    const inbox = await screen.findByRole("region", { name: "Inbox" });
+    await waitFor(() => expect(rowIds()).toEqual([only.id]));
+    await user.click(shortRow(only.id));
+    const view = await screen.findByTestId("inbox-reading-view");
+    const opener = await within(view).findByRole("button", { name: "Request changes" });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
+    await user.type(dialog.getByRole("textbox"), review.reason ?? "");
+    const submit = dialog.getByRole("button", { name: "Request changes" });
+    act(() => submit.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    expect(submit).toHaveFocus();
+
+    // The review can close the view while the older Inbox read still shows the row.
+    getInbox.mockReturnValue(reread.promise);
+    await act(async () => written.resolve(review));
+    await waitFor(() => expect(view).not.toBeInTheDocument());
+    expect(rowIds()).toEqual([only.id]);
+    expect(inbox).toHaveFocus();
+
+    await act(async () => reread.resolve([]));
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    await afterFrameAndTasks();
+    expect(submit).not.toBeInTheDocument();
+    expect(inbox).toHaveFocus();
+  } finally {
+    await act(async () => {
+      written.resolve(review);
+      reread.resolve([]);
+    });
+    unmount();
+    createReview.mockRestore();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
