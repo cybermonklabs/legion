@@ -52,11 +52,11 @@ const keptTables: readonly { table: string; why: string }[] = [
     table: "search_coverage_filled",
     why: "The one row the fill of the search coverage counts inserts when it ends (migration 20261124011834 inserts none). The counts loop runs that fill only at a process's start, where the table holds no row (embedqueue/counts.go, fillUnlessFilled), and GET /api/v1/search/coverage answers 503 SEARCH_COVERAGE_NOT_FILLED while it holds none, so a reset that emptied it would leave that route refusing until each process started again. The counts the row marks filled are emptied beside it, with every item they count, so an empty count is the count of what the database then holds.",
   },
-  // The four rows below are a migration's own, inserted with no data behind them, and each is
+  // The five rows below are a migration's own, inserted with no data behind them, and each is
   // read as exactly one row. The suite measured what emptying them costs: with
   // document_search_backfill emptied, the next server to boot logged "read the document_search
   // fill's progress: no rows in result set" and exited 1, and the harness refused to start at
-  // all. The other three are read the same way.
+  // all. The other four are read the same way.
   {
     table: "document_search_backfill",
     why: "The one row that says how far the fill of document_search for documents stored before that release has got (migration 20261101182501). A process reads `select done from document_search_backfill` at boot, over one row, and a boot that finds none logs the read's error and exits 1: measured, the harness could then start no stack at all.",
@@ -64,6 +64,10 @@ const keptTables: readonly { table: string; why: string }[] = [
   {
     table: "embeddings_project_key_backfill",
     why: "The same shape for the project key each embedding carries (migration 20261109120100): the fill reads `select kind, id from embeddings_project_key_backfill for update`, over the one row the migration inserted, and nothing inserts it again.",
+  },
+  {
+    table: "search_items_fill",
+    why: "The one row that says how far the fill of search_items for the items stored before that release has got (migration 20261201082431). A process's fill reads `select done from search_items_fill` and `select kind, id, done from search_items_fill`, each over one row, and nothing inserts it again: a fill that finds no row logs that it has no record to keep its place in, and that process never fills (store.ErrSearchItemsFillGone, api.runLeasedFill).",
   },
   {
     table: "suggestion_outcome_cursor",
@@ -97,7 +101,7 @@ const keptTables: readonly { table: string; why: string }[] = [
 //   kept past a reset of the event log would name a position in the log the reset emptied.
 // - session_titles_backfill, a migration's own row too (20261117100016), which says that the fill
 //   of session_titles for the events stored before that release is owed and how far it has got.
-//   Unlike the four rows above, it is read as one row or none: the fill deletes it once it is
+//   Unlike the five rows above, it is read as one row or none: the fill deletes it once it is
 //   done, and an empty table owes no fill (store.FillSessionTitles), as that migration says of
 //   this reset, which empties session_titles and events beside it.
 // - eval_days_cursor, eval_days_walks and eval_rebuild_walks, the state of a day-row refresher of
