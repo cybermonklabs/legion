@@ -2,7 +2,8 @@
 # Tests for `check-test-reach.sh`: a fixture repository that passes, and one fixture for each kind
 # of finding - a `_test.go` file with a tag no job passes, a test one `-skip` leaves out, a Go test
 # and a Bun test that skip on a variable no job sets, a helper that skips on the variable its
-# parameter names, read at each call, an assertion that runs only when such a variable is set, a
+# parameter names, read at each call, and on the variable a field of a caller's struct literal
+# names, an assertion that runs only when such a variable is set, a
 # script with no tool line that no job runs, and a scheduled step - each of which must fail and
 # name its file; a script reached through a step's env: array handed to bun run, and through a
 # path pattern a harness names and sources, each with the forms that reach nothing; and the
@@ -13,7 +14,9 @@
 # and `-tags` after its `--`; a legs job's step, read as running every package its job's legs list
 # (a split one whole), and a package no leg of its job lists;
 # workflows no merge waits for (run on a pull request only when their files change, schedule-only,
-# workflow_dispatch-only, a called workflow) with a test, a preload or a repeat count; release
+# workflow_dispatch-only, a called workflow) with a test, a preload or a repeat count, and a
+# spec-results go test step whose spec go checks a required job covers, does not, or names no
+# package of; release
 # steps listed, unlisted, and reading nothing their job built; race-impossible tests, a module or
 # an excluded package no step runs, and constraints and file names no test step's platform meets;
 # a tool's runs lines, reached through a step's `exec timeout …` too, and a script its source
@@ -311,6 +314,69 @@ check "fails" "$(is "$status" 1)"
 check "names the call's line and the variable the call hands the helper" \
   "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/helper_test.go:18: FIXTURE_PROJECT: TestNeedsAProject gates on it and no row')"
 check "and not the constant that shares the parameter's name" "$(is "$(contains "$out" 'fixture/a-key')" false)"
+
+echo "case: 3 - a helper that gates on a field of a struct literal, read through each caller's literal"
+root=$(fixture helper-struct-field)
+cat > "$root/packages/envoy/unit/field_helper_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+const projectKeyEnv = "FIXTURE_PROJECT_KEY"
+
+type proof struct {
+	keyEnv string
+	other  string
+}
+
+func startProof(t *testing.T, p proof) {
+	t.Helper()
+	if os.Getenv(p.keyEnv) == "" {
+		t.Skipf("%s is not set", p.keyEnv)
+	}
+}
+
+func TestNeedsAKey(t *testing.T) {
+	startProof(t, proof{keyEnv: projectKeyEnv, other: "ignored"})
+}
+GO
+run_check "$root"
+check "helper-struct-field: fails" "$(is "$status" 1)"
+check "helper-struct-field: names the call's line and the variable the literal's field holds" \
+  "$(contains "$out" '^check-test-reach: variable: packages/envoy/unit/field_helper_test.go:[0-9]*: FIXTURE_PROJECT_KEY: TestNeedsAKey gates on it and no row')"
+
+# The must-keep control: a field set from a value the search cannot read reports nothing false.
+root=$(fixture helper-struct-field-unread)
+cat > "$root/packages/envoy/unit/field_helper_test.go" <<'GO'
+package unit
+
+import (
+	"os"
+	"testing"
+)
+
+type proof struct {
+	keyEnv string
+}
+
+func pickKeyEnv() string { return "FIXTURE_PICKED" }
+
+func startProof(t *testing.T, p proof) {
+	t.Helper()
+	if os.Getenv(p.keyEnv) == "" {
+		t.Skip("no key")
+	}
+}
+
+func TestPicksAKey(t *testing.T) {
+	startProof(t, proof{keyEnv: pickKeyEnv()})
+}
+GO
+run_check "$root"
+passes "helper-struct-field-unread: a field set from a value the search cannot read reports nothing false"
 
 echo "case: 3 - a Bun test that skips on a variable no job sets"
 root=$(fixture bun-variable)
@@ -1290,6 +1356,79 @@ jobs:
 YAML
 run_check "$root"
 passes "schedule-shell: a scheduled shell step that runs no test passes"
+
+# The go test step of ci-results.yaml runs the go program checks of a spec directory - each a
+# `<import path> <test>` selector of a .dispatch/spec document that names the job and the runner go
+# (check-ci-filters.sh's rule 27 (m)) - filling the `$names` its `go … test -run "^($names)\$"`
+# runs. It reads as reached when each named test runs in a required job, in the same package and
+# under the step's -tags and -race; a selector no package and test of this tree can be read from is
+# reported.
+# spec_results <root>: the workflow no merge waits for, with the checks step and the go test step,
+# and the spec directory.
+spec_results() {
+  mkdir -p "$1/.dispatch/spec"
+  cat > "$1/.github/workflows/spec-results.yaml" <<'YAML'
+name: Spec results
+on:
+  workflow_call:
+  schedule:
+    - cron: "23 3 * * *"
+jobs:
+  go-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - id: checks
+        run: spec-check checks --dir .dispatch/spec --job go-checks > checks.json
+      - id: tests
+        run: |
+          go -C "$dir" test -json -count=1 -run "^($names)\$" .
+YAML
+}
+
+# spec_check <path> <id> <selector>: one go program check of a spec file.
+spec_check() {
+  cat > "$1" <<YAML
+type: check
+procedure: program
+id: $2
+test:
+  runner: go
+  job: go-checks
+  selector: $3
+YAML
+}
+
+echo "case: 7 - a spec-results go test step whose every named test a required job runs"
+root=$(fixture spec-covered)
+spec_results "$root"
+spec_check "$root/.dispatch/spec/unit.yaml" c-unit "example.com/envoy/unit TestUnit"
+run_check "$root"
+passes "spec-covered: a spec go check whose test a required job runs passes"
+
+echo "case: 7 - a spec-results go test step whose named test no required job runs in the step's mode"
+root=$(fixture spec-uncovered)
+unit_only "$root"
+go_test_file "$root/packages/envoy/specpkg/spec_test.go" specpkg "" TestSpecOnly
+required_job "$root" go-race '    runs-on: ubuntu-24.04
+    steps:
+      - name: The spec package under race
+        run: go test -race -count=1 -run '"'"'^(TestSpecOnly)$'"'"' ./specpkg/
+        working-directory: packages/envoy'
+spec_results "$root"
+spec_check "$root/.dispatch/spec/spec.yaml" c-spec "example.com/envoy/specpkg TestSpecOnly"
+run_check "$root"
+check "spec-uncovered: fails" "$(is "$status" 1)"
+check "spec-uncovered: names the step and the test no required job runs in its mode" \
+  "$(contains "$out" '^check-test-reach: outside: .github/workflows/spec-results.yaml:[0-9]*: step 2: it runs the go check TestSpecOnly of example.com/envoy/specpkg, which no required job runs in example.com/envoy/specpkg with the same build tags and -race')"
+
+echo "case: 7 - a spec selector whose package no module of this tree holds"
+root=$(fixture spec-unreadable)
+spec_results "$root"
+spec_check "$root/.dispatch/spec/gone.yaml" c-gone "nonexistent.example/pkg TestGone"
+run_check "$root"
+check "spec-unreadable: fails" "$(is "$status" 1)"
+check "spec-unreadable: names the check whose package it cannot read" \
+  "$(contains "$out" '^check-test-reach: outside: .github/workflows/spec-results.yaml:[0-9]*: step 2: it runs the go check TestGone of nonexistent.example/pkg, which names no package of this tree.s modules')"
 
 # Release workflows: a step that runs a check passes where the list of release checks names it,
 # with what it checks; a go test there must read what its own job built.
