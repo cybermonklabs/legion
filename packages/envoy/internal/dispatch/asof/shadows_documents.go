@@ -13,6 +13,9 @@ import "slices"
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
 //   - deleted_at and deleted_by: the document's mark as it stood at the cut (artifactDeletedMark).
+//   - delete_count: the document's artifact.removed events at or before the cut. Each delete adds
+//     one to the row's count in the transaction that appends its artifact.removed, a second delete
+//     of a deleted document appends none and adds none, and the restore changes no count.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id; role is set from the slug, at the insert or at the
 //     first version a release with the column writes (api/artifacts.go).
@@ -42,7 +45,9 @@ func artifactsShadow(cut string) string {
 		a.session_id as session_id,
 		a.role as role,
 		` + artifactDeletedMark("created_at", cut) + ` as deleted_at,
-		` + artifactDeletedMark("actor", cut) + ` as deleted_by
+		` + artifactDeletedMark("actor", cut) + ` as deleted_by,
+		(select count(*) from public.events d where d.type = 'artifact.removed'
+			and d.payload->'artifact'->>'id' = a.id::text and d.created_at <= ` + cut + `) as delete_count
 	from public.artifacts a
 	where a.created_at <= ` + cut
 }
