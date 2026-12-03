@@ -149,7 +149,8 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if prior != nil {
 		first = &prior.first
 	}
-	if _, err := tx.Exec(ctx, insertArtifactRetirement, artifactID, first); err != nil {
+	var versionsThrough int64
+	if err := tx.QueryRow(ctx, insertArtifactRetirement, artifactID, first).Scan(&versionsThrough); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
@@ -162,7 +163,7 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	event, err := retirementEvents.Append(ctx, tx, documentAskEvent(owner, artifactID, model.DocumentRetiredEventType, actor,
 		model.DocumentRetiredEventPayload{
 			ArtifactID: artifactID, RefKey: refKey, Name: owner.Name, Role: role, Reason: reason,
-			SupersededApproval: superseded,
+			SupersededApproval: superseded, VersionsThrough: &versionsThrough,
 		}))
 	if err != nil {
 		return Retirement{}, fmt.Errorf("append %s: %w", model.DocumentRetiredEventType, err)
@@ -188,11 +189,13 @@ func retirementUpdateHead(artifact string) string {
 // The decisions pass uses joinAtOnce, so its writes and room flushes have already run. The
 // version mark (versions_through) is the document's newest version number, read after this
 // transaction's own versions; the transaction holds the owner's lock to its commit, so every
-// version written after the retirement numbers above it (refs.RetiredOwedAgain).
+// version written after the retirement numbers above it (refs.RetiredOwedAgain). The insert
+// answers the mark, which the document.retired event records too.
 var insertArtifactRetirement = `
-	insert into artifact_retirements (artifact_id, ` + retirementColumns + `)
+	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
 	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `,
-		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))`
+		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))
+	returning versions_through`
 
 // retirementColumns are the columns of an artifact_retirements row a documentRetirement holds, in
 // the order its fields name them.

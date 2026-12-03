@@ -405,7 +405,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		// index.
 		Name: "docs/decision_restore.go#writeFacts, converting a decisions document", Database: r.database,
 		Sites: []string{"docs/decision_restore.go#writeFacts", "docs/decision_restore.go#writeVersion",
-			"docs/retire.go#RetireDocument", "docs/retire.go#writeRetiredNode", "refs/blocks.go#Queue"},
+			"docs/retire.go#retireDocument", "docs/retire.go#writeRetiredNode", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": decided, "name": "Decided"}, "alice", http.StatusCreated)
 			issue := decoded[model.Issue](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{

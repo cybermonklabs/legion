@@ -276,7 +276,7 @@ literal_sweep() {
       kept_paths["$path"]="$class"
       continue
     fi
-    if [[ "$path" == packages/envoy/internal/dispatch/refs/graph.go &&
+    if [[ "$path" == packages/envoy/internal/dispatch/refs/decisions_document.go &&
       "$text" =~ RetiredDecisionsSlug\ =\ \"decisions-md\" ]]; then
       printf 'admitted %s:%s serves the reading of a retired document'"'"'s slug (refs.RetiredDecisionsSlug)\n' "$path" "$number"
       admitted=$((admitted + 1))

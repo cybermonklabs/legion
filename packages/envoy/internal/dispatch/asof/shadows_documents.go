@@ -61,21 +61,30 @@ func artifactsShadow(cut string) string {
 	where a.created_at <= ` + cut
 }
 
-// artifactRetirementsShadow includes each document first retired at or before the cut.
-// If the latest retirement follows the cut, read the last retirement event at the cut.
-// Only the decisions step retires a document again, so those events belong to the issue.
-// No past-time reader uses updates_through or versions_through: old retirement events hold
-// neither mark, so each is the row's where the latest retirement is at or before the cut, else
-// null.
+// artifactRetirementsShadow includes each document first retired at or before the cut. Where the
+// latest retirement follows the cut, last_retired_at and versions_through are those of the latest
+// retirement at or before the cut, both read from its document.retired event, which records the
+// version mark (docs.RetireDocument): the event is the document's owner's, read by issue_key for
+// an issue's document and by artifact_id for a project document, as the role is (artifactsShadow),
+// and with no such event the first retirement's time stands. updates_through is null there: the
+// events hold no update mark, and no past-time reader uses it. refs.DecisionsDocumentOf reads
+// versions_through at a cut.
 func artifactRetirementsShadow(cut string) string {
 	return `select r.artifact_id, r.retired_at,
-		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce((
-			select max(e.created_at)
-			from public.artifacts a join public.events e on e.issue_key = a.issue_key
-			where a.id = r.artifact_id and e.type = 'document.retired'
-				and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
-		), r.retired_at) end as last_retired_at,
+		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
-		case when r.last_retired_at <= ` + cut + ` then r.versions_through end as versions_through
-	from public.artifact_retirements r where r.retired_at <= ` + cut
+		case when r.last_retired_at <= ` + cut + ` then r.versions_through
+			else (latest.payload->>'versions_through')::bigint end as versions_through
+	from public.artifact_retirements r
+	join public.artifacts a on a.id = r.artifact_id
+	left join lateral (
+		select e.created_at, e.payload from public.events e
+		where r.last_retired_at > ` + cut + ` and e.issue_key = a.issue_key and e.type = 'document.retired'
+			and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
+		union all
+		select e.created_at, e.payload from public.events e
+		where r.last_retired_at > ` + cut + ` and a.issue_key is null and e.artifact_id = a.id and e.type = 'document.retired'
+			and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
+		order by created_at desc limit 1) latest on true
+	where r.retired_at <= ` + cut
 }

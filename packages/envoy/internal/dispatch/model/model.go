@@ -1837,8 +1837,10 @@ type ArtifactReviewEventPayload struct {
 const DocumentRetiredEventType = "document.retired"
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it
-// played until its retirement cleared it ("" for none), why it was retired, and the approval the
-// retirement superseded, nil where the document held none standing.
+// played until its retirement cleared it ("" for none), why it was retired, the approval the
+// retirement superseded, nil where the document held none standing, and the retirement's version
+// mark, the document's newest version number when it was retired (artifact_retirements'
+// versions_through), which a read at a past cut takes from the latest retirement at the cut.
 type DocumentRetiredEventPayload struct {
 	ArtifactID         string              `json:"artifact_id"`
 	RefKey             string              `json:"ref_key"`
@@ -1846,6 +1848,7 @@ type DocumentRetiredEventPayload struct {
 	Role               string              `json:"role,omitempty"`
 	Reason             string              `json:"reason"`
 	SupersededApproval *SupersededApproval `json:"superseded_approval"`
+	VersionsThrough    *int64              `json:"versions_through,omitempty"`
 }
 
 // SupersededApproval is an approval a write ended rather than carried: the review that gave it,

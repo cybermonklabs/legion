@@ -6,11 +6,8 @@
 -- documents it owes that work through this one function, and so do its count of what it owes,
 -- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork).
 -- refs.DecisionsDocumentOf spells the same predicate over bare table names for present reads,
--- through refs.RetiredOwedAgain, whose three terms this function spells the same, each on one
--- line below. At a past cut refs.DecisionsDocumentOf omits the update and checkpoint tests: those
--- tables keep no history the cut can read. Its version test there reads the artifacts,
--- retirements and versions shadows, by the version mark where the retirements shadow answers one
--- and by times where it does not.
+-- through refs.DecisionsDocumentShape and refs.RetiredOwedAgain, which this function spells the
+-- same, RetiredOwedAgain's three terms each on one line below.
 --
 -- decisions_documents() answers (id, issue_key, ref_key) of each document of an issue that plays
 -- the role decisions or has no role and uses the legacy slug decisions-md. It leaves retired

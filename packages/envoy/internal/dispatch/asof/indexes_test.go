@@ -20,13 +20,13 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed, and the role of one retired after the cut from
-// its owner's events, by the owner's key; the projects read their settings through
-// events_project_setting. The bound of an event log's page reads the ids at the cut through
-// events_created_at. A partial index applies only when the planner can prove that the read's
-// condition implies the index's predicate. If a shadow's type list or expression drifts from its
-// index, the shadow still answers right, but reads each event of each issue or ask again. On the
-// copy, the issue listing took 1,215 ms without events_issue_state and
+// their renames through events_artifact_renamed, and the role of one retired after the cut and
+// its retirement at the cut from its owner's events, by the owner's key; the projects read their
+// settings through events_project_setting. The bound of an event log's page reads the ids at the
+// cut through events_created_at. A partial index applies only when the planner can prove that the
+// read's condition implies the index's predicate. If a shadow's type list or expression drifts
+// from its index, the shadow still answers right, but reads each event of each issue or ask again.
+// On the copy, the issue listing took 1,215 ms without events_issue_state and
 // 33 ms with it, and an issue's asks with their threads 19 s without events_comment_state. A bound
 // written as `order by id desc limit 1` reads each event after the cut. The plan of each read,
 // bound to a cut amid the seeded events, is what this test holds.
@@ -154,6 +154,20 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			// A project document's is read through events_artifact_id_seq_key.
 			name:      "the role of a project document retired after the cut",
 			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
+			index:     explaintest.AnyIndex,
+		},
+		{
+			// The latest retirement at the cut of a document retired again after it: its owner's
+			// latest document.retired event at the cut, which gives last_retired_at and
+			// versions_through, an issue's document's on its issue.
+			name:      "the retirement at the cut of an issue's document retired again after it",
+			statement: `select r.last_retired_at, r.versions_through from artifact_retirements r where r.artifact_id = md5('notes-10')::uuid`,
+			index:     explaintest.AnyIndex,
+		},
+		{
+			// A project document's on the document itself.
+			name:      "the retirement at the cut of a project document retired again after it",
+			statement: `select r.last_retired_at, r.versions_through from artifact_retirements r where r.artifact_id = md5('handbook-1')::uuid`,
 			index:     explaintest.AnyIndex,
 		},
 	} {
@@ -311,7 +325,7 @@ func seedIndexedReads(t *testing.T, w world) {
 		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
 		select a.issue_key, case when a.issue_key is null then a.id end, case when a.issue_key is null then 1 else 34 end,
 			'document.retired', '{"kind":"user","id":"alice"}',
-			jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', '', 'reason', 'Folded into the spec.'),
+			jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', '', 'reason', 'Folded into the spec.', 'versions_through', 0),
 			false, r.retired_at
 		from artifact_retirements r join artifacts a on a.id = r.artifact_id`)
 	w.exec(`update issues set last_seq = case when number % 10 = 0 then 34 else 33 end`)

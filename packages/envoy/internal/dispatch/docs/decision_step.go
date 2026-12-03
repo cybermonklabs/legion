@@ -539,15 +539,14 @@ var decisionStepOwedMoved = `
 
 // retiredDecisionsOwed checks the same document and debt rules as decisions_documents(), but
 // only looks up artifacts named by a retirement. LIMIT 1 keeps that lookup keyed rather than
-// letting the planner join against a scan of artifacts. Stored updates need no event. Its terms
-// are refs.RetiredOwedAgain's, whose comment says what each reads.
+// letting the planner join against a scan of artifacts. Stored updates need no event.
 // kept for one release: decisions-step
 const retiredDecisionsOwed = `select exists (
 	select 1 from artifact_retirements r
 	join lateral (
 	  select 1 from artifacts a
 	  where a.id = r.artifact_id and a.issue_key is not null and a.kind = 'doc'
-	    and (a.role = 'decisions' or (a.role is null and a.slug = '` + refs.RetiredDecisionsSlug + `'))
+	    and ` + refs.DecisionsDocumentShape + `
 	  limit 1
 	) a on true
 	where ` + refs.RetiredOwedAgain + `

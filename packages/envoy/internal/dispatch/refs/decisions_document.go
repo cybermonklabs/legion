@@ -7,13 +7,21 @@ package refs
 // document that would take it.
 const RetiredDecisionsSlug = "decisions-md"
 
+// DecisionsDocumentShape is whether the artifacts row aliased `a` has a decisions document's
+// shape: it plays the role decisions, or it plays no role and has RetiredDecisionsSlug, the slug
+// of a decisions document stored before the role existed. The decisions lookup
+// (DecisionsDocumentOf) and the retirement probe (docs' retiredDecisionsOwed) read it;
+// decisions_documents() (migration 20261117093337) spells it the same.
+// kept for one release: decisions-documents-fn
+const DecisionsDocumentShape = `(a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))`
+
 // RetiredOwedAgain is whether a retired decisions document is owed again, a condition over its
 // artifact_retirements row aliased `r`: a version numbered above the retirement's version mark, a
 // content-changing update above its update mark, or a prune checkpoint above that mark. The
 // retirement probe (docs' retiredDecisionsOwed) reads it as `where RetiredOwedAgain`, and the
-// present form of DecisionsDocumentOf as `RetiredOwedAgain is not true`. decisions_documents()
-// (migration 20261117093337) spells the same three terms, since a migration's SQL cannot splice a
-// Go constant: a change to one is a change to both.
+// present form of DecisionsDocumentOf as `RetiredOwedAgain is not true`; its past-cut form reads
+// the version term alone. decisions_documents() (migration 20261117093337) spells the same three
+// terms, since a migration's SQL cannot splice a Go constant: a change to one is a change to both.
 //
 // The version term reads the newest version alone, one probe of (artifact_id, number), and
 // compares its number with the version mark (versions_through). The retirement reads that mark
@@ -30,48 +38,36 @@ const RetiredDecisionsSlug = "decisions-md"
 // The checkpoint term is a prune checkpoint whose ceiling is above the update mark, which can
 // outlive the update rows it pruned.
 // kept for one release: decisions-documents-fn
-const RetiredOwedAgain = `(` + retiredVersionAboveMark + `
-	or ` + retiredUpdateAboveMark + `
-	or ` + retiredCheckpointAboveMark + `)`
+const RetiredOwedAgain = `(
+	` + retiredVersionAboveMark + `
+	or exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)
+	or exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)
+)`
 
-// retiredVersionAboveMark, retiredUpdateAboveMark and retiredCheckpointAboveMark are the three
-// terms of RetiredOwedAgain, whose comment says what each reads.
+// retiredVersionAboveMark is RetiredOwedAgain's version term, which DecisionsDocumentOf's past-cut
+// form reads alone.
 // kept for one release: decisions-documents-fn
-const (
-	retiredVersionAboveMark    = `(select v.number from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.versions_through`
-	retiredUpdateAboveMark     = `exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)`
-	retiredCheckpointAboveMark = `exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)`
-)
-
-// retiredVersionOwedAtTheCut is the version term at a past cut. It compares by the version mark
-// (retiredVersionAboveMark) where the shadow of artifact_retirements answers one, which it does
-// where the latest retirement is at or before the cut, and by times only where the shadow answers
-// null: the version mark of a retirement that a later retirement replaced is not recorded, as its
-// update mark is not (asof's artifactRetirementsShadow), so there the newest version at the cut
-// is owed where it was written after the latest retirement at the cut.
-// kept for one release: decisions-documents-fn
-const retiredVersionOwedAtTheCut = `coalesce(` + retiredVersionAboveMark + `,
-				(select v.created_at from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.last_retired_at)`
+const retiredVersionAboveMark = `(select v.number from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.versions_through`
 
 // DecisionsDocumentOf is the FROM and WHERE of a read of the issue's decisions document while it
 // stands, issue the SQL that names the issue's key (a parameter, or a column of an outer query),
 // with the document's artifacts row aliased `a`: of the documents decisions_documents() answers
 // for the issue, the oldest, by created_at and then id. The present lookup spells the function's
 // rule (migration 20261117093337) over bare table names, through RetiredOwedAgain.
-// At a past cut (atCut), the store binds artifacts, retirements and versions to their shadows,
-// and the lookup reads the version term by the mark where the shadow answers one, else by times
-// (retiredVersionOwedAtTheCut), so that version is the newest at the cut. Leave out the update
-// and checkpoint terms there: doc_updates and doc_checkpoints keep no history that a past cut can
-// read.
+// At a past cut (atCut), the store binds artifacts, retirements and versions to their shadows, so
+// the version term reads the newest version at the cut against the version mark of the latest
+// retirement at the cut, which the retirement's document.retired event records where a later
+// retirement replaced it (asof's artifactRetirementsShadow). Leave out the update and checkpoint
+// terms there: doc_updates and doc_checkpoints keep no history that a past cut can read.
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string, atCut bool) string {
 	owedAgain := RetiredOwedAgain
 	if atCut {
-		owedAgain = `(` + retiredVersionOwedAtTheCut + `)`
+		owedAgain = `(` + retiredVersionAboveMark + `)`
 	}
 	return `from artifacts a
 		where a.issue_key = ` + issue + ` and a.kind = 'doc'
-		  and (a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))
+		  and ` + DecisionsDocumentShape + `
 		  and not exists (
 			select 1 from artifact_retirements r where r.artifact_id = a.id
 			  and ` + owedAgain + ` is not true
