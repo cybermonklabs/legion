@@ -13,15 +13,13 @@
  * It runs in two-process mode alone (`bun run e2e:multiprocess`), as every
  * `*.multiprocess.e2e.ts` does (e2e/playwright.config.ts).
  */
-import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { baseUrl, createIssue, createIssueArtifact, createProject } from "./api";
+import { createIssue, createIssueArtifact, createProject } from "./api";
+import { pidOfDispatchA, pinnedUser, storedText } from "./document-delete-processes";
 import { documentEditor } from "./editor";
-import { harnessVariables, stackValue } from "./harness-ports";
-import { type DispatchProcess, pinnedTo, processPinCookie } from "./harness-processes";
-import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
-import { signIn } from "./users";
+import { pinnedTo } from "./harness-processes";
+import { expect, test } from "./test";
 
 const TEXT = "The launch goes out on Monday.";
 const TYPED = " Typed while A was stopped.";
@@ -30,55 +28,6 @@ const TYPED = " Typed while A was stopped.";
  *  browser's reconnect and a room's write, so a keystroke that reaches the store has landed by
  *  its end. */
 const WATCH_MS = 4000;
-
-async function pinnedUser(
-  browser: Browser,
-  login: string,
-  target: DispatchProcess
-): Promise<BrowserContext> {
-  const context = await browser.newContext();
-  await context.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
-  await signIn(context, login);
-  return context;
-}
-
-/** The pid of Dispatch A of this worker's stack: the one server process whose own port
- *  (`DISPATCH_PORT`, which run-server.sh hands it) is the stack's `DISPATCH_E2E_PORT_A`. */
-function pidOfDispatchA(): number {
-  const port = stackValue(process.env, harnessVariables.dispatchA);
-  expect(port, "this stack's DISPATCH_E2E_PORT_A").toMatch(/^[0-9]+$/);
-  const found: number[] = [];
-  for (const entry of readdirSync("/proc")) {
-    if (!/^[0-9]+$/.test(entry)) continue;
-    let environ: string[];
-    try {
-      environ = readFileSync(`/proc/${entry}/environ`, "utf8").split("\0");
-    } catch {
-      continue;
-    }
-    if (
-      environ.includes(`DISPATCH_PORT=${port}`) &&
-      environ.some((v) => v.startsWith("DISPATCH_WEB_DIST="))
-    ) {
-      found.push(Number(entry));
-    }
-  }
-  expect(found, `the one Dispatch server process on port ${port}`).toHaveLength(1);
-  return found[0] as number;
-}
-
-/** The stored markdown of the document at `textUrl`, read on `target`, once it owes no
- *  settlement, or null while it does. */
-async function storedText(
-  page: Page,
-  textUrl: string,
-  target: DispatchProcess
-): Promise<string | null> {
-  const answer = await page.request.get(textUrl, { headers: pinnedTo(target) });
-  expect(answer.status(), await answer.text()).toBe(200);
-  const body = (await answer.json()) as { markdown: string; unsettled: boolean };
-  return body.unsettled ? null : body.markdown;
-}
 
 // SLOW(>=2s): the live editor mounts twice, around a stop of Dispatch A that a delete, keystrokes
 // and a restore run through, and the stored text is watched for WATCH_MS after A runs again.
