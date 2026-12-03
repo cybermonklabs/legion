@@ -105,6 +105,10 @@ const renamedRepositoriesSeed = `
 	insert into ci_reconcile_passes (instance, cursor_repository) values
 		(gen_random_uuid(), 'SJawhar/Legion'),
 		(gen_random_uuid(), 'sjawhar/dotfiles');
+	insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
+			outcome, results, read_at) values
+		('sjawhar/legion', 41, 1, 'INFRA', '.github/workflows/ci-results-push.yaml', 'push', repeat('a', 40), 'recorded', 2, '2026-01-01T00:00:00Z'),
+		('sjawhar/legion-smoke', 42, 1, 'SMOKE', '.github/workflows/ci-results.yaml', 'schedule', repeat('b', 40), 'recorded', 0, '2026-01-01T00:00:00Z');
 	insert into events (project_key, seq, type, actor, payload, notify) values
 		('INFRA', 1, 'settings.repo_project.updated', '{"kind":"user","id":"alice"}',
 			'{"repo":"SJawhar/Legion","project":"INFRA","renamed_to":"CybermonkLabs/Legion"}', false);
@@ -142,11 +146,12 @@ var renamedRepositoriesAfter = map[string]string{
 		"search=authors=octocat excluded=cybermonklabs/legion,sjawhar/legion-smoke deploy=cybermonklabs/legion",
 	`select string_agg(project_key || '=' || repo, ' ' order by project_key) from architecture_sources`: "INFRA=cybermonklabs/legion SMOKE=sjawhar/legion-smoke",
 	`select string_agg(cursor_repository, ' ' order by cursor_repository) from ci_reconcile_passes`:     "cybermonklabs/legion sjawhar/dotfiles",
+	`select string_agg(repository || '#' || run_id, ' ' order by run_id) from spec_check_run_reads`:     "cybermonklabs/legion#41 sjawhar/legion-smoke#42",
 }
 
 // untouchedByThePass reads what the pass must leave as it found it: the mapping, the event log,
 // updated_at on every table the seed wrote it on, and the times of the owed reads, the
-// attribution moves and the commits' reads.
+// attribution moves, the commits' reads and the CI-results runs' reads.
 const untouchedByThePass = `
 	select jsonb_build_object(
 		'repo_projects', (select jsonb_agg(to_jsonb(r) order by r.repo) from repo_projects r),
@@ -159,7 +164,8 @@ const untouchedByThePass = `
 		'times', jsonb_build_array(
 			(select array_agg(owed_at order by number) from pull_request_reads_owed),
 			(select array_agg(queued_at order by number) from pull_request_attribution_moves),
-			(select array_agg(not_before order by repo collate "C") from commit_pull_reads)))::text`
+			(select array_agg(not_before order by repo collate "C") from commit_pull_reads),
+			(select array_agg(read_at order by run_id) from spec_check_run_reads)))::text`
 
 // passLog is one record the pass or its test logged, decoded from slog's JSON handler.
 type passLog map[string]any
@@ -281,7 +287,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 		"delivery_pull_requests.repo": 1, "delivery_pull_requests.url": 1, "delivery_pull_requests.attribution_cited_issues": 1,
 		"delivery_runs.repo": 1, "delivery_run_jobs.repo": 2, "delivery_runs.url": 1, "delivery_run_warnings.repo": 1,
 		"delivery_settings.deploy_repo": 1, "delivery_settings.excluded_repos": 1, "delivery_reconcile_progress.scope": 2,
-		"architecture_sources.repo": 1, "ci_reconcile_passes.cursor_repository": 1,
+		"architecture_sources.repo": 1, "ci_reconcile_passes.cursor_repository": 1, "spec_check_run_reads.repository": 1,
 	} {
 		if written[field] != want {
 			t.Errorf("logged %v rows of %s, want %v (every line: %v)", written[field], field, want, written)
@@ -408,6 +414,11 @@ const renameCollisionsSeed = `
 		('sjawhar/legion', 100, '{deploy}', 'apply'),
 		('cybermonklabs/legion', 100, '{deploy}', 'apply'),
 		('sjawhar/legion', 100, '{other}', 'apply');
+	insert into spec_check_run_reads (repository, run_id, attempt, project_key, workflow_path, event, head_sha,
+			outcome, results) values
+		('sjawhar/legion', 41, 1, 'INFRA', '.github/workflows/ci-results-push.yaml', 'push', repeat('a', 40), 'recorded', 1),
+		('cybermonklabs/legion', 41, 1, 'INFRA', '.github/workflows/ci-results-push.yaml', 'push', repeat('a', 40), 'recorded', 2),
+		('sjawhar/legion', 41, 2, 'INFRA', '.github/workflows/ci-results-push.yaml', 'push', repeat('a', 40), 'recorded', 3);
 	insert into architecture_snapshots (project_key, commit, files) values ('INFRA', 'c1', '{}');
 	insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values
 		('INFRA', 'sjawhar/legion', 'old', 1, '{"kind":"user","id":"alice"}'),
@@ -431,8 +442,8 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 
 	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
 
-	if pass.Deleted != 13 || pass.Failures != 0 || pass.Left != noneLeft {
-		t.Fatalf("the pass = %+v, want 13 rows deleted, no failure and nothing left", pass)
+	if pass.Deleted != 14 || pass.Failures != 0 || pass.Left != noneLeft {
+		t.Fatalf("the pass = %+v, want 14 rows deleted, no failure and nothing left", pass)
 	}
 	for query, want := range map[string]string{
 		`select string_agg(issue_key || ' ' || url, ' | ' order by url) from issue_external_links where url like '%/issues/5'`: "INFRA-2 https://github.com/cybermonklabs/legion/issues/5",
@@ -449,6 +460,7 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 		`select string_agg(repo || '#' || run_id || ' ' || name, ' | ' order by run_id, name) from delivery_run_jobs`:          "cybermonklabs/legion#100 twin-build | cybermonklabs/legion#101 moved-build",
 		`select string_agg(repo || ' ' || job_names::text, ' | ' order by job_names) from delivery_run_warnings`:               "cybermonklabs/legion {deploy} | cybermonklabs/legion {other}",
 		`select string_agg(repo || ' ' || branch, ' | ') from architecture_sources`:                                            "cybermonklabs/legion new",
+		`select string_agg(repository || ' ' || attempt || ' ' || results, ' | ' order by attempt) from spec_check_run_reads`:  "cybermonklabs/legion 1 2 | cybermonklabs/legion 2 3",
 		`select string_agg(id, ' | ' order by id) from components`:                                                             "new-api",
 	} {
 		if got := readText(t, store, query); got != want {
@@ -469,7 +481,7 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 	want := map[string]int{
 		"issue_external_links": 2, "pull_request_heads": 2, "pull_request_reads_owed": 1, "pull_request_attribution_moves": 1,
 		"commit_pull_reads": 1, "branch_commits": 1, "commit_holds": 1, "delivery_pull_requests": 1, "delivery_runs": 1,
-		"delivery_run_warnings": 1, "architecture_sources": 1,
+		"delivery_run_warnings": 1, "architecture_sources": 1, "spec_check_run_reads": 1,
 	}
 	if len(deleted) != len(want) {
 		t.Errorf("logged deletions %v, want %v", deleted, want)
