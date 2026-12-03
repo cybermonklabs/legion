@@ -523,12 +523,13 @@ func preparePrivateOrigin(ctx context.Context, tmpDir, repo, objectsDir string) 
 	return originRoot, nil
 }
 
-// runCleanGit runs git in dir with no system or global configuration.
+// runCleanGit runs git in dir with no system or global configuration. As the conflict worker's own
+// git does (conflicts' gitRunner.execute), it gives git no variable of this process: exec finds
+// git on this process's PATH, and git finds its own helpers through its exec path.
 func runCleanGit(ctx context.Context, dir, home string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	env := []string{
-		"PATH=" + os.Getenv("PATH"),
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_TERMINAL_PROMPT=0",
