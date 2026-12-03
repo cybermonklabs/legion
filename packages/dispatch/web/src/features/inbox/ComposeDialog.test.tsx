@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -42,12 +42,20 @@ import { ComposeDialog } from "./ComposeDialog";
  * the dialog closes. Everything here is made up: no row names a real person, host or session.
  */
 
+let knownRead: Mock<typeof api.getKnownSessions>;
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+// A draft pill's batched lookup can run after the dialog unmounts.
+beforeEach(() => {
+  knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+});
+
 afterEach(() => {
   resetWriteStorage();
+  knownRead.mockRestore();
 });
 
 const planner = {
