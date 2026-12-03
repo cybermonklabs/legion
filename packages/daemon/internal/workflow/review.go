@@ -348,18 +348,21 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
+	// The walk is read once, where the reviewer's row or the confirmed conflict's line reads it.
+	var w Walk
+	if issue.Phase == phase.Reviewing || decide {
+		if w, err = e.walk(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	var reviewer record.PhaseRow
 	if issue.Phase == phase.Reviewing {
-		reviewer, err = e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
 		if err != nil {
 			return intake.Result{}, err
 		}
 	}
 	if decide {
-		w, err := e.walk(ctx, tx, *issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
@@ -1015,7 +1018,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1776,7 +1779,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// settlement that concludes the head's last check under a recorded `blocked` leaves in
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
-	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
+	reviewer, err := e.phaseRow(ctx, tx, *issue, claim.RoleReviewer)
 	if err != nil {
 		return false, issue, err
 	}
