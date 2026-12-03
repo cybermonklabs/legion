@@ -23,15 +23,16 @@ import (
 //
 // A phase start and a retro's start name a step; a start of no phase and no retro names none, so it
 // suspends nothing. A claim of the agent of its work, and a running claim that records no agent, are
-// left as they stand here; a running claim that records no agent takes the start's agent when its
-// task reaches it, not here.
+// left as they stand here; a running claim that records no agent takes the start's agent at the send
+// of its task (the rule Delivery.Agent owns).
 //
 // The suspension is judged on issue and work as the outbox's fences read them, which a move that
 // commits between that read and this decision can leave stale: a claim suspended for a step the
-// issue has since left. It is undone without a cut: the start of the issue's new step brings the
-// claim back for its own agent (revive), as any start of the agent whose work the claim next does,
-// so the stale suspension costs the turn before it nothing and the claim is not left suspended for a
-// step no start follows.
+// issue has since left. The start of the issue's new step, which names its own agent, brings the
+// claim back for it (revive), as any start of the agent whose work the claim next does, so that
+// stale suspension costs the turn before it nothing. A start that names no agent does not bring such
+// a claim back — the merge, a walk with no plan rows and a step of the key owner name none — and
+// leaves it suspended until a start of its step's agent comes (the daemon's outbox, Claim.StepSuspended).
 func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, issue record.Issue,
 	payload record.SuperviseRequest, work supervise.StartWork) error {
 	held := machine.Claim()
@@ -85,10 +86,9 @@ func workflowStart(payload record.SuperviseRequest) bool {
 }
 
 // entryHolds is whether a task of taskEntry still holds against roleEntry, the entry the role's
-// phases row stands at now (record.PhaseRow.Entry): a task of no entry holds, and one of an entry
-// below the row's is work a later entry of the same phase and run has superseded, so the outbox's
-// start fence finishes a start of it and the delivery drops a task of it
-// (internal/daemon's phaseHolds).
+// phases row stands at now (record.PhaseRow.Entry): a task of an entry below the row's is work a
+// later entry of the same phase and run has superseded. Its callers read it under a task of an
+// entry (taskEntry > 0), where roleEntry is the row's.
 func entryHolds(taskEntry, roleEntry int64) bool {
-	return taskEntry == 0 || taskEntry >= roleEntry
+	return taskEntry >= roleEntry
 }

@@ -642,9 +642,8 @@ type RequestSuspend struct {
 	Pause     int64
 	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
 	// left behind for the agent of the step, or of the retro after a close, that the start the
-	// suspension serves is for (the daemon's prepareClaimForStep): the claim records it
-	// (Claim.StepSuspended), so a start that names no agent leaves it suspended for its step's own
-	// agent rather than resuming it (the daemon's outbox). Every other suspension leaves it false.
+	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
+	// Claim.StepSuspended owns.
 	StepSuspend bool
 }
 
@@ -933,12 +932,8 @@ type RequestDeliver struct {
 	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
 	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
-	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery
-	// (Delivery.Agent): a running claim whose agent has registered in its session but that records
-	// no agent of it (Claim.SessionAgent) takes this agent as that session's at the send of the task
-	// (sendPending), judged by the send's own drops so a task the issue has left records none. A
-	// claim still coming up records it at its admission (revive), and one that records an agent, or a
-	// start that names none, keeps it.
+	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
+	// send records on a running claim that records none, the rule Delivery.Agent owns.
 	Agent plan.AgentID
 }
 

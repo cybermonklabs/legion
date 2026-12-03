@@ -4,7 +4,7 @@
 -- claims.step_suspended is supervise.Claim.StepSuspended: whether the claim is suspended because the
 -- preparation of a step's start, or of the retro Legion runs after a close, suspended it as the
 -- daemon so its session — another agent's than the step's — can be left behind for the agent's own
--- start (supervise's prepareClaimForStep). A start that names no agent — a cancelled idle release's
+-- start (the daemon's prepareClaimForStep). A start that names no agent — a cancelled idle release's
 -- resume, or a retro wake — does not resume such a claim: it waits, suspended, for the start of its
 -- step's own agent, which leaves that session and begins a new one. The decision that brings the
 -- claim back clears it (supervise's revive). Every other suspension — a linger, a park, a hand-over,

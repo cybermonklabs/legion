@@ -226,7 +226,7 @@ type Claim struct {
 	// retro wake — does not resume such a claim (the daemon's outbox): it leaves it suspended for the
 	// start of its step's agent, which forgets that session and begins a new one. The decision that
 	// brings the claim back clears it (revive), and every other suspension — a linger, a park, a
-	// close, a stopped task, an idle release — leaves it false. The store keeps it in
+	// hand-over, a close, a stopped task, an idle release — leaves it false. The store keeps it in
 	// claims.step_suspended.
 	StepSuspended bool
 	// Abandoned is the session this claim stopped resuming when it last forgot one
@@ -5736,6 +5736,9 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	m.awaitRecord(after)
 	m.claim.State = StateRetired
+	// A retired claim leaves its step suspension: it is no longer suspended for a step's own agent,
+	// so a start that names no agent acts on it (Claim.StepSuspended).
+	m.claim.StepSuspended = false
 	drops := m.dropsUpdateTask()
 	if drops {
 		m.log.Info("supervise: the claim retires holding its round's ask, which nothing of it will answer; the ask goes with the round",
@@ -6505,6 +6508,11 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	}
 	if c.State != StateSuspended && c.SuspendedBy != "" {
 		c.SuspendedBy, changed = "", true
+	}
+	// The step-suspension mark holds only while the claim is suspended by the step preparation, so a
+	// claim the store shows left suspended clears it, beside the suspender (Claim.StepSuspended).
+	if c.State != StateSuspended && c.StepSuspended {
+		c.StepSuspended, changed = false, true
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
 		// A rollback that did not run the way back of migration 20261130114611 (its header) keeps

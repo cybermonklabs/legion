@@ -369,7 +369,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows
 	// (standingPart), so the composition reads them no second time.
-	resume, err := e.resumeTaskFrom(ctx, tx, issue, &workers)
+	resume, err := e.resumeTaskFrom(ctx, tx, issue, w, &workers)
 	if err != nil {
 		return err
 	}

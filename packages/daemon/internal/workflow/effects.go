@@ -766,7 +766,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	work := row.EntryTask
 	if work == "" {
-		if work, err = e.resumeTaskFrom(ctx, tx, issue, workers); err != nil {
+		if work, err = e.resumeTaskFrom(ctx, tx, issue, w, workers); err != nil {
 			return err
 		}
 		// The reviewer's resume task names its round from row, as the queue would name it from a
@@ -1553,10 +1553,11 @@ func resumeText(issue record.Issue, at Standing) string {
 
 // ResumeTask is the resume task of the worker of issue's phase, standing where the record holds
 // its work (standingPart): the working copy the runtime gives it (Config.WorkspaceDir) and, for an
-// issue with plan rows, its task and its step. It is the one place every resume the engine sends
-// is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
-// resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// its task and its step. It composes what every resume the engine sends carries: the promotion's
+// start of a mid-phase worker (StartPromotedWorker, through resumeTaskOn), an owed entry sent with
+// no task (sendOwedEntry), the boot's resume by rule, the cutover's repair of a merger, the
+// catch-up's resume and the silence repair, each of which reads the walk and hands it over
+// (resumeTaskFrom). This export reads the walk itself for the tests that call it.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
@@ -1575,17 +1576,18 @@ func resumeText(issue record.Issue, at Standing) string {
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact
 // hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	return e.resumeTaskFrom(ctx, tx, issue, nil)
-}
-
-// resumeTaskFrom is ResumeTask over workers, the issue's phases rows where the caller read them in
-// this fact (a ready's, claimReady), nil for none, which the step's reports are written from
-// (standingPart), so a ready that composes the resume task reads the rows once.
-func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, workers *stepWorkers) (string, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
 		return "", err
 	}
+	return e.resumeTaskFrom(ctx, tx, issue, w, nil)
+}
+
+// resumeTaskFrom is ResumeTask over w, the walk of the issue's run as its caller read it, and
+// workers, the issue's phases rows where the caller read them in this fact (a ready's, claimReady),
+// nil for none, which the step's reports are written from (standingPart), so a caller that read the
+// walk and the rows composes the resume task over them once.
+func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, workers *stepWorkers) (string, error) {
 	work, err := e.resumeTaskOn(ctx, tx, issue, w, workers)
 	if err != nil {
 		return "", err

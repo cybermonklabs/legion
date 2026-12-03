@@ -130,7 +130,15 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	case request.By.Holds() && suspensionRank(request.By) > suspensionRank(m.held.By):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
 			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
-		m.held.By, m.held.Reason, m.held.Pause = request.By, request.Reason, 0
+		m.held.By, m.held.Reason, m.held.Pause, m.held.StepSuspend = request.By, request.Reason, 0, request.StepSuspend
+	case request.StepSuspend && suspensionRank(request.By) > suspensionRank(m.held.By):
+		// A step preparation's daemon suspension does not hold, so it takes no claim over above; but
+		// it takes a weaker held one — an idle release's — over with its mark, so the turn ends
+		// suspended for the step's own agent rather than resuming the other agent's session
+		// (Claim.StepSuspended).
+		m.log.Info("supervise: a step preparation's suspension takes the weaker held suspension over", "reason", request.Reason,
+			"by", request.By, "held", m.held.Reason, "heldBy", m.held.By)
+		m.held.By, m.held.Reason, m.held.Pause, m.held.StepSuspend = request.By, request.Reason, 0, true
 	case request.Pause != 0 && m.held.By == SuspendedByReleased:
 		m.log.Info("supervise: the project's pause takes the held suspension over", "pause", request.Pause,
 			"heldPause", m.held.Pause, "held", m.held.Reason)
@@ -262,19 +270,30 @@ func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 // operator's suspend of an agent the controller suspended, so the controller's resume_agent lifts
 // it no more, and a daemon's, the controller's or an operator's suspend of an agent whose idle pod
 // was released, so the linger, park, close, hand-over or hold that asked for it owns the agent and no
-// later wake acts on it. Anything else changes nothing, and the controller's suspend of an agent
+// later wake acts on it. It also clears the step-suspension mark where this request is no step
+// preparation's and the claim carried one, since the claim is suspended for this request now
+// (Claim.StepSuspended); anything else changes nothing, and the controller's suspend of an agent
 // the operator holds is refused before it gets here (suspendRequest, Claim.HeldAgainst).
 func suspendedAgain(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
 		return err
 	}
-	if suspensionRank(request.By) <= suspensionRank(m.claim.SuspendedBy) {
+	changed := false
+	if suspensionRank(request.By) > suspensionRank(m.claim.SuspendedBy) {
+		m.log.Info("supervise: a suspension takes the suspended claim over", "reason", request.Reason,
+			"by", request.By, "suspendedBy", m.claim.SuspendedBy)
+		m.claim.SuspendedBy, changed = request.By, true
+	}
+	// The mark the claim carries is this request's: a step preparation's suspension marks it, and
+	// every other suspension of a suspended claim — a linger, a park, a close that meets it at its
+	// own rank, or an operator's or the controller's take-over — clears it (Claim.StepSuspended).
+	if m.claim.StepSuspended != request.StepSuspend {
+		m.claim.StepSuspended, changed = request.StepSuspend, true
+	}
+	if !changed {
 		return nil
 	}
-	m.log.Info("supervise: a suspension takes the suspended claim over", "reason", request.Reason,
-		"by", request.By, "suspendedBy", m.claim.SuspendedBy)
-	m.claim.SuspendedBy = request.By
 	return m.persist(ctx)
 }
 
@@ -431,10 +450,10 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 	if request.Pause != 0 {
 		stop = &PauseStop{Pause: request.Pause, LaunchOwed: launch || m.launchMet()}
 	}
-	// A start's step preparation marks its suspension so a start that names no agent leaves the
-	// claim suspended for the step's own agent rather than resuming it (Claim.StepSuspended, the
-	// daemon's outbox); every other suspension leaves it false. It is set before the write below
-	// persists it.
+	// The suspension carries this request's mark: a step preparation's marks the claim and every
+	// other suspension leaves it false, the rule Claim.StepSuspended owns. A held suspension lands
+	// its own mark here through suspendHeld, which a step preparation set when it took the hold
+	// (holdSuspension). It is set before the write below persists it.
 	m.claim.StepSuspended = request.StepSuspend
 	if err := m.suspended(ctx, request.By, stop, stops); err != nil {
 		return err

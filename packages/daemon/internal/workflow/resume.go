@@ -258,7 +258,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	if err != nil {
 		return false, err
 	}
-	resume, err := e.resumeTaskFrom(ctx, tx, owner.issue, nil)
+	resume, err := e.resumeTaskFrom(ctx, tx, owner.issue, w, nil)
 	if err != nil {
 		return false, err
 	}

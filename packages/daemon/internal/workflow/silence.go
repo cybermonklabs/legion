@@ -214,7 +214,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 		if err != nil {
 			return err
 		}
-		resume, err := e.resumeTaskFrom(ctx, tx, issue, nil)
+		resume, err := e.resumeTaskFrom(ctx, tx, issue, w, nil)
 		if err != nil {
 			return err
 		}

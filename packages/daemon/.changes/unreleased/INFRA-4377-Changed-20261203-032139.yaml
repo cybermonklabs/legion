@@ -9,7 +9,9 @@ body: |-
     agent in a session of its own; a claim of an issue that left the workflow, which no start has run
     against, is retired at its start. Every daemon on one database moves to this release together: the
     release before refuses a queued `supervise` row that carries the key `agent`, and a rollback runs
-    the way back of `20261203110224_claim_session_agent` first, which takes the key off each such row.
+    the way back of this release's newest migration, `20261203131223_step_suspension_and_delivery_agent`,
+    which drops the columns `claims.step_suspended` and `pending_task_deliveries.agent`, first, then
+    that of `20261203110224_claim_session_agent`, which takes the key off each such row.
 time: 2026-12-03T03:21:39Z
 custom:
     Issue: INFRA-4377

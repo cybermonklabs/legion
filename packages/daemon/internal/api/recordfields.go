@@ -73,6 +73,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "SessionFile", Column: ColumnOperator, Keys: []string{"sessionFile"},
 		Reason: "a path on the pod's own disk, which the operator's tools open and no agent reads of another seat"},
 	{Field: "SessionAgent", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "StepSuspended", Column: ColumnWithheld,
+		Reason: "the daemon's own mark that the claim is suspended by the preparation of a step's start, read off the claim by the outbox to leave a start that names no agent from resuming it; no surface carries it"},
 	{Field: "ServingGeneration", Column: ColumnAgents, Keys: []string{"servingGeneration"},
 		Reason: "says whether the work the claim serves is of this generation, which a re-admission and a worker told to wait both turn on"},
 	{Field: "GivenEntry", Column: ColumnAgents, Keys: []string{"givenEntry"},

@@ -3449,14 +3449,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			held := machine.Claim()
 			// A start that names no agent does not resume a claim the step preparation suspended as
 			// the daemon for the agent of another step or of the retro after a close
-			// (prepareClaimForStep): that claim is marked (Claim.StepSuspended), runs the session of
-			// the agent that holds it, and waits for the start of its own agent, which leaves that
-			// session and begins a new one. A resume naming none — a cancelled idle release's, a
-			// retro wake's — would run the other agent's session, so the row finishes here, above
-			// StartedBy, and the suspension stands until that start comes. A step-suspended claim
-			// always records a session agent (SessionOfAnotherAgent), so payload.Agent == "" is
-			// work.Agent == "" for it (startAgent).
-			if payload.Agent == "" && held.StepSuspended {
+			// (supervise.Claim.StepSuspended, the mark's owner, which says the rule): the claim runs
+			// the session of the agent that holds it and waits for the start of its own agent. A
+			// resume naming none — a cancelled idle release's, a retro wake's — would run the other
+			// agent's session, so the row finishes here, above StartedBy, and the suspension stands
+			// until that start comes. The claim's state is read beside the mark, as the sibling below
+			// reads it, so a mark a retirement or another suspension left over acts on nothing.
+			if payload.Agent == "" && held.StepSuspended && held.State == supervise.StateSuspended {
 				r.log.Info("outbox start names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
 					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
 				return nil
@@ -3606,8 +3605,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		// The agent this start is a run of (startAgent): the one the decision that brings the claim
-		// back records at its admission (revive), and the one a running claim that records no agent
-		// of its session takes when the start's task is queued (supervise's queue).
+		// back records at its admission (revive), and the one a running claim that records no agent of
+		// its session takes at the send of the start's task (the rule Delivery.Agent owns).
 		var held supervise.Claim
 		if found {
 			held = machine.Claim()
