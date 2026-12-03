@@ -21,6 +21,7 @@ import (
 )
 
 func TestRecoveryFrameMustPrecedeTheClaimHour(t *testing.T) {
+	t.Parallel()
 	claimed := time.Date(2026, time.December, 2, 0, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name string
@@ -39,6 +40,7 @@ func TestRecoveryFrameMustPrecedeTheClaimHour(t *testing.T) {
 	}
 }
 func TestRecoveryDeadlineSeparatesPreClaimFramesFromFollowingClaims(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name            string
 		storedAt        func(time.Time) time.Time
@@ -88,6 +90,7 @@ func TestRecoveryDeadlineSeparatesPreClaimFramesFromFollowingClaims(t *testing.T
 }
 
 func TestRecoveryCopiesAtAndPastDeadlineUseTheExpiryPath(t *testing.T) {
+	t.Parallel()
 	const role = "recovery-boundary"
 	claimedAt := time.Date(2026, time.December, 2, 0, 0, 0, 0, time.UTC)
 	deadline := claimedAt.Add(takeoverRecoveryWindow)
@@ -123,6 +126,7 @@ func TestRecoveryCopiesAtAndPastDeadlineUseTheExpiryPath(t *testing.T) {
 }
 
 func TestRecoveryRetryLeavesAnEndedCopyUndelivered(t *testing.T) {
+	t.Parallel()
 	rig := newRecoveryCrashRig(t)
 	const previous, holder, role = "ses_recovery_retry_previous", "ses_recovery_retry_holder", "recovery-retry"
 	rig.gone(previous)
@@ -238,6 +242,7 @@ func TestRecoveryRetryStandingNamesAFrameBeforeEveryClaim(t *testing.T) {
 }
 
 func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name               string
 		releaseBeforeClaim bool
@@ -376,6 +381,7 @@ func TestRecoveryLosingPreparationExpiresWithoutBinding(t *testing.T) {
 // A record is prepared before every conditional claim write. One that loses its write has no
 // binding, but it must not keep a later, committed claim from resolving the relay or retry path.
 func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) {
+	t.Parallel()
 	for _, route := range []struct {
 		name string
 		run  func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string, deadline time.Time)
@@ -511,6 +517,7 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 // record. A listener that turns recovery on while the record is still live copies its unread
 // frames as an ordinary takeover instead of treating the missing mark as proof the claim failed.
 func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
+	t.Parallel()
 	rig := newCrashRig(t)
 	const previous, nextHolder, role = "ses_recovery_unbound_previous", "ses_recovery_unbound_next", "recovery-unbound"
 	rig.gone(previous)
@@ -549,6 +556,7 @@ func TestRecoveryCopiesACommittedRecordWrittenWithoutBinding(t *testing.T) {
 // A relay that sees a frame from P1 after B and then C took its role must bind that copy to P1's
 // committed takeover record. The live claim names B, so it cannot supply P1's deadline.
 func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.T) {
+	t.Parallel()
 	rig := newRecoveryCrashRig(t)
 	const previous, middle, current, role = "ses_recovery_chain_p1", "ses_recovery_chain_b", "ses_recovery_chain_c", "recovery-chain"
 	rig.relayed(previous, answerDone)
@@ -587,6 +595,7 @@ func TestRecoveryRelayCopyUsesTheInitialTakeoverDeadlineAcrossAChain(t *testing.
 // the claim route cannot tell that the claim it made stands. The winning claim remains the recovery
 // copy's deadline after its holder is replaced.
 func TestRecoveryDeadlineStaysWithTheCommittedClaimWhoseReplyWasLost(t *testing.T) {
+	t.Parallel()
 	recoveryDeadlineAfterLostClaimReply(t)
 }
 
@@ -702,6 +711,7 @@ func recoveryDeadlineAfterLostClaimReply(t *testing.T) {
 }
 
 func TestTakeoverRecoveryRolloutAndRollbackKeepOneIsolatedStream(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {

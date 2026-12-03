@@ -121,6 +121,7 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 }
 
 func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
+	// Not parallel: this control starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
 	stream, err := rig.harness.client.JS().StreamInfo(bus.Stream)
@@ -157,6 +158,7 @@ func TestTakeoverClaimDrainUsesClaimTimeInsteadOfRecordRefresh(t *testing.T) {
 }
 
 func TestTakeoverRecoveryClaimDrainLeavesPostHourTraversalToTheSweep(t *testing.T) {
+	// Not parallel: this control starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
 	const previous, role = "ses_recovery_claim_drain_previous", "recovery-claim-drain"
@@ -242,8 +244,10 @@ func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.
 		t.Fatal("the post-hour recovery ran more than one bounded pass and reached the end")
 	}
 	firstNext := records[0].Record.Next
-	if advanced := firstNext - first; advanced != takeoverRecoveryFormerHolderLimit {
-		t.Fatalf("the first scheduled pass advanced Next by %d messages, want the %d-message former-holder limit", advanced, takeoverRecoveryFormerHolderLimit)
+	// LastStoredSequence spends two of the 200 former-holder reads before this pass reads frames.
+	const expectedFrames = takeoverRecoveryFormerHolderLimit - 2
+	if advanced := firstNext - first; advanced != expectedFrames {
+		t.Fatalf("the first scheduled pass advanced Next by %d messages, want %d after reserving its two last-sequence reads", advanced, expectedFrames)
 	}
 	secondWork := &takeoverRecoverySweepWork{
 		budget:  newTakeoverRecoveryRequestBudget(),
@@ -366,6 +370,7 @@ func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
 }
 
 func TestTakeoverRecoveryLostCreateReplyAndOverlappingProcessesKeepTwoServerConsumers(t *testing.T) {
+	// Not parallel: this control starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {
@@ -418,6 +423,7 @@ func TestTakeoverRecoveryLostCreateReplyAndOverlappingProcessesKeepTwoServerCons
 }
 
 func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testing.T) {
+	// Not parallel: this control changes a three-server stream during its scan.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {
@@ -630,6 +636,7 @@ type recoveryCohortPass struct {
 }
 
 func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
+	// Not parallel: each cohort starts two three-server NATS clusters.
 	for _, row := range []struct {
 		name string
 		age  time.Duration
@@ -666,6 +673,7 @@ func TestTakeoverRecoveryCohortsOnThreeReplicas(t *testing.T) {
 }
 
 func TestTakeoverRecoveryPlantedPastNextAddsOneAPIErrors(t *testing.T) {
+	// Not parallel: this control reads every server's monitoring endpoint.
 	cluster := testnats.StartCluster(t, 3)
 	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
 	before := recoveryClusterAPIErrors(t, cluster)
@@ -693,6 +701,7 @@ func TestTakeoverRecoveryPlantedPastNextAddsOneAPIErrors(t *testing.T) {
 }
 
 func TestTakeoverRecoveryReadFormsReportLeaderCPU(t *testing.T) {
+	// Not parallel: this measurement starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
 	if err != nil {

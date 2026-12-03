@@ -235,11 +235,18 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 	if !budget.take() {
 		return result, nil
 	}
+	initialConsumer, err := js.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+	if err != nil {
+		return result, fmt.Errorf("read initial recovery subject scan consumer: %w", err)
+	}
+	if !budget.take() {
+		return result, nil
+	}
 	conn := cfg.client.Connection()
 	if conn == nil {
 		return result, errors.New("recovery subject scan has no NATS connection")
 	}
-	inbox := nats.NewInbox()
+	inbox := conn.NewRespInbox()
 	replies, err := conn.SubscribeSync(inbox)
 	if err != nil {
 		return result, fmt.Errorf("subscribe to recovery subject scan replies: %w", err)
@@ -296,7 +303,7 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		before.State.FirstSeq != after.State.FirstSeq || before.State.NumDeleted != after.State.NumDeleted {
 		return result, nil
 	}
-	result.complete = int(consumer.NumPending) == len(result.present) && afterConsumer.NumPending == 0
+	result.complete = int(initialConsumer.NumPending) == len(result.present) && afterConsumer.NumPending == 0
 	return result, nil
 }
 
