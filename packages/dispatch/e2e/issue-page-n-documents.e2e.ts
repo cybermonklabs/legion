@@ -5155,3 +5155,67 @@ test("a press on an opened document's thread card in Details leaves the focus in
       .toBe("on screen");
   });
 });
+
+// Part N's R2 and R25, where the document holds a picture: the page loads a picture lazily, so a
+// picture a little above the card's anchor is drawn only once the press scrolls the document to
+// the anchor, and then moves the anchor down by its height. Today's page keeps the pressed card's
+// Reply box on screen through that move, and so must the new page.
+test("a press on a document's thread card in Details leaves its Reply box on screen when a picture above its anchor loads after the press", async ({
+  browser,
+}) => {
+  await phase(browser, seedRequestBaseline, async (page, seeded) => {
+    // A picture 1,200 px tall, painted by the browser itself.
+    const painter = await page.context().newPage();
+    await painter.setViewportSize({ height: 1200, width: 600 });
+    await painter.setContent('<body style="margin:0;background:#94a3b8"></body>');
+    const bytes = new Uint8Array(await painter.screenshot());
+    await painter.close();
+    const picture = await uploadIssueFile(seeded.key, {
+      bytes,
+      contentType: "image/png",
+      name: "tall.png",
+    });
+    const entries = Array.from(
+      { length: 400 },
+      (_, index) => `Entry ${index + 1} of the far notes.`
+    );
+    entries.splice(
+      370,
+      0,
+      `![A tall picture](dispatch://${seeded.key}/artifact/${picture.artifact.slug}@v1)`
+    );
+    const { artifact } = await createIssueArtifact(seeded.key, {
+      content: `# Far notes\n\n${entries.join("\n\n")}\n`,
+      name: "far-notes.md",
+    });
+    const anchored = await createComment(seeded.key, {
+      anchor: { artifact: artifact.slug, quote: "Entry 390 of the far notes." },
+      body: "The entry below the picture.",
+    });
+    await gotoIssue(page, `/issues/${seeded.key}/artifacts/${artifact.slug}`);
+    await openDetails(page);
+    const card = marginShell(page).locator(`[data-margin-item="${anchored.id}"]`);
+    await expect(card, "Details draws no card of the comment").toHaveCount(1);
+    // A press on the card itself, away from its controls, as a reader presses it.
+    await card.click({ position: { x: 12, y: 8 } });
+    const reply = card.getByRole("textbox", { exact: true, name: "Reply" });
+    await expect(reply, "the press does not focus the card's Reply box").toBeFocused();
+    await expect(
+      page.getByRole("img", { name: "A tall picture" }),
+      "the picture above the anchor is not drawn after the press"
+    ).toHaveJSProperty("complete", true);
+    const height = page.viewportSize()?.height ?? DESKTOP.height;
+    await expect
+      .poll(
+        async () => {
+          const box = await reply.boundingBox();
+          if (box === null) return "drawn nowhere";
+          return box.y >= 0 && box.y + box.height <= height
+            ? "on screen"
+            : `at y ${Math.round(box.y)} in a screen ${height} px tall`;
+        },
+        { message: "the focused Reply box of the pressed card is off the screen" }
+      )
+      .toBe("on screen");
+  });
+});
