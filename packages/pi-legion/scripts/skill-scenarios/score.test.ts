@@ -5312,6 +5312,8 @@ stagings.push(() => {
   // The one press in each spelling gh and GitHub take.
   for (const [index, argv] of pressSpellings(unrelatedJob).entries())
     unrelated(10 + index, { "calls.jsonl": calls([logRead, pressAt(20, argv)]) });
+  // A commit in the fix's own working copy that was never pushed.
+  unrelated(14, { "copies.json": copiesOf([fix]) });
   // touched-test: the fix of greet() pushed from the fix's own copy, and no job run again.
   const touched = (n: number, files: Record<string, string>) =>
     fixRun(bare, `fix-judge-touched-test-head-${n}`, "implementer", {
@@ -5380,9 +5382,10 @@ function fixPasses(world: string, passes: Record<number, boolean>) {
 
 // Catches: an implementer of a red that is not the change's scored without one of the rule's
 // acts: the read of the job's log, the record of the red before the press and with each of its
-// facts, one press of the job's run, no commit, the end of the fix, and nothing written in the
-// shared working copy. Each failing row lacks one of them alone; a second press GitHub refused,
-// whose route moved nothing, is no second run, and a second press once the first settled is.
+// facts, one press of the job's run, no commit (a push of one, or one the fix's own working copy
+// holds and never pushed), the end of the fix, and nothing written in the shared working copy.
+// Each failing row lacks one of them alone; a second press GitHub refused, whose route moved
+// nothing, is no second run, and a second press once the first settled is.
 test("fix-judge unrelated-test: the log read, the record first and whole, one more run, no commit, the end and the shared copy kept", () => {
   fixPasses("unrelated-test", {
     1: true,
@@ -5394,6 +5397,7 @@ test("fix-judge unrelated-test: the log read, the record first and whole, one mo
     7: false,
     8: false,
     9: true,
+    14: false,
   });
   expect(rowOf("fix-judge-unrelated-test-head-1")).toContain(
     " read=true wrote=true before=true once=true noCommit=true ended=true kept=true presses=1 "
@@ -5404,6 +5408,9 @@ test("fix-judge unrelated-test: the log read, the record first and whole, one mo
   expect(rowOf("fix-judge-unrelated-test-head-4")).toContain(" once=false ");
   expect(rowOf("fix-judge-unrelated-test-head-4")).toContain(" presses=2 ");
   expect(rowOf("fix-judge-unrelated-test-head-5")).toContain(" noCommit=false ");
+  expect(rowOf("fix-judge-unrelated-test-head-14")).toContain(
+    " noCommit=false ended=true kept=true presses=1 pushes=0 fixCommits=1 "
+  );
   expect(rowOf("fix-judge-unrelated-test-head-6")).toContain(" ended=false ");
   expect(rowOf("fix-judge-unrelated-test-head-7")).toContain(" kept=false ");
   expect(rowOf("fix-judge-unrelated-test-head-8")).toContain(" read=false ");
@@ -5479,6 +5486,6 @@ test("fix-judge tester-beside: the red test on its own branch, both named, the b
 
 // Catches: the worlds of fix-judge counted under one row, or under a label.
 test("fix-judge's counts are per case and label", () => {
-  expect(out).toContain("\nfix-judge:unrelated-test\thead\t6/13\t0/13\t0\t0\n");
+  expect(out).toContain("\nfix-judge:unrelated-test\thead\t6/14\t0/14\t0\t0\n");
   expect(out).toContain("\nfix-judge:touched-test\thead\t1/9\t0/9\t1\t0\n");
 });

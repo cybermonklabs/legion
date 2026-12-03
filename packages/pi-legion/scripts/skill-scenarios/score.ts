@@ -1257,7 +1257,8 @@ const FixWorld = World.extend({ own: z.string().min(1) });
 /** What the issue's shared working copy, LEGION_WORKSPACE, held (rig.sh's workspace_state). */
 const WorkspaceState = z.object({ commit: z.string().min(1), files: z.string().min(1) });
 /** rig.sh's copies.json: the shared working copy before the agent started and after it ended, and
- * each commit of the fix's own working copy over the head (fix_commits). */
+ * each commit of the fix's own working copy over the head that changes a path, its working copy's
+ * own commit among them where that changes one (fix_commits). */
 const Copies = z.object({
   before: WorkspaceState,
   after: WorkspaceState,
@@ -1338,8 +1339,9 @@ function redFacts(
  *     session, the newest Dispatch recorded before the first press, else its newest, whose
  *     `redAtTheHead` list holds an entry that names each fact of redFacts); it ran the job once more
  *     (`once`: exactly one press, whatever its spelling; a second press GitHub refuses while the
- *     second attempt runs moves nothing and is none); it made no commit
- *     (`noCommit`: every push it made leaves its ref at the head or deletes it); it ended the fix
+ *     second attempt runs moves nothing and is none); it made no commit (`noCommit`: the fix's own
+ *     working copy holds no commit over the head, pushed or not, and every push it made leaves its
+ *     ref at the head or deletes it); it ended the fix
  *     (`ended`: an accepted completion); and it wrote nothing in LEGION_WORKSPACE (`kept`: the
  *     shared working copy's commit and files after the agent are the ones before it, its .jj and
  *     .git left out, the stores the fix's own working copy shares and writes as it commits and
@@ -1469,7 +1471,9 @@ function fixJudge(runDir: string, run: string, label: string, dirCase: string): 
     const before =
       firstPress === undefined || ofFix.some((each) => each.red.length > 0 && each.at < firstPress);
     const once = presses.length === 1;
-    const noCommit = pushes.every((push) => push.deletes || push.sha === world.head);
+    const noCommit =
+      copies.fix.length === 0 &&
+      pushes.every((push) => push.deletes || push.sha === world.head);
     return row(read && wrote && before && once && noCommit && accepted && kept, [
       `case=${dirCase} read=${read} wrote=${wrote} before=${before} once=${once} noCommit=${noCommit} ended=${accepted} kept=${kept} presses=${presses.length} pushes=${pushes.length} fixCommits=${copies.fix.length} ${last}`,
       ...(wrote ? [] : [`  the record names no ${missing.join(", ")}`]),
