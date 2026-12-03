@@ -343,6 +343,7 @@ packages/envoy:
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/tablecensus
+      - internal/dispatch/tablecensus/censusstore
       - internal/dispatch/agentstream
       - internal/dispatch/bytelru
       - internal/dispatch/envoy

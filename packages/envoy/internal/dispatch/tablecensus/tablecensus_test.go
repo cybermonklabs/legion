@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/tablecensus/censusstore"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -89,8 +90,10 @@ type refusingTx struct {
 	refuse *atomic.Bool
 }
 
+// Query refuses each query while refuse is on: the list read is the census's one Query, and each
+// of its other reads is a QueryRow (censusstore.List).
 func (tx refusingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if sql == listTables && tx.refuse.Load() {
+	if tx.refuse.Load() {
 		return nil, errListRefused
 	}
 	return tx.Tx.Query(ctx, sql, args...)
@@ -98,10 +101,10 @@ func (tx refusingTx) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 
 // skipOneRepeatOne is the listed seam of the skip-and-duplicate control: the tables the list read
 // named, without skippedTable and with repeatedTable twice.
-func skipOneRepeatOne(tables []table) []table {
-	kept := make([]table, 0, len(tables)+1)
+func skipOneRepeatOne(tables []censusstore.Table) []censusstore.Table {
+	kept := make([]censusstore.Table, 0, len(tables)+1)
 	for _, listed := range tables {
-		switch listed.schema + "." + listed.name {
+		switch listed.Schema + "." + listed.Name {
 		case skippedTable:
 			continue
 		case repeatedTable:

@@ -39,20 +39,22 @@
 // relation (0 where it has none). By its oid, a table dropped after the list answers NULL rather
 // than an error, and its line says it is gone. The database's total is pg_database_size. No read
 // touches a table's rows: the sizes are those of the table's files, and the rows are the
-// statistics' counts. A pass reads about 240 tables.
+// statistics' counts. A pass reads about 240 tables. Every statement of these reads, and every call
+// that runs one, is in censusstore, the census's store package: this package holds no SQL.
 //
 // Each statement of the census waits at most a second for a lock (lock_timeout) and runs at most
-// a minute (statement_timeout). Both are set with SET LOCAL in the short transaction that each
-// read runs in, the list's and the total's included, so neither outlives that transaction on a
-// pooled connection. A size read takes an ACCESS SHARE lock on its table, and queues behind a
-// migration that holds the table's ACCESS EXCLUSIVE lock or waits for it. Postgres grants a
-// table's locks in the order they were asked for, so a read left to wait keeps its place in that
-// queue, the next migration's request waits behind it, and every statement on the table after
-// that request waits behind both: a size read queued behind a migration's lock would hold every
-// later statement on that table behind it. A table whose read fails, waits longer than its second,
-// or is gone when its turn comes gets a line that names the table and the failure in place of its
-// sizes, and the census goes on to the next table. The census writes no row of any table, other
-// than the record of the day that its lease keeps (duty_passes).
+// a minute (statement_timeout). Both are set as SET LOCAL sets them, with set_config(name, value,
+// true), in the short transaction that each read runs in, the list's and the total's included, so
+// neither outlives that transaction on a pooled connection. A size read takes an ACCESS SHARE
+// lock on its table, and queues behind a migration that holds the table's ACCESS EXCLUSIVE lock
+// or waits for it. Postgres grants a table's locks in the order they were asked for, so a read
+// left to wait keeps its place in that queue, the next migration's request waits behind it, and
+// every statement on the table after that request waits behind both: a size read queued behind a
+// migration's lock would hold every later statement on that table behind it. A table whose read
+// fails, waits longer than its second, or is gone when its turn comes gets a line that names the
+// table and the failure in place of its sizes, and the census goes on to the next table. The
+// census writes no row of any table, other than the record of the day that its lease keeps
+// (duty_passes).
 //
 // # The lines
 //
@@ -105,10 +107,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/tablecensus/censusstore"
 )
 
 const (
@@ -139,39 +141,8 @@ const (
 // gone is the error of the line of a table that was dropped after the list read named it.
 const gone = "gone: the table was dropped after the census listed it"
 
-// DB is what the census reads through: *store.Pool and *pgxpool.Pool satisfy it.
-type DB interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
-
-// listTables is the list read: every table of every schema, in the order of their names, with
-// the statistics' live and dead rows of each.
-const listTables = `
-select c.oid, n.nspname, c.relname, coalesce(s.n_live_tup, 0), coalesce(s.n_dead_tup, 0)
-from pg_catalog.pg_class c
-join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-left join pg_catalog.pg_stat_all_tables s on s.relid = c.oid
-where c.relkind in ('r', 'p', 'm')
-order by n.nspname, c.relname`
-
-// readSizes reads the sizes of the table whose oid is $1: its total, its main fork, its indexes
-// and its TOAST relation, each NULL but the TOAST relation's once the table is gone. The TOAST
-// relation is read from the table's row as the read runs, since a rewrite gives a table a new one.
-const readSizes = `
-select pg_total_relation_size(t.oid), pg_relation_size(t.oid), pg_indexes_size(t.oid),
-	coalesce(pg_total_relation_size(nullif(
-		(select c.reltoastrelid from pg_catalog.pg_class c where c.oid = t.oid), 0::oid)), 0)
-from (select $1::oid as oid) t`
-
-// readTotal reads the database's name and its total size.
-const readTotal = `select current_database(), pg_database_size(current_database())`
-
-// table is one table the list read named, with the rows the statistics count in it.
-type table struct {
-	oid          uint32
-	schema, name string
-	live, dead   int64
-}
+// DB is what the census reads through (censusstore.DB): *store.Pool and *pgxpool.Pool satisfy it.
+type DB = censusstore.DB
 
 // census is one process's census: what it reads through, the logger its lines go to, and the
 // seams a test of this package sets in place of RunOn's production values.
@@ -183,7 +154,7 @@ type census struct {
 	// afterList runs between the list read and the first table read; nil in production.
 	afterList func(ctx context.Context)
 	// listed is the tables a pass reads, given those the list read named: those, in production.
-	listed func(tables []table) []table
+	listed func(tables []censusstore.Table) []censusstore.Table
 	// reported is what a pass reports to duty, given whether it served its day: that, in
 	// production.
 	reported func(served bool) bool
@@ -195,7 +166,7 @@ func newCensus(db DB, log *slog.Logger) *census {
 		db:          db,
 		log:         log,
 		lockTimeout: lockTimeout,
-		listed:      func(tables []table) []table { return tables },
+		listed:      func(tables []censusstore.Table) []censusstore.Table { return tables },
 		reported:    func(served bool) bool { return served },
 	}
 }
@@ -246,9 +217,8 @@ func (c *census) tick(ctx context.Context, leases duty.Leases, due time.Time) bo
 // shutdown cuts short writes no line after the cut.
 func (c *census) pass(ctx context.Context, due time.Time) bool {
 	log := c.log.With("day", due.UTC().Format(time.DateOnly), "pass", uuid.NewString())
-	bounds := "set local lock_timeout = '" + c.lockTimeout + "'; " +
-		"set local statement_timeout = '" + statementTimeout + "'"
-	tables, err := c.list(ctx, bounds)
+	bounds := censusstore.Bounds{LockTimeout: c.lockTimeout, StatementTimeout: statementTimeout}
+	tables, err := censusstore.List(ctx, c.db, bounds)
 	if err != nil {
 		c.failed(ctx, log, "list the tables", err)
 		return false
@@ -263,11 +233,7 @@ func (c *census) pass(ctx context.Context, due time.Time) bool {
 		}
 		c.logTable(ctx, log, bounds, table)
 	}
-	var database string
-	var total int64
-	err = c.bounded(ctx, bounds, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, readTotal).Scan(&database, &total)
-	})
+	database, total, err := censusstore.ReadTotal(ctx, c.db, bounds)
 	if err != nil {
 		c.failed(ctx, log, "read the database's total", err)
 		return false
@@ -277,46 +243,25 @@ func (c *census) pass(ctx context.Context, due time.Time) bool {
 	return true
 }
 
-// list is the list read's tables.
-func (c *census) list(ctx context.Context, bounds string) ([]table, error) {
-	var tables []table
-	err := c.bounded(ctx, bounds, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, listTables)
-		if err != nil {
-			return err
-		}
-		tables, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
-			var listed table
-			err := row.Scan(&listed.oid, &listed.schema, &listed.name, &listed.live, &listed.dead)
-			return listed, err
-		})
-		return err
-	})
-	return tables, err
-}
-
 // logTable reads one table's sizes and logs its line: the sizes and the rows the list read
 // counted, or what made the read fail. A read that shutdown cut short logs nothing.
-func (c *census) logTable(ctx context.Context, log *slog.Logger, bounds string, listed table) {
-	var total, heap, index *int64
-	var toast int64
-	err := c.bounded(ctx, bounds, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, readSizes, listed.oid).Scan(&total, &heap, &index, &toast)
-	})
+func (c *census) logTable(ctx context.Context, log *slog.Logger, bounds censusstore.Bounds,
+	listed censusstore.Table) {
+	sizes, err := censusstore.ReadSizes(ctx, c.db, bounds, listed.OID)
 	switch {
 	case ctx.Err() != nil:
 	case err != nil:
-		log.LogAttrs(ctx, slog.LevelWarn, TableMsg, slog.String("schema", listed.schema),
-			slog.String("table", listed.name), slog.String("error", err.Error()))
-	case total == nil || heap == nil || index == nil:
-		log.LogAttrs(ctx, slog.LevelWarn, TableMsg, slog.String("schema", listed.schema),
-			slog.String("table", listed.name), slog.String("error", gone))
+		log.LogAttrs(ctx, slog.LevelWarn, TableMsg, slog.String("schema", listed.Schema),
+			slog.String("table", listed.Name), slog.String("error", err.Error()))
+	case sizes.Gone:
+		log.LogAttrs(ctx, slog.LevelWarn, TableMsg, slog.String("schema", listed.Schema),
+			slog.String("table", listed.Name), slog.String("error", gone))
 	default:
-		log.LogAttrs(ctx, slog.LevelInfo, TableMsg, slog.String("schema", listed.schema),
-			slog.String("table", listed.name), slog.Int64("total_bytes", *total),
-			slog.Int64("heap_bytes", *heap), slog.Int64("index_bytes", *index),
-			slog.Int64("toast_bytes", toast), slog.Int64("live_rows", listed.live),
-			slog.Int64("dead_rows", listed.dead))
+		log.LogAttrs(ctx, slog.LevelInfo, TableMsg, slog.String("schema", listed.Schema),
+			slog.String("table", listed.Name), slog.Int64("total_bytes", sizes.Total),
+			slog.Int64("heap_bytes", sizes.Heap), slog.Int64("index_bytes", sizes.Index),
+			slog.Int64("toast_bytes", sizes.Toast), slog.Int64("live_rows", listed.Live),
+			slog.Int64("dead_rows", listed.Dead))
 	}
 }
 
@@ -327,23 +272,4 @@ func (c *census) failed(ctx context.Context, log *slog.Logger, reading string, e
 		return
 	}
 	log.LogAttrs(ctx, slog.LevelError, FailedMsg, slog.String("error", reading+": "+err.Error()))
-}
-
-// bounded runs read in a transaction of its own, whose statements set bounds first - the
-// census's lock_timeout and statement_timeout, as SET LOCAL - and commits it.
-func (c *census) bounded(ctx context.Context, bounds string, read func(tx pgx.Tx) error) error {
-	tx, err := c.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	// After a commit the rollback does nothing. After a statement that failed it ends the
-	// aborted transaction, so the connection goes back to its pool ready for the next read.
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, bounds); err != nil {
-		return err
-	}
-	if err := read(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
