@@ -2,9 +2,13 @@ package gcp
 
 import (
 	"strconv"
+	"strings"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // dispatchMergeWindowPort is the port the merge window's conflict worker serves its API on
@@ -29,6 +33,21 @@ func dispatchMergeWindowName(s dispatchSettings) string {
 // DISPATCH_MERGE_WINDOW_WORKER_URL.
 func dispatchMergeWindowURL(s dispatchSettings) string {
 	return "http://" + clusterLocal(dispatchMergeWindowName(s), s.namespace) + ":" + strconv.Itoa(dispatchMergeWindowPort)
+}
+
+// refuseDispatchMergeWindowRepos refuses a mergeWindowRepos the app would refuse at startup: a
+// repository without the conflict worker, whose address only mergeWindowImage renders, or an
+// entry that is not one `owner/name` the conflict worker accepts.
+func refuseDispatchMergeWindowRepos(repos []string, image string) error {
+	if len(repos) > 0 && image == "" {
+		return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos requires mergeWindowImage to run the merge window's conflict worker")
+	}
+	for i, repo := range repos {
+		if err := conflicts.CheckRepo(strings.ToLower(repo)); err != nil {
+			return core.InputErrorf("mergeWindowRepos", "mergeWindowRepos[%d] %q: %v", i, repo, err)
+		}
+	}
+	return nil
 }
 
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
