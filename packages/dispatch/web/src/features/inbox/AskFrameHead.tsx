@@ -85,6 +85,7 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
     <span
       aria-hidden="true"
       className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
+      data-ask-glyph=""
     >
       {KIND_GLYPHS[kind]}
     </span>
@@ -175,23 +176,27 @@ function StateWord({ state, word }: { state: string; word: string }): ReactNode 
  *  title). The key holds the space after it as a no-break space, so the two never draw as one
  *  word there.
  *
- *  `keyMayShorten` is the phone strip's alone (`inbox/PhoneReadingView.tsx`): there the unit
- *  shares one 44 px line with the item's marks and four controls, and a key that cannot shrink
- *  is clipped by the unit's own box with no ellipsis, which the strip's one rule forbids - no
- *  part of a letter is drawn cut. With it the key ends in an ellipsis instead, and the strip's
- *  grid holds the cell to the key's own floor (`components/strip-text.tsx`'s `StripTitle`), so
- *  the first three characters and "…" are always drawn. Everywhere else the key is never cut. */
+ *  `onStrip` is the phone strip's form alone (`inbox/PhoneReadingView.tsx`): there the unit
+ *  shares one 44 px line with the item's mark and four controls, so the room left to it is
+ *  often shorter than the key beside the status icon. A key that cannot give way is drawn past
+ *  the unit's own box and clipped with no ellipsis, and a clamped title hides a line of its
+ *  own, which the strip's one rule forbids - no part of a letter is drawn cut. On the strip the
+ *  key takes what the line leaves beside the icon and ends in an ellipsis, and the title is cut
+ *  on its one line with an ellipsis rather than clamped, so the key is the last thing to go and
+ *  what cannot be drawn at all takes no room. Everywhere else the key is drawn whole and the
+ *  title alone is clamped (row 16 of `e2e/header-ask-card.e2e.ts`). */
 export function IssueUnit({
   className = "",
   issueKey,
-  keyMayShorten = false,
+  onStrip = false,
   status,
   title,
 }: {
   className?: string;
   issueKey: string;
-  /** The phone strip's form: the key ends in an ellipsis where the line cannot hold it. */
-  keyMayShorten?: boolean;
+  /** The phone strip's form: the key gives way with an ellipsis, and the title is cut on one
+   *  line rather than clamped. */
+  onStrip?: boolean;
   status?: string | undefined;
   title: string;
 }): ReactNode {
@@ -205,15 +210,26 @@ export function IssueUnit({
       title={tooltips ? `${issueKey} ${title}` : undefined}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
     >
-      {status === undefined ? null : (
+      {status === undefined ? null : onStrip ? (
+        // On the strip the status gives way before the key: the 44 px line already holds four
+        // controls and the item's mark, and at 390 px beside a mark of about 110 px it leaves
+        // the issue 30 px - less than the icon and the key together. The icon's box, its space
+        // with it, is what shrinks (`shrink-[999]`), so the key keeps its own floor and the
+        // status is drawn wherever the line has room for it.
+        <span className="flex min-w-0 shrink-[999] overflow-hidden">
+          <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
+        </span>
+      ) : (
         <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
       )}
       <span
-        className={`${
-          keyMayShorten ? "max-w-full shrink-0 truncate" : "shrink-0 whitespace-nowrap"
-        } ${pageMutedText}`}
+        className={`${onStrip ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap"} ${pageMutedText}`}
       >{`${issueKey}\u00a0`}</span>
-      <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
+      <span
+        className={`${onStrip ? "truncate" : "line-clamp-1"} min-w-0 flex-1 font-medium ${pageInkText}`}
+      >
+        {title}
+      </span>
     </Link>
   );
 }

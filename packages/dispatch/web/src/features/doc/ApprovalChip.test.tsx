@@ -158,12 +158,16 @@ test("the longest awaiting label is the chip's whole text, with no title standin
   }
 });
 
-test("the issue page names the latest version in a stale chip's label without a title", () => {
+// On the issue page the chip carries no title: the page says in its own words what a tooltip
+// would repeat. `main`'s page named the latest version there ("Approved v3 · latest v4"); this
+// page's word for the same state is "· changed since" (`approvalLabel`), which says that the
+// document changed after the approval without making the reader read a version off a chip.
+test("the issue page says a stale chip's version changed, without a title", () => {
   const view = renderChip(artifact({ latest_version: 4, state: "stale", version: 3 }), "list", {
     page: true,
   });
   try {
-    const label = "Approved v3 · latest v4";
+    const label = "Approved v3 · changed since";
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
     expect(chip).not.toHaveAttribute("title");

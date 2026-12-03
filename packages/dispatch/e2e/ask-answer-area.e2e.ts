@@ -234,14 +234,17 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     await page.keyboard.press("Escape");
 
     // The Conversation tab, where all three are drawn: the open card, the answered record and the
-    // resolved record.
+    // resolved record. A settled ask's record carries the ask's test id inside the card
+    // (`ask-body/AskCompletionCard.tsx`), and the head and the byline stand in the card's own
+    // frame around it, so the card is what a reader of the header reads.
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.locator("#issue-conversation-panel");
+    const cardOf = (id: string) => conversation.locator(`[data-ask-card="${id}"]`).first();
     expect(
-      await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
+      await headerFacts(cardOf(open.id)),
       "the Conversation tab's open card's header"
     ).toMatchObject(inboxFacts);
-    const answeredFacts = await headerFacts(conversation.getByTestId(`ask-${answeredAsk.id}`));
+    const answeredFacts = await headerFacts(cardOf(answeredAsk.id));
     expect(answeredFacts, "the Conversation tab's answered record's header").toMatchObject({
       anchor: quote,
       asker: "Planner",
@@ -251,7 +254,7 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       // A settled ask's head names how it settled, and no urgency (CR-5).
       state: ASK_CARD_WORDS.answered,
     });
-    const resolvedFacts = await headerFacts(conversation.getByTestId(`ask-${resolved.id}`));
+    const resolvedFacts = await headerFacts(cardOf(resolved.id));
     expect(resolvedFacts, "the Conversation tab's resolved record's header").toMatchObject({
       anchor: quote,
       asker: "Planner",

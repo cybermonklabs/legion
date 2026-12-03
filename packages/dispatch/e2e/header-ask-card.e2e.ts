@@ -122,9 +122,9 @@ import { signIn } from "./users";
 test.beforeEach(() => forgetSeedProject());
 
 /** Row 1's constant (the plan's "Row 1's constants"), measured with a mouse at
- *  a61053b6a1e38f567a821b41aa4c97c44a05e3cb, INFRA-6757's head (`main` at 7844ebbb with
- *  INFRA-6757's commits), on the seed `seedOpenAsk({ replies: 0 })`; the record, with its spec
- *  and every line it printed, is dispatch://INFRA-6758/artifact/row1-constants-a61053b6-md.
+ *  9b7295235366023c83ece606751a76d75612dd6c, INFRA-6757's merge commit on `main` (#6384), on
+ *  the seed `seedOpenAsk({ replies: 0 })`; the record, with its spec and every line it printed,
+ *  is dispatch://INFRA-6758/artifact/row1-constants-9b729523-md.
  *  `head`: the space from the top of the Inbox item's surface (the reading view below the
  *  Inbox's split, else the pane) to the top of the ask body, 52 px at 390 px with touch too.
  *  The Inbox's Filter, View and search box are the control bar of dispatch://INFRA-6781, so the

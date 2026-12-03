@@ -240,10 +240,12 @@ export function expectReadWhileHeld(
   ).toBe(true);
 }
 
-/** Where the issue page draws its own pickers, as a CSS selector: `main`, and Details, the drawer
- *  beside `main` in which the issue page of dispatch://INFRA-1196 keeps the repository. The Inbox
- *  drawer draws outside both. */
-export const ISSUE_PAGE_PICKERS = ':is(main, aside[aria-label="Details"])';
+/** Where the issue page draws its own pickers, as a CSS selector: `main`, the sidebar of the
+ *  page of dispatch://INFRA-1196, which holds every property the header's Details panel held
+ *  (the design's Part 2, 11.2) and which stands outside `main` where the width folds it under
+ *  the header, and Details, the drawer beside `main` that page replaced. The Inbox drawer draws
+ *  outside them all. */
+export const ISSUE_PAGE_PICKERS = ':is(main, aside[aria-label="Details"], [data-issue-sidebar])';
 
 /** The issue page's own picker named `name` (an `aria-label`, such as `Priority of CORE-1`),
  *  inside `ISSUE_PAGE_PICKERS`. */

@@ -205,8 +205,10 @@ interface AskHeaderAsker {
  * The state label is drawn at every place, as text, and its words are one function of where the
  * ask stands (`askStateLabel`): `Open`, `Answered`, and for a resolved ask the word naming how it
  * was resolved. A decision block reads its own attributes, which hold a state and no
- * resolution, and a block whose footer draws a card leaves the label to that card's header, so
- * one block draws one label; a malformed block, whose state cannot be read, draws none.
+ * resolution, and it draws the label itself even where its footer draws a card: the card a block
+ * hosts draws no head of its own (`inbox/AskCard.tsx`, `AskFrameHead`), since the block's frame
+ * stands over it, so the block's header is the one place that can name the state. A malformed
+ * block, whose state cannot be read, draws none.
  * `data-ask-state` carries the state beside `data-ask-urgency`, `data-ask-asker`, `data-ask-at`
  * and `data-ask-copy`: the fields one browser row reads, with the label's own text, to hold the
  * four places to the same values. A field the place does not hold carries no attribute at all.
@@ -339,7 +341,7 @@ function askHeaderFacts(
     labelAttributes["data-testid"] = "ask-resolution-badge";
   }
   const stateLabel =
-    state === undefined || carded || block?.malformed === true
+    state === undefined || block?.malformed === true
       ? null
       : {
           attributes: { ...labelAttributes, ...marks?.pageChrome },

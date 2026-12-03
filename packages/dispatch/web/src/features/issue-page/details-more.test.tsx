@@ -1382,7 +1382,23 @@ function HistoryInDrawer({ hold, of = issue }: { hold: DrawerHold; of?: IssueDet
   const drawer: MarginDrawer = { open, setOpen, setPage: () => undefined };
   return (
     <MarginSlotProvider drawer={drawer}>
-      <DetailsHistory issue={of} state={state} />
+      {/* The line the page folds the sidebar to from 761 to 1279 px
+          (`issue/IssueSidebar.tsx`'s `SidebarFold`), which is what an address of the history
+          opens now: the page presses it rather than the drawer's own control
+          (`sidebar-reach.ts`'s `openSidebarFold`, the design's 11.2). */}
+      <div data-sidebar-fold={open ? "open" : "folded"}>
+        <button
+          aria-controls="history-in-drawer-groups"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          History
+        </button>
+      </div>
+      <div id="history-in-drawer-groups">
+        <DetailsHistory issue={of} state={state} />
+      </div>
     </MarginSlotProvider>
   );
 }
@@ -1871,6 +1887,15 @@ function folded(id: string): boolean {
   return foldControl(id).getAttribute("aria-expanded") === "false";
 }
 
+/** Draws the whole log, as every reader of it does: the sidebar's History group draws the three
+ *  newest events and "Show the history", which draws the whole list in their place (the design's
+ *  Part 2, 11.2; `e2e/issue-page.ts`'s `showWholeHistory`), and the handoffs stand in that list.
+ *  Does nothing where the whole list is drawn already. */
+async function showWholeLog(): Promise<void> {
+  if (screen.queryByTestId("issue-history") !== null) return;
+  await userEvent.click(await screen.findByRole("button", { name: CONTROL_LABELS.show_history }));
+}
+
 // The handoffs the reader folds on an issue's page (the plan's table C): `DetailsHistory` holds
 // the fold for the issue it draws, so it outlives the history it is drawn in.
 describe("a fold lasts while the reader stays on the issue", () => {
@@ -1907,6 +1932,7 @@ describe("a fold lasts while the reader stays on the issue", () => {
     );
     const view = render(drawIn(issue));
     act(() => hold.open?.(true));
+    await showWholeLog();
     await waitFor(() =>
       expect(document.querySelector(`[data-handoff-line="${shown}"]`)).not.toBeNull()
     );
@@ -1947,9 +1973,13 @@ describe("a fold lasts while the reader stays on the issue", () => {
     const opened = await openWith([listedHandoff("handoff-1", 2)], "handoff-1");
     try {
       await userEvent.click(foldControl("handoff-1"));
+      // Shut and opened again. `main`'s Details drew no history at all while it was shut, and
+      // this row read that; the sidebar keeps its groups in the page while it is folded, so an
+      // editor of a group keeps its draft and "a press opens the groups as they were"
+      // (`issue/IssueSidebar.tsx`, the design's 11.2). What the row holds is the fold.
       act(() => opened.hold.open?.(false));
-      expect(screen.queryByTestId("issue-history")).toBeNull();
       act(() => opened.hold.open?.(true));
+      await showWholeLog();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
@@ -2037,11 +2067,13 @@ describe("a fold lasts while the reader stays on the issue", () => {
     try {
       await userEvent.click(foldControl("handoff-1"));
       opened.redraw(other);
+      await showWholeLog();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
       expect(folded("handoff-1"), "another issue's page drew a handoff folded").toBe(false);
       opened.redraw(issue);
+      await showWholeLog();
       await waitFor(() =>
         expect(document.querySelector('[data-handoff-line="handoff-1"]')).not.toBeNull()
       );
@@ -2537,8 +2569,23 @@ function PeopleInDrawer({ hold, of }: { hold: PeopleHold; of: IssueDetails }): R
           the history and the Collaborators row inside it by that mark. It is fixed, so a
           placing in view scrolls the box and stops there, never the page
           (`readers-place.ts`'s `placeInView`). */}
+      {/* The line the page folds the sidebar to from 761 to 1279 px
+          (`issue/IssueSidebar.tsx`'s `SidebarFold`): a key or an address presses it before it
+          reaches a row inside the groups (`sidebar-reach.ts`'s `openSidebarFold`), which are
+          drawn nowhere while it is folded. */}
+      <div data-sidebar-fold={open ? "open" : "folded"}>
+        <button
+          aria-controls="details-more-sidebar-groups"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          type="button"
+        >
+          People · History
+        </button>
+      </div>
       <aside
         hidden={!open}
+        id="details-more-sidebar-groups"
         style={{ position: "fixed" }}
         {...{ [DETAILS_ATTRIBUTE]: "", [ISSUE_SIDEBAR_ATTRIBUTE]: "" }}
       >
@@ -2806,8 +2853,18 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       );
       await nextFrames(2);
     },
-    /** Waits for the history to draw `count` entries. */
+    /** Waits for the history to draw `count` entries. The sidebar's History group draws the
+     *  three newest events and "Show the history", which draws the whole list in their place
+     *  (the design's Part 2, 11.2), so a case that reads the whole log presses that control
+     *  first, as every reader of the whole log does (`e2e/issue-page.ts`'s `showWholeHistory`).
+     *  An address of the history draws the whole list at once, and then there is nothing to
+     *  press. */
     async historyDrawn(count: number): Promise<void> {
+      if (box.querySelector('[data-testid="issue-history"]') === null) {
+        await userEvent.click(
+          await within(box).findByRole("button", { name: CONTROL_LABELS.show_history })
+        );
+      }
       await waitFor(() => expect(box.querySelectorAll("[data-history-entry]")).toHaveLength(count));
     },
     /** Sets the height of `row` - a row of the box by its `data-testid` or its

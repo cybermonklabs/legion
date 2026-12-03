@@ -49,9 +49,9 @@ export interface PhoneMore {
  *
  *  It goes through the strip's shared grid (`components/strip-text.tsx`'s `StripTitle`), as the
  *  owner link's strip form does: the cell is held to the key's own floor - its first three
- *  characters and an ellipsis, or a key of five characters or fewer whole - and the unit's key
- *  ends in an ellipsis rather than being clipped where the line is tighter than that, so no
- *  part of a letter is ever drawn cut. */
+ *  characters and an ellipsis, or a key of five characters or fewer whole - and the unit takes
+ *  the strip's form (`onStrip`), where the key ends in an ellipsis and the title is cut on one
+ *  line rather than clamped, so no part of a letter is ever drawn cut. */
 function StripIssue({
   issue,
   status,
@@ -65,7 +65,7 @@ function StripIssue({
       <IssueUnit
         className={stripTitleWidth}
         issueKey={issue.key}
-        keyMayShorten
+        onStrip
         status={status ?? read.data?.status}
         title={issue.title}
       />

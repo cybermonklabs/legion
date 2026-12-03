@@ -454,11 +454,18 @@ function readHeader(
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
       // the font the page draws it in, so runs of two sizes are read on one measure. The
       // letters of a mark are no words of the line: the card's avatar is a 20 px tile with the
-      // author's initials centred in it, which a screen reader skips (`data-ask-avatar`,
-      // `ask-body/ask-agent.tsx`; the design's Part 2, 9.2 rows 4 and 8).
+      // author's initials centred in it, and the kind's mark a 20 px square with its glyph
+      // centred in it, both of which a screen reader skips (`data-ask-avatar`,
+      // `ask-body/ask-agent.tsx`; `data-ask-glyph`, `inbox/AskFrameHead.tsx`'s `KindMark`; the
+      // design's Part 2, 9.2 rows 4 and 8). A glyph centred in its own box sits on no baseline
+      // of the line: at a 20 px default font it stands 2 px above the words beside it.
       const runs: { name: string; rect: Box; baseline: number }[] = [];
       for (const { parent, text } of shownTexts(row)) {
-        if (parent.closest("[data-copy-ref], [data-ask-avatar], [data-ask-more-menu]") !== null) {
+        if (
+          parent.closest(
+            "[data-copy-ref], [data-ask-avatar], [data-ask-glyph], [data-ask-more-menu]"
+          ) !== null
+        ) {
           continue;
         }
         if (placed(parent)) continue;

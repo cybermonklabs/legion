@@ -15,7 +15,13 @@ import {
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { nextFrames } from "./frames";
-import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import {
+  agentsFollowing,
+  issueDetailsButton,
+  issueDetailsRow,
+  openIssueDetails,
+} from "./issue-details";
+import { issueSidebar } from "./issue-page";
 import { clearIssueCreator, resetDatabase } from "./seed";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -51,8 +57,9 @@ test("database reset clears fake Envoy subscribers before the next issue", async
     );
     await page.goto(`/issues/${issue.key}`);
     expect((await subscribers).status()).toBe(200);
-    await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 0" })).toBeVisible();
+    // Who follows the issue is the header's "⋯" menu now, as "Agents following (N)", where
+    // `main` drew "Subscribers: N" in Details (the design's 11.1 row 9, 11.3 and 11.4).
+    await expect(await agentsFollowing(page, 0)).toBeVisible();
   } finally {
     await context.close();
   }
@@ -150,11 +157,10 @@ test("issue header identifies session and human creators", async ({ browser }, t
   try {
     await page.goto(`/issues/${sessionIssue.key}`);
     const sessionHeader = page.getByTestId("issue-header");
-    // Who opened the issue is a row of Details, which stays open for alice on every issue below.
+    // Who opened the issue is a row of the sidebar's About group (the design's 11.2), which
+    // the reader opens where the width folds it away.
     await openIssueDetails(page);
-    await expect(sessionHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*chief of staff/
-    );
+    await expect(issueDetailsRow(page, "opened-by")).toContainText(/Opened by\s*chief of staff/);
     const sessionScreenshot = testInfo.outputPath("issue-header-session-creator.png");
     await sessionHeader.screenshot({ path: sessionScreenshot });
     await testInfo.attach("session-authored issue header", {
@@ -165,9 +171,7 @@ test("issue header identifies session and human creators", async ({ browser }, t
     await page.goto(`/issues/${humanIssue.key}`);
     const humanHeader = page.getByTestId("issue-header");
     await openIssueDetails(page);
-    await expect(humanHeader.getByTestId("issue-details-opened-by")).toContainText(
-      /Opened by\s*alice/
-    );
+    await expect(issueDetailsRow(page, "opened-by")).toContainText(/Opened by\s*alice/);
     const humanScreenshot = testInfo.outputPath("issue-header-human-creator.png");
     await humanHeader.screenshot({ path: humanScreenshot });
     await testInfo.attach("human-authored issue header", {
@@ -179,7 +183,9 @@ test("issue header identifies session and human creators", async ({ browser }, t
     const historicalHeader = page.getByTestId("issue-header");
     await expect(historicalHeader).toBeVisible();
     await openIssueDetails(page);
-    await expect(historicalHeader.getByTestId("issue-details-opened-by")).toHaveCount(0);
+    // With no creator recorded the About group says so in words, and the header still names
+    // nobody as the one who opened the issue.
+    await expect(issueDetailsRow(page, "opened-by")).toContainText("Unknown");
     await expect(historicalHeader.getByText("Opened by", { exact: true })).toHaveCount(0);
     const historicalScreenshot = testInfo.outputPath("issue-header-historical-creator.png");
     await historicalHeader.screenshot({ path: historicalScreenshot });
@@ -226,12 +232,10 @@ test("issue header copies its key and persists its title, status, and route", as
     // The same button copies the dispatch:// reference under Ctrl/Cmd.
     await copyKey.click({ modifiers: ["ControlOrMeta"] });
     await expect.poll(copied).toEqual([issue.key, `dispatch://${issue.key}`]);
-    // The route's hint is visible text under the route in Details, not a tooltip a pointer
-    // reader alone could reach.
+    // The route's hint is visible text under the route in the sidebar's People group, not a
+    // tooltip a pointer reader alone could reach.
     const details = await openIssueDetails(page);
-    await expect(
-      details.getByTestId("issue-details-route").locator("#issue-route-hint")
-    ).toHaveText(
+    await expect(issueDetailsRow(page, "route").locator("#issue-route-hint")).toHaveText(
       "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim."
     );
     await expect(
@@ -304,8 +308,7 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await (await agentsFollowing(page, 1)).click();
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents).toContainText("e2e-session-title");
     await expect(subscribedAgents.getByText("e2e-session", { exact: true })).toHaveCount(0);
@@ -318,10 +321,9 @@ test("issue pages show subscribers, external-link fallbacks, and children", asyn
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/issues/815" })
     ).toHaveCount(0);
-    // No component attached anywhere on the chain: the Components row of Details says so.
-    await expect(page.getByTestId("issue-details-components")).toContainText(
-      "ComponentsNot attached"
-    );
+    // No component attached anywhere on the chain: the sidebar's Components row says so.
+    await openIssueDetails(page);
+    await expect(issueDetailsRow(page, "components")).toContainText("ComponentsNot attached");
     await page.getByRole("tab", { name: "Children" }).click();
     const childRow = page
       .getByRole("tabpanel")
@@ -368,8 +370,7 @@ test("a subscriber no longer live shows its last heartbeat, not its subscription
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await (await agentsFollowing(page, 1)).click();
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     const row = subscribedAgents
       .locator("li")
@@ -409,14 +410,19 @@ test("editing the parent line moves the issue across Children tabs live", async 
       })(),
       (async () => {
         await moverPage.goto(`/issues/${mover.key}`);
+        // The parent stands twice on the page: in the header's tree and in the sidebar's own
+        // Parent row, which is where its editor is (the design's 11.2 and 11.3).
+        const parentRow = issueDetailsRow(moverPage, "parent");
         await openIssueDetails(moverPage);
-        await expect(moverPage.getByRole("link", { name: oldParent.key })).toBeVisible();
+        await expect(parentRow.getByRole("link", { name: oldParent.key })).toBeVisible();
       })(),
     ]);
     await moverPage.getByRole("button", { name: "Edit parent issue" }).click();
     await moverPage.getByLabel("Parent").fill(newParent.key);
     await moverPage.getByRole("button", { name: "Save parent" }).click();
-    await expect(moverPage.getByRole("link", { name: newParent.key })).toBeVisible();
+    await expect(
+      issueDetailsRow(moverPage, "parent").getByRole("link", { name: newParent.key })
+    ).toBeVisible();
 
     // The new parent's open page hears child.added on the live event feed and gains the row
     // without a reload.
@@ -650,8 +656,7 @@ test("a human can unsubscribe an agent from an issue and the session is told", a
 
   try {
     await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await (await agentsFollowing(page, 1)).click();
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents.getByText("Worker (e2e)", { exact: true })).toBeVisible();
     // Its running state is the agent registry's, which lists it.
@@ -706,7 +711,7 @@ async function subscribeSession(issueKey: string): Promise<void> {
   ]);
 }
 
-test("issue header keeps each group whole, its properties in Details, and the whose-turn indicator in view at every width @phone", async ({
+test("issue header keeps each group whole, its properties in the sidebar, and the whose-turn indicator in view at every width @phone", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -722,10 +727,6 @@ test("issue header keeps each group whole, its properties in Details, and the wh
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   const top = async (locator: Locator) => Math.round((await locator.boundingBox())?.y ?? -1);
-  const middle = async (locator: Locator) => {
-    const box = await locator.boundingBox();
-    return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-  };
   const inView = async (locator: Locator, width: number) => {
     const box = await locator.boundingBox();
     return box !== null && box.x >= 0 && box.x + box.width <= width;
@@ -740,21 +741,22 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const header = page.getByTestId("issue-header");
     const indicator = page.getByTestId("issue-whose-turn");
     const close = page.getByRole("button", { name: "Close issue" });
-    const detailsButton = issueDetailsButton(page);
     await expect(indicator).toHaveText("Waiting on you (1)");
-    // Details is closed until the reader opens it: its rows are not on the page.
-    await expect(detailsButton).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    // The Details panel is gone (the design's 11.4). At 390 px the sidebar's groups stand after
+    // the body, always drawn, so the header carries no control that opens them: the fold, what
+    // is left of Details' control, stands only from 761 to 1279 px (11.2).
+    await expect(issueDetailsButton(page)).toHaveCount(0);
 
-    // The State group keeps the status and the priority on one line; Close and Details end the
-    // header's last line together, after the labels.
-    const stateRow = await top(page.getByLabel("Status"));
-    expect(await top(page.getByLabel(/^Priority of /))).toBe(stateRow);
-    expect(await top(close)).toBe(await top(detailsButton));
+    // The State group keeps the status and the priority on one line; Close ends the header's
+    // last line, after the labels.
+    // The status and the priority stand twice on the page now: in the header's state line and
+    // in the sidebar's own rows (the design's 11.1 and 11.2), so the header's are read in it.
+    const stateRow = await top(header.getByLabel("Status"));
+    expect(await top(header.getByLabel(/^Priority of /))).toBe(stateRow);
     expect(await top(close)).toBeGreaterThan(stateRow);
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
-    expect(await inView(detailsButton, 390)).toBe(true);
+    expect(await inView(close, 390)).toBe(true);
     // At 390 px with touch on, a line of this header is at least 44 px tall. The header measured
     // 314 px, so one extra line reaches 358 px and fails.
     const phoneHeader = await header.boundingBox();
@@ -763,20 +765,18 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     const phoneShot = testInfo.outputPath("issue-header-390.png");
     await page.screenshot({ path: phoneShot });
     await testInfo.attach("issue header (390px)", { contentType: "image/png", path: phoneShot });
-
-    // Open, Details holds who opened the issue, the subscribers and the GitHub link, as its
-    // reference and never its raw address, and the page still never scrolls sideways.
+    // The sidebar holds who opened the issue and the GitHub link, as its reference and never
+    // its raw address, and the page still never scrolls sideways. Who follows the issue is the
+    // header's "⋯" menu now (the design's 11.3).
+    await expect(await agentsFollowing(page, 1)).toBeVisible();
+    await page.keyboard.press("Escape");
     const details = await openIssueDetails(page);
-    await expect(details.getByTestId("issue-details-opened-by")).toContainText("alice");
-    const subscribers = details.getByRole("button", { name: "Subscribers: 1" });
-    const link = details.getByRole("link", { name: "#1051 sjawhar/legion" });
-    await expect(subscribers).toBeVisible();
-    await expect(link).toBeVisible();
+    await expect(issueDetailsRow(page, "opened-by")).toContainText("alice");
+    await expect(details.getByRole("link", { name: "#1051 sjawhar/legion" })).toBeVisible();
     await expect(
       page.getByRole("link", { name: "https://github.com/sjawhar/legion/pull/1051" })
     ).toHaveCount(0);
     await expect(pageFits()).resolves.toBe(true);
-    await detailsButton.click();
 
     await page.setViewportSize({ height: 900, width: 1280 });
     // The shell swaps its phone bar for the sidebar, and the margin its sheet for the column, in
@@ -784,10 +784,11 @@ test("issue header keeps each group whole, its properties in Details, and the wh
     // under the desktop CSS, which squeezes <main> to its padding at the right edge.
     await expect(page.getByRole("navigation", { name: "Navigation" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Review margin" })).toBeVisible();
-    await expect(indicator).toHaveText("Waiting on you (1)");
     expect(await inView(indicator, 1280)).toBe(true);
-    // Two labels leave room for Close and Details on their line.
-    expect(await middle(close)).toBe(await middle(detailsButton));
+    // At 1280 px the sidebar is the page's own column, always drawn beside the body (11.2), so
+    // nothing folds it away and Close still ends the header's line in view.
+    await expect(await openIssueDetails(page)).toBeVisible();
+    expect(await inView(close, 1280)).toBe(true);
     // Measured 134 px at 1280 px (2026-11-23), under the bound the header had before.
     const desktopHeader = await header.boundingBox();
     expect(desktopHeader?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(140);
@@ -795,12 +796,12 @@ test("issue header keeps each group whole, its properties in Details, and the wh
 
     await page.setViewportSize({ height: 900, width: 1536 });
     await expect(indicator).toHaveText("Waiting on you (1)");
-    expect(await inView(indicator, 1536)).toBe(true);
-    // At a desktop width a row of Details draws its value beside its name.
+    // At a desktop width a row of the sidebar draws its value beside its label (`SidebarRow`:
+    // "its 12 px label, then its value as plain 14 px text beside it, or under it on a phone").
     await openIssueDetails(page);
-    const routeRow = page.getByTestId("issue-details-route");
-    const nameTop = await top(routeRow.locator("dt"));
-    const valueTop = await top(routeRow.locator("dd"));
+    const routeRow = issueDetailsRow(page, "route");
+    const nameTop = await top(routeRow.locator("> span"));
+    const valueTop = await top(routeRow.locator("> div"));
     // Beside it: the two share a line (baseline alignment moves the taller value a few pixels).
     expect(Math.abs(nameTop - valueTop)).toBeLessThan(20);
     await expect(pageFits()).resolves.toBe(true);
@@ -909,10 +910,12 @@ test("issue header keeps the title at least half the card beside busy State and 
     await page.reload();
     await expect(title).toHaveText("Migrate the issue header to a single row");
     await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
-    await titleHoldsHalf("with busy groups, Details shut");
-    await openIssueDetails(page);
-    await expect(page.getByRole("button", { name: "Subscribers: 1" })).toBeVisible();
-    await titleHoldsHalf("with busy groups, Details open");
+    await titleHoldsHalf("with busy groups");
+    // Who follows the issue is the header's "⋯" menu now (the design's 11.3), not a panel the
+    // header opens under itself, so reading it leaves the header the size it was.
+    await expect(await agentsFollowing(page, 1)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await titleHoldsHalf("with the issue's followers read");
   } finally {
     await context.close();
   }
@@ -1002,7 +1005,8 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await control.focus();
     await expect(control.locator("option")).toHaveText(["Unassigned", "alice", "bob"]);
 
-    // Anyone signed in may reassign: Alice takes it, and the header shows her at once.
+    // Anyone signed in may reassign: Alice takes it, and the sidebar's People group shows her
+    // at once, its picker the field itself (the design's 11.2 and 11.3).
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
@@ -1010,9 +1014,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     );
     await control.selectOption("alice");
     expect((await patch).postDataJSON()).toEqual({ assignee: "alice" });
-    await expect(
-      page.getByTestId("issue-header").locator("span", { hasText: /^alice$/ })
-    ).toBeVisible();
+    await expect(control.locator("option:checked")).toHaveText("alice");
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     const events = await getIssueEvents(issue.key);
     expect(events.filter((event) => event.type === "issue.updated").at(-1)).toMatchObject({
@@ -1031,9 +1033,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ assignee: null });
     await page.reload();
     await expect(page.getByLabel(`Assignee of ${issue.key}`)).toHaveValue("");
-    await expect(
-      page.getByTestId("issue-header").locator("span", { hasText: /^Unassigned$/ })
-    ).toBeVisible();
+    await expect(control.locator("option:checked")).toHaveText("Unassigned");
 
     // A session acting for Alice through her personal token creates issues assigned to her; a
     // child the shared token (nobody's) creates under her issue inherits her.
@@ -1085,9 +1085,8 @@ test("issue header suggests its project's default repository, and a child resolv
   const page = await context.newPage();
   try {
     await page.goto(`/issues/${parent.key}`);
-    const header = page.getByTestId("issue-header");
-    // The repository is a row of Details; once opened, Details stays open for alice across the
-    // reload and the other issue below.
+    // The repository is a row of the sidebar's Code group (the design's 11.2), which the reader
+    // opens where the width folds it away.
     await openIssueDetails(page);
     const control = page.getByLabel(`Repository of ${parent.key}`, { exact: true });
     // The box holds the issue's own repository and it has none, so its placeholder names the
@@ -1130,8 +1129,10 @@ test("issue header suggests its project's default repository, and a child resolv
     });
 
     // Clearing the box's own control clears the issue's repository: it resolves to the project's
-    // default again.
-    await header.getByRole("button", { name: `Clear the repository of ${parent.key}` }).click();
+    // default again. The box is the sidebar's Repository row now (the design's 11.2).
+    await issueDetailsRow(page, "repository")
+      .getByRole("button", { name: `Clear the repository of ${parent.key}` })
+      .click();
     await expect
       .poll(() => getIssue(parent.key))
       .toMatchObject({ repo: null, resolved_repo: "acme/widgets" });
@@ -1248,26 +1249,29 @@ test("an issue takes a repository other than its project's default, and keeps it
       .toMatchObject({ repo: "other/elsewhere", resolved_repo: "other/elsewhere" });
 
     // The server kept it: the page reads it back as the issue's own, with the box's own clear
-    // control beside it.
+    // control beside it, in the sidebar's Repository row (the design's 11.2).
     await page.reload();
     await expect(control).toHaveValue("other/elsewhere");
     await expect(
-      page
-        .getByTestId("issue-header")
-        .getByRole("button", { name: `Clear the repository of ${issue.key}` })
+      issueDetailsRow(page, "repository").getByRole("button", {
+        name: `Clear the repository of ${issue.key}`,
+      })
     ).toBeVisible();
   } finally {
     await context.close();
   }
 });
 
-/** Where `refusal` stands against the Repository box: wholly below it, and inside the cell the
- *  box's row gives its value. */
+/** Where `refusal` stands against the Repository box: wholly below it, and inside the box the
+ *  sidebar row gives its value (`issue/IssueSidebar.tsx`'s `SidebarRow`: the label, then the
+ *  value beside it, or under it on a phone). */
 async function refusalBelowBox(box: Locator, refusal: Locator) {
   const [boxRect, refusalRect, cellRect] = await Promise.all([
     box.boundingBox(),
     refusal.boundingBox(),
-    box.evaluate((node) => node.closest("dd")?.getBoundingClientRect().toJSON()),
+    box.evaluate((node) =>
+      node.closest("[data-sidebar-row]")?.lastElementChild?.getBoundingClientRect().toJSON()
+    ),
   ]);
   if (boxRect === null || refusalRect === null || cellRect === undefined) {
     throw new Error("expected the box, the refusal and the cell to have boxes");
@@ -1278,11 +1282,11 @@ async function refusalBelowBox(box: Locator, refusal: Locator) {
   };
 }
 
-// The Repository line of today's Details wraps, so a refusal moves whole onto the line under the
+// The Repository row of the sidebar wraps, so a refusal moves whole onto the line under the
 // box rather than standing beside it and squeezing it (dispatch://INFRA-5200, c-review F3). At
-// 360 px, both refusals the line draws: its own, for a name that is no `owner/name`, and the
+// 360 px, both refusals the row draws: its own, for a name that is no `owner/name`, and the
 // server's, with its Retry.
-test("at 360 px the Repository line puts its own refusal and the server's under the box", async ({
+test("at 360 px the Repository row puts its own refusal and the server's under the box", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1296,7 +1300,7 @@ test("at 360 px the Repository line puts its own refusal and the server's under 
     await page.goto(`/issues/${issue.key}`);
     await openIssueDetails(page);
     const control = page.getByLabel(`Repository of ${issue.key}`, { exact: true });
-    const line = page.getByTestId("issue-header");
+    const line = issueDetailsRow(page, "repository");
 
     await control.fill("acme gadgets");
     await control.press("Enter");
@@ -1362,11 +1366,14 @@ test("an issue's whole title wraps at every width, whether prose or one unbroken
   }
 });
 
-// Whether Details is open is the reader's, and nothing else's: closed until they open it, then
-// open for them on every issue they go to, until they close it, and then closed on every issue.
-// Open, it draws a pull request under "Pull requests" and any other link under "Links", each a
-// list the layout rule caps (`pull-requests`, `links`).
-test("Details stays as the reader left it, open or closed, from one issue to the next", async ({
+// Whether the sidebar's groups are drawn is the width's, not a choice the reader carries from
+// one issue to the next: the design's 11.4 names "The Details panel, closed by default" among
+// what goes ("Shift+M, which opened it, opens and closes the sidebar below 1280 px"), and 11.2
+// folds the sidebar to one line of its group names from 761 to 1279 px, where a press or
+// Shift+M opens it for the page the reader is on. Open, it draws a pull request under "Pull
+// requests" and any other link under "Links", each a list the layout rule caps
+// (`pull-requests`, `links`).
+test("the sidebar folds for the width, not for the reader, and keeps a pull request apart from other links", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1386,36 +1393,41 @@ test("Details stays as the reader left it, open or closed, from one issue to the
     const page = await context.newPage();
     const heading = (title: string) =>
       page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title });
+    // 1024 px: the one band where the page folds the sidebar away.
+    await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto(`/issues/${first.key}`);
     await expect(heading("First issue")).toBeVisible();
     await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(issueSidebar(page)).toBeHidden();
 
     await openIssueDetails(page);
+    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
     await page.goto(`/issues/${second.key}`);
     await expect(heading("Second issue")).toBeVisible();
-    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "true");
+    // The next issue starts folded again: the fold is the page's own, and no choice outlives it.
+    await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
+    await openIssueDetails(page);
     await expect(issueDetailsRow(page, "repository")).toBeVisible();
     // The pull request is a row of its own, and the plain link is under Links, as its address.
     const pullRequests = issueDetailsRow(page, "pull-requests");
-    await expect(pullRequests.locator("dt")).toHaveText("Pull requests");
+    await expect(pullRequests.locator("> span")).toHaveText("Pull requests");
     await expect(pullRequests.locator('[data-layout-group="pull-requests"] a')).toHaveAttribute(
       "href",
       "https://github.com/sjawhar/legion/pull/2051"
     );
     const links = issueDetailsRow(page, "links");
-    await expect(links.locator("dt")).toHaveText("Links");
+    await expect(links.locator("> span")).toHaveText("Links");
     await expect(
       links.locator('[data-layout-group="links"]').getByRole("link", { name: notes })
     ).toHaveAttribute("href", notes);
     await expect(pullRequests.getByRole("link", { name: notes })).toHaveCount(0);
 
     await issueDetailsButton(page).click();
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(issueSidebar(page)).toBeHidden();
     await page.goto(`/issues/${third.key}`);
     await expect(heading("Third issue")).toBeVisible();
     await expect(issueDetailsButton(page)).toHaveAttribute("aria-expanded", "false");
-    await expect(page.getByTestId("issue-details")).toBeHidden();
+    await expect(issueSidebar(page)).toBeHidden();
   } finally {
     await context.close();
   }

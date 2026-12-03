@@ -1,31 +1,72 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { expandedState } from "./settled";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { issueSidebar, sidebarFold } from "./issue-page";
 
 /**
- * Today's issue header's Details (`web/src/features/issue/HeaderDetails.tsx`): the properties a
- * reader does not act on in the header itself - what the issue advances, who opened it, its
- * message route, subscribers, what references it, its parent, repository, components and links -
- * each a row of a name and a value with the control that edits it. Closed until the reader opens
- * it; then kept open for them in that browser, on every issue, until they close it.
+ * `main`'s issue header carried a Details panel of the properties a reader does not act on in
+ * the header itself. This part's page draws every one of them in the page's own sidebar (the
+ * design's Part 2, 11.2: People, Labels, Where it sits, Review, Code, About, History), each
+ * property a row named by its label, and each field's editor is the field itself (11.3). The
+ * design's 11.4 names the panel among what goes: "The Details panel, closed by default - every
+ * field it held has a place above: the sidebar's groups (History among them), the '⋯' menu, or
+ * the foot of the page. Shift+M, which opened it, opens and closes the sidebar below 1280 px."
+ * These helpers read a property where the sidebar draws it, so a row that read it in Details
+ * keeps its intent.
  */
+
+/** The control that opens the sidebar where the page folds it to one line of its group names,
+ *  from 761 to 1279 px (`issue/IssueSidebar.tsx`'s `SidebarFold`), which is what is left of
+ *  Details' own control. At every other width the groups are always drawn and the page carries
+ *  no such control, so a row that reads it holds the window to that band first. */
 export function issueDetailsButton(page: Page): Locator {
-  return page.getByTestId("issue-header").getByRole("button", { exact: true, name: "Details" });
+  return sidebarFold(page);
 }
 
-/** Opens Details as a reader does, by its button, unless it is open already, and answers its
- *  panel once it is drawn. Whether it is open is read once the header shows the button: the
- *  reader's choice is read from this browser as the header mounts. */
+/** Opens the sidebar as a reader does, unless its groups are drawn already: by the fold's own
+ *  control where the width folds them away, and by the key that opened Details (`Shift+M`)
+ *  where the page carries no fold. Answers the box the groups stand in. */
 export async function openIssueDetails(page: Page): Promise<Locator> {
-  const button = issueDetailsButton(page);
-  if ((await expandedState("the issue header's Details", button)) === "shut") await button.click();
-  const panel = page.getByTestId("issue-header").getByTestId("issue-details");
-  await expect(panel).toBeVisible();
-  return panel;
+  const sidebar = issueSidebar(page);
+  if (await sidebar.isVisible()) return sidebar;
+  const fold = sidebarFold(page);
+  if ((await fold.count()) > 0) await fold.click();
+  else await page.keyboard.press("Shift+M");
+  await expect(sidebar, "the sidebar's groups did not open").toBeVisible();
+  return sidebar;
 }
 
-/** One row of Details by its id (`issue-details-<id>`): `advances`, `opened-by`, `route`,
- *  `subscribers`, `referenced-by`, `parent`, `repository`, `components`, `pull-requests`, `links`. */
+/** Who follows the issue, which `main`'s Details drew as "Subscribers: N": the header's "⋯"
+ *  menu holds it as "Agents following (N)" (the design's 11.1 row 9 and 11.3, and 11.4's "The
+ *  Subscribers field"). Opens the menu and answers that control, which draws the same
+ *  Subscribed agents panel when it is pressed. */
+export async function agentsFollowing(page: Page, count: number): Promise<Locator> {
+  await page.getByTestId("issue-header").getByRole("button", { exact: true, name: "More" }).click();
+  return page.getByRole("button", { name: `Agents following (${count})` });
+}
+
+/** The sidebar row each row of `main`'s Details became, by the id that panel gave it. The
+ *  sidebar names a row by its label (`SidebarRow`), the design's own word for the property
+ *  (`issue-page/page-structure.ts`'s `PROPERTY_LABELS`); the issue's pull requests are one row
+ *  of the Code group holding every one of them, so its label is the plural the group draws. */
+const SIDEBAR_LABEL_OF: Readonly<Record<string, string>> = {
+  advances: PROPERTY_LABELS.advances,
+  collaborators: PROPERTY_LABELS.collaborators,
+  components: PROPERTY_LABELS.components,
+  links: PROPERTY_LABELS.external_links,
+  "opened-by": PROPERTY_LABELS.opened_by,
+  parent: PROPERTY_LABELS.parent,
+  "pull-requests": "Pull requests",
+  repository: PROPERTY_LABELS.repository,
+  route: PROPERTY_LABELS.route,
+};
+
+/** One property of the issue, where the sidebar draws it, by the id `main`'s Details gave its
+ *  row: `advances`, `opened-by`, `route`, `parent`, `repository`, `components`,
+ *  `pull-requests`, `links` or `collaborators`. What references the issue is no row of the
+ *  sidebar: the design's 11.2 puts "Referenced by (N)" at the foot of the page. */
 export function issueDetailsRow(page: Page, id: string): Locator {
-  return page.getByTestId("issue-header").getByTestId(`issue-details-${id}`);
+  const label = SIDEBAR_LABEL_OF[id];
+  if (label === undefined) throw new Error(`the sidebar draws no row for ${id}`);
+  return issueSidebar(page).locator(`[data-sidebar-row="${label}"]`);
 }
