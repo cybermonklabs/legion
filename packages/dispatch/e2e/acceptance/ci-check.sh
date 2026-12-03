@@ -613,10 +613,10 @@ stage_head k2 "$k2_open" 101 "$open_sha" open
 results k2 "$k2_open"
 derived k2 "c-ci prints the pass of CI run contracts at the open head" c-ci pass "$open_sha" \
   success 101 "$ci_words"
-line k2 "the result's reading opens with the run's conclusion" "  Reading: conclusion: success"
-line k2 "the reading carries the run's output title" "contracts success"
-line k2 "the reading carries the run's output summary" "The contracts job concluded success."
-line k2 "the reading carries the run's URL" "https://github.com/$driven_repo/actions/runs/40/job/9001"
+# The reading joins the run's conclusion, its output title and summary and its URL with newlines,
+# which `dispatch results` prints escaped, as \n, so the reading is one line.
+line k2 "the result's reading is one line: the run's conclusion, output title, output summary and URL" \
+  "  Reading: conclusion: success\\ncontracts success\\nThe contracts job concluded success.\\nhttps://github.com/$driven_repo/actions/runs/40/job/9001"
 get "/api/v1/issues/$k2_open/results"
 want_status 200 k2 "GET /results answers"
 expect k2 "the one result is the derived one: its id, role, producer, run and commit" \
@@ -763,8 +763,8 @@ unread() {
     fail "$1" "$2" "no line saying GitHub could not be read: $(<"$work/out")"
   [[ "$said" == *"$3"* ]] || fail "$1" "$2" "the line does not carry \"$3\": $said"
   pass "$1" "$2: $said"
-  line "$1" "c-ci says it is not known whether a pass stands, since the read failed" \
-    "  A pass stands: not known."
+  line "$1" "c-ci says it is not known whether a pass stands, since the read of pull request 301's head failed" \
+    "  A pass stands: not known, as this head is not known: github_unreadable at $k3_sha ($driven_repo#301)."
   line "$1" "c-ci's pull-request body line says its run has no result (github_unreadable)" \
     "  Pull request line: - Check c-ci (before_merge): CI run contracts has no result (github_unreadable)"
   no_line "$1" "c-ci prints neither a pass nor a fail" " by ci (CI run "

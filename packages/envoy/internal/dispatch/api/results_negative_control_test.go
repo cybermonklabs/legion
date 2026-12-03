@@ -87,8 +87,9 @@ func storedCheckResultRow(t *testing.T, database *store.Store, id string) string
 // a before_merge check, are each recorded with the field empty. A row stored before this rule,
 // whose negative_control is the empty string the column defaults to, still reads back with its
 // verdict, its commit and its role, its check still lists it, and no row is rewritten. No backfill
-// runs: the backfill's passes leave that row as it was stored, and so does every migration this
-// branch adds, run over a row stored before it (requireNoMigrationRewritesAPassStoredBeforeTheRule).
+// runs: the backfill's passes leave that row as it was stored, and so does every migration
+// numbered above releasedBeforeTheRule, run over a row stored before it
+// (requireNoMigrationRewritesAPassStoredBeforeTheRule).
 func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
@@ -213,25 +214,24 @@ func TestResultRefusesABeforeMergePassWithNoNegativeControl(t *testing.T) {
 	requireDryRunRefusesABeforeMergePassWithNoNegativeControl(t, handler, database, issue.Key)
 }
 
-// releasedBeforeTheRule is the newest of this tree's migrations below the first one this branch
-// adds (20261116081010_block_pointer_targets_present), a migration main released before the rule.
-// Every migration this branch adds is numbered above it, and so runs over a row stored through it,
-// beside main's own later ones.
+// releasedBeforeTheRule is a migration main released before this rule: a store migrated through it
+// and no further holds a pass as a release before the rule stored one, and every migration numbered
+// above it, main's later ones and any added after them, runs over a row stored through it.
 const releasedBeforeTheRule = 20261116035709
 
-// requireNoMigrationRewritesAPassStoredBeforeTheRule holds that no migration this branch adds is a
-// backfill of a result stored before the rule. On a store this tree's runner migrated through
-// releasedBeforeTheRule and no further, it writes by SQL a project, an issue, its Verification
-// document and a pass of nc-default whose negative_control is the column's default, the empty
-// string, as a release before the rule stored one. It then migrates the store through this tree's
-// newest migration, as this build's boot does, so that every migration numbered above
-// releasedBeforeTheRule runs over the row, each one this branch adds among them, and finds the row
-// as it was stored: its row version, and every column it held then holding the same value,
-// negative_control still the empty string.
+// requireNoMigrationRewritesAPassStoredBeforeTheRule holds that no migration numbered above
+// releasedBeforeTheRule is a backfill of a result stored before the rule. On a store this tree's
+// runner migrated through releasedBeforeTheRule and no further, it writes by SQL a project, an
+// issue, its Verification document and a pass of nc-default whose negative_control is the column's
+// default, the empty string, as a release before the rule stored one. It then migrates the store
+// through this tree's newest migration, as this build's boot does, so that every migration numbered
+// above releasedBeforeTheRule runs over the row, and finds the row as it was stored: its row
+// version, and every column it held then holding the same value, negative_control still the empty
+// string.
 func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	key := fmt.Sprintf("this tree's runner through %d (main's newest migration below this branch's first)", releasedBeforeTheRule)
+	key := fmt.Sprintf("this tree's runner through %d (a migration main released before the rule)", releasedBeforeTheRule)
 	database := storetest.OpenFrom(t, key, func(databaseURL string) error {
 		earlier, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -282,7 +282,7 @@ func requireNoMigrationRewritesAPassStoredBeforeTheRule(t *testing.T) {
 		t.Fatalf("read the pass stored before the rule after the migrations above %d: %v", releasedBeforeTheRule, err)
 	}
 	if versionAfter != versionBefore || !held {
-		t.Fatalf("the migrations above %d, every one this branch adds among them, rewrote the pass stored before the rule with no negative control, and no backfill may run over it:\nbefore xmin %s %s\nafter  xmin %s %s",
+		t.Fatalf("the migrations above %d rewrote the pass stored before the rule with no negative control, and no backfill may run over it:\nbefore xmin %s %s\nafter  xmin %s %s",
 			releasedBeforeTheRule, versionBefore, rowBefore, versionAfter, rowAfter)
 	}
 }

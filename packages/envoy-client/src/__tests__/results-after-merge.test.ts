@@ -491,3 +491,23 @@ test("escapes bidirectional marks, embeddings, overrides and isolates so free te
   expect(output).toContain(`    Reading: ok${escaped}fail`);
   expect([...output].filter((character) => bidi.includes(character))).toEqual([]);
 });
+
+// A format character that shows nothing, and a lone surrogate, which no terminal can show, print
+// as escapes too: a point of the basic plane as \uXXXX, and a tag character, past it, as \u{X…}.
+const unseenCharacters: readonly [string, string, string][] = [
+  ["a zero-width space", "\u200b", "\\u200b"],
+  ["U+FEFF", "\ufeff", "\\ufeff"],
+  ["a tag character", "\u{e0041}", "\\u{e0041}"],
+  ["a lone surrogate", "\ud800", "\\ud800"],
+];
+for (const [name, character, escaped] of unseenCharacters) {
+  test(`escapes ${name} so free text cannot hide in its line`, () => {
+    const output = render({
+      text: `The check${character} holds.`,
+      results: [{ ...pass, observed: `ok${character}fail` }],
+    });
+    expect(output).toContain(`  The check's words: The check${escaped} holds.`);
+    expect(output).toContain(`    Reading: ok${escaped}fail`);
+    expect(output.includes(character)).toBe(false);
+  });
+}
