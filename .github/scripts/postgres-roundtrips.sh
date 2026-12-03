@@ -4,10 +4,13 @@
 #   .github/scripts/postgres-roundtrips.sh start [--alone] [--invocation <name>=<service>]... <service>=<container>:<host port>...
 #   .github/scripts/postgres-roundtrips.sh report
 #
-# start builds the probe in $RUNNER_TEMP, measures both paths to each service, and starts
-# background samplers. ROUND_TRIPS_MODE selects the diagnostic mode; ROUND_TRIPS_EVERY
-# sets the sample interval (default 200ms). report stops the samplers and prints their summaries
-# and the number of rows in each file under $RUNNER_TEMP/go-test-events/pg/.
+# start builds the probe in $RUNNER_TEMP and measures both paths to each service.
+# An empty ROUND_TRIPS_MODE selects default, with no control or delay.
+# The other modes add a control outside the alone job. The delay modes also add delay.
+# start runs background samplers outside the alone job, and in it only in sample-alone mode.
+# ROUND_TRIPS_EVERY sets the sample interval (default 200ms).
+# report stops the samplers and prints their summaries and the row count of each file under
+# $RUNNER_TEMP/go-test-events/pg/.
 # Exit 0 on success, 2 on incorrect usage, and 1 on other failures.
 set -euo pipefail
 
@@ -28,7 +31,7 @@ idle() {
 }
 
 add_delay() {
-  local service=$1 container=$2 delay=$3 iflink links index link veth= qdisc
+  local service=$1 container=$2 delay=$3 iflink links index link veth='' qdisc
   iflink=$(docker exec "$container" cat /sys/class/net/eth0/iflink) || error "could not read iflink for $service"
   links=$(ip -o link) || error "could not list host interfaces for $service"
   while read -r index link _; do
@@ -46,13 +49,13 @@ add_delay() {
 }
 
 start() {
-  local mode=${ROUND_TRIPS_MODE:-} delay= alone=false arg address i
+  local mode=${ROUND_TRIPS_MODE:-} delay='' alone=false arg address i
   case $mode in
-    '') mode=default ;;
+    '' | default) mode=default ;;
     plain | sample-alone) ;;
     delay-0.5ms) delay=500us ;;
     delay-1ms) delay=1ms ;;
-    *) error 'unknown ROUND_TRIPS_MODE; use plain, delay-0.5ms, delay-1ms, sample-alone or empty' ;;
+    *) error 'unknown ROUND_TRIPS_MODE. Use default, plain, delay-0.5ms, delay-1ms or sample-alone. An empty value means default.' ;;
   esac
   [[ -n $runner_temp ]] || error 'RUNNER_TEMP is not set'
 

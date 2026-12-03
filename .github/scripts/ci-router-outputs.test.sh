@@ -606,7 +606,7 @@ for verdicts in true false; do
   printf -v "default_outputs[$verdicts]" '%s' \
     "$(outputs --event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")"
 done
-for mode in plain delay-0.5ms delay-1ms sample-alone; do
+for mode in default plain delay-0.5ms delay-1ms sample-alone; do
   for verdicts in true false; do
     args=(--event workflow_dispatch --ref refs/heads/feature --verdicts "$verdicts")
     check "$mode with filters $verdicts keeps the default outputs" \

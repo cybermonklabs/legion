@@ -1587,7 +1587,7 @@ tree after a change outside its filter (which is a missing read in that job's ga
 input: its diff selects every job that reads what it changed. A branch with an open pull request
 gets its result from the pull request's run and the merge group, and needs no dispatch at all.
 
-The `round-trips` string input sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres).
+The `round-trips` choice sets how a selected envoy-go job [measures its Postgres round trips](#the-round-trips-of-each-envoy-go-jobs-postgres) and defaults to `default`.
 It does not select jobs; use `every-job` when the branch's diff does not select envoy-go.
 
 The changes job's step "Read whether this run selects every job" decides it, and writes
@@ -3672,7 +3672,7 @@ The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test
 The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
-Leave `round-trips` empty for `default`, the mode used on pull requests, merge groups and the daily run.
+The `round-trips` choice defaults to `default`, the mode used on pull requests, merge groups and the daily run.
 `plain`, `delay-0.5ms`, `delay-1ms` and `sample-alone` add a mixed SQL and wall-time control to the idle measurements, except in `alone`.
 The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and repeat it with the delay in place.
 They put the delay on the host end of each Postgres container's virtual Ethernet link: both the published port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
