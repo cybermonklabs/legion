@@ -370,9 +370,10 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
 // preview as the words around it (`linkLook="text"`): no anchor, which would compete with the row,
 // and no link look, which would offer a second action. Each is still the preview's inert link
 // span (`data-markdown-link`), a reference's keeping its hover card (`data-dispatch-ref`) and
-// reading as its title, and is marked `data-link-look="text"`, which the link look (styles.css)
-// skips. The default keeps the link look on the same words, so its spans carry no such mark.
-test("a link in text mode is plain text: no anchor and no link look, a reference still by its title", async () => {
+// drawing as every issue reference does, its status mark and its key, and is marked
+// `data-link-look="text"`, which the link look (styles.css) skips. The default keeps the link
+// look on the same words, so its spans carry no such mark.
+test("a link in text mode is plain text: no anchor and no link look, a reference still by its key", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
   const markdown = "Read [the plan](https://example.com/plan) and dispatch://CORE-1 today.";
   const { preview, rerender, view } = renderPreview({
@@ -385,22 +386,22 @@ test("a link in text mode is plain text: no anchor and no link look, a reference
     Array.from(preview().querySelectorAll("[data-markdown-link]"), (link) => ({
       look: link.getAttribute("data-link-look"),
       reference: link.getAttribute("data-dispatch-ref"),
-      text: link.textContent,
+      text: link.textContent?.trim(),
     }));
   try {
-    await waitFor(() => expect(preview()).toHaveTextContent("Design decision"));
-    expect(words(preview())).toBe("Read the plan and CORE-1 Design decision today.");
+    await waitFor(() => expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull());
+    expect(words(preview())).toBe("Read the plan and CORE-1 today.");
     expect(preview().querySelector("a")).toBeNull();
     expect(links()).toEqual([
       { look: "text", reference: null, text: "the plan" },
-      { look: "text", reference: "dispatch://CORE-1", text: "CORE-1 Design decision" },
+      { look: "text", reference: "dispatch://CORE-1", text: "CORE-1" },
     ]);
 
     rerender({ host: "control", lines: 1, markdown });
     await waitFor(() =>
       expect(links()).toEqual([
         { look: null, reference: null, text: "the plan" },
-        { look: null, reference: "dispatch://CORE-1", text: "CORE-1 Design decision" },
+        { look: null, reference: "dispatch://CORE-1", text: "CORE-1" },
       ])
     );
     expect(preview().querySelector("a")).toBeNull();
