@@ -546,7 +546,7 @@ func TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept(t *testing.T)
 // the deleted comment; and a document's rename, whose answer is the document, after the delete of
 // a plain comment anchored on it, which made no version. Each first answer carries that uuid, and
 // the repeat after the delete answers it byte for byte, but the round trip's: a route that writes
-// nothing keeps its answer's status alone (keyedNoWriteAnswerKept), so its repeat is answered with
+// nothing keeps its success's status alone (keyedNoWriteAnswerKept), so its repeat is answered with
 // that status as an answer not kept, whatever was deleted.
 func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 	t.Parallel()

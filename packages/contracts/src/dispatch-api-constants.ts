@@ -429,9 +429,13 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of the five routes above
  * answers a repeat of an answer a delete so ended from what it made, that replay keeps none of the
  * first answer's other members, such as its `advice`. A post named only in a text, a citation,
- * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A write
- * without the header is run as it always was, with no replay (the IETF `Idempotency-Key` draft;
- * Google AIP-155).
+ * holds no part of it and ends nothing, and a stored refusal is replayed as it was. A route that
+ * writes nothing, one of the four markdown round trips, stores its success as its status and
+ * headers alone: a repeat of that success is the first answer's status with
+ * `IDEMPOTENCY_ANSWER_NOT_KEPT`, and a call that wrote nothing asks again under a new key. A
+ * refusal of such a route is stored and replayed as it was, as any route's. A write without the
+ * header is run as it always was, with no replay (the IETF `Idempotency-Key` draft; Google
+ * AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -449,8 +453,10 @@ export const IDEMPOTENCY_KEY_IN_FLIGHT = "KEY_IN_FLIGHT";
 export const IDEMPOTENCY_KEY_COMMITTED = "KEY_COMMITTED";
 
 /** The code a replay's body carries when Dispatch gives no copy of the first answer: one larger
- *  than it keeps (1 MiB), or a success that holds a deleted post or a version a delete renamed
- *  (`IDEMPOTENCY_KEY_HEADER`). The replay has the first answer's status and this body instead of
+ *  than it keeps (1 MiB), a success that holds a deleted post or a version a delete renamed, or a
+ *  success of a route that writes nothing, one of the four markdown round trips, which its key
+ *  stores as its status and headers alone (`IDEMPOTENCY_KEY_HEADER`); a refusal of such a route is
+ *  kept and replayed as it was. The replay has the first answer's status and this body instead of
  *  the first's, and its message says what the request did, as the key recorded it: a request that
  *  wrote ran, and its caller reads what it wrote; a request that wrote nothing, such as the
  *  markdown round trip or the related-item check, may be sent again under a new key. */

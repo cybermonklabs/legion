@@ -1,7 +1,7 @@
 // request_keys_retention_test.go holds R4 of dispatch://INFRA-7337: a keyed route that writes
-// nothing keeps its answer's status alone under its key, every delete of an expired key logs what
-// it held, the 24-hour rule holds on a restored database, and the route a key was made under is
-// its registered pattern, which the sizes of keys are grouped by.
+// nothing keeps its success's status alone under its key and keeps and replays its refusal, every
+// delete of an expired key logs what it held, the 24-hour rule holds on a restored database, and
+// the route a key was made under is its registered pattern, which the sizes of keys are grouped by.
 package api
 
 import (
@@ -94,7 +94,7 @@ func TestTheRouteOfAKeyIsItsRegisteredPattern(t *testing.T) {
 
 // The keyed routes of write class scopeNoWrite are the four markdown round trips, by name, and
 // noWriteKeyedRoutes, which a sweep line counts the round trips' kept bytes by, names exactly them.
-// A route of that class keeps its answer's status and headers and no body under its key; a route
+// A route of that class keeps its success's status and headers and no body under its key; a route
 // of another class keeps its answer, as a route whose answer holds a secret keeps none. Each holds
 // its answer until its key has stored it, whatever the class: its handler writes the answer in two
 // parts, and between them no byte has reached the client, which an answer written through at its
@@ -262,9 +262,10 @@ func logKeptBytes(t *testing.T, database *store.Store, routes *http.ServeMux, an
 
 // Every delete of an expired key logs what it held, one line for each UTC minute of creation
 // among the keys it deleted, with exactly their count, the bytes of their kept answers and those
-// of the round trips' keys: a sweep over keys of two minutes past 24 hours logs two lines and
-// deletes none of the key inside its window; a sweep that deletes nothing logs nothing; and a
-// repeat of an expired key, deleted before any sweep (claimRequestKey), logs its line too.
+// of the round trips' kept successes: a round trip's kept refusal is in the bytes of every answer
+// and not apart; a sweep over keys of two minutes past 24 hours logs two lines and deletes none of
+// the key inside its window; a sweep that deletes nothing logs nothing; and a repeat of an expired
+// key, deleted before any sweep (claimRequestKey), logs its line too.
 func TestEveryDeleteOfAnExpiredKeyLogsWhatItHeld(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -273,18 +274,21 @@ func TestEveryDeleteOfAnExpiredKeyLogsWhatItHeld(t *testing.T) {
 	for _, row := range []struct {
 		key, path string
 		at        time.Time
+		status    int
 		response  *string
 	}{
-		// An earlier build kept a round trip's answer; this one keeps none.
-		{"rt-a", "/api/v1/markdown/round-trip", minute.Add(5 * time.Second), new(strings.Repeat("r", 300))},
-		{"rt-b", "/api/v2/markdown-round-trips", minute.Add(59 * time.Second), nil},
-		{"comment-a", "/api/v1/issues/ACME-1/comments", minute.Add(30 * time.Second), new(strings.Repeat("c", 70))},
-		{"comment-b", "/api/v1/issues/ACME-1/comments", minute.Add(61 * time.Second), new(strings.Repeat("c", 40))},
-		{"inside", "/api/v1/issues/ACME-1/comments", time.Now().Add(-time.Hour), new("i")},
+		// An earlier build kept a round trip's success; this one keeps none.
+		{"rt-a", "/api/v1/markdown/round-trip", minute.Add(5 * time.Second), http.StatusOK, new(strings.Repeat("r", 300))},
+		{"rt-b", "/api/v2/markdown-round-trips", minute.Add(59 * time.Second), http.StatusOK, nil},
+		// A round trip's refusal is kept as any route's, and its bytes are in answer_bytes alone.
+		{"rt-refused", "/api/v2/markdown-file-round-trips", minute.Add(45 * time.Second), http.StatusBadRequest, new(strings.Repeat("n", 120))},
+		{"comment-a", "/api/v1/issues/ACME-1/comments", minute.Add(30 * time.Second), http.StatusOK, new(strings.Repeat("c", 70))},
+		{"comment-b", "/api/v1/issues/ACME-1/comments", minute.Add(61 * time.Second), http.StatusOK, new(strings.Repeat("c", 40))},
+		{"inside", "/api/v1/issues/ACME-1/comments", time.Now().Add(-time.Hour), http.StatusOK, new("i")},
 	} {
 		if _, err := database.Pool.Exec(ctx, `
 			insert into request_keys (login, idempotency_key, request_digest, method, path, leased_at, status, response, created_at)
-			values ('alice', $1, 'digest', 'POST', $2, null, 200, convert_to($3, 'UTF8'), $4)`, row.key, row.path, row.response, row.at); err != nil {
+			values ('alice', $1, 'digest', 'POST', $2, null, $5, convert_to($3, 'UTF8'), $4)`, row.key, row.path, row.response, row.at, row.status); err != nil {
 			t.Fatalf("seed the key %s: %v", row.key, err)
 		}
 	}
@@ -293,7 +297,7 @@ func TestEveryDeleteOfAnExpiredKeyLogsWhatItHeld(t *testing.T) {
 		t.Fatalf("sweep: %v", err)
 	}
 	requireSweepLines(t, "the sweep", &sweepLogs,
-		fmt.Sprintf("created_minute=%s keys=3 answer_bytes=370 no_write_answer_bytes=300", minute.Format(time.RFC3339)),
+		fmt.Sprintf("created_minute=%s keys=4 answer_bytes=490 no_write_answer_bytes=300", minute.Format(time.RFC3339)),
 		fmt.Sprintf("created_minute=%s keys=1 answer_bytes=40 no_write_answer_bytes=0", minute.Add(time.Minute).Format(time.RFC3339)))
 	if left := countRequestKeys(t, database); left != 1 {
 		t.Fatalf("the sweep left %d keys; want the one inside its window", left)

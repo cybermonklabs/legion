@@ -366,7 +366,7 @@ func TestV2RouteTour(t *testing.T) {
 							again.Code, again.Body.String())
 					}
 				case route.Scope == scopeNoWrite:
-					// A route that writes nothing keeps its answer's status alone (keyedNoWriteAnswerKept),
+					// A route that writes nothing keeps its success's status alone (keyedNoWriteAnswerKept),
 					// and its repeat says the answer was not kept, the request having written nothing.
 					if code, _ := refusalOf(t, again); again.Code != first.Code || !replayed(again) || code != apicode.AnswerNotKept.Name() {
 						t.Fatalf("a repeat of a route that writes nothing answered %d %s (replayed %v), want %d %s, replayed",
