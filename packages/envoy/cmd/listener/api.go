@@ -1163,6 +1163,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			answered = ""
 		}
 		attachmentsStored := !duplicate && item.DispatchAttachments != ""
+		if attachmentsStored {
+			record.attachmentSubject = item.Topic
+		}
 		item.DispatchAttachments = ""
 		record.accept(w, listenerwire.SendResponse{
 			Envelope:                  item,

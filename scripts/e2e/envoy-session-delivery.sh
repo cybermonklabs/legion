@@ -115,7 +115,7 @@
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
 #       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
 #       [--resume-plugins-from <rev>]
-#       [--second-followed-issue] [--serve [--log-model-requests]]
+#       [--second-followed-issue] [--serve [--no-dispatch-client] [--log-model-requests]]
 #
 # --build-from <rev> builds the listener, pi-envoy, claude-envoy and the `legion` bridge from <rev>
 # instead, extracted with `git archive <rev> | tar -x` into the run's directory; natsd and Dispatch
@@ -158,6 +158,11 @@
 # (Ctrl-C, or SIGTERM to the script), when the teardown every run ends with stops every process
 # and drops the database. It names no window, so it is not given with --disruptions,
 # --expect-lost or --resume-plugins-from.
+#
+# --no-dispatch-client, which only --serve takes, sets `dispatch: {enabled: false}` in both
+# session configs. The Agents page and model harness stay up. Only listener `dispatch` verifies
+# Dispatch's service identity, and only Dispatch gets its token-file pointer. The sessions
+# register with listener `shared` as before.
 #
 # --log-model-requests, which only --serve takes, starts a logging proxy in front of the model
 # gateway ANTHROPIC_BASE_URL names and hands both sessions that proxy as their own
@@ -250,6 +255,7 @@ expect_lost=""
 disruptions="a,b,c,d,e,f,g,h"
 disruptions_given=""
 serve=""
+no_dispatch_client=""
 log_model_requests=""
 issue_topic_form=old
 while (($#)); do
@@ -261,6 +267,7 @@ while (($#)); do
   --expect-lost) [ $# -ge 2 ] || refuse "--expect-lost needs a list of kinds"; expect_lost=$2; shift 2 ;;
   --disruptions) [ $# -ge 2 ] || refuse "--disruptions needs a list"; disruptions=$2; disruptions_given=1; shift 2 ;;
   --serve) serve=1; shift ;;
+  --no-dispatch-client) no_dispatch_client=1; shift ;;
   --log-model-requests) log_model_requests=1; shift ;;
   --issue-topic-form)
     [[ $# -ge 2 && ($2 == old || $2 == new) ]] || refuse "--issue-topic-form needs old or new"
@@ -289,6 +296,8 @@ done
   refuse "--serve runs no disruption window, and --expect-lost judges window a; give one"
 [[ -z "$serve" || -z "$resume_plugins_from" ]] ||
   refuse "--serve runs no disruption window, and --resume-plugins-from upgrades the sessions at window a; give one"
+[[ -z "$no_dispatch_client" || -n "$serve" ]] ||
+  refuse "--no-dispatch-client applies only with --serve"
 [[ -z "$log_model_requests" || -n "$serve" ]] ||
   refuse "--log-model-requests logs what the served sessions ask the model; give it with --serve"
 [[ -z "$log_model_requests" || -n "${ANTHROPIC_BASE_URL:-}" ]] ||
@@ -300,10 +309,14 @@ done
 # names, and rebuilds it to name this run's own database.
 [ -r "$model_key_file" ] ||
   refuse "the model key file $model_key_file is not readable: both sessions run their turns on it (SESSION_DELIVERY_MODEL_KEY_FILE names another)"
-# Read into a shell variable that is never exported: isolated_exec hands it to the two sessions'
-# own environment alone. Its contents are never printed; only its being empty is checked.
-anthropic_key=$(<"$model_key_file")
-[ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
+# Only the model sessions get the key. Keep the read and expansion out of xtrace.
+read_model_key() {
+  local -
+  set +x
+  anthropic_key=$(<"$model_key_file")
+  [ -n "$anthropic_key" ] || refuse "the model key file $model_key_file is empty"
+}
+read_model_key
 for tool in go bun jq curl socat setsid psql git tar pgrep mkfifo python3; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required and is not on PATH"
 done
@@ -345,6 +358,8 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/port-file.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 [ -f "$repo_root/node_modules/nats/package.json" ] || refuse "$repo_root/node_modules has no nats package: run bun install in the checkout"
 # The database's name is only this shell's pid and random bytes, so the run has it here, and the
 # one read of the DSN runs before the builds, the services and the `create database` further
@@ -404,15 +419,16 @@ close_fd() {
   unset "fd[$1]"
 }
 cleanup() {
-  local status=$? label
+  local status=$? label issuer_pid=${pid[dispatch_identity_issuer]:-}
   trap - EXIT
   set +e
   for label in pi cc; do close_fd "$label"; stop_label "$label"; done
   for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch natsd \
     model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch keep-listener-shared \
-    keep-listener-dispatch; do
+    keep-listener-dispatch dispatch_identity_issuer; do
     stop_label "$label"
   done
+  if [[ -n "$issuer_pid" ]]; then rm -f -- "$dispatch_identity_token_file"; fi
   if [[ -n "$database_created" ]]; then
     psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       printf '%s: could not drop database %s\n' "$me" "$database" >&2
@@ -550,6 +566,9 @@ note "listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from
   go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
   go build -o "$work/bin/envoy-dispatch" ./cmd/dispatch) >"$work/logs/build-head.log" 2>&1 ||
   fail "natsd or Dispatch did not build; see $work/logs/build-head.log"
+if [[ -n "$no_dispatch_client" ]]; then
+  dispatch_identity_prepare "$repo_root" "$work"
+fi
 (cd "$tree/packages/envoy" && go build -o "$work/bin/envoy-listener" ./cmd/listener &&
   cd "$tree/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-tree.log" 2>&1 ||
   fail "the listener or legion did not build from $tree; see $work/logs/build-tree.log"
@@ -681,21 +700,34 @@ keep_port keep-dispatch dispatch_port
 listener_url() { printf 'http://127.0.0.1:%s' "${listener_port[$1]}"; }
 dispatch_url="http://127.0.0.1:${dispatch_port}"
 
-listener_ready() { curl -fsS --max-time 2 "$(listener_url "$1")/healthz" | jq -e '.status == "healthy"'; }
+listener_ready() {
+  local filter='.status == "healthy"'
+  if [[ "$1" == dispatch && -n "$no_dispatch_client" ]]; then filter+=' and .oidc == true'; fi
+  curl -fsS --max-time 2 "$(listener_url "$1")/healthz" | jq -e "$filter"
+}
 start_listener() {
   local name=$1
   local -a serve=("$work/bin/envoy-listener")
+  local -a identity_env=()
+  if [[ "$name" == dispatch ]]; then identity_env=("${dispatch_identity_listener_env[@]}"); fi
   if ((listener_held == 1)); then
     serve=(python3 "$held_port" exec --from "$work/ports/keep-listener-$name.sock" --fd-env ENVOY_LISTEN_FD -- "${serve[@]}")
   fi
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" -- "${serve[@]}") \
+    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" "${identity_env[@]}" -- "${serve[@]}") \
     >>"$work/logs/listener-$name.log" 2>&1 &
   pid[listener-$name]=$!
   await "listener-$name" "$work/logs/listener-$name.log" 90 listener_ready "$name"
   note "listener $name (pid ${pid[listener-$name]}) healthy at $(listener_url "$name")"
 }
 start_listener shared
+if [[ -n "$no_dispatch_client" ]]; then
+  issuer_log="$work/logs/dispatch_identity_issuer.log"
+  (isolated_exec "" -- "${dispatch_identity_issuer_cmd[@]}") >"$issuer_log" 2>&1 &
+  pid[dispatch_identity_issuer]=$!
+  await dispatch_identity_issuer "$issuer_log" 60 dispatch_identity_ready "$issuer_log"
+  dispatch_identity_configure "$issuer_log"
+fi
 start_listener dispatch
 
 # proxy_ready PORT: a connection to PORT reads natsd's INFO line within 2 s, so the proxy there
@@ -722,8 +754,13 @@ start_proxy proxy-cc
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1
-agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+make_dispatch_keys() {
+  local -
+  set +x
+  agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+  signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+}
+make_dispatch_keys
 mkdir -p "$web_dist"
 dispatch_ready() { curl -fsS --max-time 2 "${dispatch_url}/healthz" | jq -e '.ok and .nats'; }
 # start_dispatch's subshell turns the shell's xtrace off before it expands DATABASE_URL, the
@@ -734,7 +771,8 @@ start_dispatch() {
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
     DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
     DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
-    ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" -- \
+    ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" \
+    "${dispatch_identity_dispatch_env[@]}" -- \
     python3 "$held_port" exec --from "$work/ports/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$work/bin/envoy-dispatch") \
     >>"$work/logs/dispatch.log" 2>&1 &
   pid[dispatch]=$!
@@ -838,6 +876,8 @@ dispatch_user() {
 # dispatch_agent METHOD PATH BODY: a request as the session live-delivery-driver (the agent token,
 # which reaches curl on standard input, in no command line).
 dispatch_agent() {
+  local -
+  set +x
   printf 'Authorization: Bearer %s' "$agent_token" |
     curl -sS --max-time 20 -X "$1" -H 'Content-Type: application/json' -H @- \
       -d "$(jq -c '. + {actor: {kind: "session", id: "live-delivery-driver"}}' <<<"$3")" -w '\n%{http_code}' "${dispatch_url}$2"
@@ -908,12 +948,9 @@ readonly cc_note="This session is an automated delivery test. Do exactly what th
 # The caller's native-module cache (omp_natives_dir, lib/omp-home.sh), which each session's home links.
 natives=$(omp_natives_dir)
 
-# prepare_session LABEL: the session's directories and its envoy.json. A run that drives the
-# windows leaves Dispatch off: it publishes everything itself and no person is at a page. --serve
-# names this run's own Dispatch and its agent token instead, since a person's Send from the Agents
-# page reaches the session as that person's own turn only after the session's plugin asks Dispatch
-# to accept that delivery attempt (acceptMessageDelivery), which a session with Dispatch off never
-# asks. The file holds a token, so only its owner may read it.
+# prepare_session LABEL: the session's directories and its envoy.json. Plain --serve gives its
+# plugin the client it needs to accept a person's Send as their own turn. A disruption run or
+# --serve --no-dispatch-client instead configures no Dispatch client.
 prepare_session() {
   local label=$1
   home[$label]="$work/sessions/$label"
@@ -921,11 +958,18 @@ prepare_session() {
     "${home[$label]}/sessions" "${home[$label]}/tmp" "${home[$label]}/config"
   local config=${home[$label]}/home/.config/legion/envoy.json
   [[ "$label" == pi ]] || config=${home[$label]}/config/envoy.json
-  local dispatch_section='{enabled: false}'
-  [[ -z "$serve" ]] || dispatch_section='{enabled: true, serverUrl: $server, token: $token}'
-  jq -n --arg url "$(listener_url shared)" --arg nats "nats://127.0.0.1:${proxy_port[proxy-$label]}" \
-    --arg server "$dispatch_url" --arg token "$agent_token" \
-    "{envoy: {url: \$url, natsUrls: [\$nats]}, dispatch: $dispatch_section}" >"$config"
+  (set +x
+    umask 077
+    if [[ -n "$serve" && -z "$no_dispatch_client" ]]; then
+      export DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_AGENT_TOKEN="$agent_token"
+    else
+      unset DISPATCH_SERVER_URL DISPATCH_AGENT_TOKEN
+    fi
+    jq -n --arg url "$(listener_url shared)" --arg nats "nats://127.0.0.1:${proxy_port[proxy-$label]}" \
+      '{envoy: {url: $url, natsUrls: [$nats]}, dispatch: (if env.DISPATCH_AGENT_TOKEN then
+        {enabled: true, serverUrl: env.DISPATCH_SERVER_URL, token: env.DISPATCH_AGENT_TOKEN}
+        else {enabled: false} end)}' >"$config"
+  )
   chmod 600 "$config"
   launches[$label]=0
 }
@@ -972,7 +1016,7 @@ start_pi() {
     --session-dir "${home[pi]}/sessions" --no-extensions --no-skills --no-rules --no-tools --no-lsp
     --no-title --append-system-prompt "$pi_note" -e "$pi_plugin")
   [[ -z "$resume" ]] || args+=(--resume "$resume")
-  (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
+  (set +x; isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- setsid "$omp" "${args[@]}") \
     <"${home[pi]}/stdin" >"$(rpc_log pi)" 2>"$(err_log pi)" &
   pid[pi]=$!
@@ -1000,7 +1044,7 @@ start_cc() {
   launches[cc]=$((launches[cc] + 1))
   open_stdin cc
   local keep="ANTHROPIC_BASE_URL BUN_INSTALL_CACHE_DIR"
-  (cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
+  (set +x; cd "${home[cc]}/cwd" && isolated_exec "$keep" HOME="${home[cc]}/home" TMPDIR="${home[cc]}/tmp" CLAUDE_CONFIG_DIR="${home[cc]}/config" "${base_url_env[@]}" \
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 LEGION_ROLE=implementer \
     LEGION_ISSUE="$followed_issue" ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- \
     setsid "$work/bin/legion" claude-bridge -- "$work/bin/claude" -p --input-format stream-json \
@@ -1111,7 +1155,14 @@ if [[ -n "$serve" ]]; then
   printf '  CLAUDE_CONFIG_DIR  %s\n' "${home[cc]}/config"
   printf '  transcript         %s\n' "${transcript[cc]}"
   printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
-  printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  if [[ -n "$no_dispatch_client" ]]; then
+    printf 'both sessions have   Dispatch disabled; their envoy.json files have no Dispatch URL or token\n'
+    printf '  Oh My Pi config    %s\n' "${home[pi]}/home/.config/legion/envoy.json"
+    printf '  Claude Code config %s\n' "${home[cc]}/config/envoy.json"
+    printf 'Dispatch listener    %s/logs/listener-dispatch.log\n' "$work"
+  else
+    printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  fi
   printf 'evidence             %s\n' "$work"
   if [[ -n "$model_proxy_url" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"

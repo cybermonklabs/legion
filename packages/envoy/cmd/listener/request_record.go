@@ -125,6 +125,8 @@ type requestRecord struct {
 	item   *contracts.Envelope
 	held   string
 	holder string
+	// Set after a new direct copy with Dispatch attachments is stored.
+	attachmentSubject string
 	// charge is the message's take from its sender's count (senderLimit.admit), nil for a message
 	// the limit does not count, and refused the refusal of a message whose count was empty. The
 	// line names the sender of a refusal, and of a charge only once it costs one
@@ -377,6 +379,9 @@ func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	}
 	if rec.holder != "" {
 		attrs = append(attrs, slog.String("holder", rec.holder))
+	}
+	if rec.attachmentSubject != "" {
+		attrs = append(attrs, slog.String("dispatch_attachments_subject", rec.attachmentSubject))
 	}
 	// The charge is read as the line is written, which is why every route marks it before it
 	// answers (senderCharge).

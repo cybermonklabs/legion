@@ -58,4 +58,5 @@ The server itself stores a message at a KV key when a request names the key's su
 
 The listener stores `dispatch_attachments` only on the target session's own subject, for a direct send from Dispatch's verified service identity to a session that advertises `dispatch-inline-attachments`.
 The send response reports whether the new copy stored the attachment field, but does not return the files.
+The listener records the stored copy's event ID and attachment subject in its send log, without file data.
 If the listener hands the message to the Legion daemon instead, it keeps the text and references and removes the attachment field.

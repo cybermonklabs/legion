@@ -775,6 +775,27 @@ Each item below names a script, then what it proves.
   It builds Dispatch's web app from the checkout and serves that build, gives both sessions a Dispatch-enabled `envoy.json` naming the run's own Dispatch and its agent token (a person's Send from the page becomes that person's own turn only after the session's plugin asks Dispatch to accept the delivery attempt), and prints the Dispatch URL, the Agents page, both session ids, the Claude Code session's `CLAUDE_CONFIG_DIR` and transcript, and the evidence directory, then holds until it is stopped.
   Dispatch runs with `DISPATCH_IDENTITY=header:X-Dispatch-User` and `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, so the header alone signs a browser in:
   every request it makes must carry `X-Dispatch-User: live-delivery`, which Playwright sends as `extraHTTPHeaders`.
+
+  To check attachment delivery to a session with no Dispatch client, start the fixture from the checkout root:
+
+  ```sh
+  SESSION_DELIVERY_EVIDENCE_DIR=$(mktemp -d "$TMPDIR/a.XXXXXX") &&
+    SESSION_DELIVERY_EVIDENCE_DIR="$SESSION_DELIVERY_EVIDENCE_DIR" \
+      bash scripts/e2e/envoy-session-delivery.sh --serve --no-dispatch-client
+  ```
+
+  Use a short evidence path so Claude Code's bridge socket fits the Unix socket path limit.
+  This mode leaves both configs with exactly `dispatch: {enabled: false}` and starts a local issuer for Dispatch's own identity at listener `dispatch`.
+  Only Dispatch gets the token-file pointer, and listener `shared` stays open for both sessions.
+  This tests what the plugins can deliver without a configured Dispatch client, not isolation from other processes on the local host.
+  Open the printed Agents page with the same browser header and send each session a pasted image and a dropped text file.
+  Check the image and file text in each model's input at the printed transcript paths.
+  For each receipt, match its event ID to `dispatch_attachments_subject` in the listener log and check that it names the addressed session's delivery subject.
+  Then send files totaling more than 192 KiB and check the omission in the transcript and the live view.
+  The banner also prints the two config paths and the Dispatch listener's log path.
+  To check the browser behavior before attachment content was added, use Dispatch and both plugins from that earlier revision;
+  `--build-from` selects the listener, bridge and plugins, but leaves Dispatch and its web app on the current checkout.
+
   `--log-model-requests`, which only `--serve` takes, puts a logging proxy in front of the model gateway `ANTHROPIC_BASE_URL` names and gives both sessions that proxy, so what a turn asks the model is evidence:
   one JSON line per request in `logs/model-requests.jsonl` under the evidence directory, holding the request's header names, its model and its thinking configuration, and never a header value or a message.
 
