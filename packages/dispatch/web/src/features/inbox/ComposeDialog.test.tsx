@@ -394,6 +394,28 @@ test.each([1, 2])(
   }
 );
 
+// A mention of a session the registry does not list draws a pill that reads Dispatch's record of
+// it (`knownSessionQuery`), once the registry has answered, some hundreds of milliseconds after
+// the mention is written. A row that runs that long, as each row does on a loaded machine, must
+// answer that read: "the issue comment cap counts distinct deliverable parties with 1 selected"
+// sends it unanswered when the machine is slow. The wait below stands for that machine.
+test("a mention of an unlisted session reads nothing the test does not answer", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  const listIssues = mockIssueList();
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    await write(user, "Comment", "[@Extra](dispatch://agent/extra-0) Status, please.");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+  } finally {
+    listIssues.mockRestore();
+    dialog.restore();
+  }
+});
+
 test.each([
   ["one recipient with the prefilled mention removed", 1, "~~~", "aside"],
   ["one recipient with the prefilled mention intact", 1, "```", "steer"],
