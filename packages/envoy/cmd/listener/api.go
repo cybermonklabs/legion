@@ -827,10 +827,10 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // ("-X main.sendRequestBudgetBuild=350ms", shortBudgetListenerBinary), so a row whose request must
 // run out of its budget in an outage is answered within that budget rather than 3.5 s; or longer
 // ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary), so the routes and the
-// bounds they take through sendRequestBound, and the bus clients' wait for each JetStream request
-// (listenerRequestWaitOptions), outlast the test binary on a loaded node. No verdict reads the
-// overridden value. It is empty in every other build, and a build that set it to no positive
-// duration stops at the start.
+// bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
+// the bus clients' wait for each JetStream request (listenerRequestWaitOptions) outlast the test
+// binary on a loaded node. No verdict reads the overridden value. It is empty in every other
+// build, and a build that set it to no positive duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or

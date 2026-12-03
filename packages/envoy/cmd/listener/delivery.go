@@ -39,8 +39,9 @@ const roleForwardTimeout = 2 * time.Second
 // reads it, which TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
 // "-X main.laneForwardTimeoutBuild=1000h" (heldWindowsListenerBinary), so the forward that test
 // holds across the signal, and the role lane drain's wait for it, end when the test releases it
-// and not 2 s into a step the test holds; no verdict reads the value. It is empty in every other
-// build, and a build that set it to no positive duration stops at the start.
+// and not 2 s into a step the test holds, however slowly a loaded machine runs the listener; no
+// verdict reads the value. It is empty in every other build, and a build that set it to no
+// positive duration stops at the start.
 var laneForwardTimeoutBuild string
 
 // listenerLaneForwardTimeout is the window of a role lane forward this binary runs with:

@@ -532,8 +532,9 @@ const roleHolderReadTimeout = 2 * time.Second
 // "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
 // read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a
 // step the test holds, and the role lane's claim reads of the messages the test sends do not end
-// 2 s into a step it waits on; no verdict reads the value. It is empty in every other build, and a
-// build that set it to no positive duration stops at the start.
+// 2 s into a step it waits on, however slowly a loaded machine runs the listener; no verdict reads
+// the value. It is empty in every other build, and a build that set it to no positive duration
+// stops at the start.
 var claimReadTimeoutBuild string
 
 // listenerClaimReadTimeout is the bound of a read of a role's claim this binary runs with, through
