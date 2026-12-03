@@ -230,10 +230,9 @@ func treeStopped(reason record.HeldReason) bool {
 // one read of its own: the set is the daemon's judgement, and a claim at suspended, failed or
 // retired that is not in it is waiting for a start the daemon has queued.
 //
-// The worker is named as the state's lines name a claim (api.ClaimNameInIssue): by its role where it
-// is the role's own claim, and by its role with its token beside it where it is another claim of the
-// role. Two claims of one issue can hold one role (record.WorkerClaim), so the role alone would name
-// a second agent of the role, such as `implementer-2`, as the role's own agent.
+// The worker is named by api.ClaimNameInIssue: by its role where its token's agent is the role, and
+// by its role with its token beside it for any other claim of the role, such as a second agent
+// `implementer-2`.
 func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 	if stopped.Role == claim.RoleArchitect {
 		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",

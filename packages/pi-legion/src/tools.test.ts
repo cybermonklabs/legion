@@ -4140,7 +4140,8 @@ test("read_state's summary prints the pause's line while the project is paused a
   const unpaused = await summaryLinesOf(recordingDaemon({ state: legionState() }).daemon);
   expect(pauseLines(unpaused)).toEqual([]);
 
-  // A pause every role has stopped for, with nothing held yet, and one that waits on two claims
+  // A pause every role has stopped for, with nothing held yet, and one that waits on three claims,
+  // one of them a second agent's (`implementer-2`), named with its token as `legion state` names it,
   // and holds one row.
   const pause = {
     id: 9,
@@ -4169,13 +4170,20 @@ test("read_state's summary prints the pause's line while the project is paused a
           role: "tester",
           askedAt: "2026-11-16T08:00:00Z",
         },
+        {
+          claim: "legion-infra-infra-102-implementer-2",
+          issue: "INFRA-102",
+          role: "implementer",
+          askedAt: "2026-11-16T08:00:00Z",
+        },
       ],
       held: [{ id: 41, kind: "notice", issue: "INFRA-100", waitedSeconds: 30 }],
     },
   });
   expect(pauseLines(await summaryLinesOf(recordingDaemon({ state: waiting }).daemon))).toEqual([
     "paused: pause 9 since 2026-11-16T08:00:00Z by the operator: a provider outage; " +
-      "waits on 2 claims — INFRA-100 architect, INFRA-101 tester; holds 1 row",
+      "waits on 3 claims — INFRA-100 architect, INFRA-101 tester, " +
+      "INFRA-102 implementer (claim legion-infra-infra-102-implementer-2); holds 1 row",
   ]);
 });
 

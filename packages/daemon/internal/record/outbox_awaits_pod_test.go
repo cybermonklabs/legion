@@ -193,11 +193,13 @@ func TestStartSlotResolvesAStartsSlotByItsClaim(t *testing.T) {
 	}
 }
 
-// StartsWaitingForPod names each waiting start by the claim its row acts on: two starts of the
-// implementer's step, one naming the claim of a second agent (`implementer-2`) and one naming no
-// claim, are two waiting starts, the named one by its own claim and the other by the claim of the
-// worker on the role's step, the role's own where no phases row names another. The control is the
-// read that takes no row's claim, which answers the implementer once, by its own claim.
+// StartsWaitingForPodSince names each waiting start by the claim its row acts on (record.StartClaim),
+// not by the worker of the role's step: two starts of the implementer's step, one naming a second
+// agent's claim (`implementer-2`) and one naming none, are two waiting starts, the named one by its
+// own claim and the unnamed one by the role's own claim, even where a phases row names another agent
+// on that step. The control is the rule resolving an unnamed start to something other than the role's
+// own claim: WorkerClaimOf, which the completion handler can write from `implementer-2`, would name
+// the unnamed start by that agent's claim, the claim the outbox does not start it on.
 func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -213,6 +215,9 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issueFixture(podWaitIssue)))
+		// A phases row that names the second agent on the implementer's step, the row WorkerClaimOf
+		// reads: the served read must not take the unnamed start's claim from it.
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: podWaitIssue, Role: claim.RoleImplementer, Claim: second, StepTask: "the step"}))
 		unnamed, err := records.EnqueueID(ctx, tx, podWaitStart(t, claim.RoleImplementer, "Do the step.", at))
 		must(t, err)
 		row, err := NewOutboxRow(podWaitIssue, SuperviseRequest{Op: "start", Tree: podWaitIssue, Role: claim.RoleImplementer,
@@ -223,15 +228,18 @@ func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
 		triedOnce(t, records, tx, unnamed, at, podWaitText, &at)
 		triedOnce(t, records, tx, named, at, podWaitText, &at)
 
-		waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+		waiting, err := records.StartsWaitingForPodSince(ctx, tx, "LEGION")
 		must(t, err)
-		want := []WaitingClaim{{Role: claim.RoleImplementer, Token: own}, {Role: claim.RoleImplementer, Token: second}}
+		want := []WaitingStart{
+			{Role: claim.RoleImplementer, Token: own, Slot: claim.Agent(claim.RoleImplementer), Since: at},
+			{Role: claim.RoleImplementer, Token: second, Slot: "implementer-2", Since: at},
+		}
 		got := waiting[podWaitIssue]
 		if len(got) != len(want) {
 			t.Fatalf("the starts of %s that wait for their pod are %v, want %v: one for each claim a row acts on", podWaitIssue, got, want)
 		}
 		for i, start := range want {
-			if got[i] != start {
+			if got[i].Role != start.Role || got[i].Token != start.Token || got[i].Slot != start.Slot || !got[i].Since.Equal(start.Since) {
 				t.Errorf("waiting start %d of %s is %v, want %v", i+1, podWaitIssue, got[i], start)
 			}
 		}

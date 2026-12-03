@@ -544,7 +544,9 @@ test("a served issue whose starts are bare roles still parses", () => {
   }
   waiting.startWaitsForPod = ["checker"];
   expect(droppedFromState(state)).toBeUndefined();
-  expect(LegionStateResponse.parse(state).issues["LEGION-220"]?.startWaitsForPod).toEqual(["checker"]);
+  expect(LegionStateResponse.parse(state).issues["LEGION-220"]?.startWaitsForPod).toEqual([
+    "checker",
+  ]);
 });
 
 // The drift gate on the bus's side: the payload of every envelope of a message golden parses to a
@@ -4830,7 +4832,13 @@ test("a claim, a registration and an operator's claim take a role of the deploym
     }).success
   ).toBeTrue();
   const stop = LegionStateResponse.shape.paused.unwrap().shape.waitsOn.element;
-  expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeTrue();
+  expect(
+    stop.safeParse({
+      claim: "legion-legion-legion-241-checker",
+      issue: "LEGION-241",
+      role: "checker",
+    }).success
+  ).toBeTrue();
 
   expect(
     LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })

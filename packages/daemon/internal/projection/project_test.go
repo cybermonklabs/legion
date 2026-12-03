@@ -31,9 +31,9 @@ type projectionStore struct {
 	pullRequests map[string]*record.PullRequest
 	checks       []record.ProductionCheck
 	held         []record.HeldRow
-	// waitingForPod is each issue's roles whose start waits for its pod
-	// (record.Store.StartsWaitingForPod).
-	waitingForPod map[string][]record.WaitingClaim
+	// waitingForPod is each issue's starts that wait for its pod, each by its role and the claim it
+	// acts on (record.Store.StartsWaitingForPodSince).
+	waitingForPod map[string][]record.WaitingStart
 	// mirror is what Dispatch says each issue of the project waits on, as the store lists it: by
 	// key, which is the order the state's `blocked` is judged from. DispatchIssuesOf serves the rows
 	// of the keys asked for and of what they wait on, as the real store does.
@@ -103,7 +103,7 @@ func (projectionStore) PendingStatusWrites(context.Context, pgx.Tx, string) ([]r
 func (s projectionStore) HeldRows(context.Context, pgx.Tx, string, string, time.Time) ([]record.HeldRow, error) {
 	return s.held, nil
 }
-func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (map[string][]record.WaitingClaim, error) {
+func (s projectionStore) StartsWaitingForPodSince(context.Context, pgx.Tx, string) (map[string][]record.WaitingStart, error) {
 	return s.waitingForPod, nil
 }
 
@@ -1411,7 +1411,7 @@ func TestTheServedIssueNamesTheStartThatWaitsForItsPod(t *testing.T) {
 			{Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Status: "in_progress", Phase: phase.Implementing},
 			{Key: "LEGION-209", Project: "LEGION", Tree: "LEGION-209", Status: "in_progress", Phase: phase.Implementing},
 		},
-		waitingForPod: map[string][]record.WaitingClaim{"LEGION-208": {{Role: "checker", Token: token}}},
+		waitingForPod: map[string][]record.WaitingStart{"LEGION-208": {{Role: "checker", Token: token, Slot: "checker"}}},
 	}
 	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

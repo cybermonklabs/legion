@@ -164,14 +164,14 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("queue the checker's start: %v", err)
 	}
 	// read is what the state and the row say of the start after a run.
-	read := func(t *testing.T) (map[string][]record.WaitingClaim, *time.Time, string) {
+	read := func(t *testing.T) (map[string][]record.WaitingStart, *time.Time, string) {
 		t.Helper()
-		var waiting map[string][]record.WaitingClaim
+		var waiting map[string][]record.WaitingStart
 		var since *time.Time
 		var lastError string
 		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if waiting, err = runner.records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil {
+			if waiting, err = runner.records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&since, &lastError)

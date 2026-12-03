@@ -4,22 +4,22 @@ import "slices"
 
 // 20261203092931 start-wait-token: each start of an issue's `startWaitsForPod`, in
 // `GET /legion/v1/state` and in `GET /legion/v1/issues/{key}/record`, is an object of its role and
-// the token of the claim it starts, `{role, token}` (api.StartWaitView), where the list held the
-// role of each start, each role once. Two claims of one issue can hold one role
-// (record.WorkerClaim), so a role named the start of a second agent of the role, such as
-// `implementer-2`, whose slot the pod lacks, as a start of the role's own agent. A start row that
-// names no claim is named by the claim the record gives its role's step, the claim the outbox's
-// next try of it acts on. A caller whose contract is below this entry's number is served the list
-// as before, the role of each start, each role once (the entry's one band, shaping.go's
-// withoutStartWaitTokens): a plugin below it reads the list as strings and would refuse the whole
-// state over an object. A caller below the start-waits-for-pod entry is served no list, as before
-// (withoutStartWaitsForPod). Why: a reader of the state that cannot tell the start of a second
-// agent of a role from the role's own start reads the two as one, and the daemon's log alone says
-// which claim each start brings up. The sentence of an issue's `why` at `claim_stopped` names its
-// stranded worker as `legion state` names a claim (api.ClaimNameInIssue): `its implementer is
-// stranded at failed` for the role's own claim, and the token beside the role, `its implementer
-// (claim <token>) is stranded at failed`, for any other claim of the role. No plugin parses that
-// sentence, and its key is unchanged, so every contract is served it.
+// the token of the claim it acts on, `{role, token}` (api.StartWaitView), one for each role and
+// claim, where the list held the role of each start, each role once. A start's claim is the one its
+// row names, else the role's own (record.StartClaim), the claim the outbox starts when the pod is
+// replaced; the role alone does not name it, since a second agent of the role, such as
+// `implementer-2`, names its own claim (api.ClaimNameInIssue says why). A caller whose contract is
+// below this entry's number is served the list as before, the role of each start, each role once
+// (the entry's one band, withoutStartWaitTokens in this file): a plugin below it reads the list as
+// strings and would refuse the whole state over an object. A caller below the start-waits-for-pod
+// entry is served no list, as before (withoutStartWaitsForPod). Why: a reader of the state that
+// cannot tell the start of a second agent of a role from the role's own start reads the two as one,
+// and the daemon's log alone says which claim each start brings up. The sentence of an issue's
+// `why` at `claim_stopped` names its stranded worker as `legion state` names a claim
+// (api.ClaimNameInIssue): `its implementer is stranded at failed` for the role's own claim, and the
+// token beside the role, `its implementer (claim <token>) is stranded at failed`, for any other
+// claim of the role. No plugin parses that sentence, and its key is unchanged, so every contract is
+// served it.
 //
 // startWaitTokenContract is this entry's id, never a contract number: each build numbers the entry
 // by its place in main's merge order (entryNumber), and every row below names the entry by this

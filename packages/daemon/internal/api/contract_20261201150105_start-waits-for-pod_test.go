@@ -2,38 +2,36 @@ package api
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The start-waits-for-pod entry (contract_20261201150105_start-waits-for-pod.go) adds no route, no
-// request and no answer, so it registers no test rows: the key it adds to each issue is on the
-// populated state golden itself (LEGION-220, whose start of checker waits for its pod; internal/
-// daemon's populatedOutbox), and narrowingState, which is built on that golden, gives its band
-// the key to take and its line to write.
-//
-// A caller at the entry's contract, and one stating none from no pod, which is served this
-// daemon's own body, read LEGION-220's `startWaitsForPod` on both routes that serve an issue; a
-// caller one contract below the entry reads it on neither, since a reader of an older contract
-// parses the issue with a strict schema and refuses the whole body for a key it does not name.
-// The control is the entry with no band: the caller below it is served the key. The start it names
-// is served as an object of its role and token this daemon's own body, and as its role alone below
-// startWaitTokenContract (withoutStartWaitTokens), so each shape is read for the role it names.
+// A caller at the daemon's own contract reads LEGION-220's `startWaitsForPod` as an object of the
+// start's role and the token of the claim it acts on; a caller below startWaitTokenContract, at
+// startWaitsForPodContract, reads it as the role alone (withoutStartWaitTokens); and a caller below
+// startWaitsForPodContract reads it on neither route (withoutStartWaitsForPod), since a reader of an
+// older contract parses the issue with a strict schema and refuses the whole body for a key it does
+// not name. Each contract's exact value is asserted, so a band that served the wrong shape, or kept
+// the key where it drops it, fails.
 func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testing.T) {
 	state := populatedState(t)
 	if waiting := state.Issues["LEGION-220"].StartWaitsForPod; len(waiting) != 1 || waiting[0].Role != "checker" {
 		t.Fatalf("the populated state's LEGION-220 names %v as waiting for its pod, want the checker's start: this test proves nothing", waiting)
 	}
 	handler := stateServer(t, state, podClaims(0))
-	entry := entryNumber(startWaitsForPodContract)
+	object := []any{map[string]any{"role": "checker", "token": "legion-legion-legion-220-checker"}}
+	roleOnly := []any{"checker"}
 	for _, tc := range []struct {
 		name     string
 		remote   string
 		contract int
-		served   bool
+		want     any // the exact `startWaitsForPod` served, or nil where the key is absent
 	}{
-		{name: "a caller in no pod stating no contract, served this daemon's own body", remote: "192.0.2.1:41000", served: true},
-		{name: "the entry's contract", remote: statePodAddr + ":41000", contract: entry, served: true},
-		{name: "the contract just below the entry", remote: statePodAddr + ":41000", contract: entry - 1},
+		{name: "a caller in no pod stating no contract, served this daemon's own body", remote: "192.0.2.1:41000", want: object},
+		{name: "a pod at startWaitsForPodContract, below the start-wait token entry", remote: statePodAddr + ":41000", contract: entryNumber(startWaitsForPodContract), want: roleOnly},
+		{name: "a pod below startWaitsForPodContract", remote: statePodAddr + ":41000", contract: entryNumber(startWaitsForPodContract) - 1, want: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inState, listed := issueViews(t, stateStating(t, handler, tc.remote, tc.contract))["LEGION-220"]
@@ -46,31 +44,57 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 			}
 			for route, issue := range map[string]map[string]any{"state": inState, "record": inRecord} {
 				waiting, carried := issue["startWaitsForPod"]
-				if carried != tc.served {
-					t.Errorf("the %s at contract %d carries LEGION-220's startWaitsForPod: %v, want %v", route, tc.contract, carried, tc.served)
-				}
-				if !carried {
+				if carried != (tc.want != nil) {
+					t.Errorf("the %s at contract %d carries LEGION-220's startWaitsForPod: %v, want %v", route, tc.contract, carried, tc.want != nil)
 					continue
 				}
-				list, _ := waiting.([]any)
-				if len(list) != 1 || startWaitRole(list[0]) != "checker" {
-					t.Errorf("the %s at contract %d serves LEGION-220's startWaitsForPod %v, want the checker's start", route, tc.contract, waiting)
+				if tc.want != nil && !reflect.DeepEqual(waiting, tc.want) {
+					t.Errorf("the %s at contract %d serves LEGION-220's startWaitsForPod %#v, want %#v", route, tc.contract, waiting, tc.want)
 				}
 			}
 		})
 	}
 }
 
-// startWaitRole is the role a served `startWaitsForPod` entry names in either shape a daemon serves
-// it: an object of its role and token, or the role alone.
-func startWaitRole(entry any) string {
-	switch e := entry.(type) {
-	case string:
-		return e
-	case map[string]any:
-		role, _ := e["role"].(string)
-		return role
-	default:
-		return ""
+// withoutStartWaitTokens serves each waiting start as its role alone, each role once and in the order
+// of its first start, whatever claim it acts on: an issue whose two implementer starts, the role's
+// own claim and a second agent `implementer-2`, are served the one role `implementer`. The control is
+// the band keeping an entry per claim, which would serve `implementer` twice.
+func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
+	own, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := Issue{StartWaitsForPod: []StartWaitView{
+		{Role: claim.RoleImplementer, Token: own},
+		{Role: claim.RoleImplementer, Token: second},
+	}}
+	served, moved := withoutStartWaitTokens(issue)
+	if !moved {
+		t.Fatal("withoutStartWaitTokens reported no move for an issue whose starts hold tokens")
+	}
+	body, err := json.Marshal(served.StartWaitsForPod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `["implementer"]` {
+		t.Errorf("withoutStartWaitTokens serves %s, want [\"implementer\"]: each role once, as its role alone", body)
+	}
+}
+
+// StartWaitView.UnmarshalJSON reads the role alone a daemon below startWaitTokenContract serves, as
+// the start of that role with no token, so `legion state` reads such a daemon's whole state. The
+// control is the reader taking only the object form, which would fail the role-alone decode.
+func TestStartWaitViewUnmarshalsABareRole(t *testing.T) {
+	var v StartWaitView
+	if err := json.Unmarshal([]byte(`"implementer"`), &v); err != nil {
+		t.Fatalf("decode a bare role: %v", err)
+	}
+	if v.Role != claim.RoleImplementer || v.Token != "" {
+		t.Errorf("a bare role decodes to %+v, want the implementer with no token", v)
 	}
 }

@@ -3441,15 +3441,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// of the role (claim.NewToken). The executor refuses a claim of another project here, before the
 	// machine lookup and the admission, since the record cannot know the daemon's project; a project
 	// token names each.
-	token := payload.Claim
-	if token == "" {
-		roleToken, err := claim.NewToken(r.project, row.Issue, payload.Role)
-		if err != nil {
-			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	token, err := record.StartClaim(r.project, row.Issue, payload.Role, payload.Claim)
+	if err != nil {
+		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	if payload.Claim != "" {
+		if project, ok := token.Project(); !ok || project != r.project {
+			return fmt.Errorf("outbox row %d names the claim %s, which is not of the daemon's project %s", row.ID, token, r.project)
 		}
-		token = roleToken
-	} else if project, ok := token.Project(); !ok || project != r.project {
-		return fmt.Errorf("outbox row %d names the claim %s, which is not of the daemon's project %s", row.ID, token, r.project)
 	}
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {

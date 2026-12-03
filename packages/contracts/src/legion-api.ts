@@ -1232,15 +1232,15 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, which runs no process
-   * of the start's claim yet, by the role of its step and the token of the claim it starts (the
-   * start-wait token's contract entry). Two claims of one issue can hold one role
-   * (`record.WorkerClaim`), so the role alone would name a second agent of the role, such as
-   * `implementer-2`, as the role's own agent. Absent for an issue no start waits on. A daemon before
-   * entry 20261201150105 (start-waits-for-pod) writes none, and a caller below that entry is served
-   * every issue without it (`withoutStartWaitsForPod`), so a reader takes it as optional. No plugin
-   * code reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. An entry is also taken as
-   * the bare role of its start: a daemon below the start-wait token's entry, such as the release
-   * before it after a rollback, serves each start as its role alone, each role once (the daemon's
+   * of the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
+   * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
+   * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
+   * 20261201150105 (start-waits-for-pod) writes none, and a caller below that entry is served every
+   * issue without it (`withoutStartWaitsForPod`), so a reader takes it as optional. No plugin code
+   * reads an entry (`LEGION_ANSWER_READS`), so both keys are optional. An entry is also taken as the
+   * bare role of its start: a daemon below the start-wait token's entry, such as the release before it
+   * after a rollback, serves each start as its role alone, each role once (the daemon's
    * `withoutStartWaitTokens`), and an entry read only as an object would refuse that daemon's whole
    * state. */
   startWaitsForPod: z
@@ -1725,12 +1725,13 @@ const legionEndedPause = z.object({
 /** `api.PauseStopView` — one claim whose stop the open pause still waits on: the claim, its issue
  * and role, and `askedAt`, when the pause asked it to stop. A role in a turn stops when that turn
  * ends, so it is listed until then. The controller's summary names each by its issue and role, with
- * the claim's token beside them for a claim that is not of its role's own agent, as `legion state`
- * names it; `claim` stays optional, since a stop served without it is named by its issue and role
- * alone, and `askedAt` is optional, since no plugin code reads it (LEGION_ANSWER_READS). Its `role`
- * is read by the role grammar, as a stranded claim's is. */
+ * the claim's token beside them for a claim whose agent is not its role, as `legion state` names it.
+ * `claim` is required, as `issue` and `role` are: every daemon that serves `paused` writes it
+ * (`api.PauseStopView.Claim` has no `omitempty`) and the summary reads it
+ * (`paused.waitsOn[].claim` of `LEGION_ANSWER_READS`). `askedAt` is optional, since no plugin code
+ * reads it. Its `role` is read by the role grammar, as a stranded claim's is. */
 const legionPauseStop = z.object({
-  claim: nonEmptyString.optional(),
+  claim: nonEmptyString,
   issue: issueKey,
   role: stepRole,
   askedAt: timestamp.optional(),

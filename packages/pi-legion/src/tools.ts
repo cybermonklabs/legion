@@ -3,6 +3,7 @@ import {
   LEGION_ROLES,
   type LegionRole,
   type LegionStepRole,
+  parseRoleToken,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
@@ -218,15 +219,24 @@ const pauseActorWords = (session: string | undefined): string =>
 const pauseWords = (id: number, since: string, by: string, reason: string): string =>
   `pause ${id} since ${since} by ${by}: ${reason}`;
 
-/** The pause line's name of a claim of `issue` on `role` whose token is `token`, by the rule the
- * issue lines name a claim by (the daemon's `api.ClaimNameInIssue`): its issue and role, and its
- * token beside them where the issue and the role do not reach it, so a tool reaches it by its token
- * alone. The issue and the role reach the role's own claim, whose token ends in the issue and the
- * role, so a second agent of one role such as `implementer-2` is named with its token, and a claim
- * served without its token is named by its issue and role. */
-function pausedClaimName(issue: string, role: string, token: string | undefined): string {
-  const reached = token === undefined || token.endsWith(`-${issue.toLowerCase()}-${role}`);
-  return reached ? `${issue} ${role}` : `${issue} ${role} (claim ${token})`;
+/** The daemon's project token, as the daemon derives it (`claim.ProjectToken`): the Dispatch project
+ * lowercased with its non-alphanumeric characters dropped, "" for none, which reads as no project. */
+const projectTokenOf = (project: string | undefined): string =>
+  (project ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** The pause line's name of a claim of `issue` on `role` whose token is `token`, by the rule `legion
+ * state`'s pause line and the `why` name a claim (the daemon's `api.ClaimNameInIssue`): its issue and
+ * role, and `(claim <token>)` beside them where the token's agent is not the role, so a second agent
+ * of one role such as `implementer-2` reads apart from the role's own claim. `parseRoleToken`, the
+ * twin of the daemon's `claim.Token.Cut`, reads the agent against `projectToken`; a token that is no
+ * role token of the project (the controller's, or one of another project) is named by its issue and
+ * role. */
+function pausedClaimName(projectToken: string, issue: string, role: string, token: string): string {
+  const parsed = parseRoleToken(projectToken, token);
+  const agent = parsed !== undefined && !("controller" in parsed) ? parsed.role : undefined;
+  return agent !== undefined && agent !== role
+    ? `${issue} ${role} (claim ${token})`
+    : `${issue} ${role}`;
 }
 
 /**
@@ -248,8 +258,9 @@ function pausedClaimName(issue: string, role: string, token: string | undefined)
 function pauseSummary(state: LegionState): string | undefined {
   const paused = state.paused;
   if (paused !== undefined) {
+    const projectToken = projectTokenOf(state.daemon?.project);
     const claims = paused.waitsOn.map((stop) =>
-      pausedClaimName(stop.issue, stop.role, stop.claim)
+      pausedClaimName(projectToken, stop.issue, stop.role, stop.claim)
     );
     const waitsOn =
       claims.length === 0

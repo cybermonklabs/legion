@@ -5114,83 +5114,22 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 	return held, nil
 }
 
-// StartsWaitingForPod is, for each issue of project, the starts whose row waits because the issue's
-// pod was built before the deployment defined them: a supervise start whose awaits_pod_since
-// RetryOutbox set (pods.StartWaitsForPodSQL, the one test the idle view and the release read too),
-// each by the role of its step and the claim it starts (WaitingClaim), the claim the outbox's next
-// try of its row acts on: the claim the row names, where it names one, else the claim of the
-// worker on the role's step (WorkerClaimOf, with the project token of project). Each role and
-// claim once, in the order of its rows. A role, an issue or a named claim no token spells fails
-// the read, a fault of the record.
-func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingClaim, error) {
+// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
+// issue's pod was built without the slot its claim runs in or the role of its step
+// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row, each
+// with the claim it acts on (StartClaim: the claim its row names, else the role's own), the slot that
+// claim runs in (StartSlot), and when its wait began: the oldest awaits_pod_since of its rows that
+// wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that ends in
+// the wait and keeps it at each later one, so it is the moment the wait began; a row's created_at is
+// not, since a start may begin to wait long after its row was queued. It is the daemon's one read of
+// the starts that wait: the served state names each by its claim (internal/projection), and the walk
+// and a launch ask the pod for its slot (internal/daemon's startsWaitingForPod). A name no role need
+// have (`implementer-2`) is the slot of a start a second agent of a role brings up.
+func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
-		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
+		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', '') from outbox
-		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, project)
-	if err != nil {
-		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
-	}
-	defer rows.Close()
-	starts := map[string][]WaitingClaim{}
-	var issues []string
-	for rows.Next() {
-		var issue string
-		var start WaitingClaim
-		if err := rows.Scan(&issue, &start.Role, &start.Token); err != nil {
-			return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
-		}
-		if start.Token != "" {
-			if _, err := StartSlot(start.Role, start.Token); err != nil {
-				return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
-			}
-		}
-		if _, seen := starts[issue]; !seen {
-			issues = append(issues, issue)
-		}
-		if !slices.Contains(starts[issue], start) {
-			starts[issue] = append(starts[issue], start)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
-	}
-	entries, err := s.PhaseEntries(ctx, tx, issues)
-	if err != nil {
-		return nil, fmt.Errorf("read the phases rows of the issues whose starts wait for their pod: %w", err)
-	}
-	waiting := make(map[string][]WaitingClaim, len(starts))
-	for issue, issueStarts := range starts {
-		for _, start := range issueStarts {
-			if start.Token == "" {
-				reached, err := WorkerClaimOf(token, issue, start.Role, entries)
-				if err != nil {
-					return nil, fmt.Errorf("list the starts of %s that wait for their pod: %w", project, err)
-				}
-				start.Token = reached
-			}
-			if !slices.Contains(waiting[issue], start) {
-				waiting[issue] = append(waiting[issue], start)
-			}
-		}
-	}
-	return waiting, nil
-}
-
-// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits for the
-// issue's pod (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its
-// oldest such row, as StartsWaitingForPod lists them, and each with when its wait began: the oldest
-// awaits_pod_since of the rows with that role and claim. RetryOutbox writes that column, by the
-// daemon's clock, at the first try of a row that ends in the wait and keeps it at each later one,
-// so it is the moment the wait began; a row's created_at is not, since a start may begin to wait
-// long after its row was queued. Each start's slot is the one its claim runs in (claim.Token.Slot),
-// the role's own where the row names no claim, so the walk and a launch ask the pod for the slot the
-// launch would run in, a name no role need have (`implementer-2`). It is the daemon's one read of
-// the starts that wait: the walk's, and a launch's reading of a round found open at the boot
-// (internal/daemon's startsWaitingForPod). The slots and roles open a round over the pod, or keep
-// one found open at the boot going, and the walk reads the dates against the moment of a decline.
-func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
 		group by issue, payload->>'role', coalesce(payload->>'claim', '') order by min(id)`, project)
@@ -5205,11 +5144,12 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if err := rows.Scan(&issue, &start.Role, &claimed, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		slot, err := StartSlot(start.Role, claim.Token(claimed))
-		if err != nil {
+		if start.Token, err = StartClaim(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		start.Slot = slot
+		if start.Slot, err = StartSlot(start.Role, claim.Token(claimed)); err != nil {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
 		waiting[issue] = append(waiting[issue], start)
 	}
 	if err := rows.Err(); err != nil {
