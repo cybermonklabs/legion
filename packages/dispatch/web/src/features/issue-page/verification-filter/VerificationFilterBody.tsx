@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import type { Actor, CheckBlock } from "../../../api/types";
+import { shortCommit } from "../../../lib/commits";
 import {
   forcedColorsPressedOutline,
   pageColumn,
@@ -84,7 +85,6 @@ import {
   type CheckReading,
   STATEMENT_STATES,
   type StatementReading,
-  shortCommit,
   statementCounts,
   type VerificationReading,
   verificationReading,

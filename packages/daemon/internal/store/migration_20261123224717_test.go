@@ -74,8 +74,8 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	lingers := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
 	approved := 3
 	seed := []record.Issue{
-		root("LEGION-1", "todo", 2, phase.Admitted, nil),         // queued after its re-admission: owed
-		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),  // promoted by the release before
+		root("LEGION-1", "todo", 2, phase.Admitted, nil),
+		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),
 		root("LEGION-3", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's lifecycle open: owed
 		root("LEGION-31", "todo", 2, phase.Admitted, nil),        // spec opened, criteria not yet: owed
 		root("LEGION-4", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's cleanup reserved: owed

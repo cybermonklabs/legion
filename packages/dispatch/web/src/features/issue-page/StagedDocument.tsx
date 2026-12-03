@@ -100,8 +100,8 @@ export function useNamedDocumentRuntime(): DocumentRuntimeValue {
  *
  * It draws the document's `ProofDocument` itself, as `ArtifactDocument` does for an address that
  * names no comment and no ask - the reader's read, then the document - since no address lands
- * here, and so it can hand the row the live editor (`onEditorHandle`), which the row holds every
- * edit of to its node's block (`useNodeEditing.ts`).
+ * here, and so it can hand the row the live editor (`onEditorConstructed`, `onEditorHandle`),
+ * which the row holds every edit of to its node's block (`useNodeEditing.ts`).
  *
  * It reports what the document's room admitted the page to (`document-admission.tsx`), so no row
  * of the outline of a document its room admitted read-only draws the cue that it takes typing.
@@ -122,6 +122,7 @@ export function StagedDocument({
   artifact,
   isClosed,
   issueKey,
+  onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
   onVersionChange,
@@ -130,6 +131,9 @@ export function StagedDocument({
   artifact: Artifact;
   isClosed: boolean;
   issueKey: string;
+  /** Takes the document's editor as it is constructed, before its build draws a block
+   *  (`ProofDocument`'s `onEditorConstructed`). */
+  onEditorConstructed?: (editor: Pick<EditorHandle, "view">) => void;
   /** Takes the document's live editor as it is made, and `undefined` as it is torn down. */
   onEditorHandle?: (handle: EditorHandle | undefined) => void;
   onToolbarChange: (toolbar: DocumentToolbar | undefined) => void;
@@ -183,6 +187,7 @@ export function StagedDocument({
               highlightTerm={undefined}
               isClosed={isClosed}
               key={artifact.id}
+              onEditorConstructed={onEditorConstructed}
               onEditorHandle={takeEditor}
               onToolbarChange={onToolbarChange}
               onVersionChange={onVersionChange}
