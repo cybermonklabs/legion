@@ -236,43 +236,26 @@ func bytecodePair(tag string, program, pyc, sums []byte) (digest string, ofProgr
 	return hex.EncodeToString(sum[:]), string(sums) == sha256sumLine(sha256.Sum256(program), checkProgram)+pycLine
 }
 
-// readBytecodePair opens bytecodeDir under dir without following a symlink or waiting on a
-// non-directory (rolefile.OpenDirectory) and reads the pair for tag from that directory descriptor
-// (readBytecodePairFromDir).
-func readBytecodePair(dir, tag string) (pyc, sums []byte, err error) {
-	pycache := filepath.Join(dir, bytecodeDir)
-	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, pycache, pycache)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", bytecodeDir, err)
-	}
-	defer func() { _ = unix.Close(dirfd) }()
-	return readBytecodePairFromDir(dirfd, pycache, tag, 0)
-}
-
-// readBytecodePairFromDir reads the bytecode and hash file for tag under the open directory
-// descriptor dirfd (whose path is pycache for error messages): each file is opened via
-// rolefile.OpenRegular (no symlink followed, no fifo waited on, regular file verified via fstat),
-// optionally chmodded via its descriptor when chmod is non-zero, and read bounded by
-// manifestFileLimit.
-func readBytecodePairFromDir(dirfd int, pycache, tag string, chmod os.FileMode) (pyc, sums []byte, err error) {
+// readBytecodePair reads the bytecode and hash file for tag from dirfd, the bytecodeDir at pycache
+// as rolefile.OpenDirectory opened it, each bounded by manifestFileLimit and, where chmod is not
+// zero, made chmod first. Both are opened under dirfd rather than by path so that a __pycache__
+// swapped for a symlink, or for a directory of another role's pair, once dirfd was opened cannot
+// redirect either open: both files come from the one directory OpenDirectory found to be no link.
+func readBytecodePair(dirfd int, pycache, tag string, chmod os.FileMode) (pyc, sums []byte, err error) {
 	pycName, sumsName := bytecodeNames(tag)
 	read := func(name string) ([]byte, error) {
 		path := filepath.Join(pycache, name)
 		file, err := rolefile.OpenRegular(dirfd, name, path, unix.O_RDONLY, 0)
 		if err != nil {
-			return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, name, err)
+			return nil, err
 		}
 		defer file.Close()
 		if chmod != 0 {
 			if err := file.Chmod(chmod); err != nil {
-				return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, name, err)
+				return nil, err
 			}
 		}
-		body, err := rolefile.ReadBounded(file, path, manifestFileLimit)
-		if err != nil {
-			return nil, fmt.Errorf("%s/%s: %w", bytecodeDir, name, err)
-		}
-		return body, nil
+		return rolefile.ReadBounded(file, path, manifestFileLimit)
 	}
 	pyc, err = read(pycName)
 	if err != nil {
@@ -297,7 +280,13 @@ func readHeldBytecode(dir, spec string, program []byte) (*heldBytecode, error) {
 	if err != nil {
 		return nil, err
 	}
-	pyc, sums, err := readBytecodePair(dir, tag)
+	pycache := filepath.Join(dir, bytecodeDir)
+	dirfd, err := rolefile.OpenDirectory(unix.AT_FDCWD, pycache, pycache)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+	pyc, sums, err := readBytecodePair(dirfd, pycache, tag, 0)
 	if err != nil {
 		return nil, err
 	}

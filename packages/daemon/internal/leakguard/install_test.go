@@ -429,9 +429,10 @@ func TestTheInstalledCheckHasNoGroupOrOtherWriteUnderAnyUmask(t *testing.T) {
 
 // A served check that does not answer its --help, a body holding no file and a body that is no
 // tarball each fail the install, name what happened, and leave the directory as it was — an
-// absent one absent, and one holding an install with that install — with nothing beside it.
+// absent one absent, and one holding an install with that install — with nothing beside it
+// (refusedInstallLeavesTheDirectoryAsItWas).
 func TestAServedCheckThatDoesNotAnswerLeavesTheDirectoryAsItWas(t *testing.T) {
-	refused := []struct {
+	for _, tc := range []struct {
 		name string
 		body func(t *testing.T) []byte
 		want string
@@ -452,39 +453,49 @@ func TestAServedCheckThatDoesNotAnswerLeavesTheDirectoryAsItWas(t *testing.T) {
 			body: func(*testing.T) []byte { return []byte("not a tarball") },
 			want: "the pod's launcher could not unpack the check the daemon served: gzip: invalid header",
 		},
+	} {
+		refusedInstallLeavesTheDirectoryAsItWas(t, tc.name, tc.body(t), tc.want, func(said, want string) bool { return said == want })
 	}
-	for _, tc := range refused {
-		t.Run(tc.name+", into an empty place", func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
-			if _, err := install(t, dir, theTag, tc.body(t)); err == nil || err.Error() != tc.want {
-				t.Fatalf("install = %v, want %q", err, tc.want)
-			}
-			if _, err := os.Stat(dir); !os.IsNotExist(err) {
-				t.Errorf("stat %s = %v, want the install path absent after a failed install", dir, err)
-			}
-			if left := leftovers(t, dir); left != nil {
-				t.Errorf("a failed install left %v beside the install path", left)
-			}
-		})
-		t.Run(tc.name+", over an install", func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
-			if _, err := install(t, dir, theTag, served(t, wholeCheck(t, marked(theTag)))); err != nil {
-				t.Fatalf("the first install: %v", err)
-			}
-			if _, err := install(t, dir, "leak-check-v16", tc.body(t)); err == nil || err.Error() != tc.want {
-				t.Fatalf("install = %v, want %q", err, tc.want)
-			}
-			if got := helpOf(t, dir); !strings.Contains(got, theTag) {
-				t.Errorf("the installed check printed %q, want the install that was there", got)
-			}
-			if got := recordedTag(t, dir); got != theTag+"\n" {
-				t.Errorf("the install records %q, want the one that was there, %q", got, theTag+"\n")
-			}
-			if left := leftovers(t, dir); left != nil {
-				t.Errorf("a failed install left %v beside the install path", left)
-			}
-		})
+}
+
+// refusedInstallLeavesTheDirectoryAsItWas installs body, which the install must refuse, in two
+// subtests named after name: into an empty place, and over an install of theTag that prints its
+// tag in its help (marked). Each install must answer no pair and an error whose words match holds
+// to want (equality, or strings.Contains where the words are the test's only in part). The empty
+// place is still absent, the install that was there is still in place, its check printing theTag
+// and its tag file recording it, and neither install leaves anything beside the install path.
+func refusedInstallLeavesTheDirectoryAsItWas(t *testing.T, name string, body []byte, want string, match func(said, want string) bool) {
+	t.Helper()
+	refused := func(t *testing.T, dir, tag string) {
+		t.Helper()
+		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper})
+		if err == nil || got != "" || !match(err.Error(), want) {
+			t.Fatalf("install = %q, %v; want no pair and the error %q", got, err, want)
+		}
+		if left := leftovers(t, dir); left != nil {
+			t.Errorf("a failed install left %v beside the install path", left)
+		}
 	}
+	t.Run(name+", into an empty place", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "leak-check")
+		refused(t, dir, theTag)
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("stat %s = %v, want the install path absent after a failed install", dir, err)
+		}
+	})
+	t.Run(name+", over an install", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "leak-check")
+		if _, err := install(t, dir, theTag, served(t, wholeCheck(t, marked(theTag)))); err != nil {
+			t.Fatalf("the first install: %v", err)
+		}
+		refused(t, dir, "leak-check-v16")
+		if got := helpOf(t, dir); !strings.Contains(got, theTag) {
+			t.Errorf("the installed check printed %q, want the install that was there", got)
+		}
+		if got := recordedTag(t, dir); got != theTag+"\n" {
+			t.Errorf("the install records %q, want the one that was there, %q", got, theTag+"\n")
+		}
+	})
 }
 
 // An install that names no directory is refused before anything is written: the caller names

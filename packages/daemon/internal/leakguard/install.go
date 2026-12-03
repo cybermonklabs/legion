@@ -522,15 +522,18 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 	}
 	dirFile := os.NewFile(uintptr(dirfd), pycache)
 	defer dirFile.Close()
-	if err := unix.Fchmod(int(dirFile.Fd()), 0o755); err != nil {
+	if err := dirFile.Chmod(0o755); err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be made readable: %w", err)
 	}
-	entries, err := dirFile.ReadDir(-1)
-	if err != nil {
+	// Three names are already one too many, so a __pycache__ the check filled is refused without
+	// being listed whole.
+	entries, err := dirFile.ReadDir(3)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
 	}
 	// The cache tag is the hash file's: public_leak_check.<tag>.sha256. The directory must then hold
-	// that file and its bytecode, both regular files, and nothing else.
+	// that file and one other, which readBytecodePair holds to be its bytecode, and both to be
+	// regular files.
 	tag, names := "", make([]string, 0, len(entries))
 	for _, entry := range entries {
 		names = append(names, entry.Name())
@@ -540,17 +543,10 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 			}
 		}
 	}
-	pycName, sumsName := bytecodeNames(tag)
-	regular := 0
-	for _, entry := range entries {
-		if (entry.Name() == pycName || entry.Name() == sumsName) && (entry.Type() == 0 || entry.Type().IsRegular()) {
-			regular++
-		}
-	}
-	if tag == "" || len(entries) != 2 || regular != 2 {
+	if tag == "" || len(entries) != 2 {
 		return "", fmt.Errorf("the served check built no one bytecode pair: its %s holds %q", bytecodeDir, names)
 	}
-	pyc, sums, err := readBytecodePairFromDir(int(dirFile.Fd()), pycache, tag, 0o444)
+	pyc, sums, err := readBytecodePair(dirfd, pycache, tag, 0o444)
 	if err != nil {
 		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
 	}
@@ -560,6 +556,7 @@ func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, 
 	}
 	digest, ofProgram := bytecodePair(tag, program, pyc, sums)
 	if !ofProgram {
+		pycName, sumsName := bytecodeNames(tag)
 		return "", fmt.Errorf("the served check's bytecode is not of its own module: %s/%s is not the sha256 of the %s beside it and of %s", bytecodeDir, sumsName, checkProgram, pycName)
 	}
 	return tag + ":" + digest, nil

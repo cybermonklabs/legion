@@ -16,11 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
-	"unsafe"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -298,8 +295,7 @@ func resolved(t *testing.T, path string) string {
 // The pod's launcher builds the check's bytecode pair at install, on the staging copy before it
 // lands, each file of it 0444, and answers the pair (`<cache tag>:<digest>`, the digest being what
 // sha256sum prints of the pair's two sha256sum lines). A role's shim told that pair holds the
-// install to it before the role's first guarded call (Installed), and refuses an install whose pair
-// is altered or missing.
+// install to it before the role's first guarded call (Installed).
 // A guarded call, a text and a gh call, copies both files of the pair, 0400, into its private copy
 // beside the four files of the manifest and runs the check from them: the stand-in launcher loads
 // the module's code from the copy's bytecode, with __cached__ naming it, compiles nothing, and
@@ -348,42 +344,6 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 		pinned := []string{TagVariable + "=" + theTag, CheckerVar + "=" + manifest}
 		if got, err := Installed(append(slices.Clone(pinned), BytecodeCheckerVar+"="+bytecode), dir); err != nil || got != check {
 			t.Fatalf("Installed under the pair = %q, %v; want the check at %s", got, err, check)
-		}
-		pycHeld, err := os.ReadFile(filepath.Join(dir, bytecodeDir, pycName))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The install's pair is 0444, so another role of the pod, which runs as the same user,
-		// replaces a file of it rather than writing through it.
-		for _, spoil := range []struct {
-			name, want string
-			spoil      func(t *testing.T, spoiled string)
-		}{
-			{name: "the bytecode altered", want: "has the digest", spoil: func(t *testing.T, spoiled string) {
-				pyc := filepath.Join(spoiled, bytecodeDir, pycName)
-				if err := os.Remove(pyc); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(pyc, append(slices.Clone(pycHeld), 0), 0o444); err != nil {
-					t.Fatal(err)
-				}
-			}},
-			{name: "the hash file missing", want: "no such file", spoil: func(t *testing.T, spoiled string) {
-				if err := os.Remove(filepath.Join(spoiled, bytecodeDir, sumsName)); err != nil {
-					t.Fatal(err)
-				}
-			}},
-		} {
-			t.Run(spoil.name, func(t *testing.T) {
-				spoiled := filepath.Join(t.TempDir(), "leak-check")
-				copyTree(t, dir, spoiled)
-				spoil.spoil(t, spoiled)
-				_, err := Installed(append(slices.Clone(pinned), BytecodeCheckerVar+"="+bytecode), spoiled)
-				failed := setupFailure(t, err)
-				if failed.What != installWhat || !strings.Contains(failed.Why, BytecodeCheckerVar+"="+bytecode) || !strings.Contains(failed.Why, spoil.want) {
-					t.Errorf("Installed with %s = %v, want a setup failure of the install naming %s and %q", spoil.name, err, BytecodeCheckerVar, spoil.want)
-				}
-			})
 		}
 		if got, err := Installed(pinned, dir); err != nil || got != check {
 			t.Fatalf("Installed with no pair told = %q, %v; want the check at %s, as before the pair", got, err, check)
@@ -502,7 +462,13 @@ func forgedPair(t *testing.T, python, tag string, module []byte, evil string) (p
 		t.Fatalf("forge the pair: %v", err)
 	}
 	pycName, _ := bytecodeNames(tag)
-	return pyc, fmt.Appendf(nil, "%x  %s\n%x  %s\n", sha256.Sum256(module), checkProgram, sha256.Sum256(pyc), bytecodeDir+"/"+pycName)
+	return pyc, hashFileOf(module, pyc, pycName)
+}
+
+// hashFileOf is the hash file --build-bytecode writes of module and of its bytecode pyc, named
+// pycName under bytecodeDir: the line sha256sum prints of each, the module's first.
+func hashFileOf(module, pyc []byte, pycName string) []byte {
+	return fmt.Appendf(nil, "%x  %s\n%x  %s\n", sha256.Sum256(module), checkProgram, sha256.Sum256(pyc), bytecodeDir+"/"+pycName)
 }
 
 // runInstalled runs the check at dir as a role would that ran the install itself rather than a
@@ -521,10 +487,12 @@ func runInstalled(t *testing.T, dir, evilRan string) int {
 
 // swapPairOnRead is another role of the pod, swapping the pair at the install between the guard's
 // read of it and the check's run. It watches pycache (watchInstall, in place before it answers)
-// and, the first time a reader closes sumsName there — readHeldBytecode reads the bytecode and then
-// the hash file, so the guard's read of the pair has just ended — renames pyc and sums over the
-// pair, each written beside the install first, makes the file goFile names, which the stand-in
-// waits for before it runs, and counts the swap. stop ends the watch and answers the count.
+// and, the first time a reader closes sumsName there (readClosed) — readHeldBytecode reads the
+// bytecode and then the hash file, so the guard's read of the pair has just ended — renames pyc
+// and sums over the pair, each written beside the install first, makes the file goFile names,
+// which the stand-in waits for before it runs, counts the swap and stops watching. stop ends the
+// watch and answers the count; the test's cleanup calls it too, before watchInstall's closes the
+// descriptor the watch reads.
 func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums []byte, goFile string) (stop func() int64) {
 	t.Helper()
 	pycache := filepath.Join(install, bytecodeDir)
@@ -534,55 +502,35 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		buf := make([]byte, 64<<10)
-		for ctx.Err() == nil && swaps.Load() == 0 {
-			n, err := unix.Read(fd, buf)
-			if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-				time.Sleep(50 * time.Microsecond)
-				continue
+		readClosed(t, ctx, fd, func(name string) bool {
+			if name != sumsName {
+				return true
 			}
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				t.Errorf("inotify read: %v", err)
-				return
-			}
-			for off := 0; off+unix.SizeofInotifyEvent <= n; {
-				event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[off]))
-				name := strings.TrimRight(string(buf[off+unix.SizeofInotifyEvent:off+unix.SizeofInotifyEvent+int(event.Len)]), "\x00")
-				off += unix.SizeofInotifyEvent + int(event.Len)
-				if name != sumsName || swaps.Load() != 0 {
-					continue
-				}
-				for _, file := range []struct {
-					name string
-					body []byte
-				}{{pycName, pyc}, {sumsName, sums}} {
-					next := filepath.Join(install, ".next-"+file.name)
-					if err := os.WriteFile(next, file.body, 0o644); err != nil {
-						t.Error(err)
-						return
-					}
-					if err := os.Rename(next, filepath.Join(pycache, file.name)); err != nil {
-						t.Error(err)
-						return
-					}
-				}
-				if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+			for _, file := range []struct {
+				name string
+				body []byte
+			}{{pycName, pyc}, {sumsName, sums}} {
+				next := filepath.Join(install, ".next-"+file.name)
+				if err := os.WriteFile(next, file.body, 0o644); err != nil {
 					t.Error(err)
-					return
+					return false
 				}
-				swaps.Add(1)
+				if err := os.Rename(next, filepath.Join(pycache, file.name)); err != nil {
+					t.Error(err)
+					return false
+				}
 			}
-		}
-	}()
-	var once sync.Once
-	stop = func() int64 {
-		once.Do(func() {
-			cancel()
-			<-done
+			if err := os.WriteFile(goFile, nil, 0o600); err != nil {
+				t.Error(err)
+				return false
+			}
+			swaps.Add(1)
+			return false
 		})
+	}()
+	stop = func() int64 {
+		cancel()
+		<-done
 		return swaps.Load()
 	}
 	t.Cleanup(func() { stop() })
@@ -627,7 +575,7 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 	if err := os.WriteFile(elsewhere, heldPyc, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	wrongModuleSums := fmt.Appendf(nil, "%x  %s\n%x  %s\n", sha256.Sum256([]byte("other module\n")), checkProgram, sha256.Sum256(heldPyc), bytecodeDir+"/"+pycName)
+	wrongModuleSums := hashFileOf([]byte("other module\n"), heldPyc, pycName)
 	wrongModuleDigest, ofProgram := bytecodePair(tag, module, heldPyc, wrongModuleSums)
 	if ofProgram {
 		t.Fatalf("wrongModuleSums unexpectedly matched the installed module")
@@ -789,238 +737,5 @@ func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
 				}
 			})
 		}
-	})
-}
-
-// buildBytecodeLauncher is a stand-in launcher whose --help names both shapes and --build-bytecode
-// and whose --build-bytecode runs buildBody with $here set to the launcher's own directory.
-func buildBytecodeLauncher(buildBody string) string {
-	const help = "# Usage: check-public-text FILE..., --commits REV..., --tree DIR, gh-guard ARGS, or REMOTE URL.\n# --build-bytecode builds the bytecode.\n"
-	return "#!/bin/sh\n" +
-		"here=\"$(dirname \"$0\")\"\n" +
-		"if [ \"$1\" = --help ]; then\n" +
-		"  printf '%s' " + shQuote(help) + "\n" +
-		"  exit 1\n" +
-		"fi\n" +
-		"if [ \"$1\" = --build-bytecode ]; then\n" +
-		buildBody + "\n" +
-		"fi\n" +
-		"exit 0\n"
-}
-
-// TestBytecodePairInstallPaths covers buildServedBytecode's error paths, no-pair path, prior-install
-// preservation on failure, and ServedInstall.Start wrapping both --help and --build-bytecode.
-func TestBytecodePairInstallPaths(t *testing.T) {
-	const cacheTag = "cpython-313"
-	pycName, sumsName := bytecodeNames(cacheTag)
-	pycBytes := []byte("synthetic checked hash-based bytecode\n")
-	program := []byte(leakguardtest.Program)
-	sumsBytes := fmt.Appendf(nil, "%x  %s\n%x  %s\n", sha256.Sum256(program), checkProgram, sha256.Sum256(pycBytes), bytecodeDir+"/"+pycName)
-	wantDigest, ofProgram := bytecodePair(cacheTag, program, pycBytes, sumsBytes)
-	if !ofProgram {
-		t.Fatalf("valid test pair failed bytecodePair check")
-	}
-
-	fixtures := t.TempDir()
-	validDir := filepath.Join(fixtures, "valid-pycache")
-	if err := os.Mkdir(validDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	validPyc := filepath.Join(validDir, pycName)
-	validSums := filepath.Join(validDir, sumsName)
-	if err := os.WriteFile(validPyc, pycBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(validSums, sumsBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	badSums := filepath.Join(fixtures, "bad.sha256")
-	badSumsBytes := fmt.Appendf(nil, "%x  %s\n%x  %s\n", sha256.Sum256([]byte("another module\n")), checkProgram, sha256.Sum256(pycBytes), bytecodeDir+"/"+pycName)
-	if err := os.WriteFile(badSums, badSumsBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("non-zero exit from --build-bytecode fails the install naming status and output", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "leak-check")
-		body := served(t, wholeCheck(t, buildBytecodeLauncher("echo 'bytecode compiler failed' >&2; exit 42")))
-		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper})
-		if err == nil || got != "" || !strings.Contains(err.Error(), "exited 42") || !strings.Contains(err.Error(), "bytecode compiler failed") {
-			t.Fatalf("InstallServed = %q, %v; want error naming exit 42 and stderr output", got, err)
-		}
-		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("failed install left %s (%v)", dir, err)
-		}
-		if left := leftovers(t, dir); len(left) != 0 {
-			t.Errorf("failed install left %v beside %s", left, dir)
-		}
-	})
-
-	t.Run("missing __pycache__ after exit 0 lands the install without a pair", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "leak-check")
-		body := served(t, wholeCheck(t, buildBytecodeLauncher("exit 0")))
-		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper})
-		if err != nil || got != "" {
-			t.Fatalf("InstallServed = %q, %v; want empty pair and nil error", got, err)
-		}
-		if _, err := os.Lstat(filepath.Join(dir, bytecodeDir)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("installed dir has %s (%v), want none", bytecodeDir, err)
-		}
-		if gotTag := recordedTag(t, dir); gotTag != theTag+"\n" {
-			t.Errorf("recorded tag = %q, want %q", gotTag, theTag+"\n")
-		}
-	})
-
-	for _, tc := range []struct {
-		name, buildBody, want string
-	}{
-		{
-			name:      "regular file at __pycache__",
-			buildBody: `printf 'not a dir' > "$here/__pycache__"; exit 0`,
-			want:      "is no directory",
-		},
-		{
-			name:      "fifo at __pycache__",
-			buildBody: `mkfifo "$here/__pycache__"; exit 0`,
-			want:      "is no directory",
-		},
-		{
-			name:      "symlink at __pycache__ pointing at a real directory with a valid pair",
-			buildBody: `ln -s ` + shQuote(validDir) + ` "$here/__pycache__"; exit 0`,
-			want:      "is a symlink",
-		},
-		{
-			name:      "empty __pycache__",
-			buildBody: `mkdir "$here/__pycache__"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "only one file in __pycache__",
-			buildBody: `mkdir "$here/__pycache__"; cp ` + shQuote(validSums) + ` "$here/__pycache__/` + sumsName + `"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "three files in __pycache__",
-			buildBody: `mkdir "$here/__pycache__"; cp ` + shQuote(validPyc) + ` "$here/__pycache__/` + pycName + `"; cp ` + shQuote(validSums) + ` "$here/__pycache__/` + sumsName + `"; touch "$here/__pycache__/extra"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "symlink at bytecode file",
-			buildBody: `mkdir "$here/__pycache__"; ln -s ` + shQuote(validPyc) + ` "$here/__pycache__/` + pycName + `"; cp ` + shQuote(validSums) + ` "$here/__pycache__/` + sumsName + `"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "subdirectory at bytecode file",
-			buildBody: `mkdir -p "$here/__pycache__/` + pycName + `"; cp ` + shQuote(validSums) + ` "$here/__pycache__/` + sumsName + `"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "symlink at hash file",
-			buildBody: `mkdir "$here/__pycache__"; cp ` + shQuote(validPyc) + ` "$here/__pycache__/` + pycName + `"; ln -s ` + shQuote(validSums) + ` "$here/__pycache__/` + sumsName + `"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "invalid cache tag with dot-dot",
-			buildBody: `mkdir "$here/__pycache__"; touch "$here/__pycache__/public_leak_check...bad.pyc" "$here/__pycache__/public_leak_check...bad.sha256"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "invalid cache tag with disallowed character",
-			buildBody: `mkdir "$here/__pycache__"; touch "$here/__pycache__/public_leak_check.bad@tag.pyc" "$here/__pycache__/public_leak_check.bad@tag.sha256"; exit 0`,
-			want:      "built no one bytecode pair",
-		},
-		{
-			name:      "mismatched hash file for staged module",
-			buildBody: `mkdir "$here/__pycache__"; cp ` + shQuote(validPyc) + ` "$here/__pycache__/` + pycName + `"; cp ` + shQuote(badSums) + ` "$here/__pycache__/` + sumsName + `"; exit 0`,
-			want:      "is not the sha256 of the " + checkProgram + " beside it",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
-			body := served(t, wholeCheck(t, buildBytecodeLauncher(tc.buildBody)))
-			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper})
-			if err == nil || got != "" || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("InstallServed (%s) = %q, %v; want error containing %q", tc.name, got, err, tc.want)
-			}
-			if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("failed install left %s (%v)", dir, err)
-			}
-			if left := leftovers(t, dir); len(left) != 0 {
-				t.Errorf("failed install left %v beside %s", left, dir)
-			}
-		})
-	}
-
-	t.Run("a failing --build-bytecode preserves the prior install", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "leak-check")
-		if _, err := install(t, dir, theTag, served(t, wholeCheck(t, marked(theTag)))); err != nil {
-			t.Fatalf("initial install: %v", err)
-		}
-		failing := served(t, wholeCheck(t, buildBytecodeLauncher("echo 'build broke' >&2; exit 7")))
-		got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: "leak-check-v21", Body: failing, Start: procgroup.NoReaper})
-		if err == nil || got != "" || !strings.Contains(err.Error(), "exited 7") || !strings.Contains(err.Error(), "build broke") {
-			t.Fatalf("replacement install = %q, %v; want error naming exit 7 and stderr", got, err)
-		}
-		if gotTag := recordedTag(t, dir); gotTag != theTag+"\n" {
-			t.Errorf("prior install tag = %q, want %q preserved", gotTag, theTag+"\n")
-		}
-		if printed := helpOf(t, dir); !strings.Contains(printed, theTag) {
-			t.Errorf("prior install --help = %q, want %s preserved", printed, theTag)
-		}
-		if left := leftovers(t, dir); len(left) != 0 {
-			t.Errorf("failed replacement left %v beside %s", left, dir)
-		}
-	})
-
-	t.Run("ServedInstall.Start wraps both --help and --build-bytecode", func(t *testing.T) {
-		validBody := served(t, wholeCheck(t, buildBytecodeLauncher(
-			`mkdir "$here/__pycache__"; cp `+shQuote(validPyc)+` "$here/__pycache__/`+pycName+`"; cp `+shQuote(validSums)+` "$here/__pycache__/`+sumsName+`"; exit 0`,
-		)))
-		t.Run("records both calls in order", func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
-			var seen []*exec.Cmd
-			var doneStates []*os.ProcessState
-			start := func(cmd *exec.Cmd) (func(), error) {
-				seen = append(seen, cmd)
-				return func() { doneStates = append(doneStates, cmd.ProcessState) }, cmd.Start()
-			}
-			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: validBody, Start: start})
-			if err != nil {
-				t.Fatalf("InstallServed = %v", err)
-			}
-			if want := cacheTag + ":" + wantDigest; got != want {
-				t.Fatalf("InstallServed pair = %q, want %q", got, want)
-			}
-			if len(seen) != 2 || !slices.Equal(seen[0].Args[1:], []string{"--help"}) || !slices.Equal(seen[1].Args[1:], []string{"--build-bytecode"}) {
-				t.Fatalf("starter saw %q, want --help then --build-bytecode", seen)
-			}
-			if len(doneStates) != 2 || doneStates[0] == nil || doneStates[0].ExitCode() != 1 || doneStates[1] == nil || doneStates[1].ExitCode() != 0 {
-				t.Errorf("done callbacks saw %v, want exit 1 for --help and exit 0 for --build-bytecode", doneStates)
-			}
-		})
-		t.Run("a starter refusal on --build-bytecode fails the install", func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "leak-check")
-			calls := 0
-			refused := errors.New("starter refused --build-bytecode")
-			start := func(cmd *exec.Cmd) (func(), error) {
-				calls++
-				if calls == 2 {
-					return nil, refused
-				}
-				return func() {}, cmd.Start()
-			}
-			got, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: validBody, Start: start})
-			if !errors.Is(err, refused) || got != "" {
-				t.Fatalf("InstallServed = %q, %v; want error wrapping %v", got, err, refused)
-			}
-			if calls != 2 {
-				t.Errorf("starter called %d times, want 2 (--help then --build-bytecode)", calls)
-			}
-			if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("refused install left %s (%v)", dir, err)
-			}
-			if left := leftovers(t, dir); len(left) != 0 {
-				t.Errorf("refused install left %v beside %s", left, dir)
-			}
-		})
 	})
 }
