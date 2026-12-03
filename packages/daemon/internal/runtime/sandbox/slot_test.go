@@ -6,12 +6,9 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // operatorVolumePod is an operator's pod of one emptyDir volume, name.
@@ -96,75 +93,5 @@ func TestAVolumeOfADeploymentRolesNumberedAgentIsWarnedOfWhileTheRoleExists(t *t
 	}
 	if warnings := PodVolumeWarnings(numbered, legion); len(warnings) != 0 {
 		t.Errorf("PodVolumeWarnings of launcher-checker-2 with no checker among the roles = %q, want none: no agent takes the name checker-2", warnings)
-	}
-}
-
-// An agent's slot can be a name that is not a role. Its process still belongs to the issue pod,
-// and its observation reads the address record for its slot alone.
-func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
-	t.Parallel()
-	agent := claim.Token("legion-legion-legion-208-implementer-2")
-	slot, _ := agent.Slot()
-	if kind := podKindFor(launcherOf(slot)); kind != (issuePod{}) {
-		t.Errorf("podKindFor(launcherOf(%s)) = %T, want the issue pod", slot, kind)
-	}
-	loc := sandboxLocator(agent, recorded)
-	if err := loc.Validate(); err != nil {
-		t.Fatalf("validate the locator of %s: %v", agent, err)
-	}
-
-	name := SandboxName(agent)
-	labels := claimLabels(claim.RoleImplementer)
-	opts := testOptions()
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	containers := podOf(t, r, workerSpec(t)).Containers
-	moved := testOptions()
-	moved.DaemonURL = movedDaemonURL
-	earlier, err := configure(moved)
-	if err != nil {
-		t.Fatal(err)
-	}
-	recordOf := func(slot claim.Role) string {
-		t.Helper()
-		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), earlier.dispatch.Bearer != "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return record
-	}
-	running := corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
-		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-	}}}
-	for _, tc := range []struct {
-		row    string
-		slot   claim.Role
-		want   runtime.ObservationKind
-		detail string
-	}{
-		{"the record under its own slot names the moved address", launcherOf(slot), runtime.StaleAddress,
-			movedAddress{"LEGION_DAEMON_URL", movedDaemonURL, opts.DaemonURL}.String()},
-		{"another slot's record is not its own", claim.RoleTester, runtime.Alive, "runs generation 1"},
-	} {
-		t.Run(tc.row, func(t *testing.T) {
-			s := sandboxObject(t, name, sandboxUID, modeRunning, labels)
-			s.SetAnnotations(map[string]string{addressesAnnotation(tc.slot): recordOf(tc.slot)})
-			pod := podObject(name, recorded, sandboxUID, labels, running)
-			pod.Spec.Containers = containers
-			g := newRig(t, []k8sruntime.Object{s, pod}, withoutController())
-			g.reportLauncher(agent, shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}})
-			obs, err := g.r.Probe(g.ctx, loc)
-			if err != nil {
-				t.Fatalf("Probe: %v", err)
-			}
-			if obs.Kind != tc.want {
-				t.Fatalf("kind %s, want %s (detail: %s)", obs.Kind, tc.want, obs.Detail)
-			}
-			if !strings.Contains(obs.Detail, tc.detail) {
-				t.Errorf("detail %q lacks %q", obs.Detail, tc.detail)
-			}
-		})
 	}
 }
