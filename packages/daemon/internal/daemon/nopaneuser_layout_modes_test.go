@@ -69,7 +69,7 @@ func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *test
 					if err != nil {
 						t.Fatal(err)
 					}
-					if mode := info.Sys().(*syscall.Stat_t).Mode & 0o7777; mode != stood.want {
+					if mode := uint32(info.Sys().(*syscall.Stat_t).Mode) & 0o7777; mode != stood.want {
 						t.Errorf("with no pane user, %s is %04o after the layout was made, want %04o", dir, mode, stood.want)
 					}
 				})
