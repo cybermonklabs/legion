@@ -315,6 +315,7 @@ packages/envoy:
       - internal/dispatch/texttrees             # 5 s
       - internal/dispatch/sessionanswers        # 4 s
       - internal/dispatch/outbox/copyrule       # 2 s
+      - internal/dispatch/roles                 # under 1 s (run 47175441039, leg 5 unlisted)
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
@@ -389,6 +390,7 @@ packages/envoy:
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
       - internal/dispatch/asof                  # 10 s (run 46107251772)
+      - tlstimeout                              # 9 s (run 47175441039, leg 5 unlisted)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
       - cmd/dev-oidc-issuer                     # 5 s
@@ -404,6 +406,9 @@ packages/envoy:
       - internal/testwait                       # 1 s
       - agentloop                               # 1 s
       - natsversion                             # 1 s
+      - internal/nettimeout                     # under 1 s (run 47175441039, leg 5 unlisted)
+      - legiontasks                             # under 1 s (run 47175441039, leg 5 unlisted)
+      - tlstimeout/tlstimeouttest
       - internal/oidc/oidctest
       - internal/contracts
       - internal/testtmp
