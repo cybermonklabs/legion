@@ -1748,6 +1748,48 @@ test.each(Object.entries(rules))("%s", (_name, rule) => {
   }
 });
 
+test.each([
+  ["an issue root", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], false],
+  ["an issue reply", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], true],
+  ["a direct reply", null, "session:other", ["broadcast", "broadcast-1"], true],
+] as const)(
+  "a withdrawal of %s refreshes the stopped session and each conversation holding the message",
+  (_name, issueKey, target, ownerRead, isReply) => {
+    const queryClient = new QueryClient();
+    const stopped = agentMessagesQuery("planner").queryKey;
+    const reviewer = agentMessagesQuery("reviewer").queryKey;
+    const root = { id: "message-1", target: "session:reviewer" };
+    const withdrawn = { id: "message-2", target };
+    const matching = isReply
+      ? [{ message: root, replies: [{ ...withdrawn, in_reply_to: root.id }] }]
+      : [{ message: withdrawn }];
+    const reads = [
+      { data: [], key: stopped, stale: true },
+      { data: matching, key: reviewer, stale: true },
+      {
+        data: [{ message: { id: "unrelated", target: "session:other" } }],
+        key: agentMessagesQuery("other").queryKey,
+        stale: false,
+      },
+      { data: matching, key: [...stopped, "page"], stale: false },
+      { data: matching, key: ["agents", "reviewer", "settings"], stale: false },
+      { data: [], key: ownerRead, stale: true },
+    ];
+    for (const { data, key } of reads) queryClient.setQueryData(key, data);
+
+    const incoming = event(
+      "message.withdrawn",
+      { attempt: 1, message_id: withdrawn.id, session_id: "planner", target, turn_id: "turn-1" },
+      { issue_key: issueKey }
+    );
+    refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+
+    for (const { key, stale } of reads) {
+      expect(queryClient.getQueryState(key)?.isInvalidated, JSON.stringify(key)).toBe(stale);
+    }
+  }
+);
+
 type Correction = "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted";
 
 /** One edit and one delete of each kind of post of CORE-1: comment-1, a reply to root-1 in ask-1's

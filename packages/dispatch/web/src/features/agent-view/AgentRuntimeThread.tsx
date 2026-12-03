@@ -13,7 +13,7 @@ import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
-import { AgentThread, type SendAgainControl, type StopControl } from "./AgentThread";
+import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -96,8 +96,6 @@ export function AgentRuntimeThread({
   sendDisabled,
   sessionId,
   stop,
-  stopOutcome,
-  stopUnavailable,
   stored,
   viewer,
 }: {
@@ -132,16 +130,16 @@ export function AgentRuntimeThread({
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
   sendDisabled: boolean;
   sessionId: string;
-  stop: StopControl | undefined;
-  stopOutcome: string | undefined;
-  stopUnavailable: string | undefined;
-  stored: readonly MessageRead[];
+  stop: StopPresentation;
+  stored: readonly MessageRead[] | undefined;
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
 }): ReactNode {
+  const { messages: streamedMessages, results } = conversation;
   const messages = useMemo(() => {
-    const messagesOfReads = storedMessages(stored);
+    const transcript = { messages: streamedMessages, results };
+    const messagesOfReads = storedMessages(stored ?? []);
     // A person's direct message the session took as its own user turn is in the stream too,
     // normally tagged with its Dispatch id: then it shows once, where the session took it, still
     // naming whoever wrote it. An untagged one is returned unchanged and its stored copy is never
@@ -158,7 +156,7 @@ export function AgentRuntimeThread({
         .filter((message) => message.author.kind === "user")
         .map((message) => [message.id, message])
     );
-    const turns = dispatchTurns(conversation);
+    const turns = dispatchTurns(transcript);
     const taken = new Set<string>();
     // The `!` messages whose report the stream took over. The plugin posts that report twice -
     // this frame, and the reply on Dispatch every message to a session gets - so the stored
@@ -166,7 +164,7 @@ export function AgentRuntimeThread({
     const reported = new Set<string>();
     const withdrawnBody = (message: Message): string | undefined =>
       withdrawnFromSession(message.deliveries, sessionId) ? message.body : undefined;
-    const streamed = toThreadMessages(conversation).map((message) => {
+    const streamed = toThreadMessages(transcript).map((message) => {
       const turn = turns.get(message.id ?? "");
       const source = byID.get(turn?.dispatchMessageId ?? "");
       if (turn === undefined || source === undefined) return message;
@@ -241,7 +239,7 @@ export function AgentRuntimeThread({
     return [...streamed, ...dispatch].sort(
       (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
     );
-  }, [conversation, sessionId, stored, viewer]);
+  }, [streamedMessages, results, sessionId, stored, viewer]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to
   // another session - the shell mounts one of it per session - and a view that sleeps is
@@ -332,8 +330,6 @@ export function AgentRuntimeThread({
         sends={sends}
         sessionId={sessionId}
         stop={stop}
-        stopOutcome={stopOutcome}
-        stopUnavailable={stopUnavailable}
       />
     </AssistantRuntimeProvider>
   );

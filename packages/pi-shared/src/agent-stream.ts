@@ -181,6 +181,14 @@ const encoder = new TextEncoder();
  *  first adds a comma. */
 const REPLAY_ARRAY_BYTES = 2;
 
+const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
+
+interface ListedCommands {
+  readonly commands: readonly AgentStreamCommand[];
+  /** UTF-8 bytes of each prefix, including the commas between commands but not the brackets. */
+  readonly prefixBytes: readonly number[];
+}
+
 /** The UTF-8 bytes `value` serialises to, which is what NATS measures. */
 function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
@@ -503,16 +511,12 @@ export class AgentStreamPublisher {
   #watchedUntil = 0;
   /** The slash commands the session takes from Dispatch, capped and each name once, before the
    *  byte fit; undefined for a session whose host cannot run typed input, which publishes none. */
-  #listedCommands: readonly AgentStreamCommand[] | undefined;
+  #listedCommands: ListedCommands | undefined;
   /** The host-order prefix of `#listedCommands` that fits the replay, as last published. */
   #commands: readonly AgentStreamCommand[] | undefined;
   #commandsSeq = 0;
-  /** What the last fit was computed from, so a frame that changes neither the list nor the room
-   *  left for it does not walk every command again (`#fitCommands`). A running turn calls
-   *  `setContext` on every interval, and the answer there is the same list every time. */
-  #fitListed: readonly AgentStreamCommand[] | undefined;
-  #fitLimit = 0;
-  #fitEmptyBytes = 0;
+  /** The list that supplied the last fit, even if its prefix matched the previous list's. */
+  #fitListed: ListedCommands | undefined;
   /** The latest turn frame, absent until the owner first reports one. */
   #turn: AgentStreamTurnFrame | undefined;
   /** The session's model and thinking level, as last published; undefined until first read. */
@@ -584,6 +588,7 @@ export class AgentStreamPublisher {
     this.#watchedUntil = 0;
     this.#listedCommands = undefined;
     this.#commands = undefined;
+    this.#fitListed = undefined;
     this.#turn = undefined;
     this.#settings = undefined;
     this.#settingsJson = undefined;
@@ -620,13 +625,15 @@ export class AgentStreamPublisher {
   setCommands(subject: string, commands: readonly AgentStreamCommand[]): void {
     const seen = new Set<string>();
     const listed: AgentStreamCommand[] = [];
+    const prefixBytes = [0];
+    let bytes = 0;
     for (const command of commands) {
       if (listed.length >= AGENT_STREAM_LIMITS.commands) break;
       const name = command.name;
       if (name.length > AGENT_STREAM_LIMITS.commandNameChars) continue;
       if (!isTypableCommandName(name) || seen.has(name)) continue;
       seen.add(name);
-      listed.push({
+      const normalized: AgentStreamCommand = {
         name,
         source: command.source,
         ...(command.description !== undefined && {
@@ -636,9 +643,12 @@ export class AgentStreamPublisher {
           ),
         }),
         ...(command.terminalOnly === true && { terminalOnly: true as const }),
-      });
+      };
+      bytes += jsonBytes(normalized) + (listed.length === 0 ? 0 : 1);
+      prefixBytes.push(bytes);
+      listed.push(normalized);
     }
-    this.#listedCommands = listed;
+    this.#listedCommands = { commands: listed, prefixBytes };
     this.#fitCommands(subject);
   }
 
@@ -735,25 +745,39 @@ export class AgentStreamPublisher {
       this.#settings === undefined ? 0 : jsonBytes(this.#settingsFrame(this.#settings)) + 1;
     const context =
       this.#context === undefined ? 0 : jsonBytes(this.#contextFrame(this.#context)) + 1;
-    const limit = AGENT_STREAM_LIMITS.historyBytes - REPLAY_ARRAY_BYTES - turn - settings - context;
-    const emptyBytes = jsonBytes(this.#commandsFrame([], this.#seq + 1));
-    // The prefix that fits is a function of these three alone, so when none of them moved the
-    // answer is the list already kept and there is nothing to walk, serialise or publish.
-    const unchanged =
-      listed === this.#fitListed && limit === this.#fitLimit && emptyBytes === this.#fitEmptyBytes;
-    if (unchanged) return;
+    const emptyBytes = jsonBytes(this.#commandsFrame(EMPTY_COMMANDS, this.#seq + 1));
+    const limit =
+      AGENT_STREAM_LIMITS.historyBytes -
+      REPLAY_ARRAY_BYTES -
+      turn -
+      settings -
+      context -
+      emptyBytes;
+    const { commands, prefixBytes } = listed;
+    const previous = this.#commands;
+    const sameList = listed === this.#fitListed;
+    // Start at the last fit for this list. A small change in room usually leaves its length alone.
+    let count = sameList ? (previous?.length ?? 0) : commands.length;
+    while (count > 0 && (prefixBytes[count] ?? Infinity) > limit) count -= 1;
+    while (count < commands.length && (prefixBytes[count + 1] ?? Infinity) <= limit) count += 1;
     this.#fitListed = listed;
-    this.#fitLimit = limit;
-    this.#fitEmptyBytes = emptyBytes;
-    let bytes = emptyBytes;
-    const kept: AgentStreamCommand[] = [];
-    for (const command of listed) {
-      const cost = jsonBytes(command) + (kept.length === 0 ? 0 : 1);
-      if (bytes + cost > limit) break;
-      bytes += cost;
-      kept.push(command);
+    if (
+      previous?.length === count &&
+      (sameList ||
+        previous.every((command, index) => {
+          const next = commands[index];
+          return (
+            next !== undefined &&
+            command.name === next.name &&
+            command.source === next.source &&
+            command.description === next.description &&
+            command.terminalOnly === next.terminalOnly
+          );
+        }))
+    ) {
+      return;
     }
-    if (JSON.stringify(kept) === JSON.stringify(this.#commands)) return;
+    const kept = count === commands.length ? commands : commands.slice(0, count);
     this.#commands = kept;
     this.#seq += 1;
     this.#commandsSeq = this.#seq;

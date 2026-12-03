@@ -603,9 +603,11 @@ function SlashCommands({
   );
 }
 
-export interface StopControl {
-  readonly busy: boolean;
-  readonly press: () => void;
+export interface StopPresentation {
+  readonly control: { readonly busy: boolean; readonly press: () => void } | undefined;
+  /** A previous press's outcome can still be visible when the next turn offers Stop. */
+  readonly outcome: string | undefined;
+  readonly unavailable: string | undefined;
 }
 
 /**
@@ -636,8 +638,6 @@ export function AgentThread({
   sends,
   sessionId,
   stop,
-  stopOutcome,
-  stopUnavailable,
 }: {
   /** The slash commands the composer completes, beside the delivery modes it always offers;
    *  no command is offered while this is undefined or empty. */
@@ -679,9 +679,7 @@ export function AgentThread({
   sends: SessionSends;
   /** The session being read: what an upload from this composer belongs to. */
   sessionId: string;
-  stop?: StopControl | undefined;
-  stopOutcome?: string | undefined;
-  stopUnavailable?: string | undefined;
+  stop?: StopPresentation;
 }): ReactNode {
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
@@ -918,13 +916,13 @@ export function AgentThread({
             >
               Send
             </RefusableButton>
-            {stop === undefined ? null : (
+            {stop?.control === undefined ? null : (
               <RefusableButton
-                busy={stop.busy ? "Stopping…" : undefined}
+                busy={stop.control.busy ? "Stopping…" : undefined}
                 className="min-h-11 shrink-0"
                 look="secondary"
                 onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-                onPress={stop.press}
+                onPress={stop.control.press}
                 refusal={null}
               >
                 Stop
@@ -946,18 +944,18 @@ export function AgentThread({
           >
             {held ? placeholder : shownRefusal}
           </p>
-          {stopOutcome === undefined ? null : (
+          {stop?.outcome === undefined ? null : (
             <p
               className={`text-xs ${textMutedOnCanvas}`}
               data-testid="agent-stop-outcome"
               role="status"
             >
-              {stopOutcome}
+              {stop.outcome}
             </p>
           )}
-          {stopUnavailable === undefined ? null : (
+          {stop?.unavailable === undefined ? null : (
             <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
-              {stopUnavailable}
+              {stop.unavailable}
             </p>
           )}
         </ComposerPrimitive.Root>

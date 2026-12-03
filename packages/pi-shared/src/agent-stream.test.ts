@@ -519,6 +519,24 @@ describe("the session's turn state", () => {
     expect(encoder.encode(JSON.stringify(frames)).length).toBeLessThanOrEqual(
       AGENT_STREAM_LIMITS.historyBytes
     );
+
+    publisher.setTurn(SUBJECT, running);
+    const restored = publisher.replay("s1").frames;
+    const restoredCommands = restored.at(-1);
+    expect(restoredCommands).toMatchObject({ commands });
+    expect(published.slice(-2)).toEqual([
+      restored.find((frame) => frame.kind === "turn"),
+      restoredCommands,
+    ]);
+    expect(encoder.encode(JSON.stringify(restored)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+
+    const beforeIdle = published.length;
+    publisher.setTurn(SUBJECT, idle);
+    const unchanged = publisher.replay("s1").frames;
+    expect(published.slice(beforeIdle)).toEqual([unchanged.find((frame) => frame.kind === "turn")]);
+    expect(unchanged.at(-1)).toEqual(restoredCommands);
   });
 
   test("reset forgets the turn state, and the sequence keeps rising", () => {

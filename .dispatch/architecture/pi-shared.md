@@ -12,6 +12,8 @@ The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of
 `setTurn` numbers a changed state and publishes it only while a viewer is attached.
 `publishState` sends the retained frame when the caller arms a previously unwatched publisher.
 Replays put it after message history and before settings, context and commands.
-The command list keeps the prefix that fits after the turn frame and its separator take their UTF-8 bytes from the replay budget.
+The publisher measures the UTF-8 JSON bytes of each command prefix when it normalizes the list.
+When the replay tail changes size, it uses those totals to shorten or restore the prefix without
+serializing the commands again. Fitting publishes a new command frame only if the prefix changes.
 `reset` clears the slot without resetting the sequence counter.
 A publisher whose owner never calls `setTurn` sends no turn frames.

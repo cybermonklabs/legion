@@ -77,10 +77,7 @@ describe("the live conversation", () => {
   });
 
   test("each invalid turn frame of fixtures/agent-stream-stop.json is dropped and the thread is unchanged", () => {
-    const thread = applyFrames(EMPTY_CONVERSATION, [
-      message(1, "a1", 50, "Still here", false),
-      { kind: "turn", running: true, seq: 4, stoppable: true, turnId: "turn-1", v: 1 },
-    ]);
+    const thread = applyFrame(EMPTY_CONVERSATION, message(1, "a1", 50, "Still here", false));
     for (const { name, valid, value } of stop.turnFrames) {
       if (!valid) expect(applyFrame(thread, value), name).toBe(thread);
     }

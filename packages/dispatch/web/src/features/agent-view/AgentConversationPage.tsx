@@ -622,17 +622,18 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
-          stop={
-            status === "live" && turn?.running === true && turn.stoppable
-              ? {
-                  busy: stopPress !== null && stopPress.result === undefined,
-                  press: () => void onStop(turn.turnId),
-                }
-              : undefined
-          }
-          stopOutcome={stopOutcome}
-          stopUnavailable={stopUnavailable}
-          stored={stored.data ?? []}
+          stop={{
+            control:
+              status === "live" && turn?.running === true && turn.stoppable
+                ? {
+                    busy: stopPress !== null && stopPress.result === undefined,
+                    press: () => void onStop(turn.turnId),
+                  }
+                : undefined,
+            outcome: stopOutcome,
+            unavailable: stopUnavailable,
+          }}
+          stored={stored.data}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

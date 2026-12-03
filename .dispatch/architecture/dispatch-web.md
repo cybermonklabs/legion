@@ -69,9 +69,14 @@ The live view takes its Stop control from the session's newest valid `turn` fram
 the registry, the session kind, or assistant-ui's running state. `AgentConversationPage` sends
 the clicked frame's `turnId` through the write store on `stop:<session_id>`. It does not share the
 send line (`session:<session_id>`). The page keeps the stop result outside the replayed transcript.
+The prior outcome can stay visible when the next turn offers Stop. The transcript projection
+depends on the streamed messages and tool results, stored reads, session ID and viewer. Turn,
+settings, commands and context frames do not rebuild it.
 
 The stored conversation read supplies the `withdrawn_at` mark for each attempt to this session.
 The view shows the mark on the stored message or the streamed user turn that replaces it, using
-the same `dispatch:<id>` key. A stopped answer and the `message.withdrawn` event refresh that
-read. Send again creates a new message in the selected mode. The Inbox thread shows withdrawal
-instead of acceptance for the same attempt.
+the same `dispatch:<id>` key. A stopped answer refreshes that session's stored read. A
+`message.withdrawn` receipt refreshes the stopped session's read and any cached agent conversation
+containing the message ID as a root or reply. Issue message reads, or broadcast reads for an
+issue-less receipt, still refresh. Send again creates a new message in the selected mode. The Inbox
+thread shows withdrawal instead of acceptance for the same attempt.

@@ -300,7 +300,9 @@ type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
  * because a part type a future publisher adds would otherwise reach the library through a frame
  * this build did not know to refuse.
  */
-export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
+export function toThreadMessages(
+  state: Pick<AgentConversation, "messages" | "results">
+): KeyedMessage[] {
   return state.messages.map((message) => ({
     content: message.parts.flatMap<ThreadPart>((part) => {
       if (part.type === "text") return [{ text: part.text, type: "text" as const }];
@@ -555,7 +557,9 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
  * text alone (`isRenderableFrame`), every one of them: which of its lines the person wrote and
  * which the stream named is for `turnSaysBody` to tell, against the stored body.
  */
-export function dispatchTurns(state: AgentConversation): Map<string, DispatchTurn> {
+export function dispatchTurns(
+  state: Pick<AgentConversation, "messages">
+): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
     if (message.role === "user" && typeof message.dispatchMessageId === "string") {

@@ -325,20 +325,16 @@ function renderAgents({
       }
   );
   const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue({
-    accepted_as: null,
-    accepted_at: null,
+    ...messageDeliveryFields(),
     attempt: 2,
     created_at: recentAttemptAt,
     delivery: "steer",
-    duplicate: false,
     envelope_id: "envelope-2",
     error: null,
     message_id: "message-1",
     reply_id: null,
-    requested_by: null,
     session_id: "planner-session",
     state: "sent",
-    withdrawn_at: null,
   });
   // Dispatch's store of the viewer's agent state: a read answers it as it stands, and a write
   // changes it, so a read asked after a write - the one a write's answer asks again for a read it
