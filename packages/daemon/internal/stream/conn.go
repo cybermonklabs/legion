@@ -173,6 +173,9 @@ type Conn struct {
 	// generation is the launch the connection's hello was registered for (Hello.Generation),
 	// which each Answered it reads carries.
 	generation uint64
+	// fixCopy is the hello saying that the shim makes a fix's working copy and moves the task's,
+	// and echoes each (MakesFixCopy).
+	fixCopy bool
 	// modelTotals is the hello saying that the shim counts its launch's calls by model, and
 	// answers a read of them (ModelTotals).
 	modelTotals bool
@@ -552,6 +555,11 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
 }
+
+// MakesFixCopy is whether the shim's hello said that it makes a fix's working copy
+// (shimwire.Hello2.FixCopy). The listener sets it at the registration, before the connection
+// reaches the directory, and nothing writes it after.
+func (c *Conn) MakesFixCopy() bool { return c.fixCopy }
 
 // call is a request OMP answers with a response to the same command, successful, within the RPC
 // timeout.
