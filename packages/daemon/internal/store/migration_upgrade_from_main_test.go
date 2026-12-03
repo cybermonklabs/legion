@@ -218,13 +218,15 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // of the merge holds (20261129041016), the controller publication (20261201022639, beside
 // 20261201022640, which adds controllers.publication_revision), the done-by-checks and
 // merged-new-work migrations and then the task copies (20261202072600), whose list, written after
-// every other, is the last word of the check, and the mark of the line each run walks on
-// run_retros (20261201090000), which alters that table. Main has recorded none of the twelve, and
-// the upgrade applies all of them whatever main's newest version is: Store.apply asks each
-// migration whether its own version is recorded.
+// every other, is the last word of the check, the mark of the line each run walks on run_retros
+// (20261201090000), which alters that table, and the branch refusals (20261202160500). Main has
+// recorded none of the thirteen, and the upgrade applies all of them whatever main's newest
+// version is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion:   true,
+	dropMergeHoldsVersion: true,
+	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
+	branchRefusalsVersion:   true,
 	20261201022639:          true,
 	20261201022640:          true,
 	retroBesideMergeVersion: true,
