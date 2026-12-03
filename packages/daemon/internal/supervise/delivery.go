@@ -2555,11 +2555,12 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 // cause says so plainly rather than inventing one. dispatch://INFRA-3353's R2 keeps the note's
 // words as they were, so the record carries them whole (texts.CutTurnNoteRecord.Kept). The cause
 // can carry the runtime's own bytes, so it is made valid UTF-8 (validText), as RelaunchNote's is.
-// The record's death kind and its count of the pod's test database go beside the sentence as
-// fields (EndedWork.Death, TestDatabaseCounted), as the relaunch note states them.
+// The record's death kind, its count of the pod's test database, and R9's large-files step for a
+// disk eviction go beside the sentence as fields (EndedWork.Death, TestDatabaseCounted,
+// diskLargeFiles), as the relaunch note states them.
 func CutTurnNote(issue string, ended EndedWork) texts.CutTurnNoteRecord {
 	return texts.CutTurnNoteRecord{TaskHead: texts.TaskHead{Kind: texts.CutTurnNote, Issue: issue}, Cause: validText(ended.Cause),
-		Death: string(ended.Death), TestDatabaseCounted: ended.TestDatabaseCounted}
+		Death: string(ended.Death), TestDatabaseCounted: ended.TestDatabaseCounted, LargeFiles: diskLargeFiles(ended.Death)}
 }
 
 // SentAgainNote is the sent-again note of issue (texts.SentAgainNoteRecord), in front of a task a

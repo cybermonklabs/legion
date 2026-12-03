@@ -115,6 +115,14 @@ func TestPlainCauseADeathForMemoryOrDiskIsToldInTheRolesNextTaskBeforeTheRuntime
 			} else {
 				wantSaysNot(t, task, "\ndeath: ")
 			}
+			cut := partText(CutTurnNote(queuedClaim().Issue, ended))
+			if tc.cause.Kind == runtime.DeathDiskLimit || tc.cause.Kind == runtime.DeathDiskRequest {
+				wantSays(t, task, "\nlarge_files: "+texts.LargeFilesUnderTmpdir+"\n")
+				wantSays(t, cut, "\nlarge_files: "+texts.LargeFilesUnderTmpdir+"\n")
+			} else {
+				wantSaysNot(t, task, "large_files")
+				wantSaysNot(t, cut, "large_files")
+			}
 			if says := strings.Count(task, "reason: "+texts.OutOfMemoryReason) + strings.Count(task, "memory limit"); says > 1 {
 				t.Errorf("the relaunched role's task says %d times that its pod ran out of memory, want once at most: %q", says, task)
 			}
@@ -166,7 +174,7 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 	if want := h.relaunchNote(ended, true) + "\n\nimplement the plan"; next != want {
 		t.Errorf("the relaunched role is next sent %q, want the relaunch note and then its task: %q", next, want)
 	}
-	wantSays(t, next, "kind: relaunch-note\n", "\ndeath: disk_limit\n", "\ntask: true\n")
+	wantSays(t, next, "kind: relaunch-note\n", "\ndeath: disk_limit\n", "\nlarge_files: "+texts.LargeFilesUnderTmpdir+"\n", "\ntask: true\n")
 	wantSaysNot(t, next, "in_turn", "test_database_counted")
 }
 
@@ -208,7 +216,7 @@ func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) 
 					"its kind, and test_database_counted %v", ended, tc.testDatabaseCounted)
 			}
 			task := h.wantPrompts(2)[1].Message
-			wantSays(t, task, "\ndeath: disk_limit\n")
+			wantSays(t, task, "\ndeath: disk_limit\n", "\nlarge_files: "+texts.LargeFilesUnderTmpdir+"\n")
 			if tc.testDatabaseCounted {
 				wantSays(t, task, "\ntest_database_counted: true\n")
 			} else {

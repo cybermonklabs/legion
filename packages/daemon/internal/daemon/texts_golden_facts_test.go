@@ -900,6 +900,18 @@ var goldenKept = []goldenKeptOf{
 			}
 			return map[string]string{"relaunch.process_background_work": want["relaunch.process_background_work"]}
 		}},
+	{kind: texts.RelaunchNote, variants: []string{"plain-death"}, what: "where large files belong on either disk eviction: under $TMPDIR, on the issue's volume",
+		keptBy: "dispatch://INFRA-1117's R9",
+		keys:   []string{"large_files"},
+		values: func(map[string]string) map[string]string {
+			return map[string]string{"large_files": texts.LargeFilesUnderTmpdir}
+		}},
+	{kind: texts.CutTurnNote, variants: []string{"cut-turn-plain-death"}, what: "where large files belong on either disk eviction: under $TMPDIR, on the issue's volume",
+		keptBy: "dispatch://INFRA-1117's R9",
+		keys:   []string{"large_files"},
+		values: func(map[string]string) map[string]string {
+			return map[string]string{"large_files": texts.LargeFilesUnderTmpdir}
+		}},
 	{kind: texts.OutOfMemoryNote, what: "the pointer to the part of the worker skill to read before heavy work runs again, as main's note gave it",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-1229's R2",
 		keys:   []string{"read_before_heavy_work"},

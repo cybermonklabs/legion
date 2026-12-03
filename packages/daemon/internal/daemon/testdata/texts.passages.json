@@ -10116,48 +10116,6 @@
       "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
     },
     {
-      "kind": "relaunch-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "planner",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "relaunch-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "implementer",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "relaunch-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "tester",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "relaunch-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "reviewer",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "relaunch-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "merger",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "relaunch-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "architect",
-      "file": "go/architect-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
       "kind": "cut-turn-note",
       "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
       "reader": "planner",
@@ -10240,48 +10198,6 @@
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
-    },
-    {
-      "kind": "cut-turn-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "planner",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "cut-turn-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "implementer",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "cut-turn-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "tester",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "cut-turn-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "reviewer",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "cut-turn-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "merger",
-      "file": "go/worker-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
-    },
-    {
-      "kind": "cut-turn-note",
-      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
-      "reader": "architect",
-      "file": "go/architect-common.md",
-      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
     },
     {
       "kind": "sent-again-note",

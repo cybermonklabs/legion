@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // plainCause is the sentence the daemon tells a death by where the runtime read its cause
@@ -24,9 +25,10 @@ import (
 // volume, which it does not count. What either disk eviction asks of the role — what the
 // kubelet counted, the pod's test database among it where the pod kept that on a counted volume,
 // and where large files go — is no part of the sentence: the notes that tell the record state the
-// death's kind and that count (EndedWork.Death, TestDatabaseCounted), and the role's prompt says
-// what each asks (dispatch://INFRA-1117 R9, R11). The notices of a failed claim carry the sentence
-// alone, since their reader is not the role.
+// death's kind, that count, and R9's large-files step as fields (EndedWork.Death,
+// TestDatabaseCounted, diskLargeFiles), and the role's prompt says what each asks
+// (dispatch://INFRA-1117 R9, R11). The notices of a failed claim carry the sentence alone, since
+// their reader is not the role.
 //
 // The memory limit's sentence is the one statement the role's next task makes that its pod ran
 // out of memory: it says what the out-of-memory note's reason says, that the container that runs
@@ -44,6 +46,16 @@ func plainCause(cause runtime.DeathCause) string {
 			plainSize(cause.Use) + " of its own disk, outside $TMPDIR, more than its " + plainSize(cause.Request) + " ephemeral storage request"
 	case runtime.DeathDiskLimit:
 		return plainEvicted + "because its container's own disk, outside $TMPDIR, passed its " + plainSize(cause.Limit) + " limit"
+	}
+	return ""
+}
+
+// diskLargeFiles is R9's kept step (texts.LargeFilesUnderTmpdir) for either disk eviction
+// (runtime.DeathDiskLimit or runtime.DeathDiskRequest), and "" for every other death
+// (dispatch://INFRA-1117 R9, kept as a field by dispatch://INFRA-3686 R8).
+func diskLargeFiles(kind runtime.DeathCauseKind) string {
+	if kind == runtime.DeathDiskLimit || kind == runtime.DeathDiskRequest {
+		return texts.LargeFilesUnderTmpdir
 	}
 	return ""
 }

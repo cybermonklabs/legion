@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // Where the plain sentence of a death stands in the role's next task (dispatch://INFRA-1117 R9,
@@ -70,6 +71,11 @@ func TestPlainCauseTheCauseSentenceStandsBeforeTheRuntimesDetailWhereverTheTaskO
 				t.Errorf("the relaunch note's cause is %q, want it to open with %q and then the runtime's detail", ended.Cause, cause.lead)
 			}
 			wantSays(t, task, "\ndeath: "+string(cause.cause.Kind)+"\n")
+			if cause.cause.Kind == runtime.DeathDiskLimit || cause.cause.Kind == runtime.DeathDiskRequest {
+				wantSays(t, task, "\nlarge_files: "+texts.LargeFilesUnderTmpdir+"\n")
+			} else {
+				wantSaysNot(t, task, "large_files")
+			}
 			wantSaysNot(t, task, "in_turn", "Keep large files")
 		})
 	}

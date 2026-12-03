@@ -2384,7 +2384,7 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1060",
-      "text": "kind: relaunch-note\nissue: ALPHA-1060\ncause: the kubelet evicted the pod tfebhzexx bppci oobehwtyb cdtp\ndeath: disk_limit\ntest_database_counted: true\nin_turn: true\ntask_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone\ntask: true"
+      "text": "kind: relaunch-note\nissue: ALPHA-1060\ncause: the kubelet evicted the pod tfebhzexx bppci oobehwtyb cdtp\ndeath: disk_limit\ntest_database_counted: true\nlarge_files: under_tmpdir_on_issue_volume\nin_turn: true\ntask_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone\ntask: true"
     },
     {
       "kind": "relaunch-note",
@@ -2394,7 +2394,7 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2060",
-      "text": "kind: relaunch-note\nissue: BRAVO-2060\ncause: the kubelet evicted the pod viowcvqo zjanqbb wspco ctnvp y\ndeath: disk_request\nin_turn: true\ntask_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone\ntask: true"
+      "text": "kind: relaunch-note\nissue: BRAVO-2060\ncause: the kubelet evicted the pod viowcvqo zjanqbb wspco ctnvp y\ndeath: disk_request\nlarge_files: under_tmpdir_on_issue_volume\nin_turn: true\ntask_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone\ntask: true"
     },
     {
       "kind": "cut-turn-note",
@@ -2476,13 +2476,13 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1060",
-      "text": "kind: cut-turn-note\nissue: ALPHA-1060\ndeath: disk_limit\ntest_database_counted: true\nYour previous turn on this task was interrupted. Your process ended because the kubelet evicted the pod tfebhzexx bppci oobehwtyb cdtp. Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. So the subagents and background jobs of that turn are gone. Every other subagent and background job that you started in that process is gone too. No result of that work will come to you. Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task.",
+      "text": "kind: cut-turn-note\nissue: ALPHA-1060\ndeath: disk_limit\ntest_database_counted: true\nlarge_files: under_tmpdir_on_issue_volume\nYour previous turn on this task was interrupted. Your process ended because the kubelet evicted the pod tfebhzexx bppci oobehwtyb cdtp. Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. So the subagents and background jobs of that turn are gone. Every other subagent and background job that you started in that process is gone too. No result of that work will come to you. Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task.",
       "spans": [
         {
           "part": "kept",
           "kept_by": "dispatch://INFRA-3353's R2",
-          "start": 84,
-          "end": 637
+          "start": 126,
+          "end": 679
         }
       ]
     },
@@ -2494,13 +2494,13 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2060",
-      "text": "kind: cut-turn-note\nissue: BRAVO-2060\ndeath: disk_request\nYour previous turn on this task was interrupted. Your process ended because the kubelet evicted the pod viowcvqo zjanqbb wspco ctnvp y. Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. So the subagents and background jobs of that turn are gone. Every other subagent and background job that you started in that process is gone too. No result of that work will come to you. Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task.",
+      "text": "kind: cut-turn-note\nissue: BRAVO-2060\ndeath: disk_request\nlarge_files: under_tmpdir_on_issue_volume\nYour previous turn on this task was interrupted. Your process ended because the kubelet evicted the pod viowcvqo zjanqbb wspco ctnvp y. Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. So the subagents and background jobs of that turn are gone. Every other subagent and background job that you started in that process is gone too. No result of that work will come to you. Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task.",
       "spans": [
         {
           "part": "kept",
           "kept_by": "dispatch://INFRA-3353's R2",
-          "start": 58,
-          "end": 611
+          "start": 100,
+          "end": 653
         }
       ]
     },

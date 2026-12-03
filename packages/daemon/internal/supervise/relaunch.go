@@ -31,6 +31,9 @@ func RelaunchNote(issue string, ended EndedWork, task bool) texts.RelaunchNoteRe
 //     cause opens with that sentence, and that a disk limit it passed counted the pod's test
 //     database (EndedWork.Death, TestDatabaseCounted), which the role's prompt reads for what a disk
 //     eviction asks of it;
+//   - large_files: where large files belong on either disk eviction (disk_limit or disk_request,
+//     texts.LargeFilesUnderTmpdir), kept as a field for dispatch://INFRA-1117 R9 by
+//     dispatch://INFRA-3686 R8;
 //   - in_turn: a turn was cut off. A record of the task's turn with no turn running is one whose
 //     let-go's own decision took the task back while the claim was in no turn, as from a turn
 //     that ended before its prompt's result came (recordEnd): the task's turn is the one cut off,
@@ -70,6 +73,7 @@ func (e EndedWork) Facts(task bool) texts.RelaunchFacts {
 		Cause:               validText(e.Cause),
 		Death:               string(e.Death),
 		TestDatabaseCounted: e.TestDatabaseCounted,
+		LargeFiles:          diskLargeFiles(e.Death),
 		InTurn:              e.Turn || e.TaskTurn,
 		TaskTurn:            task && e.TaskTurn,
 		Stopped:             stopped,

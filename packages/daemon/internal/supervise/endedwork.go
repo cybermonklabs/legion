@@ -373,8 +373,9 @@ const (
 // what ended the process and its number before the runtime's detail (dispatch://INFRA-1117 R9).
 // What a disk eviction asks of the role — what the kubelet counted, the pod's test database among
 // it where the pod kept that on a counted volume, and where the role's large files belong (R9,
-// R11) — is no part of the cause: the notes state the death's kind and that count beside it
-// (EndedWork.Death, TestDatabaseCounted), and the role's prompt says what each means.
+// R11) — is no part of the cause: the notes state the death's kind, that count, and R9's
+// large-files step as fields beside it (EndedWork.Death, TestDatabaseCounted, diskLargeFiles), and
+// the role's prompt says what each means.
 func endDied(observation runtime.Observation) string {
 	account := strconv.Quote(deathAccount(observation))
 	plain := plainCause(observation.Cause)

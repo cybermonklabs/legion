@@ -17,12 +17,14 @@ type RelaunchNoteRecord struct {
 // CutTurnNoteRecord is the note in front of a task that a let-go took back from a turn its process
 // could not finish (supervise's CutTurnNote). dispatch://INFRA-3353's R2 keeps the note word
 // for word, so the note is its Kept sentence and its cause is no field of its own: the sentence
-// names it. Death and TestDatabaseCounted are the claim's record's, as a relaunch note states them
-// (RelaunchFacts), where that record is of a death the daemon tells in plain words.
+// names it. Death, TestDatabaseCounted and LargeFiles are the claim's record's, as a relaunch note
+// states them (RelaunchFacts), where that record is of a death the daemon tells in plain words
+// (LargeFiles for either disk eviction: dispatch://INFRA-1117 R9, kept by dispatch://INFRA-3686 R8).
 type CutTurnNoteRecord struct {
 	TaskHead
 	Death               string `json:"death,omitempty"`
 	TestDatabaseCounted bool   `json:"test_database_counted,omitempty"`
+	LargeFiles          string `json:"large_files,omitempty"`
 	// Cause is why the process ended, in the claim's record's words (supervise.EndedWork.Cause),
 	// empty where the record names no cause.
 	Cause string `json:"-"`

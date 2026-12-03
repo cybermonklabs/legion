@@ -210,7 +210,7 @@ var goldenSteps = []goldenStep{
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "planner, implementer, tester, reviewer, merger"},
 	{texts.OutOfMemoryNote, "The work that filled the pod can be another role's, not yours.", "architect"},
 	{texts.OutOfMemoryNote, "An issue pod runs no heavy build and no whole test suite, so read skill://legion-worker/references/tools.md before you run such work again, and send it to CI on the pull request or where your deployment's instructions say.", "architect"},
-	// Main's notes of a disk eviction behind its plain sentence (supervise/plain_cause.go:diskTask,
+	// Main's notes of a disk limit eviction behind its plain sentence (supervise/plain_cause.go:
 	// diskLimitCounts, testDatabaseCounts), which both the relaunch note's cause and the cut-turn
 	// note's sentence carried (endDied), and main's sentence of a task sent again to a process a
 	// read found running (supervise/delivery.go:sentAgainTask).
@@ -218,14 +218,10 @@ var goldenSteps = []goldenStep{
 	{texts.RelaunchNote, "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.", "architect"},
 	{texts.RelaunchNote, "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.", "planner, implementer, tester, reviewer, merger"},
 	{texts.RelaunchNote, "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.", "architect"},
-	{texts.RelaunchNote, "Keep large files under $TMPDIR, on the issue's volume.", "planner, implementer, tester, reviewer, merger"},
-	{texts.RelaunchNote, "Keep large files under $TMPDIR, on the issue's volume.", "architect"},
 	{texts.CutTurnNote, "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.", "planner, implementer, tester, reviewer, merger"},
 	{texts.CutTurnNote, "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.", "architect"},
 	{texts.CutTurnNote, "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.", "planner, implementer, tester, reviewer, merger"},
 	{texts.CutTurnNote, "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.", "architect"},
-	{texts.CutTurnNote, "Keep large files under $TMPDIR, on the issue's volume.", "planner, implementer, tester, reviewer, merger"},
-	{texts.CutTurnNote, "Keep large files under $TMPDIR, on the issue's volume.", "architect"},
 	{texts.SentAgainNote, "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.", "planner, implementer, tester, reviewer, merger"},
 	{texts.SentAgainNote, "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.", "architect"},
 	{texts.SentAgainNote, "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.", "controller"},
