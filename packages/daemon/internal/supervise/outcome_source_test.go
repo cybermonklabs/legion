@@ -220,21 +220,16 @@ func TestOutcomeSourceHoldsThePolicyAtItsSites(t *testing.T) {
 			}
 		}
 		for _, name := range chargeFunctions {
-			switch name {
-			case "chargePrompt", "chargeTake", "relaunchAfterFailure":
-				continue // These entry points delegate the write to a charge function.
-			}
-			if !wrote[name] {
+			if !wrote[name] && name != "relaunchAfterFailure" {
 				t.Errorf("the charge function %s writes no budget counter: this test reads the charge functions by name, and that one has moved", name)
 			}
 		}
 	})
 }
 
-// chargeFunctions are the entry points and bodies that charge a budget.
-// chargePrompt and chargeTake count through chargePromptBudget, and relaunchAfterFailure
-// counts through chargeLaunch.
-var chargeFunctions = []string{"chargePrompt", "chargeDeath", "relaunchAfterFailure", "chargeLaunch", "chargeTake", "chargePromptBudget"}
+// chargeFunctions are the functions that charge a budget. Each asks Charges itself, and
+// relaunchAfterFailure counts through chargeLaunch and writes no counter of its own.
+var chargeFunctions = []string{"chargePrompt", "chargeDeath", "relaunchAfterFailure", "chargeLaunch", "chargeTake"}
 
 // budgetResets are the functions besides the charge functions that may write a budget counter, and
 // each may write one only back down: to zero, or to the answer of Budgets.OneAttemptLeft, which

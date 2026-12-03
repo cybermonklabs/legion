@@ -3,7 +3,6 @@ package supervise
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"time"
 
@@ -372,26 +371,15 @@ func (m *Machine) turnOpen() bool {
 // retirement's end and fails the claim over its live process, the failure written before that
 // process is stopped (fail), so a failure the store refuses stops nothing.
 func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
-	return m.chargePromptBudget(ctx, o, nil, nil)
-}
-
-// chargeTake uses the prompt budgets but records the take wait and its bound.
-func (m *Machine) chargeTake(ctx context.Context, o runtime.Outcome, wait, why string) error {
-	w, reason := slog.String("wait", wait), slog.String("why", why)
-	return m.chargePromptBudget(ctx, o, []slog.Attr{w, reason}, []slog.Attr{w, slog.Duration("bound", m.chargeBound(wait)), reason})
-}
-
-func (m *Machine) chargePromptBudget(ctx context.Context, o runtime.Outcome, waived, charged []slog.Attr) error {
-	attrs := [7]slog.Attr{slog.String("outcome", string(o))}
 	if !Charges(o) {
-		m.log.LogAttrs(context.Background(), slog.LevelInfo, "supervise: the turn's outcome charges nothing", append(attrs[:1], waived...)...)
+		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))
 		return nil
 	}
 	failures := m.claim.Budgets.PromptFailures + 1
 	if failures < m.deps.Limits.PromptFailures {
 		m.claim.Budgets.PromptFailures = failures
-		line := append(append(attrs[:1], charged...), slog.Int("promptFailures", failures), slog.Int("limit", m.deps.Limits.PromptFailures))
-		m.log.LogAttrs(context.Background(), slog.LevelWarn, promptFailureLine, line...)
+		m.log.Warn("supervise: prompt failure", "outcome", string(o), "promptFailures", failures,
+			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
 	if m.held != nil {
@@ -410,8 +398,8 @@ func (m *Machine) chargePromptBudget(ctx context.Context, o runtime.Outcome, wai
 		}
 	}
 	m.claim.Budgets.PromptRetires = retires
-	line := append(append(attrs[:1], charged...), slog.Int("promptFailures", failures), slog.Int("relaunchCycle", retires), slog.Int("limit", m.deps.Limits.PromptRetires))
-	m.log.LogAttrs(context.Background(), slog.LevelWarn, promptRetiredLine, line...)
+	m.log.Warn("supervise: retired after prompt failures", "outcome", string(o), "promptFailures", failures,
+		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
 	if last {
 		m.claim.Budgets.PromptFailures = failures
 		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
@@ -424,6 +412,45 @@ const (
 	promptFailureLine = "supervise: prompt failure"
 	promptRetiredLine = "supervise: retired after prompt failures"
 )
+
+// chargeTake uses the prompt budgets but records the take wait and its bound.
+func (m *Machine) chargeTake(ctx context.Context, o runtime.Outcome, wait, why string) error {
+	if !Charges(o) {
+		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o), "wait", wait, "why", why)
+		return nil
+	}
+	failures := m.claim.Budgets.PromptFailures + 1
+	if failures < m.deps.Limits.PromptFailures {
+		m.claim.Budgets.PromptFailures = failures
+		m.log.Warn(promptFailureLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why,
+			"promptFailures", failures, "limit", m.deps.Limits.PromptFailures)
+		return m.persist(ctx)
+	}
+	if m.held != nil {
+		return m.suspendHeld(ctx)
+	}
+	retires := m.claim.Budgets.PromptRetires + 1
+	last := retires >= m.deps.Limits.PromptRetires
+	if last {
+		m.recordEnd(ctx, endRetired)
+	} else {
+		if err := m.checkLaunch(ctx); err != nil {
+			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
+		}
+		if err := m.suspendProcess(ctx, endRetired); err != nil {
+			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
+		}
+	}
+	m.claim.Budgets.PromptRetires = retires
+	m.log.Warn(promptRetiredLine, "outcome", string(o), "wait", wait, "bound", m.chargeBound(wait), "why", why,
+		"promptFailures", failures, "relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
+	if last {
+		m.claim.Budgets.PromptFailures = failures
+		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+	}
+	m.claim.Budgets.PromptFailures = 0
+	return m.launch(ctx, noEnd)
+}
 
 func (m *Machine) chargeBound(wait string) time.Duration {
 	switch wait {
