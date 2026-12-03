@@ -2736,7 +2736,7 @@ The next step, "Check the Dispatch SQL and pgx baselines only shrink", fetches t
 It normally refuses new SQL baseline entries for existing rules, increased counts and additions to the pgx `platform` and `baseline` lists.
 It also refuses exact pgx globs for files that do not exist or import no pgx.
 Remove the glob in the same change that removes the file or its last pgx import.
-It refuses a SQL baseline line if its count exceeds the holder's sites at the head or the holder has no sites.
+It refuses a SQL baseline line if its count exceeds the holder's sites at the head, if it names a table the holder no longer writes, or if the holder has no sites.
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
 If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
 Merge `main` forward, then run the same command again.

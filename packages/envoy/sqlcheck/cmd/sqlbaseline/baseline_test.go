@@ -46,6 +46,8 @@ func gitTest(t *testing.T, root string, args ...string) string {
 func TestTheBaselineOnlyShrinks(t *testing.T) {
 	const registry = "package sqlcheck\nconst placeRule = \"place\"\nconst ownerRule = \"owner\"\n"
 	const oldLine = "place func Handle sites=2 writes=entries\n"
+	const ownerLine = "owner func Handle sites=1 writes=agent_tokens\n"
+	const widerOwnerLine = "owner func Handle sites=1 writes=agent_tokens,comments\n"
 	config := func(platform, baseline string) string {
 		return `linters:
   settings:
@@ -61,12 +63,18 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 ` + baseline
 	}
 	for _, tc := range []struct {
-		name, baseRegistry, oldLine, headLine, moved, platform, baseline, want string
+		name, baseRegistry, oldLine, oldMoved, headLine, moved, platform, baseline, want string
 	}{
 		{name: "new line", baseRegistry: registry, oldLine: oldLine, headLine: oldLine + "place func Other sites=1 writes=\n", want: "new baseline line"},
 		{name: "raised count", baseRegistry: registry, oldLine: oldLine, headLine: "place func Handle sites=3 writes=entries\n", want: "site count rose from 2 to 3"},
 		{name: "new write target", baseRegistry: registry, oldLine: oldLine, headLine: "place func Handle sites=2 writes=entries,logs\n", want: "new baseline line"},
 		{name: "lowered count", baseRegistry: registry, oldLine: oldLine, headLine: "place func Handle sites=1 writes=entries\n"},
+		{name: "narrowed writes", baseRegistry: registry, oldLine: widerOwnerLine, headLine: ownerLine},
+		{name: "widened owner writes", baseRegistry: registry, oldLine: ownerLine, headLine: widerOwnerLine, want: "new baseline line"},
+		{name: "one allowance cannot cover two narrowed lines", baseRegistry: registry, oldLine: widerOwnerLine, headLine: ownerLine,
+			moved: "owner func Handle sites=1 writes=comments\n", want: "new baseline line"},
+		{name: "an overlapping allowance can be reassigned", baseRegistry: registry, oldLine: widerOwnerLine, oldMoved: ownerLine,
+			headLine: ownerLine, moved: "owner func Handle sites=1 writes=comments\n"},
 		{name: "moved holder", baseRegistry: registry, oldLine: oldLine, moved: oldLine},
 		{name: "duplicate holder in a new file", baseRegistry: registry, oldLine: oldLine, headLine: oldLine, moved: oldLine, want: "new baseline line"},
 		{name: "initial registry absent", headLine: oldLine},
@@ -83,18 +91,22 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 				put(t, r, registryPath, tc.baseRegistry)
 			}
 			const first = tables.BaselineDir + "/api.txt"
+			const second = tables.BaselineDir + "/moved/handler.txt"
 			put(t, r, first, tc.oldLine)
+			if tc.oldMoved != "" {
+				put(t, r, second, tc.oldMoved)
+			}
 			put(t, r, boundariesPath, config("", ""))
 			gitTest(t, r, "add", ".")
 			// Create a base commit object without making or changing a branch.
 			base := gitTest(t, r, "commit-tree", gitTest(t, r, "write-tree"), "-m", "base")
 			put(t, r, first, tc.headLine)
 			if tc.moved != "" {
-				file := "moved/handler.txt"
+				file := second
 				if strings.HasPrefix(tc.moved, "owner function") {
-					file = "functions.txt"
+					file = tables.BaselineDir + "/functions.txt"
 				}
-				put(t, r, tables.BaselineDir+"/"+file, tc.moved)
+				put(t, r, file, tc.moved)
 			}
 			put(t, r, boundariesPath, config(tc.platform, tc.baseline))
 			var out bytes.Buffer

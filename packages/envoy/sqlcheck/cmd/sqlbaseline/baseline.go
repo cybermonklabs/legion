@@ -105,10 +105,17 @@ func updateFiles(dir string, existing, current baselineFiles, init string, all, 
 				actual, needed := current[name][key]
 				if !needed {
 					delete(after, key)
-				} else {
-					allowance.Sites = min(allowance.Sites, actual.Sites)
-					after[key] = allowance
+					continue
 				}
+				writes := intersectWrites(allowance.Writes, actual.Writes)
+				if key.Rule == "owner" && len(writes) == 0 {
+					// An owner line without a write is not a valid allowance.
+					delete(after, key)
+					continue
+				}
+				allowance.Sites = min(allowance.Sites, actual.Sites)
+				allowance.Writes = writes
+				after[key] = allowance
 			}
 		}
 		text := tables.FormatBaseline(after)
@@ -133,6 +140,24 @@ func updateFiles(dir string, existing, current baselineFiles, init string, all, 
 		}
 	}
 	return nil
+}
+
+// intersectWrites keeps the allowed tables that the holder still writes.
+// Both lists are sorted, and the original allowance must remain unchanged.
+func intersectWrites(allowed, actual []string) []string {
+	for i, table := range allowed {
+		if _, found := slices.BinarySearch(actual, table); found {
+			continue
+		}
+		kept := append(make([]string, 0, len(allowed)-1), allowed[:i]...)
+		for _, table := range allowed[i+1:] {
+			if _, found := slices.BinarySearch(actual, table); found {
+				kept = append(kept, table)
+			}
+		}
+		return kept
+	}
+	return allowed
 }
 
 func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdmission) error {
@@ -269,14 +294,24 @@ func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFile
 	for file, lines := range head {
 		for key, allowance := range lines {
 			current, kept := scanned[file][key]
-			if kept && allowance.Sites == current.Sites {
+			// -baseline only removes writes, so equal lengths mean equal lists.
+			if kept && allowance.Sites == current.Sites && len(allowance.Writes) == len(current.Writes) {
 				continue
 			}
 			location := fmt.Sprintf("%s: %s %s %s", filepath.Join(dir, file), key.Rule, key.Kind, key.Name)
 			if !kept {
 				findings = append(findings, fmt.Sprintf("%s: baseline count %d, head count 0 (no matching sites)", location, allowance.Sites))
-			} else {
+			} else if allowance.Sites != current.Sites {
 				findings = append(findings, fmt.Sprintf("%s: baseline count %d, head count %d", location, allowance.Sites, current.Sites))
+			}
+			if len(allowance.Writes) > len(current.Writes) {
+				stale := make([]string, 0, len(allowance.Writes)-len(current.Writes))
+				for _, table := range allowance.Writes {
+					if _, found := slices.BinarySearch(current.Writes, table); !found {
+						stale = append(stale, table)
+					}
+				}
+				findings = append(findings, fmt.Sprintf("%s: baseline lists tables the holder no longer writes: %s", location, strings.Join(stale, ", ")))
 			}
 		}
 	}
@@ -428,79 +463,153 @@ func readRegistry(data []byte) (map[string]bool, error) {
 	return names, nil
 }
 
-func compareFiles(before, after baselineFiles, baseRules map[string]bool, repo fs.FS, admission fileAdmission) error {
-	type key struct {
-		tables.BaselineKey
-		writes string
+type baselineEntry struct {
+	file string
+	tables.Allowance
+}
+
+// coversWrites reports whether every needed table is in the sorted allowance.
+func coversWrites(allowed, needed []string) bool {
+	if len(needed) > len(allowed) {
+		return false
 	}
-	type entry struct {
-		file  string
-		sites int
+	for _, table := range needed {
+		i, found := slices.BinarySearch(allowed, table)
+		if !found {
+			return false
+		}
+		allowed = allowed[i+1:]
 	}
-	group := func(files baselineFiles) map[key][]entry {
-		counts := make(map[key][]entry)
-		for file, b := range files {
-			for k, a := range b {
-				id := key{k, strings.Join(a.Writes, ",")}
-				counts[id] = append(counts[id], entry{file, a.Sites})
+	return true
+}
+
+// matchBaselineEntries assigns each head line to at most one base line, with
+// zero for an extra. A match stores the base index plus one.
+func matchBaselineEntries(base, head []baselineEntry, candidates []bool, matches []int) {
+	clear(matches)
+	if len(base) == 0 {
+		return
+	}
+	type slot struct {
+		head int // Head index plus one, or zero if unused.
+		seen int // Try each slot once per search.
+	}
+	var one [1]slot
+	slots := slices.Grow(one[:0], len(base))[:len(base)]
+	attempt := 0
+	var claim func(int, bool) bool
+	claim = func(i int, requireSites bool) bool {
+		line := head[i]
+		for j, old := range base {
+			slot := &slots[j]
+			if slot.seen == attempt || (requireSites && line.Sites > old.Sites) || !coversWrites(old.Writes, line.Writes) {
+				continue
+			}
+			slot.seen = attempt
+			// A broader allowance may be the only match for another line.
+			// Move its current match if another base line can cover it.
+			if slot.head != 0 {
+				other := slot.head - 1
+				if !claim(other, head[other].Sites <= old.Sites) {
+					continue
+				}
+			}
+			slot.head = i + 1
+			matches[i] = j + 1
+			return true
+		}
+		return false
+	}
+	// Give lines that cannot use the exception first claim on the base.
+	// For each group, match writes and count before looking for writes-only
+	// matches, which report count increases instead of admitting them.
+	for _, candidate := range [...]bool{false, true} {
+		if candidate && len(candidates) == 0 {
+			break
+		}
+		for _, requireSites := range [...]bool{true, false} {
+			for i := range head {
+				if matches[i] != 0 || (len(candidates) != 0 && candidates[i]) != candidate {
+					continue
+				}
+				attempt++
+				claim(i, requireSites)
 			}
 		}
-		for _, entries := range counts {
-			slices.SortFunc(entries, func(a, b entry) int {
-				if a.sites != b.sites {
-					return b.sites - a.sites
+	}
+}
+
+func compareFiles(before, after baselineFiles, baseRules map[string]bool, repo fs.FS, admission fileAdmission) error {
+	group := func(files baselineFiles) map[tables.BaselineKey][]baselineEntry {
+		groups := make(map[tables.BaselineKey][]baselineEntry)
+		for file, b := range files {
+			for key, allowance := range b {
+				groups[key] = append(groups[key], baselineEntry{file, allowance})
+			}
+		}
+		for _, entries := range groups {
+			slices.SortFunc(entries, func(a, b baselineEntry) int {
+				if a.Sites != b.Sites {
+					return b.Sites - a.Sites
 				}
 				return strings.Compare(a.file, b.file)
 			})
 		}
-		return counts
+		return groups
 	}
 	old, new := group(before), group(after)
 	holders := changedHolders{repo: repo, files: admission.files}
 	var findings, admitted []string
+	var matches []int
+	var candidates []bool
 	for k, head := range new {
 		if !baseRules[k.Rule] {
 			continue // A rule can add its first lines only on the change that registers it.
 		}
 		base := old[k]
-		// Use existing allowances for entries that cannot use the PR exception first.
-		// Only a net new line can be admitted, never a higher count on an existing line.
-		extras := len(head) - len(base)
-		var candidates []entry
-		used := 0
-		check := func(line entry, canAdd bool) {
-			if used < len(base) && line.sites <= base[used].sites {
-				used++
-				return
-			}
-			if canAdd && extras > 0 {
-				extras--
-				admitted = append(admitted, fmt.Sprintf("%s: %s %s %s sites=%d writes=%s", line.file, k.Rule, k.Kind, k.Name, line.sites, k.writes))
-				return
-			}
-			location := fmt.Sprintf("%s: %s %s %s writes=%s", line.file, k.Rule, k.Kind, k.Name, k.writes)
-			if used >= len(base) {
-				findings = append(findings, location+": new baseline line")
-			} else {
-				findings = append(findings, fmt.Sprintf("%s: site count rose from %d to %d", location, base[used].sites, line.sites))
-				used++
-			}
-		}
-		for _, line := range head {
-			if extras > 0 && !slices.ContainsFunc(base, func(b entry) bool { return b.file == line.file }) {
-				ok, err := holders.contains(line.file, k.BaselineKey)
+		matches = slices.Grow(matches[:0], len(head))[:len(head)]
+		matchBaselineEntries(base, head, nil, matches)
+		candidates = candidates[:0]
+		if len(admission.files) > 0 && slices.Contains(matches, 0) {
+			// Prefer covering lines that cannot use the PR exception. Only
+			// unmatched lines can need it, never an increased count.
+			for i, line := range head {
+				if slices.ContainsFunc(base, func(old baselineEntry) bool {
+					return old.file == line.file && coversWrites(old.Writes, line.Writes)
+				}) {
+					continue
+				}
+				ok, err := holders.contains(line.file, k)
 				if err != nil {
 					return err
 				}
 				if ok {
-					candidates = append(candidates, line)
-					continue
+					if len(candidates) == 0 {
+						candidates = slices.Grow(candidates, len(head))[:len(head)]
+						clear(candidates)
+					}
+					candidates[i] = true
 				}
 			}
-			check(line, false)
+			if len(candidates) != 0 && len(base) != 0 {
+				matchBaselineEntries(base, head, candidates, matches)
+			}
 		}
-		for _, line := range candidates {
-			check(line, true)
+		for i, line := range head {
+			match := matches[i]
+			if match != 0 && line.Sites <= base[match-1].Sites {
+				continue
+			}
+			writes := strings.Join(line.Writes, ",")
+			switch {
+			case match != 0:
+				findings = append(findings, fmt.Sprintf("%s: %s %s %s writes=%s: site count rose from %d to %d",
+					line.file, k.Rule, k.Kind, k.Name, writes, base[match-1].Sites, line.Sites))
+			case len(candidates) != 0 && candidates[i]:
+				admitted = append(admitted, fmt.Sprintf("%s: %s %s %s sites=%d writes=%s", line.file, k.Rule, k.Kind, k.Name, line.Sites, writes))
+			default:
+				findings = append(findings, fmt.Sprintf("%s: %s %s %s writes=%s: new baseline line", line.file, k.Rule, k.Kind, k.Name, writes))
+			}
 		}
 	}
 	slices.Sort(findings)
