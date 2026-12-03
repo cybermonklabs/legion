@@ -182,11 +182,11 @@ func (f *fakeGitHubApp) handler(t *testing.T) http.Handler {
 				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
 			}
 			dispatchDigest := sha256.New()
-			fmt.Fprintf(dispatchDigest, "architecture\x00%s\x00", subSHA)
+			_, _ = fmt.Fprintf(dispatchDigest, "architecture\x00%s\x00", subSHA)
 			if repo.ciChecks != nil {
 				sum := sha256.Sum256([]byte(*repo.ciChecks))
 				blobSHA := "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
-				fmt.Fprintf(dispatchDigest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				_, _ = fmt.Fprintf(dispatchDigest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
 				entries = append(entries, map[string]any{
 					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(*repo.ciChecks),
 				})

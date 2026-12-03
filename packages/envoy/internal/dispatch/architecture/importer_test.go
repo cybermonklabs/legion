@@ -327,14 +327,14 @@ func (f *fakeSource) handler() http.Handler {
 			entries := []map[string]any{}
 			digest := sha256.New()
 			if !repo.noArchDir {
-				fmt.Fprintf(digest, "architecture\x00%s\x00", subSHA)
+				_, _ = fmt.Fprintf(digest, "architecture\x00%s\x00", subSHA)
 				entries = append(entries, map[string]any{
 					"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA,
 				})
 			}
 			if repo.ciChecks != nil {
 				blobSHA := ciChecksBlobSHA(*repo.ciChecks)
-				fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
 				entries = append(entries, map[string]any{
 					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(*repo.ciChecks),
 				})
@@ -2217,10 +2217,10 @@ func (b *movingBranch) handler() http.Handler {
 				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
 			}
 			digest := sha256.New()
-			fmt.Fprintf(digest, "architecture\x00%s\x00", subSHA)
+			_, _ = fmt.Fprintf(digest, "architecture\x00%s\x00", subSHA)
 			if hasMap {
 				blobSHA := commit + "." + cichecks.FileName
-				fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
+				_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, blobSHA)
 				entries = append(entries, map[string]any{
 					"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": blobSHA, "size": len(mapYAML),
 				})
