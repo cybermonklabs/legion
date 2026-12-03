@@ -40,6 +40,21 @@ export function emptyDetailsReads(): DetailsReads {
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
+    // The sidebar's Review group reads the issue's decision records and what its spec's
+    // requirements lack (the design's 11.2), where Details read neither.
+    spyOn(api, "getIssueDecisions").mockResolvedValue({
+      decisions: [],
+      document: null,
+      issue: "CORE-1",
+      open_questions: [],
+    }),
+    spyOn(api, "getIssueCoverage").mockResolvedValue({
+      gaps: [],
+      has_plan: false,
+      issue: "CORE-1",
+      requirements: [],
+      spec_artifact_id: "",
+    }),
   ];
   const pinReads: PinReads = {
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([]),

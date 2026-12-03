@@ -2047,6 +2047,15 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
  */
 const ONE_LINE_BY_ROW_25 = "[data-one-line-name]";
 
+/**
+ * The one element that carries the mark of a value and is no value: the card's avatar tile
+ * (`data-ask-avatar`, `ask-body/ask-agent.tsx`). It is a mark of the author, a 20 px square of
+ * the one or two first letters of their name, drawn beside the name itself and hidden from a
+ * screen reader, so it carries the mark for the page's reader of marked text and wraps in no
+ * row (the design's Part 2, 9.2 rows 4 and 8).
+ */
+const NOT_A_VALUE = "[data-ask-avatar]";
+
 /** The text an element holds itself, not inside a child element. */
 function ownText(element: Element): string {
   return [...element.childNodes]
@@ -2078,12 +2087,15 @@ function valueDrawnBy(holder: Element): Element {
 /**
  * Each value `mount` draws among `drawn`: every element with the author-text mark, and each
  * element holding one of `mount.values` in its own text (`valueDrawnBy`), or a text box holding
- * it as its value or its placeholder. A value inside `sr-only` is read aloud and drawn in no row,
- * and a native `<option>` is drawn by the browser's own list, which no class wraps, so neither is
- * read. `missing` takes each value of `mount.values` that nothing draws.
+ * it as its value or its placeholder. A value inside `sr-only` is read aloud and drawn in no
+ * row, and a native `<option>` is drawn by the browser's own list, which no class wraps, so
+ * neither is read, and neither is the one marked element that is no value (`NOT_A_VALUE`).
+ * `missing` takes each value of `mount.values` that nothing draws.
  */
 function drawnValues(mount: Mount, drawn: readonly Element[], missing: string[]): Element[] {
-  const shown = drawn.filter((element) => element.closest(".sr-only, select") === null);
+  const shown = drawn.filter(
+    (element) => element.closest(`.sr-only, select, ${NOT_A_VALUE}`) === null
+  );
   const values = new Set(shown.filter((element) => element.hasAttribute(AUTHOR_TEXT_ATTRIBUTE)));
   for (const value of mount.values ?? []) {
     const holders = shown.filter(

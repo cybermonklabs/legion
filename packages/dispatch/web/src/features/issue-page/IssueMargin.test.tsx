@@ -3688,8 +3688,13 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     {
       after: { issue: { ...issue, blocks: ["CORE-6"] } },
       before: { issue: { ...issue, blocks: ["CORE-5", "CORE-6"] } },
+      // Blocked by and Blocks draw each issue as one unit now - its status mark, key, status
+      // word and title (the design's 11.2) - so the link's name begins with the key and runs
+      // straight into the status word, with no space between them ("CORE-5TodoReview…").
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", { name: "CORE-5" }),
+        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", {
+          name: /^CORE-5\D/,
+        }),
     },
   ],
   // "Blocks' Show more, the issues that wait falling to 20" is gone with the row's pages: the
@@ -3700,7 +3705,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, blocked_by: ["CORE-3"] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2", "CORE-3"] } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
+          name: /^CORE-2\D/,
+        }),
     },
   ],
   [
@@ -3709,7 +3716,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       after: { issue: { ...issue, blocked_by: [] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2"] } },
       focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", { name: "CORE-2" }),
+        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
+          name: /^CORE-2\D/,
+        }),
     },
   ],
   [
@@ -3791,7 +3800,9 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
       before: { issue: { ...issue, claim: sessionClaim } },
       focused: async () =>
         within(await drawnRow(PROPERTY_LABELS.claim)).findByRole("button", {
-          name: "Release the claim on CORE-1",
+          // The sidebar's control says in words what a tooltip would, so its name runs on past
+          // the key: "Release the claim on CORE-1 so another agent can take the issue" (R6).
+          name: /^Release the claim on CORE-1/,
         }),
     },
   ],

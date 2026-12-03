@@ -987,8 +987,10 @@ function useOnScreenUnderHeads(
     // took them elsewhere, and clearing the heads would pull the page back to the item.
     const grown = new ResizeObserver(() => {
       const box = element.getBoundingClientRect();
-      // An item with no height of its own is measured by nothing, and is placed as it was.
-      if (box.height === 0 || overlaps(box, placingPort(null))) place();
+      const port = placingPort(null);
+      // An item with no height of its own, and a page whose band has no height to be outside
+      // of, are measured by nothing, and the item is placed as it was.
+      if (box.height === 0 || port.bottom <= port.top || overlaps(box, port)) place();
     });
     grown.observe(element);
     return () => grown.disconnect();

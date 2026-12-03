@@ -152,7 +152,24 @@ const ANSWERS: readonly unknown[] = [
   ...WORD_FILES.flatMap<unknown>(({ module }) => module.default.answers),
 ];
 
-const WORD_SOURCES: readonly unknown[] = [...UNASKED, ...ANSWERS];
+/** The card's own words, which the page draws wherever it draws the card: the question and
+ *  approval items of its Dashboard, and the cards of its margin (`ASK_CARD_SOURCES` in
+ *  page-words.ts). Its head's Snooze and its state are the card's list's words, not the page's
+ *  own chrome, so they join the page's words through this list alone. */
+const ASK_CARD: readonly unknown[] = [
+  askBodyWords.ASK_APPROVAL_WORDS,
+  askBodyWords.ASK_CARD_WORDS,
+  askBodyWords.ASK_DECLINE_WORDS,
+  askBodyWords.ASK_FORM_WORDS,
+  askBodyWords.ASK_HAND_ON_WORDS,
+  askBodyWords.ASK_LINE_WORDS,
+  askBodyWords.ASK_LINK_WORDS,
+  askBodyWords.ASK_RECORD_WORDS,
+  askBodyWords.ASK_SHARED_WORDS,
+  askBodyWords.ASK_SNOOZE_WORDS,
+];
+
+const WORD_SOURCES: readonly unknown[] = [...UNASKED, ...ANSWERS, ...ASK_CARD];
 
 /** Each export of page-words.ts, by its name. The rows of the join read it. */
 const exported = new Map<string, unknown>(Object.entries(pageWords));

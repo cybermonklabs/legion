@@ -78,9 +78,18 @@ export type TextMarks = Pick<PageWords, "authorText" | "pageChrome">;
 export type AskPalette = "main" | "page";
 
 /** `value` inside the mark of a value, where the host hands the marks, and as it is where it
- *  hands none, so a host that hands none draws the same elements it always drew. */
+ *  hands none, so a host that hands none draws the same elements it always drew. The mark's
+ *  own element breaks anywhere and stays inside its line: a value the page draws is a name, a
+ *  file or a number of the author's, which may be longer than the room its row has
+ *  (R21; `shared-controls.tooltips.test.tsx`, "every value a shared control draws can wrap"). */
 export function authored(marks: TextMarks | undefined, value: ReactNode): ReactNode {
-  return marks === undefined ? value : <span {...marks.authorText}>{value}</span>;
+  return marks === undefined ? (
+    value
+  ) : (
+    <span className="max-w-full [overflow-wrap:anywhere]" {...marks.authorText}>
+      {value}
+    </span>
+  );
 }
 
 /** Words of the body's own inside the mark of the body's words, where the host hands the marks,

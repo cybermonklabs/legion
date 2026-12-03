@@ -128,7 +128,9 @@ test("a claimed issue names its holder and releases the claim from the header", 
       ).toBe("running")
     );
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
-    await view.user.click(screen.getByRole("button", { name: "Release the claim on CORE-1" }));
+    // The sidebar's control says in words what a tooltip would, so its name runs on past the
+    // key: "Release the claim on CORE-1 so another agent can take the issue" (R6).
+    await view.user.click(screen.getByRole("button", { name: /^Release the claim on CORE-1/ }));
     await waitFor(() => expect(release).toHaveBeenCalledWith("CORE-1", keyedAttempt));
   } finally {
     view.unmount();
@@ -172,7 +174,7 @@ test("a release that fails says so and offers a retry", async () => {
   const view = header({ ...base, claim });
   try {
     await view.user.click(
-      await screen.findByRole("button", { name: "Release the claim on CORE-1" })
+      await screen.findByRole("button", { name: /^Release the claim on CORE-1/ })
     );
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Could not release this claim.");
@@ -462,7 +464,7 @@ test("a release the reader stopped says Retry sends it again, not that it failed
   const release = spyOn(api, "releaseIssueClaim").mockRejectedValue(dropped());
   const view = header({ ...base, claim });
   try {
-    const button = await screen.findByRole("button", { name: "Release the claim on CORE-1" });
+    const button = await screen.findByRole("button", { name: /^Release the claim on CORE-1/ });
     jest.useFakeTimers();
     await userOnFakeClock().click(button);
     await stopTheLateWrite(view.client);

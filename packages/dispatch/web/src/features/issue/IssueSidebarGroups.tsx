@@ -94,8 +94,12 @@ export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNod
   return (
     <>
       {/* Counted, the control's words are the number, and its name says what the number counts,
-          so a voice reader who says what it reads presses it (WCAG 2.5.3). */}
+          so a voice reader who says what it reads presses it (WCAG 2.5.3). The one control
+          stands through every state - not asked, reading, failed, counted - so a key's focus
+          stays on it, and it says it is busy while the read is out rather than going and
+          dropping that focus to the page. */}
       <button
+        aria-busy={asked && query.isPending}
         aria-controls={listId}
         aria-expanded={counted ? open : false}
         aria-label={count === undefined ? undefined : `${PROPERTY_LABELS.collaborators} ${count}`}

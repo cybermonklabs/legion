@@ -83,6 +83,9 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("AppShell | - | form | (!issueFrame && !fillsViewport) ? …", { reason: REASONS[4] }),
   ...answers("AppShell | - | form | (isCompactViewport) ? …", { reason: REASONS[4] }),
+  ...answers("AppShell | - | form | marginColumnShown && !isCompactViewport && …", {
+    reason: REASONS[4],
+  }),
   ...answers(
     "useKeyboardFrame | - | form | if (!enabled || element === null || viewport == null) return …",
     { reason: REASONS[4] }

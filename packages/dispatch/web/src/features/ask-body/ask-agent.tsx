@@ -42,6 +42,9 @@ export function AskAvatar({
       className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${
         actor.kind === "session" ? "rounded-md" : "rounded-full"
       } ${AVATAR_TONES[tone]}`}
+      // The tile is a mark of the author, not their words: a 20 px square of one or two
+      // letters, which no row wraps (`shared-controls.tooltips.test.tsx`'s `NOT_A_VALUE`).
+      data-ask-avatar=""
       {...page?.authorText}
     >
       {text.initials(actor)}

@@ -207,8 +207,9 @@ function IssueScope(): null {
 }
 
 /** The new issue page's header over `shown`, as that page's root mounts it (`HeaderSlot`), with
- *  the reads it makes answered: the issue and the reader's state of it, and the comments,
- *  decisions, coverage and projects that its count of what waits and its approval read. */
+ *  the reads it makes answered: the issue and the reader's state of it, the comments,
+ *  decisions, coverage and projects that its count of what waits and its approval read, and
+ *  who follows the issue, which the card's "Reaches N" counts. */
 function renderOutlineHeader(shown: IssueDetails) {
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(shown),
@@ -227,6 +228,7 @@ function renderOutlineHeader(shown: IssueDetails) {
         spec_artifact_id: "",
       } satisfies IssueCoverage)
     ),
+    http.get("/api/v1/issues/:key/subscribers", () => Response.json([])),
     ...decisionsAndReadMarkHandlers()
   );
   const path = `/issues/${shown.key}`;
@@ -446,10 +448,17 @@ describe("every status writer of the page asks", () => {
     const writes = answerWrites();
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
+    // The control carries no tooltip - no element of that page does - so its name holds the
+    // status's own word beside the field's: "Status Backlog" (the design's 11.1 row 3,
+    // `IssuePropertiesRow.tsx`). The name therefore moves with the value the row sets.
+    const statusSelect = () => screen.getByRole("combobox", { name: /^Status / });
     try {
-      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
+      await user.selectOptions(
+        await screen.findByRole("combobox", { name: /^Status / }),
+        "backlog"
+      );
       await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("backlog");
+      expect(statusSelect()).toHaveValue("backlog");
     } finally {
       cleanup();
     }

@@ -601,9 +601,11 @@ export function useRowOnScreen(
     if (typeof ResizeObserver === "undefined") return;
     const grown = new ResizeObserver(() => {
       const box = element.getBoundingClientRect();
-      // A row with no height of its own is no row the reader can be looking elsewhere than:
-      // nothing is measured, so it is placed as it always was.
-      if (box.height === 0 || overlaps(box, placingPort(null))) place();
+      const port = placingPort(null);
+      // A row with no height of its own, and a page whose band has no height to be outside of,
+      // are nothing the reader can be looking elsewhere than: nothing is measured, so the row
+      // is placed as it always was.
+      if (box.height === 0 || port.bottom <= port.top || overlaps(box, port)) place();
     });
     grown.observe(element);
     return () => grown.disconnect();

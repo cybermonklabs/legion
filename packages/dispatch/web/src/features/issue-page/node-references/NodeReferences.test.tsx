@@ -254,14 +254,17 @@ test("the reader opening the list reads it once, and every node that references 
   );
 });
 
-test("a list the reader opens while Details is shut reads nothing", async () => {
-  const { getReferences, getReferenceTargets } = draw(false);
+// The list was gated on the Details drawer being open around it as well. The new issue page
+// draws these facts in the sidebar's "The row you are on" group (the design's 11.2 and 11.4)
+// and has no such drawer, so the gate went with it: the reader's own press on the control is
+// the whole of the reader's ask (`NodeReferences.tsx`'s `reading`).
+test("a list the reader opens where no Details drawer stands around it reads once", async () => {
+  const { getReferences } = draw(false);
   await userEvent.click(
     await screen.findByRole("button", { name: NODE_REFERENCES_WORDS.what_references })
   );
-  expect(getReferences.mock.calls).toHaveLength(0);
-  expect(getReferenceTargets.mock.calls).toHaveLength(0);
-  expect(screen.queryByRole("list")).toBeNull();
+  expect(getReferences.mock.calls).toEqual([[STATEMENT]]);
+  expect(await screen.findByRole("link", { name: MENTION })).toBeDefined();
 });
 
 test("the focus moving to another row closes the list, so the next row costs no read", async () => {

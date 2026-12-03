@@ -31,7 +31,7 @@ import {
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
 import { ASK_HAND_ON_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
-import { authored, type TextMarks } from "./ask-text";
+import { authored, ownWords, type TextMarks } from "./ask-text";
 
 /**
  * Who an open ask waits on, and the one control that hands it to somebody else. It sits in the
@@ -214,17 +214,30 @@ export function AskHandOn({
   if (framed) {
     const reader = waitingOn !== "" && waitingOn === viewer;
     const person = reader ? ASK_LINE_WORDS.you : waitingOn;
-    const control = write.pending
-      ? ASK_HAND_ON_WORDS.handing_on
-      : waitingOn === ""
-        ? ASK_HAND_ON_WORDS.asked_of_nobody
-        : `${waitingOnAgent === undefined ? ASK_LINE_WORDS.waiting_on : ASK_HAND_ON_WORDS.asked_of} ${person}`;
+    // The words of the control, each in its own mark inside `NoTooltips` (R21): "Waiting on"
+    // and "Asked of" are the page's own, and the person they name is a value - a login the
+    // reader's installation stores, or the page's word for the reader.
+    const control = write.pending ? (
+      ownWords(marks, ASK_HAND_ON_WORDS.handing_on)
+    ) : waitingOn === "" ? (
+      ownWords(marks, ASK_HAND_ON_WORDS.asked_of_nobody)
+    ) : (
+      <>
+        {ownWords(
+          marks,
+          `${waitingOnAgent === undefined ? ASK_LINE_WORDS.waiting_on : ASK_HAND_ON_WORDS.asked_of} `
+        )}
+        {reader ? ownWords(marks, person) : authored(marks, person)}
+      </>
+    );
     // The turn's words, where the control alone does not say them: the agent the ask waits on,
     // or a person, where it is asked of nobody.
     const turn =
       waitingOnAgent ??
       (waitingOn === "" && !write.pending ? (
-        <span data-testid={`turn-${ask.id}`}>{ASK_HAND_ON_WORDS.waiting_on_a_person}</span>
+        <span data-testid={`turn-${ask.id}`} {...marks?.pageChrome}>
+          {ASK_HAND_ON_WORDS.waiting_on_a_person}
+        </span>
       ) : null);
     return (
       <div

@@ -1081,8 +1081,10 @@ export function AskBody({
   const answerBox = (
     <form
       // In the thread the box stands next to the newest reply, with the thread's own step
-      // between them and no margin of its own (c-fixes row 12).
-      className={threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}
+      // between them and no margin of its own (c-fixes row 12). The form carries the mark of a
+      // value, so it breaks anywhere and stays inside its line, as every value the page draws
+      // does (R21).
+      className={`max-w-full [overflow-wrap:anywhere] ${threadWithBox === undefined ? "mt-3 space-y-3" : "space-y-3"}`}
       id={answerFormId}
       // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
       // or Enter in an option, still reaches it then (`refusing`).

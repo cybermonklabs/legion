@@ -4822,8 +4822,11 @@ test("the new page's header and sidebar hold the design's fields @phone", async 
         await expect(fold, named(`the folded line names ${name}`)).toContainText(name);
       }
     } else {
-      // At 760 px and below the sidebar stands after the body (the design's 11.2).
-      const body = page.locator("[data-issue-body]").first();
+      // At 760 px and below the sidebar stands after the body (the design's 11.2). The bare
+      // address opens Dashboard, and the column no longer carries `data-issue-body`: that is
+      // the body's own mark, which tells it from a view drawn in its place
+      // (`IssueOutlinePage.tsx`), so the body here is Dashboard's own (`data-dashboard`).
+      const body = page.locator("[data-dashboard]").first();
       await expect(body, named("the body")).toBeVisible();
       for (const name of groups) {
         await expect(group(name), named(`the group ${name}`)).toBeVisible();
@@ -5043,7 +5046,7 @@ test("Collaborators: not read, the page loads: the control alone and no request"
   expect(reads.length, "no request to the collaborators route").toBe(0);
 });
 
-test("Collaborators: not read, a press: Loading… in its place and one request", async ({
+test("Collaborators: not read, a press: the one control says it is busy, Loading… beside it and one request", async ({
   page,
 }) => {
   const seed = await seedRootWithLinks();
@@ -5053,9 +5056,25 @@ test("Collaborators: not read, a press: Loading… in its place and one request"
   const row = await collaboratorsRow(page, seed.issueKey);
   await row.getByRole("button").first().click();
   await expect(row, `"${COLLABORATORS_WORDS.loading}"`).toContainText(COLLABORATORS_WORDS.loading);
-  await expect(row.getByRole("button"), "in the control's place").toHaveCount(0);
+  // The sidebar keeps one control through every state, so a key's focus stays on it: while the
+  // read is out the control stays where it stood and says it is busy, rather than going and
+  // dropping that focus to the page (`CollaboratorsValue`).
+  await expect(row.getByRole("button"), "the one control stays").toHaveCount(1);
+  await expect(row.getByRole("button").first(), "it says it is busy").toHaveAttribute(
+    "aria-busy",
+    "true"
+  );
   await expect.poll(() => reads.length, "one request").toBe(1);
   read.set("pass");
+  // Once the read lands the same control draws the count, and the list opens under it.
+  await expect(row.getByRole("button").first(), "the count").toHaveAttribute(
+    "aria-label",
+    /^Collaborators \d+$/
+  );
+  await expect(row.getByRole("button").first(), "the list is open").toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
 });
 
 test("Collaborators: loading, the read answers: the list with its count", async ({ page }) => {

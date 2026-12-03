@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS, ASK_KIND_WORDS } from "../ask-body/ask-body-words";
@@ -20,7 +20,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { AssignToMe } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
+import { askUrgency, URGENCY_LABELS } from "./ask-urgency";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isUnassigned } from "./sections";
@@ -72,13 +72,6 @@ const KIND_GLYPHS: Record<AskKind, string> = { approval: "✓", decision: "◆",
  *  9.2 row 3): "Snoozed: back in 13 hours", "Snoozed until you clear it". */
 const SNOOZED_WORDS = { back: "Snoozed: back", cleared: "Snoozed until you clear it" } as const;
 
-const URGENCY_WORDS: Record<AskUrgency, string> = {
-  blocking: "Blocking",
-  high: "High",
-  low: "Low",
-  med: "Medium",
-};
-
 /** Which of the three kinds the card is: an approval request, a question asked in a document's
  *  decision block, or a question. */
 export function askKind(ask: OwnedAsk): AskKind {
@@ -99,12 +92,15 @@ export function KindMark({ kind }: { kind: AskKind }): ReactNode {
 }
 
 /** The kind with its mark and its word, in 14 px weight 600: the head's first item, and on a
- *  phone the reading view's strip's, beside the item's title (`StripMark`). */
+ *  phone the reading view's strip's, beside the item's title (`StripMark`). Inside
+ *  `NoTooltips` the word is the page's own (R21), as every word the head draws is. */
 export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
+  const page = usePageWords();
   return (
     <span
       className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${pageInkText}`}
       data-ask-kind={kind}
+      {...page?.pageChrome}
     >
       <KindMark kind={kind} />
       {ASK_KIND_WORDS[kind]}
@@ -116,6 +112,7 @@ export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
  *  orange where the reader chose the coloured proposal; Medium and Low quiet. */
 export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
   const [colour] = usePrototypeChoice("colour");
+  const page = usePageWords();
   const tone =
     urgency === "blocking"
       ? dsRedText
@@ -126,12 +123,13 @@ export function UrgencyWord({ urgency }: { urgency: AskUrgency }): ReactNode {
         : pageMutedText;
   return (
     <span
-      aria-label={`Urgency: ${URGENCY_WORDS[urgency]}`}
+      aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
       className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${tone}`}
       data-ask-urgency={urgency}
       role="img"
+      {...page?.pageChrome}
     >
-      {URGENCY_WORDS[urgency]}
+      {URGENCY_LABELS[urgency]}
     </span>
   );
 }
@@ -151,10 +149,12 @@ export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | u
  *  it is open: the one place the card names it (CR-1), so the record under it draws no badge
  *  (CR-3). */
 function StateWord({ state, word }: { state: string; word: string }): ReactNode {
+  const page = usePageWords();
   return (
     <span
       className={`inline-flex h-7 shrink-0 items-center text-xs font-semibold max-md:h-9 ${pageInkText}`}
       data-ask-state={state}
+      {...page?.pageChrome}
     >
       {word}
     </span>
