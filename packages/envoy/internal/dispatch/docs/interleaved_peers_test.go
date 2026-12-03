@@ -153,7 +153,7 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 // parked bytes then, on their own, so the edit survives a restart before its predecessor arrives:
 // the store's load parks them again and integrates them once the predecessor comes. No class is
 // queued for the entry, since no OnUpdate hands it to the room's persistence, so nothing is left
-// pending. The replica applies Update then Parked, so a replica rebuilt from the log alone holds
+// pending. The stored history holds Update and Parked, so a reload from the store holds
 // everything the live room holds.
 func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 	t.Parallel()
@@ -218,9 +218,9 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	if owed := copyOwed(t, service, artifactID); owed != 0 {
 		t.Fatal("storing the parked bytes marked the document owing a settlement")
 	}
-	replica := service.replicaOf(room)
-	if replica == nil {
-		t.Fatal("the room has no rendered replica")
+	rendering := service.renderingOf(room)
+	if rendering == nil {
+		t.Fatal("the room has no rendering state")
 	}
 	var applyErr error
 	loaded, err := service.persistence.Load(context.Background(), artifactID)
@@ -276,17 +276,16 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 		t.Fatalf("stored-order report once the predecessor is stored = %+v, want nothing awaiting", report)
 	}
 
-	replayed := replica.hold()
-	if replayed == nil {
-		t.Fatal("the rendered replica did not drain the room's log")
+	rendering.observe()
+	if pending := rendering.log.Pending(); pending != 0 {
+		t.Fatalf("the room's rendering state left %d updates in the log", pending)
 	}
-	defer replica.deliver.Unlock()
-	live, err := snapshotDocument(room)
+	state, _, _, err := service.readPoint(artifactID, room)
 	if err != nil {
-		t.Fatalf("copy the live room: %v", err)
+		t.Fatalf("readPoint of the live room: %v", err)
 	}
-	if got, want := crdt.EncodeStateAsUpdateV1(replayed, nil), crdt.EncodeStateAsUpdateV1(live, nil); !bytes.Equal(got, want) {
-		t.Fatal("the replica rebuilt from the log does not hold the live room's state")
+	if got, want := crdt.EncodeStateAsUpdateV1(reloaded, nil), state; !bytes.Equal(got, want) {
+		t.Fatal("the stored history does not match the live room's state")
 	}
 }
 

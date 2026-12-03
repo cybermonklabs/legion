@@ -1771,7 +1771,7 @@ func (r *recordedClasses) latest(t *testing.T, what string, matches func(recorde
 }
 
 // keptAndFreshRendering is the markdown the resident room keeps for its latest commit - what its
-// commit note measures the next commit against (renderedReplica.note) - and a fresh render of the
+// commit note measures the next commit against (roomRendering.note) - and a fresh render of the
 // room's document, both read inside one read of the room's document, so both are of one commit.
 func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (kept, fresh string) {
 	t.Helper()
@@ -1779,18 +1779,18 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 	if live == nil {
 		t.Fatal("no room is resident")
 	}
-	_, listed := listedReplica(t, service, artifactID)
-	replica := listed.Value()
-	if replica == nil {
+	_, listed := listedRendering(t, service, artifactID)
+	rendering := listed.Value()
+	if rendering == nil {
 		t.Fatal("the resident room's rendering state is gone")
 	}
 	held := false
 	var renderErr error
 	live.View(func(view *crdt.ApplyView) {
-		if replica.rendering != nil {
-			kept, held = replica.rendering.markdown, true
+		if rendering.rendering != nil {
+			kept, held = rendering.rendering.markdown, true
 		}
-		tree, err := pmdoc.ReadInView(view, replica.resident.fragment)
+		tree, err := pmdoc.ReadInView(view, rendering.resident.fragment)
 		if err != nil {
 			renderErr = err
 			return
@@ -1815,8 +1815,8 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 // which holds that deletion, and publishes into a room that does not. The publish brings the
 // margin record and nothing of the fork's text: the room keeps "Second." until the catch-up or its
 // settlement loads it again at the head. A cold fork carries no rendering of the room, so the
-// room's update observer renders the publish as it renders any other update: it records no
-// content change, and the rendering the replica keeps is the room's own. An observer that took
+// room's commit note renders the publish as it renders any other update: it records no
+// content change, and the rendering the room keeps is the room's own. A note that took
 // the fork's rendering, which lacks "Second.", for the room's would record the publish as a
 // content change and then measure the next browser update against that rendering: a browser's
 // margin note alone would count as a content change, credited to that browser's person and settled
@@ -1858,7 +1858,7 @@ func TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto(t *testin
 		t.Fatalf("the room after the publish = %q, want it to keep \"Second.\": the margin write's update carries only its own transaction", fresh)
 	}
 	if kept != fresh {
-		t.Errorf("the replica keeps the rendering %q, want the room's %q", kept, fresh)
+		t.Errorf("the room keeps the rendering %q, want the room's %q", kept, fresh)
 	}
 
 	// A browser's margin note, made on a copy synced from the room as a browser's provider holds

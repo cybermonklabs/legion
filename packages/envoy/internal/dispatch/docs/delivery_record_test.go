@@ -24,7 +24,7 @@ import (
 // replayTakesAPosition says whether this tree gives a replay - an entry of the room's log that
 // commits nothing of the document's state (streamEntry.replay) - a commit position. The head's
 // commit note counts noted commits, and ygo notes no replay, so a replay is delivered at position
-// 0 (renderedReplica.takeLocked).
+// 0 (roomRendering.takeEntries).
 const replayTakesAPosition = false
 
 // queuedClassFlags is the class one delivery queued, as the head's queue hook reports it

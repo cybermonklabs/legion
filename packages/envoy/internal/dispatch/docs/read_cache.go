@@ -86,9 +86,11 @@ var coldReadTimeout = 60 * time.Second
 // blocks (a caller writes References into its slice) and a copy of a path's entries. Table
 // metadata is shared with later reads of the same entry and must not be written through.
 //
-// tree is the tree the entry was rendered from, kept only for a document holding an ask block
-// (TextWithAsks). It is shared too: the attributes are taken off a copy of the path to each
-// block that holds one (withoutAskServerAttributes).
+// tree is the tree the entry was rendered from, kept only by the cold reads' cache for a document
+// holding an ask block (TextWithAsks). Resident entries never keep a tree (holdsAsk records that
+// the document holds an ask block so askedText reads the tree under live.View). It is shared too:
+// the attributes are taken off a copy of the path to each block that holds one
+// (withoutAskServerAttributes).
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -97,14 +99,15 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	holdsAsk   bool
 	weight     int64
 }
 
 // residentRendering belongs to one live room. entry, rendering and flight can describe only
 // generation, which the commit note moves under the live document's write lock
-// (renderedReplica.note). mu protects those fields, and no holder takes the live document's lock
+// (roomRendering.note). mu protects those fields, and no holder takes the live document's lock
 // or the room's deliver. rendering is the room's rendering of generation, which the note sets
-// once it has made that commit's rendering, and the load at generation 0 (keepReplica): a read
+// once it has made that commit's rendering, and the load at generation 0 (keepRendering): a read
 // inside the live document's View then sees the generation and the rendering of one commit.
 // fragment is the live root resolved during load, before any reader needs to take a view.
 type residentRendering struct {
@@ -119,6 +122,8 @@ type residentRendering struct {
 // residentReadFlight shares one snapshot and build between the readers of one generation.
 // Result fields are published by closing done. A new generation can start its own flight
 // without waiting for the old one, whose readers still get the version they asked for.
+// tree is kept only on the flight (never on the resident entry) so concurrent ask-text readers
+// joining the flight receive the snapshot of that build and drop it once the flight ends.
 type residentReadFlight struct {
 	done       chan struct{}
 	read       *documentRead
@@ -127,27 +132,29 @@ type residentReadFlight struct {
 	panicValue any
 }
 
-// residentRead returns the current room entry or shares one build of a miss. It joins or
-// starts the flight under the live view, the same view the leader reads the tree from, and takes
-// the room's rendering of that generation, where the note or the load made one, under the same
-// view. Validation and rendering run after releasing that view. If the generation changed,
-// the old result answers its readers but cannot replace the room's current entry.
-func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (read *documentRead, tree *pmdoc.Node, err error) {
+// residentRead returns the current room entry or shares one build of a miss. When wantAskTree is
+// true and the entry holds an ask block (holdsAsk), it also returns an owned tree of the same
+// generation: on a hit, read alongside the entry inside one live.View and validated after; on a
+// miss, the build's own owned snapshot, handed to that flight's readers and kept in no entry.
+// Validation and rendering run after releasing that view. If the generation changed, the old
+// result answers its readers but cannot replace the room's current entry.
+func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAskTree bool) (read *documentRead, tree *pmdoc.Node, err error) {
 	cache := &r.resident
 	cache.mu.Lock()
 	read = cache.entry
 	cache.mu.Unlock()
-	if read != nil {
+	if read != nil && (!wantAskTree || !read.holdsAsk) {
 		return read, nil, nil
 	}
 
 	var flight *residentReadFlight
+	var flightTree *pmdoc.Node
 	var lead bool
 	defer func() {
 		if !lead {
 			return
 		}
-		flight.read, flight.tree, flight.err = read, tree, err
+		flight.read, flight.tree, flight.err = read, flightTree, err
 		flight.panicValue = recover()
 		cache.mu.Lock()
 		if cache.flight == flight {
@@ -165,7 +172,14 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
 		read, flight = cache.entry, cache.flight
-		if read != nil || flight != nil {
+		if read != nil {
+			cache.mu.Unlock()
+			if wantAskTree && read.holdsAsk {
+				snapshot, err = pmdoc.ReadOwnedInView(view, cache.fragment)
+			}
+			return
+		}
+		if flight != nil {
 			cache.mu.Unlock()
 			return
 		}
@@ -177,7 +191,17 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 		snapshot, err = pmdoc.ReadOwnedInView(view, cache.fragment)
 	})
 	if read != nil {
-		return read, nil, nil
+		if !wantAskTree || !read.holdsAsk {
+			return read, nil, nil
+		}
+		var valid pmdoc.ValidDocument
+		if err == nil {
+			valid, err = pmdoc.ValidateReadDocument(snapshot)
+		}
+		if err != nil {
+			return nil, nil, documentSchemaError(err)
+		}
+		return read, valid.Node(), nil
 	}
 	if !lead {
 		select {
@@ -186,6 +210,9 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 		case <-flight.done:
 			if flight.panicValue != nil {
 				panic(flight.panicValue)
+			}
+			if flight.read != nil && !wantAskTree {
+				return flight.read, nil, flight.err
 			}
 			return flight.read, flight.tree, flight.err
 		}
@@ -197,11 +224,18 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 	if err != nil {
 		return nil, nil, documentSchemaError(err)
 	}
-	read, err = assembleDocumentRead(valid, rendered)
+	read, err = assembleDocumentRead(valid, rendered, false)
 	if err != nil {
-		return nil, valid.Node(), nil
+		flightTree = valid.Node()
+		return nil, flightTree, nil
 	}
-	return read, nil, nil
+	if read.holdsAsk {
+		flightTree = valid.Node()
+		if wantAskTree {
+			tree = flightTree
+		}
+	}
+	return read, tree, nil
 }
 
 // documentReads holds a documentRead for each document a cold read rendered, the most recently
@@ -447,7 +481,7 @@ func tablePositionsWeight(positions map[*pmdoc.TablePosition]struct{}) int64 {
 // buildDocumentRead makes the cold cache's entry, named by artifactID and the stored stamp,
 // and measures its weight. A refusal leaves the caller to answer from the tree.
 func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidDocument) (*documentRead, error) {
-	read, err := assembleDocumentRead(tree, nil)
+	read, err := assembleDocumentRead(tree, nil, true)
 	if err != nil {
 		return nil, err
 	}
@@ -458,8 +492,10 @@ func buildDocumentRead(artifactID string, stamp DocumentStamp, tree pmdoc.ValidD
 
 // assembleDocumentRead reads tree's placement once for all paths and table rows, then makes
 // the blocks and their tokens. rendered may supply the markdown and offsets of that exact
-// tree; otherwise this renders it. A refusal preserves each read's own error from the tree.
-func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering) (*documentRead, error) {
+// tree; otherwise this renders it. When keepTree is true and the document holds an ask block,
+// the entry retains tree (cold cache only; resident entries never keep a tree). A refusal
+// preserves each read's own error from the tree.
+func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering, keepTree bool) (*documentRead, error) {
 	paths, rows, err := tree.BlockPathsAndTableRows()
 	if err != nil {
 		return nil, err
@@ -471,8 +507,9 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *replicaRendering) 
 	if content.tokenErr != nil {
 		return nil, content.tokenErr
 	}
-	read := &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths}
-	if pmdoc.HoldsAskBlock(tree.Node()) {
+	holdsAsk := pmdoc.HoldsAskBlock(tree.Node())
+	read := &documentRead{markdown: content.markdown, token: content.token, blocks: content.blocks, paths: paths, holdsAsk: holdsAsk}
+	if keepTree && holdsAsk {
 		read.tree = tree.Node()
 	}
 	return read, nil

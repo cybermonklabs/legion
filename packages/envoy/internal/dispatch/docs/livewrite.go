@@ -192,7 +192,7 @@ type liveWrite struct {
 // (its roomCursor), the commit position the copy holds, and whether the room held no pending
 // delete range there, read on the copy itself, which carries the room's pending queue. The zero
 // mark, a cold fork's, vouches for nothing. The room's commit note takes a write's rendering only
-// against a mark of its own instance (renderedReplica.publishedOn).
+// against a mark of its own instance (roomRendering.publishedOn).
 type forkReadMark struct {
 	cursor           *roomCursor
 	seq              uint64
@@ -212,7 +212,7 @@ func (m forkReadMark) warm() bool {
 // non-zero sized because ygo compares origins by interface equality.
 //
 // It also carries what lets the room's commit note classify the commit without rendering the
-// room (renderedReplica.publishedOn): rendering, the operation's own rendering of the state the
+// room (roomRendering.publishedOn): rendering, the operation's own rendering of the state the
 // update leaves, which the note takes out of the origin whether or not it takes it, so no
 // markdown outlives the commit.
 type liveWriteOrigin struct {
@@ -224,7 +224,7 @@ type liveWriteOrigin struct {
 }
 
 // publishedRendering is one operation's rendering of the fork it left, kept for the room's commit
-// note (renderedReplica.publishedOn): rendered, the markdown, block offsets and layout of the same
+// note (roomRendering.publishedOn): rendered, the markdown, block offsets and layout of the same
 // render (replicaRendering), nil for a cold operation and for a margin write (applyMargin); the
 // embedded forkReadMark, what the operation's own fork read found of the room; and forkVector, the
 // fork's state vector once the operation ran on it. The note takes the rendering only where the
@@ -569,19 +569,18 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 
 // warmFork is readFork's fork of live, the room resident for write's document: the room as of an
 // exact commit position (forkPoint), every update through which the write stores ahead of its
-// own. The fork is the room's read copy cloned holding the room's deliver, where the copy holds
-// state, and otherwise the copy that read took from the room itself, decoded holding no lock;
-// either way it is the document that copy's decode builds (forkOptions).
+// own. The fork is cloned from live inside one live-document read (ApplyView.Clone), built with
+// the same options a decode builds (forkOptions).
 //
 // It records on write what that read found of the room (replicaRead): the room instance, the
 // position it copied and whether the room held a pending delete range there (forkRead), and the
 // room's rendering of that very state as the fork's (forkMarkdown), nil where nothing vouches for
-// one - the room holds no rendering, or has committed since the position. Both are read with the
-// copy and after the drain that brought the copy to the position, so the rendering is the fork's:
+// one - the room holds no rendering. Both are read inside the same live-document read as the
+// clone, so the rendering is the fork's:
 // the fork is that copy, the read is the transaction's first (forkLive), and no write of the
 // transaction has moved it. The room's commit note may take this write's operations' renderings
 // in place of rendering the room after them where the room's state is the fork's
-// (publishedRendering, renderedReplica.publishedOn), which the mark leads its proof with. No
+// (publishedRendering, roomRendering.publishedOn), which the mark leads its proof with. No
 // pointer to the room's rendering state outlives the read.
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
@@ -977,7 +976,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 // worker under this Apply: ygo refuses a close while a caller is inside the room (roomServer).
 //
 // The origin carries rendering, the operation's own rendering of what the update leaves, which the
-// room's commit note takes where the room's state is the fork's (renderedReplica.publishedOn). An
+// room's commit note takes where the room's state is the fork's (roomRendering.publishedOn). An
 // update the room already held is no commit: ygo notes and logs nothing for it, so there is
 // nothing to classify. shadow, on the write's last update, is the shadow whose window the
 // update's drain closes.

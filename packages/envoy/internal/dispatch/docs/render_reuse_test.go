@@ -24,9 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The tests here hold the reuse of renderings (the room's commit note, renderedReplica.note;
+// The tests here hold the reuse of renderings (the room's commit note, roomRendering.note;
 // warmFork's forkMarkdown; applyLive's before-rendering) to what rendering would have answered.
-// Every expected value comes from a render of its own, never from the code under test: a shadow of
 // each room (renderShadow) opens a second update log on the room's document, applies the logged
 // base and every logged update in commit order to a copy of its own, and renders that copy after
 // each one. Each case also asserts the exact number of times each rendering path ran
@@ -61,39 +60,39 @@ func renderReuseDocument() string {
 
 // renderPaths is a reading of the service's renderPathCounts.
 type renderPaths struct {
-	noteReused, observerRendered                       uint64
-	observerIncremental, observerUntouched             uint64
+	noteReused, noteRendered                           uint64
+	noteIncremental, noteUntouched                     uint64
 	beforeFromReplica, beforeFromWrite, beforeRendered uint64
 }
 
 func readRenderPaths(service *Service) renderPaths {
 	counts := &service.renderPaths
 	return renderPaths{
-		noteReused:          counts.noteReused.Load(),
-		observerRendered:    counts.observerRendered.Load(),
-		observerIncremental: counts.observerIncremental.Load(),
-		observerUntouched:   counts.observerUntouched.Load(),
-		beforeFromReplica:   counts.beforeFromReplica.Load(),
-		beforeFromWrite:     counts.beforeFromWrite.Load(),
-		beforeRendered:      counts.beforeRendered.Load(),
+		noteReused:        counts.noteReused.Load(),
+		noteRendered:      counts.noteRendered.Load(),
+		noteIncremental:   counts.noteIncremental.Load(),
+		noteUntouched:     counts.noteUntouched.Load(),
+		beforeFromReplica: counts.beforeFromReplica.Load(),
+		beforeFromWrite:   counts.beforeFromWrite.Load(),
+		beforeRendered:    counts.beforeRendered.Load(),
 	}
 }
 
 func (p renderPaths) minus(base renderPaths) renderPaths {
 	return renderPaths{
-		noteReused:          p.noteReused - base.noteReused,
-		observerRendered:    p.observerRendered - base.observerRendered,
-		observerIncremental: p.observerIncremental - base.observerIncremental,
-		observerUntouched:   p.observerUntouched - base.observerUntouched,
-		beforeFromReplica:   p.beforeFromReplica - base.beforeFromReplica,
-		beforeFromWrite:     p.beforeFromWrite - base.beforeFromWrite,
-		beforeRendered:      p.beforeRendered - base.beforeRendered,
+		noteReused:        p.noteReused - base.noteReused,
+		noteRendered:      p.noteRendered - base.noteRendered,
+		noteIncremental:   p.noteIncremental - base.noteIncremental,
+		noteUntouched:     p.noteUntouched - base.noteUntouched,
+		beforeFromReplica: p.beforeFromReplica - base.beforeFromReplica,
+		beforeFromWrite:   p.beforeFromWrite - base.beforeFromWrite,
+		beforeRendered:    p.beforeRendered - base.beforeRendered,
 	}
 }
 
 // observed is how many commits the room's commit notes classified on any of their paths: one each.
 func (p renderPaths) observed() int {
-	return int(p.noteReused + p.observerRendered + p.observerIncremental + p.observerUntouched)
+	return int(p.noteReused + p.noteRendered + p.noteIncremental + p.noteUntouched)
 }
 
 // renderShadow follows every room instance the service loads for one document (watchRenders).
@@ -108,8 +107,8 @@ type renderShadow struct {
 	byDoc map[weak.Pointer[crdt.Doc]]*shadowRoom
 	// failures are what the room observer found, reported by the next check.
 	failures []string
-	// aligned counts the observer runs after which the replica and the shadow stood at the same
-	// commit and were compared.
+	// aligned counts the observer runs after which the room's rendering state and the shadow stood
+	// at the same commit and were compared.
 	aligned int
 	closed  bool
 
@@ -132,6 +131,7 @@ type renderShadow struct {
 // through the room's commits in order, and what each commit did to its rendering.
 type shadowRoom struct {
 	doc      *crdt.Doc
+	log      *crdt.UpdateLog
 	markdown *string
 	updates  []*shadowUpdate
 }
@@ -174,21 +174,21 @@ func watchRenders(t *testing.T, service *Service, artifactID string) *renderShad
 		if room != artifactID {
 			return nil
 		}
-		replica := service.replicaOf(doc)
+		rendering := service.renderingOf(doc)
 		log := doc.OpenUpdateLog()
-		shadow := &shadowRoom{}
+		shadow := &shadowRoom{log: log}
 		sh.mu.Lock()
 		sh.rooms = append(sh.rooms, shadow)
 		sh.byDoc[weak.Make(doc)] = shadow
 		sh.mu.Unlock()
 		doc.OnUpdate(func(update []byte, origin any) {
-			sh.observed(shadow, log, doc, replica, update, origin)
+			sh.observed(shadow, log, doc, rendering, update, origin)
 		})
 		// As the service's own after-transaction drain does, only for a transaction that changed
 		// no shared type while the log holds an update: a commit that only parked.
 		doc.OnAfterTransaction(func(txn *crdt.Transaction) {
 			if log.Pending() > 0 && len(txn.ChangedTypes()) == 0 {
-				sh.observedWithoutUpdate(shadow, log, doc, replica)
+				sh.observedWithoutUpdate(shadow, log, doc, rendering)
 			}
 		})
 		return nil
@@ -235,18 +235,18 @@ func sameRendering(a, b *string) bool {
 // renderingMarkdown is the markdown of the rendering live's room keeps, or nil for a room that
 // keeps none, read inside one read of live, where the note that writes it cannot run. The
 // markdown is the room's own string, which no one writes in place.
-func renderingMarkdown(live *crdt.Doc, replica *renderedReplica) (markdown *string) {
+func renderingMarkdown(live *crdt.Doc, rendering *roomRendering) (markdown *string) {
 	live.View(func(*crdt.ApplyView) {
-		if replica.rendering != nil {
-			markdown = &replica.rendering.markdown
+		if rendering.rendering != nil {
+			markdown = &rendering.rendering.markdown
 		}
 	})
 	return markdown
 }
 
 // commitPositionOf is live's room's commit position, read inside one read of live.
-func commitPositionOf(live *crdt.Doc, replica *renderedReplica) (seq uint64) {
-	live.View(func(*crdt.ApplyView) { seq = replica.seq })
+func commitPositionOf(live *crdt.Doc, rendering *roomRendering) (seq uint64) {
+	live.View(func(*crdt.ApplyView) { seq = rendering.seq })
 	return seq
 }
 
@@ -276,8 +276,8 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 		if err := crdt.ApplyUpdateV1(room.doc, logged.Update, nil); err != nil {
 			sh.failf("the shadow could not apply a logged update: %v", err)
 		}
-		// What the commit parked follows its update, as the replica applies it, so the shadow
-		// holds what the room holds (crdt.LoggedUpdate).
+		// What the commit parked follows its update, so the shadow holds what the room holds
+		// (crdt.LoggedUpdate).
 		if len(logged.Parked) > 0 {
 			if err := crdt.ApplyUpdateV1(room.doc, logged.Parked, nil); err != nil {
 				sh.failf("the shadow could not apply a logged update's parked bytes: %v", err)
@@ -295,7 +295,7 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 
 // observed runs after the service's own update observer for each commit of room that changed the
 // document.
-func (sh *renderShadow) observed(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, replica *renderedReplica, update []byte, origin any) {
+func (sh *renderShadow) observed(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering, update []byte, origin any) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if sh.closed {
@@ -325,14 +325,14 @@ func (sh *renderShadow) observed(room *shadowRoom, log *crdt.UpdateLog, live *cr
 			sh.service.unlockState(sh.artifactID, state)
 		}
 	}
-	sh.alignLocked(room, log, live, replica)
+	sh.alignLocked(room, log, live, rendering)
 }
 
 // observedWithoutUpdate runs after the service's own after-transaction drain for each transaction
 // of room that changed no shared type (onLoadDocument). A commit that only parked is logged but
 // has no update observer, so this is where it counts as observed - once, by the transaction that
 // made it, which is the one that logged it; a transaction that logged nothing compares nothing.
-func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, replica *renderedReplica) {
+func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if sh.closed {
@@ -357,7 +357,7 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 		}
 	}
 	if observed {
-		sh.alignLocked(room, log, live, replica)
+		sh.alignLocked(room, log, live, rendering)
 	}
 }
 
@@ -383,7 +383,7 @@ func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
 	service.rooms.Store("r", state)
 	shadow := &renderShadow{service: service, artifactID: "r"}
 	room := &shadowRoom{}
-	shadow.observedWithoutUpdate(room, log, roomDoc, &renderedReplica{})
+	shadow.observedWithoutUpdate(room, log, roomDoc, &roomRendering{})
 	if len(room.updates) != 1 || !room.updates[0].parkedOnly {
 		t.Fatalf("shadow updates = %+v, want one parked-only commit", room.updates)
 	}
@@ -396,8 +396,8 @@ func TestTheRenderShadowReadsClassesForAParkedOnlyCommit(t *testing.T) {
 // commit: the shadow takes its log, and the rendering is read inside one read of live in which the
 // shadow's log still holds nothing it has not taken, so no commit landed between the two. A
 // rendering state no room load made has nothing to compare. The caller holds sh.mu.
-func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, replica *renderedReplica) {
-	if replica.log == nil {
+func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering) {
+	if rendering.log == nil {
 		return
 	}
 	room.take(sh, log)
@@ -408,8 +408,8 @@ func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live 
 			return
 		}
 		aligned = true
-		if replica.rendering != nil {
-			markdown = &replica.rendering.markdown
+		if rendering.rendering != nil {
+			markdown = &rendering.rendering.markdown
 		}
 	})
 	if !aligned {
@@ -435,12 +435,7 @@ func (sh *renderShadow) forkRead() {
 		sh.mu.Unlock()
 		return
 	}
-	copied, err := snapshotDocument(write.fork)
-	if err != nil {
-		sh.failf("copy the fork: %v", err)
-		sh.mu.Unlock()
-		return
-	}
+	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
 	markdown, _, renderErr := shadowRender(copied)
 	read := shadowRead{err: renderErr}
 	if markdown != nil {
@@ -493,10 +488,7 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	default:
 		t.Fatal("the operation read no fork")
 	}
-	copied, err := snapshotDocument(write.fork)
-	if err != nil {
-		t.Fatalf("copy the fork: %v", err)
-	}
+	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
 	after, _, err := shadowRender(copied)
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
@@ -577,7 +569,7 @@ func (sh *renderShadow) versions(t *testing.T, write *liveWrite) []bool {
 	return stored
 }
 
-// renderMeasure is the service's path counts, the commits shadowed and the replica comparisons
+// renderMeasure is the service's path counts, the commits shadowed and the rendering comparisons
 // made as of one moment (measure).
 type renderMeasure struct {
 	sh      *renderShadow
@@ -672,10 +664,7 @@ func (sh *renderShadow) check(t *testing.T) {
 	if room == nil {
 		t.Fatal("the resident room was loaded before the shadow watched")
 	}
-	snapshot, err := snapshotDocument(live)
-	if err != nil {
-		t.Fatalf("copy the room: %v", err)
-	}
+	snapshot := live.Clone(documentCopyOptions(maxUpdateItems)...)
 	rendered, asks, _ := shadowRender(snapshot)
 	if room.doc == nil {
 		// A room that has committed nothing since its load logs no base, so its shadow holds no
@@ -687,19 +676,12 @@ func (sh *renderShadow) check(t *testing.T) {
 		t.Errorf("the room renders %s and its shadow %s", describeRendering(rendered), describeRendering(room.markdown))
 	}
 	if room.doc != nil {
-		replica := sh.service.replicaOf(live)
-		if replica == nil {
+		rendering := sh.service.renderingOf(live)
+		if rendering == nil {
 			t.Fatal("the room has no rendering state")
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for replica.hold() == nil {
-			if time.Now().After(deadline) {
-				t.Fatal("the room never delivered its latest commit")
-			}
-			time.Sleep(time.Millisecond)
-		}
-		replica.deliver.Unlock()
-		if markdown := renderingMarkdown(live, replica); !sameRendering(markdown, room.markdown) {
+		waitForDrainedLog(t, rendering)
+		if markdown := renderingMarkdown(live, rendering); !sameRendering(markdown, room.markdown) {
 			t.Errorf("the room's rendering is %s and the shadow's %s", describeRendering(markdown), describeRendering(room.markdown))
 		}
 	}
@@ -771,8 +753,8 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "carol"}, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
-	replica := service.replicaOf(live)
-	if replica == nil || replica.doc == nil || commitPositionOf(live, replica) != 1 {
+	rendering := service.renderingOf(live)
+	if rendering == nil || commitPositionOf(live, rendering) != 1 {
 		t.Fatal("the warm-up edit left no rendering state at the room's first commit")
 	}
 	sh.check(t)
@@ -806,7 +788,7 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
 	if sh.forkMarkdownChecks != 1 {
-		t.Errorf("%d fork reads took the replica's rendering, want 1", sh.forkMarkdownChecks)
+		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkMarkdownChecks)
 	}
 }
 
@@ -832,7 +814,7 @@ func TestRenderReuseAnAnchoredCommentRendersNothingTwice(t *testing.T) {
 		},
 	)
 	sh.check(t)
-	m.expect(t, renderPaths{beforeFromReplica: 1, noteReused: 1, observerUntouched: 1})
+	m.expect(t, renderPaths{beforeFromReplica: 1, noteReused: 1, noteUntouched: 1})
 	if stored := sh.versions(t, write); len(stored) != 2 || stored[0] || stored[1] {
 		t.Errorf("content_changed = %v, want [false false]", stored)
 	}
@@ -914,7 +896,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 			}
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromReplica: 1, observerIncremental: 2})
+			m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 2})
 			sh.versions(t, write)
 		})
 	}
@@ -964,7 +946,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromReplica: 1, observerIncremental: 2})
+		m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 2})
 		sh.versions(t, write)
 	})
 	t.Run("identity repair", func(t *testing.T) {
@@ -985,7 +967,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		// The repair appends in its own transaction, under the document's advisory lock the write
 		// holds from its fork read until it commits, so it runs in the window after that commit and
 		// before the publish: its commit still reaches the room after the write's fork read, which
-		// is what moves the replica past that read.
+		// is what moves the room's commit position past that read.
 		repaired := false
 		service.afterLiveCommit = onFirst(artifactID, func() {
 			report := service.backfillBlockIDs(context.Background(), artifactID)
@@ -1007,7 +989,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		}
 		waitForLandedAppends(t, service, artifactID)
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromReplica: 1, observerIncremental: 3})
+		m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 3})
 		sh.versions(t, write)
 	})
 }
@@ -1070,16 +1052,16 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 				t.Fatal("the room was never reloaded")
 			}
 			live := service.srv.GetDoc(artifactID)
-			replica := service.replicaOf(live)
+			roomRender := service.renderingOf(live)
 			if rendering.cursor == service.cursorOf(live) {
 				t.Error("the reloaded room is the room instance the write's fork read")
 			}
-			if afterCommit && commitPositionOf(live, replica) != rendering.seq {
-				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", commitPositionOf(live, replica), rendering.seq)
+			if afterCommit && commitPositionOf(live, roomRender) != rendering.seq {
+				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", commitPositionOf(live, roomRender), rendering.seq)
 			}
 			ledger.publish()
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromReplica: 1, observerIncremental: 1})
+			m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 1})
 			sh.versions(t, write)
 		})
 	}
@@ -1136,7 +1118,7 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			// classified from the room's state, since F committed after the one fork read. When
 			// the room delivers F makes no difference to either. Each update changed one
 			// paragraph, so each is spliced into the room's markdown.
-			m.expect(t, renderPaths{beforeFromReplica: 1, beforeFromWrite: 1, observerIncremental: 3})
+			m.expect(t, renderPaths{beforeFromReplica: 1, beforeFromWrite: 1, noteIncremental: 3})
 			sh.versions(t, write)
 		})
 	}
@@ -1243,7 +1225,7 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	}
 	ledger.publish()
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, observerIncremental: 1})
+	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }
 
@@ -1295,7 +1277,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromReplica: 1, observerRendered: 2})
+		m.expect(t, renderPaths{beforeFromReplica: 1, noteRendered: 2})
 		sh.versions(t, write)
 		if warned := strings.Count(logs.String()[mark:], updatedOutside); warned != 2 {
 			t.Errorf("%d %q WARNs, want 2:\n%s", warned, updatedOutside, logs.String()[mark:])
@@ -1372,7 +1354,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, observerIncremental: 1})
+	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }
 
@@ -1389,12 +1371,12 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
 	live := service.srv.GetDoc(artifactID)
-	replica := service.replicaOf(live)
-	if replica == nil {
-		t.Fatal("the warm room has no replica")
+	rendering := service.renderingOf(live)
+	if rendering == nil {
+		t.Fatal("the warm room has no rendering state")
 	}
 	// A log of the test's own, opened before the peer's commits, to read what each one parked:
-	// the replica's log hands its updates to the observer, which drains it.
+	// the room's log hands its updates to the observer, which drains it.
 	parked := live.OpenUpdateLog()
 	testcleanup.Add(t, parked.Close)
 
@@ -1417,7 +1399,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if waiting := live.PendingStats(); waiting.Items == 0 {
 		t.Fatal("the room parked nothing, so nothing here is tested")
 	}
-	replicaHoldsTheRoom(t, live, replica, "the peer's second transaction")
+	shadowHoldsTheRoom(t, sh, live, rendering, "the peer's second transaction")
 	if rendered := roomMarkdown(t, service, artifactID); strings.Contains(rendered, firstText) || strings.Contains(rendered, secondText) {
 		t.Error("the room renders a paragraph of the peer's while the transaction that holds its place is missing")
 	}
@@ -1430,14 +1412,14 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if waiting := live.PendingStats(); waiting.Items != 0 {
 		t.Fatalf("the room still holds %d structs parked once the first transaction arrived", waiting.Items)
 	}
-	replicaHoldsTheRoom(t, live, replica, "the peer's first transaction")
+	shadowHoldsTheRoom(t, sh, live, rendering, "the peer's first transaction")
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	rendered := roomMarkdown(t, service, artifactID)
 	if !strings.Contains(rendered, firstText) || !strings.Contains(rendered, secondText) {
 		t.Error("the room's rendering is missing the text one of the peer's transactions wrote")
 	}
-	if markdown := renderingMarkdown(live, replica); markdown == nil || *markdown != rendered {
+	if markdown := renderingMarkdown(live, rendering); markdown == nil || *markdown != rendered {
 		t.Errorf("the room's rendering is %s and a render of the room %d bytes", describeRendering(markdown), len(rendered))
 	}
 	// The commit that integrated what the room parked rendered two blocks more, so it changed the
@@ -1451,7 +1433,7 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if changed := storedClassOf(t, service, artifactID, logged.Parked); changed {
 		t.Error("the bytes the commit that only parked kept were recorded as a content change")
 	}
-	m.expect(t, renderPaths{observerUntouched: 1, observerIncremental: 1})
+	m.expect(t, renderPaths{noteUntouched: 1, noteIncremental: 1})
 }
 
 // peerAppendsBlock writes markdown as a paragraph at the end of the peer's document, in one
@@ -1494,60 +1476,71 @@ func drainOneLoggedUpdate(t *testing.T, log *crdt.UpdateLog, made string) crdt.L
 	return updates[0]
 }
 
-// replicaHoldsTheRoom asserts that the room's read copy, once it holds every logged commit, is the
-// room, read every way a drift shows in: the same state vector, the same structs and deletions
-// parked (crdt.Doc.PendingStats), the same delete set - a format cleanup the copy ran alone
-// tombstones markers the room keeps - the same tree, the same runs and marks for every text node
-// of the fragment, walked in order, and the same whole state, which carries what is parked
-// (crdt.EncodeStateAsUpdateV1). The room is read first, with nothing else writing it, so neither
-// read walks a document another holds. It stops the test at the first commit that diverges,
-// since every later one compares a copy that has already drifted.
-func replicaHoldsTheRoom(t *testing.T, live *crdt.Doc, replica *renderedReplica, after string) {
+// shadowHoldsTheRoom asserts that the shadow's replay copy (built with newDocumentCopy, which
+// replays Update and Parked from the room's log with format cleanup off) is the room, read every
+// way a drift shows in: the same state vector, the same structs and deletions parked
+// (crdt.Doc.PendingStats), the same delete set - a format cleanup the copy ran alone tombstones
+// markers the room keeps - the same tree, the same runs and marks for every text node of the
+// fragment, walked in order, and the same whole state, which carries what is parked
+// (crdt.EncodeStateAsUpdateV1), and that the room's rendering state has drained its log and
+// matches the shadow's rendering.
+func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, rendering *roomRendering, after string) {
 	t.Helper()
-	if replica == nil {
+	if rendering == nil {
 		t.Fatalf("after %s the room has no rendering state", after)
 	}
+	waitForDrainedLog(t, rendering)
 	clocks, waiting, tree := live.StateVector(), live.PendingStats(), live.GetXmlFragment(fragmentName).ToXML()
 	deletes, state, want := crdt.DeleteSetFromDoc(live), crdt.EncodeStateAsUpdateV1(live, nil), allTextRuns(live)
-	doc := heldReplica(t, replica)
-	defer replica.deliver.Unlock()
+	sh.mu.Lock()
+	room := sh.byDoc[weak.Make(live)]
+	if room == nil {
+		sh.mu.Unlock()
+		t.Fatalf("after %s the shadow has no record for the room", after)
+	}
+	room.take(sh, room.log)
+	doc := room.doc
+	shadowMarkdown := room.markdown
+	sh.mu.Unlock()
+	if doc == nil {
+		t.Fatalf("after %s the shadow holds no document", after)
+	}
 	if got := doc.StateVector(); !maps.Equal(got, clocks) {
-		t.Fatalf("after %s the replica stands at state vector %v and the room at %v", after, got, clocks)
+		t.Fatalf("after %s the replay copy stands at state vector %v and the room at %v", after, got, clocks)
 	}
 	if got := doc.PendingStats(); got.Items != waiting.Items || got.DeleteRanges != waiting.DeleteRanges || !slices.Equal(got.MissingFor, waiting.MissingFor) {
-		t.Fatalf("after %s the replica holds %+v parked and the room %+v", after, got, waiting)
+		t.Fatalf("after %s the replay copy holds %+v parked and the room %+v", after, got, waiting)
 	}
 	if got := crdt.DeleteSetFromDoc(doc); !sameDeletes(deletes, got) {
-		t.Fatalf("after %s the replica tombstones what the room does not: %s", after, deleteDifference(got, deletes))
+		t.Fatalf("after %s the replay copy tombstones what the room does not: %s", after, deleteDifference(got, deletes))
 	}
 	if got := doc.GetXmlFragment(fragmentName).ToXML(); got != tree {
-		t.Fatalf("after %s the replica holds a tree of %d bytes and the room one of %d", after, len(got), len(tree))
+		t.Fatalf("after %s the replay copy holds a tree of %d bytes and the room one of %d", after, len(got), len(tree))
 	}
 	got := allTextRuns(doc)
 	if len(got) != len(want) {
-		t.Fatalf("after %s the replica holds %d text nodes and the room %d", after, len(got), len(want))
+		t.Fatalf("after %s the replay copy holds %d text nodes and the room %d", after, len(got), len(want))
 	}
 	for index, runs := range got {
 		if runs != want[index] {
-			t.Fatalf("after %s the replica's text node %d reads %s and the room's %s", after, index, runs, want[index])
+			t.Fatalf("after %s the replay copy's text node %d reads %s and the room's %s", after, index, runs, want[index])
 		}
 	}
 	if encoded := crdt.EncodeStateAsUpdateV1(doc, nil); !bytes.Equal(encoded, state) {
-		t.Fatalf("after %s the replica's whole state is %d bytes and the room's %d", after, len(encoded), len(state))
+		t.Fatalf("after %s the replay copy's whole state is %d bytes and the room's %d", after, len(encoded), len(state))
+	}
+	if markdown := renderingMarkdown(live, rendering); !sameRendering(markdown, shadowMarkdown) {
+		t.Fatalf("after %s the room's rendering is %s and the shadow's %s", after, describeRendering(markdown), describeRendering(shadowMarkdown))
 	}
 }
 
-// heldReplica is the room's read copy once it holds every commit the room has logged, with the
-// room's deliver held for the caller to release (renderedReplica.hold).
-func heldReplica(t *testing.T, replica *renderedReplica) *crdt.Doc {
+// waitForDrainedLog waits until rendering's update log holds no undelivered commits.
+func waitForDrainedLog(t *testing.T, rendering *roomRendering) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if doc := replica.hold(); doc != nil {
-			return doc
-		}
+	for rendering.log.Pending() > 0 {
 		if time.Now().After(deadline) {
-			t.Fatal("the room's read copy never stood at the room's latest commit")
+			t.Fatal("the room never delivered its latest commit")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -1727,10 +1720,10 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	m.expect(t, renderPaths{
-		observerIncremental: uint64(spliced + enters + blockEdits),
-		observerUntouched:   uint64(untouched),
-		noteReused:          uint64(agentWrites),
-		beforeFromReplica:   uint64(agentWrites),
+		noteIncremental:   uint64(spliced + enters + blockEdits),
+		noteUntouched:     uint64(untouched),
+		noteReused:        uint64(agentWrites),
+		beforeFromReplica: uint64(agentWrites),
 	})
 	state := service.room(artifactID)
 	state.mu.Lock()
@@ -1780,7 +1773,7 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	text := browser.text("The last paragraph")
 	browser.send(func(txn *crdt.Transaction) { text.Insert(txn, len("The last paragraph"), " still", nil) })
 	waitForLandedAppends(t, service, artifactID)
-	if paths := readRenderPaths(service).minus(before); paths != (renderPaths{observerRendered: 2}) {
+	if paths := readRenderPaths(service).minus(before); paths != (renderPaths{noteRendered: 2}) {
 		t.Fatalf("the chain and the keystroke took the paths %+v, want two whole renders", paths)
 	}
 	state.mu.Lock()
@@ -1818,37 +1811,34 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			service, artifactID, sh := newRenderReuseService(t)
 			m := sh.measure()
-			replica := loadRoomForCatchUp(t, service, artifactID)
+			rendering := loadRoomForCatchUp(t, service, artifactID)
 			if collect {
 				runtime.GC()
 			}
 			live := service.srv.GetDoc(artifactID)
-			if renderingMarkdown(live, replica) == nil {
+			if renderingMarkdown(live, rendering) == nil {
 				t.Fatal("the loaded room holds no rendering of its load before its first commit")
 			}
 			editAsConnectedPeer(t, service, artifactID, 1, reuseBob, replaceRun("Paragraph 0 opens", "Paragraph 0 first opens"))
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			m.expect(t, renderPaths{observerIncremental: 1})
+			m.expect(t, renderPaths{noteIncremental: 1})
 		})
 	}
 }
 
-// loadRoomForCatchUp loads artifactID's room, committing nothing, and answers its rendering state,
-// whose read copy no commit has started.
-func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *renderedReplica {
+// loadRoomForCatchUp loads artifactID's room, committing nothing, and answers its rendering state.
+func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *roomRendering {
 	t.Helper()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
-	replica := service.replicaOf(service.srv.GetDoc(artifactID))
-	if replica == nil {
+	rendering := service.renderingOf(service.srv.GetDoc(artifactID))
+	if rendering == nil {
 		t.Fatal("the loaded room has no rendering state")
 	}
-	replica.deliver.Lock()
-	defer replica.deliver.Unlock()
-	if replica.doc != nil {
-		t.Fatal("the room committed during its load, so its read copy has started")
+	if commitPositionOf(service.srv.GetDoc(artifactID), rendering) != 0 {
+		t.Fatal("the room committed during its load")
 	}
-	return replica
+	return rendering
 }

@@ -234,10 +234,7 @@ func documentOf(t *testing.T, markdown string) *crdt.Doc {
 func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing.T) {
 	t.Parallel()
 	base := documentOf(t, "First.\n")
-	fork, err := snapshotDocument(base)
-	if err != nil {
-		t.Fatalf("copy the document: %v", err)
-	}
+	fork := base.Clone(documentCopyOptions(maxUpdateItems)...)
 	_, added := peerEdit(t, base, appendBlocks(t, "Second.\n"))
 	instance, other := &roomCursor{}, &roomCursor{}
 	shadow := &roomShadow{doc: fork, cursor: instance, from: 1}

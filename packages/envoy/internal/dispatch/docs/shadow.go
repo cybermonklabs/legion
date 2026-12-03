@@ -25,7 +25,7 @@ import (
 //
 // cursor, load, from, until and repairs are guarded by the mu of the state holding the shadow
 // (roomState.shadow); doc and what follows it by the shadow's own mu, which is taken holding no
-// other lock: never under a state's mu or a replica's. A state holds one shadow, freed once no
+// other lock: never under a state's mu or a room's deliver. A state holds one shadow, freed once no
 // provisional class is left (dropDrainedShadowLocked), when the write's publish ends without
 // reaching the instance (closeShadow), or when the room fails (failRoomLocked). A shadow freed
 // by either of the first two lets go of its document and measures nothing on it again (release).
@@ -269,7 +269,7 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 
 // measure applies class's update to the shadow, after the repairs before it, and reports whether
 // it changed the rendered markdown: true when either side does not render, the measure the room's
-// commit note uses (renderedReplica.note). A class is measured once: a flush that rolled back leaves
+// commit note uses (roomRendering.note). A class is measured once: a flush that rolled back leaves
 // its measure for the next, since the shadow holds the update already.
 //
 // A shadow released since the flush copied the room's window (release) has no document left to

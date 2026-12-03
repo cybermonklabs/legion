@@ -15,12 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A warm fork takes the room's replica cloned under the replica's lock (Service.forkPoint),
-// where a replica holding no state leaves it the copy taken from the room itself, decoded
-// (buildFork). These tests hold the fork read to that decode of the read point's state
-// (Service.readPoint) on the same room at the same moment: the same document, the same commit
-// position, the same replica read, and the same update for the same write made on each.
-
+// A warm fork clones live inside one live-document read (Service.forkPoint, ApplyView.Clone).
+// These tests hold the fork read to a decode of the read point's state (Service.readPoint,
+// buildFork) on the same room at the same moment: the same document, the same commit position,
+// the same read metadata, and the same update for the same write made on each.
 // forkWriteClient is the client id both forks of a comparison are built with, as a write's fork
 // is built with its transaction's (liveWrite.clientID): the two forks author the same items, so
 // the update each makes for the same write is comparable byte for byte. No corpus document is
@@ -100,7 +98,7 @@ func writeUpdate(t *testing.T, fork *crdt.Doc, write func(*crdt.Transaction)) []
 
 // compareForkReads takes both fork reads of the room at one point - the read point's state
 // decoded, which a warm fork took before, and the fork read itself - and fails the test where
-// the two forks, their commit positions, their replica reads or the updates they make for the
+// the two forks, their commit positions, their read metadata or the updates they make for the
 // same writes differ. Nothing commits between the two reads: the first classifies everything the
 // room's log has handed over, so the second drains nothing and stands where the first did.
 //
@@ -122,8 +120,10 @@ func compareForkReads(t *testing.T, at corpusRoom) int {
 	if gotPoint != point {
 		t.Fatalf("%s: the fork read stands at %+v, want the read point's %+v", at.stage, gotPoint, point)
 	}
-	if gotRead.mark != read.mark {
-		t.Fatalf("%s: the fork read found the replica at %+v, want the read point's %+v", at.stage, gotRead.mark, read.mark)
+	wantMark := read.mark
+	wantMark.noPendingDeletes = want.PendingStats().DeleteRanges == 0
+	if gotRead.mark != wantMark {
+		t.Fatalf("%s: the fork read found the room at %+v, want %+v", at.stage, gotRead.mark, wantMark)
 	}
 	if describeMarkdown(gotRead.markdown) != describeMarkdown(read.markdown) {
 		t.Fatalf("%s: the fork read's rendering is %s, want the read point's %s",
@@ -178,7 +178,7 @@ func compareForks(t *testing.T, got, want *crdt.Doc, stage string) {
 	}
 }
 
-// describeMarkdown names a replica read's rendering: a read that holds none stands for no
+// describeMarkdown names a read point's rendering: a read that holds none stands for no
 // rendering alone, and two renderings stand for each other only where they read the same.
 func describeMarkdown(markdown *string) string {
 	if markdown == nil {
@@ -188,9 +188,7 @@ func describeMarkdown(markdown *string) string {
 }
 
 // A room is driven through the corpus (driveCorpusRooms), forked at each point the driver
-// compares at: before the room's first transaction, when the replica holds no state and the read
-// point takes its copy from the room itself and starts the replica from it, which the fork read
-// then clones, and after each of its browser edits.
+// compares at: before the room's first transaction and after each of its browser edits.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0
@@ -200,9 +198,9 @@ func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Logf("%d fork pairs compared, with %d writes made on each fork, over %d corpus documents", forks, writes, documents)
 }
 
-// The clone is a document of its own: the write that runs on it changes nothing the replica
-// holds, and the room's own commits, which the replica consumes, change nothing the fork holds.
-func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
+// The clone is a document of its own: the write that runs on it changes nothing the room holds,
+// and the room's own commits change nothing the fork holds.
+func TestAClonedForkAndItsRoomAreIndependent(t *testing.T) {
 	t.Parallel()
 	service := &Service{}
 	live := newDocumentCopy()
@@ -211,25 +209,20 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 	}
 	log := live.OpenUpdateLog()
 	defer log.Close()
-	replica := service.keepReplica("room", live, log, nil, nil, nil)
-	replica.arm(live)
-	// A commit of its own gives the replica the room's state to follow before the fork is read,
-	// so the fork clones the replica the update observer keeps rather than the copy a first read
-	// of a replica holding none starts it from (renderedReplica.atPoint).
+	rendering := service.keepRendering("room", live, log, nil, nil, nil)
+	rendering.dropLogBase(live)
+	rendering.arm(live)
 	typeIntoLastParagraph(t, live, "first ")
-	replica.observe()
-	if replica.doc == nil {
-		t.Fatal("the replica holds no state after the room's commit, so the fork below is no clone of it")
-	}
+	rendering.observe()
 
 	fork, _, _, err := service.forkPoint("room", live, forkWriteClient, nil)
 	if err != nil {
 		t.Fatalf("fork the room: %v", err)
 	}
-	replicaState := replicaEncoding(t, replica)
+	roomState := crdt.EncodeStateAsUpdateV1(live, nil)
 	forkState := crdt.EncodeStateAsUpdateV1(fork, nil)
-	if !bytes.Equal(forkState, replicaState) {
-		t.Fatalf("the fork encodes to %d bytes, want the replica's %d", len(forkState), len(replicaState))
+	if !bytes.Equal(forkState, roomState) {
+		t.Fatalf("the fork encodes to %d bytes, want the room's %d", len(forkState), len(roomState))
 	}
 
 	typed := prepareTypedWord(t, fork)
@@ -241,14 +234,14 @@ func TestAClonedForkAndItsReplicaAreIndependent(t *testing.T) {
 	if bytes.Equal(forkWritten, forkState) {
 		t.Fatal("the write on the fork left it encoding as it did before")
 	}
-	if after := replicaEncoding(t, replica); !bytes.Equal(after, replicaState) {
-		t.Fatalf("the write on the fork left the replica encoding to %d bytes, want the %d it held", len(after), len(replicaState))
+	if after := crdt.EncodeStateAsUpdateV1(live, nil); !bytes.Equal(after, roomState) {
+		t.Fatalf("the write on the fork left the room encoding to %d bytes, want the %d it held", len(after), len(roomState))
 	}
 
 	typeIntoLastParagraph(t, live, "second ")
-	replica.observe()
-	if after := replicaEncoding(t, replica); bytes.Equal(after, replicaState) {
-		t.Fatal("the room's commit left the replica encoding as it did before")
+	rendering.observe()
+	if after := crdt.EncodeStateAsUpdateV1(live, nil); bytes.Equal(after, roomState) {
+		t.Fatal("the room's commit left the room encoding as it did before")
 	}
 	if after := crdt.EncodeStateAsUpdateV1(fork, nil); !bytes.Equal(after, forkWritten) {
 		t.Fatalf("the room's commit left the fork encoding to %d bytes, want the %d it held", len(after), len(forkWritten))
@@ -274,7 +267,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 		}
 	})
 	// The room the rebuilt fork looks up by name (rebuildFork), so the rebuild clones the same
-	// replica the warm fork did.
+	// room the warm fork did.
 	if err := server.Apply(context.Background(), "room", func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		transact(typeParagraph(doc, "The paragraph a fork writes into."))
 	}); err != nil {
@@ -286,16 +279,11 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	}
 	log := live.OpenUpdateLog()
 	defer log.Close()
-	replica := service.keepReplica("room", live, log, nil, nil, nil)
-	replica.arm(live)
-	// A commit of its own gives the replica the room's state to follow before the fork is read,
-	// so the fork clones the replica the update observer keeps rather than the copy a first read
-	// of a replica holding none starts it from (renderedReplica.atPoint).
+	rendering := service.keepRendering("room", live, log, nil, nil, nil)
+	rendering.dropLogBase(live)
+	rendering.arm(live)
 	typeIntoLastParagraph(t, live, "first ")
-	replica.observe()
-	if replica.doc == nil {
-		t.Fatal("the replica holds no state after the room's commit, so the fork below is no clone of it")
-	}
+	rendering.observe()
 
 	// The room's own client, whose structs the state the clone copies already holds, so the
 	// clone must draw an id of its own rather than continue that client's clock.
@@ -330,16 +318,4 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	if write.clientID != rebuilt.ClientID() {
 		t.Fatalf("after rebuildFork the write authors as %d, want its fork's %d", write.clientID, rebuilt.ClientID())
 	}
-}
-
-// replicaEncoding is the room's read copy encoded, taken holding the room's deliver as every read
-// of it is.
-func replicaEncoding(t *testing.T, replica *renderedReplica) []byte {
-	t.Helper()
-	doc := replica.hold()
-	if doc == nil {
-		t.Fatal("the replica holds no document to encode")
-	}
-	defer replica.deliver.Unlock()
-	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }

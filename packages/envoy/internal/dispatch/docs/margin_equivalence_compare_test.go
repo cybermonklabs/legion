@@ -499,7 +499,7 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	differ("the text and document token after the flow", margin.Text, whole.Text)
 	differ("the blocks after the flow", margin.Blocks, whole.Blocks)
 	differ("the classes the room recorded", margin.Classes, whole.Classes)
-	differ("the rendering the room's replica keeps", margin.Replica, whole.Replica)
+	differ("the rendering the room keeps", margin.Replica, whole.Replica)
 }
 
 // checkFlow fails a flow that did not test what it is for: a refusal that did not refuse, a write

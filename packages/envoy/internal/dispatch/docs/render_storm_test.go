@@ -270,8 +270,8 @@ func stormRound(t *testing.T, seed uint64, edits int) {
 	sh.check(t)
 	paths := m.since()
 	t.Logf("seed %d: edits %v; paths incremental %d, whole %d, untouched %d, reused %d",
-		seed, kinds, paths.observerIncremental, paths.observerRendered, paths.observerUntouched, paths.noteReused)
-	if paths.observerIncremental == 0 {
+		seed, kinds, paths.noteIncremental, paths.noteRendered, paths.noteUntouched, paths.noteReused)
+	if paths.noteIncremental == 0 {
 		t.Errorf("seed %d spliced no update: the storm proved nothing about the incremental path", seed)
 	}
 }

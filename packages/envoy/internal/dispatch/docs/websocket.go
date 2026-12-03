@@ -542,7 +542,7 @@ func (s *Service) allowInject(ctx context.Context, info websocket.InjectInfo) er
 // does not decode fails the room and drops the load's record (failRoomLoad) with the decode's
 // error, which it returns to ygo, so the room is not published and its next access loads it
 // afresh. Then it records what the room starts from: its issue's state, the settlement it owes,
-// its ask blocks, its replica and its instance, and the update observer that classifies and
+// its ask blocks, its rendering state and its instance, and the update observer that classifies and
 // credits every update the room commits.
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
 	// A refusal of this hook is, but for one, this service's own answer to the load - the
@@ -650,7 +650,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes
 	// the room's ready barrier after it), so nothing writes the tree while this walks it. Its
 	// rendering, with the layout and block offsets recorded with it, is the room's rendering state's
-	// first (keepReplica, below), which the room holds from here on and its first commit is
+	// first (keepRendering, below), which the room holds from here on and its first commit is
 	// classified against. A load that took a cold socket's preload takes the tree and the
 	// rendering that socket's admission made of the same state, found inside the schema
 	// (roomLoad.takeLoaded), so the document is rendered once.
@@ -711,7 +711,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// - so it is one no load of this room will ever use, and it is taken out here, under the room's
 	// record that the offer stored it under, rather than left for the socket that offered it to
 	// withdraw hours later.
-	s.preloads.Delete(room)
+	if value, ok := s.preloads.LoadAndDelete(room); ok {
+		value.(*preloadedDocument).release()
+	}
 	// The ask blocks the room loaded with are the baseline its update observer tells new ones by.
 	// They were not introduced by any update the observer sees, so none gains an author here: a
 	// settlement finds the author of one no ask indexes yet where its writer recorded it, in
@@ -753,14 +755,16 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	s.unlockState(room, state)
 	// Before ygo hands out the room, open its commit log and make its rendering state: the load's
 	// rendering, held strongly, the blocks the room loaded with and its schema verdict, at
-	// generation zero of its resident read (keepReplica). The note that classifies each commit is
-	// armed last, below, once everything a commit reaches is in place.
-	replica := s.keepReplica(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
+	// generation zero of its resident read (keepRendering). Record and drop the log's initial base
+	// before arming the note so an idle room retains no encoded whole-state copy. The note that
+	// classifies each commit is armed last, below, once everything a commit reaches is in place.
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
 	instance := s.keepInstance(room, doc, counted, retired)
-	replica.cursor = &instance.cursor
-	replica.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.cursor = &instance.cursor
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
+	rendering.dropLogBase(doc)
 	doc.OnUpdate(func(update []byte, origin any) {
 		// A published write's update is already durable, and so is a catch-up's batch of another
 		// process's rows (remoteUpdateOrigin). Its suppression slot is finished here, before ygo's
@@ -788,11 +792,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		// Every observer drains the room's update log, a repair's too, and each committed update
 		// is delivered once, by whichever drainer reaches it first - an observer, or an exact read
 		// (readPoint) - with the class its commit note gave it under the document's lock
-		// (renderedReplica). This observer's own update is in the log - ygo appended it under the
+		// (roomRendering). This observer's own update is in the log - ygo appended it under the
 		// document's lock at its commit - so its class is recorded, in the drain and in commit
 		// order, before ygo's persistence observer, which runs after this one on this goroutine,
 		// hands it on.
-		s.observeRoomUpdates(room, replica)
+		s.observeRoomUpdates(room, rendering)
 	})
 	// A commit that changed nothing the room holds - one whose whole update waits for an edit the
 	// room has not received, so it only parked - has no update observer (ygo calls OnUpdate only
@@ -805,14 +809,14 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// an item a cold fork read from the store. A transaction that changed a shared type is
 	// drained by the update observer above, after the steps it takes first.
 	doc.OnAfterTransaction(func(txn *crdt.Transaction) {
-		if replica.log.Pending() > 0 && len(txn.ChangedTypes()) == 0 {
-			s.observeRoomUpdates(room, replica)
+		if rendering.log.Pending() > 0 && len(txn.ChangedTypes()) == 0 {
+			s.observeRoomUpdates(room, rendering)
 		}
 	})
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
-	replica.arm(doc)
+	rendering.arm(doc)
 	resident = true
 	return nil
 }
@@ -874,12 +878,12 @@ func refuseClosedSocket(ctx context.Context) error {
 	return &websocket.PeerClose{Code: code, Reason: reason}
 }
 
-// observeRoomUpdates delivers what replica's log holds and arms the settlement the delivered
+// observeRoomUpdates delivers what rendering's log holds and arms the settlement the delivered
 // updates owe. It runs from the room's update observer for every commit that changed the document,
 // and from its after-transaction drain for one that changed nothing (onLoadDocument). The caller
 // holds no lock of the room's.
-func (s *Service) observeRoomUpdates(room string, replica *renderedReplica) {
-	settles, changed, local := replica.observe()
+func (s *Service) observeRoomUpdates(room string, rendering *roomRendering) {
+	settles, changed, local := rendering.observe()
 	if changed && s.afterCreditUpdate != nil {
 		s.afterCreditUpdate(room)
 	}
@@ -892,16 +896,16 @@ func (s *Service) observeRoomUpdates(room string, replica *renderedReplica) {
 // process lists no rendering state for - one no room of its loaded, or whose room's document has
 // been collected - has nothing to drain. It runs no room observer's test hook: it is no observer.
 func (s *Service) observeRoomDoc(room string, live *crdt.Doc) {
-	replica := s.replicaOf(live)
-	if replica == nil {
+	rendering := s.renderingOf(live)
+	if rendering == nil {
 		return
 	}
-	settles, changed, local := replica.observe()
+	settles, changed, local := rendering.observe()
 	s.armDrainedSettle(room, settles, changed, local)
 }
 
 // armDrainedSettle arms room's settlement for what one drain of its update log classified
-// (renderedReplica.observe).
+// (roomRendering.observe).
 func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
 	switch {
 	case local:
@@ -955,7 +959,7 @@ func (s *Service) storeParked(room string) {
 // classifyDrained records the class of logged, the update room's log handed over at commit
 // position seq in instance, given whether it changed the room's rendered markdown and, when it
 // did, the ask blocks it left: the drain's own copy of its commit note's set, nil where the note
-// knows none (renderedReplica.takeLocked). It is the room's drainClassifier, which runs under the
+// knows none (roomRendering.takeEntries). It is the room's drainClassifier, which runs under the
 // room's deliver. It reports whether a settlement follows the update, which is every update but a
 // repair's, whether it changed the content, and whether this process made it - a peer's update or
 // a published live write's, rather than another process's append a catch-up applied. A replay,
@@ -1059,7 +1063,7 @@ func soleConnectedActor(connected map[uint64]model.Actor) (sole *model.Actor, am
 
 // observeAskBlocksForUpdate records askBlocks, the ask blocks an update left in room's document,
 // and attributes each one not already recorded (observeAskBlocks), in the same critical section
-// the update is delivered in (renderedReplica.takeLocked): each update is delivered in commit
+// the update is delivered in (roomRendering.takeEntries): each update is delivered in commit
 // order, so the room's record of its ask blocks moves forward only. askBlocks is the drain's own
 // copy of the set the update's commit note read under the document's lock (commitNote.asks), which
 // the room's state keeps and a settlement's stamp writes into, so it is never a note's own; the

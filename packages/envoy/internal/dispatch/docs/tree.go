@@ -307,11 +307,9 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 }
 
 // treeOfUnshared is treeOf for a document nothing else reads or writes while the call runs - a
-// write transaction's fork, read on the request goroutine that holds it (readForkTree, startTree),
-// and a room's replica, read by a holder of its mu, the only holders of which read or write it
-// (Service.treePoint) - which it reads through pmdoc.ReadUnshared, without ygo's ToDelta, and hands
-// back validated once (pmdoc.ValidDocument), so the renders and reads that follow do not validate
-// it again.
+// write transaction's fork, read on the request goroutine that holds it (readForkTree, startTree) -
+// which it reads through pmdoc.ReadUnshared, without ygo's ToDelta, and hands back validated once
+// (pmdoc.ValidDocument), so the renders and reads that follow do not validate it again.
 func treeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
 	if doc == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
@@ -380,7 +378,7 @@ func renderTreeWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error
 // from the same render: for a write that hands the operation it writes through the rendering it
 // made of the tree it wrote, which a warm operation offers the room's commit note, which may keep
 // it and splice later commits into the layout beside the markdown (writtenRendering,
-// renderedReplica.note).
+// roomRendering.note).
 func renderTreeWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(markdown)
@@ -417,7 +415,7 @@ func documentMarkdownWithOffsets(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 
 // documentRenderingWithLayout is documentMarkdownWithOffsets that records the rendering's
 // pmdoc.Layout as well, from the same render, for a rendering the room may keep and splice a
-// changed block into later (renderedReplica.note).
+// changed block into later (roomRendering.note).
 func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {
 	markdown, offsets, layout, err := pmdoc.RenderWithLayout(tree)
 	countDocumentRender(markdown)
@@ -492,19 +490,6 @@ func renderFragmentMarkdown(fragment *crdt.YXmlFragment) (string, error) {
 	return documentMarkdown(tree)
 }
 
-// snapshotDocument copies doc's state as of one moment. Encoding it takes the document's lock, which
-// every peer update and service write holds while it applies, so the copy is never a tree half
-// way through a write - which a direct walk of a resident room's live tree can read, since the
-// walk takes no lock (sjawhar/ygo v1.55.1-sami.2, crdt/yxml.go:351-367) - and nothing writes the
-// copy.
-func snapshotDocument(doc *crdt.Doc) (*crdt.Doc, error) {
-	snapshot := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(snapshot, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
-		return nil, fmt.Errorf("copy live document: %w", err)
-	}
-	return snapshot, nil
-}
-
 // newDocumentCopy is newCappedDocumentCopy at maxUpdateItems, for a decode that runs for no
 // instance with a cap of its own below it.
 func newDocumentCopy(options ...crdt.DocOption) *crdt.Doc {
@@ -513,9 +498,8 @@ func newDocumentCopy(options ...crdt.DocOption) *crdt.Doc {
 
 // newCappedDocumentCopy builds a fresh document for replay at the instance's pending-queue cap:
 // a copy of its room decodes what that instance decodes and refuses what it would refuse. The
-// cap follows the instance (newRoomServer, loadTree, replica); other callers use newDocumentCopy.
+// cap follows the instance (newRoomServer, loadTree); other callers use newDocumentCopy.
 // See maxUpdateItems for the production and protocol caps.
-//
 // Every copy replays without ygo's format cleanup (crdt.WithFormatCleanup), which follows each
 // remote apply that changes formatted text with a commit of its own: every update a copy applies
 // is one the room committed, and every cleanup the room made is already among them (the room's own
@@ -529,7 +513,7 @@ func newCappedDocumentCopy(maxPending int, options ...crdt.DocOption) *crdt.Doc 
 
 // documentCopyOptions is what newCappedDocumentCopy builds a copy with, for a caller that needs
 // the options rather than a document built from them: a write's fork, which is built from them
-// both by decoding a state into a new document (buildFork) and by cloning the room's replica
+// both by decoding a state into a new document (buildFork) and by cloning the live document
 // (Service.forkPoint), and the two must be the same document (forkOptions).
 func documentCopyOptions(maxPending int, options ...crdt.DocOption) []crdt.DocOption {
 	return append(options, crdt.WithMaxPendingItems(maxPending), crdt.WithFormatCleanup(false))
@@ -563,7 +547,7 @@ func listResident(listing *sync.Map, live *crdt.Doc, value any) {
 	listing.Store(key, value)
 	// The cleanup holds the listing weakly because runtime.AddCleanup keeps a cleanup's closure
 	// alive for as long as the object it is attached to, and every listing here is a field of the
-	// service (Service.instances, Service.replicas), which reaches every resident room document
+	// service (Service.instances, Service.renderings), which reaches every resident room document
 	// through ygo's room table: a closure holding the listing strongly would be a cycle through
 	// live, which would then never be collected, and nor would anything it holds. The nil check
 	// skips the delete only where the listing went first, and a listing that is gone has no entry

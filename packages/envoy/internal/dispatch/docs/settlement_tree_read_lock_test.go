@@ -7,16 +7,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// treePoint walks the room's read copy (treeOfUnshared), and only a holder of the room's deliver
-// may read it. The walk sits inside atPoint's callback, which holds deliver, so a room committing
-// while a settlement reads it is serialised.
+// treePoint reads the live room inside one live-document read (crdt.Doc.View,
+// pmdoc.ReadOwnedInView), which holds the document's read lock, so a room committing while a
+// settlement reads it is serialised.
 //
-// Nothing else in this package drives those two at once. Carrying the read copy out of the
-// callback and walking it outside deliver leaves every other test here passing and the race
-// detector quiet, because no test commits to a room while its tree is read. This test is that
-// drive: one goroutine commits to the room and drains the commits into the read copy while
-// another reads the tree, so -race reports the walk the moment it leaves deliver.
-func TestTheSettlementTreeReadWalksTheReplicaUnderItsLock(t *testing.T) {
+// This test drives one goroutine committing to the room and draining the commits while another
+// reads the tree, so -race reports any unlocked read of the live document.
+func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 	t.Parallel()
 	service := &Service{}
 	live := newDocumentCopy()
@@ -25,15 +22,11 @@ func TestTheSettlementTreeReadWalksTheReplicaUnderItsLock(t *testing.T) {
 	}
 	log := live.OpenUpdateLog()
 	defer log.Close()
-	replica := service.keepReplica("room", live, log, nil, nil, nil)
-	replica.arm(live)
-	// A commit of its own gives the replica the room's state to follow: without it the tree read
-	// decodes the copy taken from the room itself (stateTree) and walks no replica at all.
+	rendering := service.keepRendering("room", live, log, nil, nil, nil)
+	rendering.dropLogBase(live)
+	rendering.arm(live)
 	typeIntoLastParagraph(t, live, "first ")
-	replica.observe()
-	if replica.doc == nil {
-		t.Fatal("the replica holds no state, so the tree read below would decode the room's own copy")
-	}
+	rendering.observe()
 
 	// The keystrokes run without the test's helpers, which call t.Fatal, since this goroutine is
 	// not the test's own.
@@ -45,7 +38,7 @@ func TestTheSettlementTreeReadWalksTheReplicaUnderItsLock(t *testing.T) {
 		defer wg.Done()
 		for range rounds {
 			live.Transact(func(txn *crdt.Transaction) { target.Insert(txn, 0, "x", nil) })
-			replica.observe()
+			rendering.observe()
 		}
 	}()
 	for range rounds {

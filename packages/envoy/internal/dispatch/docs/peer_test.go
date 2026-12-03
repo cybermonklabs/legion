@@ -206,7 +206,7 @@ func (p *roomPeer) markableTexts() []*crdt.YXmlText { return textsUnder(p.fragme
 
 // textsUnder is every text node under fragment, in document order. markable leaves out the text
 // of a code block, which the schema carries no mark in. It walks any document's fragment: a
-// peer's, a room's, or the room's replica's (replicaHoldsTheRoom).
+// peer's, a room's, or a replay copy's (shadowHoldsTheRoom).
 func textsUnder(fragment *crdt.YXmlFragment, markable bool) []*crdt.YXmlText {
 	var found []*crdt.YXmlText
 	var walk func(parent *crdt.YXmlFragment)

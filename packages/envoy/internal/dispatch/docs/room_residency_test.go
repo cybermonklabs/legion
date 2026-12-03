@@ -34,11 +34,11 @@ import (
 // versions and peers come and go around it.
 //
 // Reads: the socket's admission check, `/text`, a version's capture (`POST /versions`) and a read
-// outside any transaction (docTree) read the resident room as of one moment under its lock - its
-// replica brought up to date (readLive) or a copy (snapshotDocument) - never its live tree halfway
-// through a write, which they would read as a tree outside the schema - the socket closed with
-// documentSchemaCloseCode, the read or the version answered 409 with the repair. Under -race the
-// direct walk of the live tree is also a data race with the writer.
+// outside any transaction (docTree) read the resident room inside one live-document read
+// (crdt.Doc.View), never its live tree halfway through a write, which they would read as a tree
+// outside the schema - the socket closed with documentSchemaCloseCode, the read or the version
+// answered 409 with the repair. Under -race the direct walk of the live tree is also a data race
+// with the writer.
 //
 // Writes: a peer joins and leaves over and over, so the room's last peer leaves while the writer
 // is inside its Server.Apply. The room must not be evicted under that write (roomIdleTimeout):
@@ -423,11 +423,11 @@ func (w *roomLoads) count() int {
 	return w.loads
 }
 
-// The room's update observer renders a copy of the room brought up to date under the room's lock
-// (renderedReplica), never the live tree. ygo fires the observer once the transaction has released
-// the document's lock, so another writer can be integrating into the live tree while a render walks
-// it: the torn walk reads a healthy document as one outside the schema, logs a false "updated
-// document outside Proof schema" WARN, and counts the update as a content change it may not have
+// The room's commit note classifies each commit under the document's write lock (roomRendering),
+// never walking the live tree unlocked from an update observer. ygo fires the observer once the
+// transaction has released the document's lock, so another writer can be integrating into the live
+// tree while an unlocked render walks it: the torn walk reads a healthy document as one outside the
+// schema, logs a false "updated document outside Proof schema" WARN, and counts the update as a
 // been. Two writers stand in for two browser peers (ygo applies a peer's update in that peer's
 // goroutine and fires the observer there), and a third is the service projecting comment records.
 // Under -race the walk of the live tree is a data race with the other writers.
@@ -540,30 +540,32 @@ func TestTheUpdateObserverNeverRendersAWriteHalfWay(t *testing.T) {
 	t.Logf("%d peer writes and %d projections", writes.Load(), projections.Load())
 }
 
-// A room's reads walk the replica its update observer keeps (readLive), and the replica goes with
-// the room, in the collection that takes the room's document: it holds a whole copy of the
-// document, so a listing that held it past the room would keep that copy for a collection more
-// for every room the server evicts, and one that outlived the room would keep it for good.
-func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
+// A room's rendering state (roomRendering) goes with the room, in the collection that takes the
+// room's document: nothing in the strong instance listing refers to it, its log, its fragment or
+// an element, so after a Blocks read, an edit and eviction, weak pointers to the old document and
+// its rendering state are nil after collection and a replacement room never reads them.
+func TestAnEvictedRoomsRenderingGoesWithIt(t *testing.T) {
 	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
 	// evicted room's document to be collected).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
-	// A write the room's update observer sees, which makes its replica. The room is resident first,
-	// so the write forks it and its publish is a commit of the room's: a write to a document no
-	// room holds publishes into none (publishLiveWrite), and a transaction that changes nothing
-	// commits nothing.
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := service.Blocks(ctx, artifactID); err != nil {
+		t.Fatalf("read blocks before edit: %v", err)
 	}
 	if err := joinedProjectMark(service, artifactID, "projection", MarkRecord{
 		Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 	}, model.Actor{Kind: "user", ID: "bob"}); err != nil {
 		t.Fatal(err)
 	}
-	key, replica := listedReplica(t, service, artifactID)
+	if _, err := service.Blocks(ctx, artifactID); err != nil {
+		t.Fatalf("read blocks after edit: %v", err)
+	}
+	key, rendering := listedRendering(t, service, artifactID)
 
 	if err := service.Evict(ctx, artifactID); err != nil {
 		t.Fatal(err)
@@ -572,38 +574,51 @@ func TestAnEvictedRoomsReplicaGoesWithIt(t *testing.T) {
 		runtime.GC()
 		return key.Value() == nil
 	})
-	if replica.Value() != nil {
-		t.Fatal("the collection that took the evicted room's document kept its replica")
+	if rendering.Value() != nil {
+		t.Fatal("the collection that took the evicted room's document kept its rendering state")
 	}
 	waitFor(t, 30*time.Second, "the evicted room's listing to go", func() bool {
-		_, listed := service.replicas.Load(key)
+		_, listed := service.renderings.Load(key)
 		return !listed
 	})
+
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("reload the replacement room: %v", err)
+	}
+	replacement := service.srv.GetDoc(artifactID)
+	if replacement == nil {
+		t.Fatal("the replacement room is not resident")
+	}
+	if service.renderingOf(replacement) == nil {
+		t.Fatal("the replacement room lists no rendering state")
+	}
+	if _, err := service.Blocks(ctx, artifactID); err != nil {
+		t.Fatalf("read blocks on replacement room: %v", err)
+	}
+	if key.Value() != nil || rendering.Value() != nil {
+		t.Fatal("the evicted document or rendering state returned after replacement")
+	}
 }
 
-// listedReplica is the resident room's document and the replica listed for its reads, each held
-// weakly, as the listing holds them, once the replica has checked that it holds a copy.
-func listedReplica(t *testing.T, service *Service, artifactID string) (weak.Pointer[crdt.Doc], weak.Pointer[renderedReplica]) {
+// listedRendering is the resident room's document and its rendering state, each held weakly as the
+// listing holds them, once the room's update log has drained.
+func listedRendering(t *testing.T, service *Service, artifactID string) (weak.Pointer[crdt.Doc], weak.Pointer[roomRendering]) {
 	t.Helper()
 	live := service.srv.GetDoc(artifactID)
 	key := weak.Make(live)
-	listed, ok := service.replicas.Load(key)
+	listed, ok := service.renderings.Load(key)
 	if !ok {
-		t.Fatal("the written room lists no replica")
+		t.Fatal("the written room lists no rendering state")
 	}
-	replica := listed.(weak.Pointer[renderedReplica])
-	resident := replica.Value()
+	rendering := listed.(weak.Pointer[roomRendering])
+	resident := rendering.Value()
 	if resident == nil {
-		t.Fatal("the written room's replica went while the room is resident")
+		t.Fatal("the written room's rendering state went while the room is resident")
 	}
-	waitFor(t, 10*time.Second, "the written room's replica to hold a copy", func() bool {
-		if resident.hold() == nil {
-			return false
-		}
-		resident.deliver.Unlock()
-		return true
+	waitFor(t, 10*time.Second, "the written room's log to drain", func() bool {
+		return resident.log.Pending() == 0
 	})
-	return key, replica
+	return key, rendering
 }
 
 // A room's load leaves behind what it read of the durable history (roomLoads), and that record
@@ -648,9 +663,8 @@ func TestAnEvictedRoomsLoadRecordGoesWithIt(t *testing.T) {
 	})
 }
 
-// A tree a read of a resident room returns is its reader's to change. The read walks the replica
-// the room's update observer keeps (readLive), which every later read walks too, so a tree that held the
-// replica's own mark attributes or attribute values would carry its reader's edit into the next
+// A tree a read of a resident room returns is its reader's to change. Each read takes an owned
+// snapshot inside crdt.Doc.View (liveTree), so mutating its maps or slices changes no later read.
 // read: a link reading back with the target the reader wrote, an answered ask with the choice it
 // wrote.
 func TestEditingALiveReadsTreeChangesNoLaterRead(t *testing.T) {
@@ -676,7 +690,7 @@ see [link](https://a.example/) here
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// The answer's update made the room's replica, which the reads walk.
+	// The answer's update committed into the room; reads take owned snapshots under crdt.Doc.View.
 	before, err := service.Text(ctx, artifactID)
 	if err != nil {
 		t.Fatal(err)

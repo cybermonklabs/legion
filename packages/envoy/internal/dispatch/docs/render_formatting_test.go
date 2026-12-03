@@ -17,16 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The cases here hold a room's replica to the room's own formatting, down to the markers behind
-// it. From ygo v1.54.1 a document that applies a remote update touching formatted text follows it
-// with a local commit of its own, the format cleanup Yjs runs (cleanupYTextAfterTransaction,
-// crdt.WithFormatCleanup): the room runs it for the updates its browsers send, and never for the
-// transactions it commits itself - Dispatch's own in-room writes (Server.Apply, serviceTransact)
-// and a live write's fork. Every copy that replays the room's commits - the replica
-// (renderedReplica), the shadow here, the fold of the stored updates - applies each of them as a
-// remote update, the room's local ones included, so a copy that cleaned up would delete markers
-// the room keeps and hold formatting the room never held. newDocumentCopy turns the cleanup off
-// for every such copy; with crdt.WithFormatCleanup(false) taken out of it, both cases below fail.
+// The cases here hold a room's replay copy (newDocumentCopy) and rendering state to the room's own
+// formatting, down to the markers behind it. From ygo v1.54.1 a document that applies a remote
+// update touching formatted text follows it with a local commit of its own, the format cleanup Yjs
+// runs (cleanupYTextAfterTransaction, crdt.WithFormatCleanup): the room runs it for the updates its
+// browsers send, and never for the transactions it commits itself - Dispatch's own in-room writes
+// (Server.Apply, serviceTransact) and a live write's fork. Every copy that replays the room's
+// commits - the shadow here, the fold of the stored updates - applies each of them as a remote
+// update, the room's local ones included, so a copy that cleaned up would delete markers the room
+// keeps and hold formatting the room never held. newDocumentCopy turns the cleanup off for every
+// such copy; with crdt.WithFormatCleanup(false) taken out of it, both cases below fail.
 
 // formattingRun is the run the fixed case marks and unmarks, seeded bold and italic
 // (formattingDocument) and long enough to hold the review's shape: a marked 'x', a plain 'x' and a
@@ -37,17 +37,18 @@ const formattingRun = "xxxxy"
 // attributes of its own.
 var markOn = map[string]any{}
 
-// formattingMarks are the marks the storm sets and clears. Each one renders, so a mark the
-// replica holds and the room does not shows in the markdown too (renderShadow.check); none of them
+// formattingMarks are the marks the storm sets and clears. Each one renders, so a mark the replay
+// copy holds and the room does not shows in the markdown too (renderShadow.check); none of them
 // may cover the text of a code block, which is why the storm picks from markableTexts.
 var formattingMarks = []string{"strong", "emphasis", "strike_through"}
 
 // formattingWords are the words the storm types.
 var formattingWords = strings.Fields("one two three alpha beta gamma")
 
-// TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly holds that the room's replica carries
-// exactly the formatting the room committed, under writes of both kinds: the room's own local
-// transactions, which it never cleans up after, and its browsers' updates, which it does.
+// TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly holds that a copy replaying the room's
+// commits (newDocumentCopy) carries exactly the formatting the room committed, under writes of both
+// kinds: the room's own local transactions, which it never cleans up after, and its browsers'
+// updates, which it does.
 func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 	t.Parallel()
 	// The storm below runs four seeds by 160 steps, and two by 60 under the race detector or
@@ -65,14 +66,14 @@ func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 }
 
 // F1. The shape sjawhar/legion#2496's review names: four of the service's own writes leave the
-// room holding 'x', 'x', 'xxy' - marked, plain, marked - where a replica that ran the cleanup
-// keeps, of each key, only the last marker of the gap the third write's delete makes, and so
-// holds a text reading 'xxxxy', all marked, with the plain run swallowed. Every write is a local
-// transaction of the room's (writeInRoom), which the room runs no cleanup for, so the markers
-// they leave are the room's own and the replica must keep every one - which is why such a replica
-// is caught at that third write, by the markers it tombstones and the room does not.
+// room holding 'x', 'x', 'xxy' - marked, plain, marked - where a copy that ran the cleanup keeps,
+// of each key, only the last marker of the gap the third write's delete makes, and so holds a text
+// reading 'xxxxy', all marked, with the plain run swallowed. Every write is a local transaction of
+// the room's (writeInRoom), which the room runs no cleanup for, so the markers they leave are the
+// room's own and the replay copy must keep every one - which is why such a copy is caught at that
+// third write, by the markers it tombstones and the room does not.
 func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
-	service, artifactID, sh, live, replica := newFormattingRoom(t)
+	service, artifactID, sh, live, rendering := newFormattingRoom(t)
 
 	// The run's tail loses its italics: the marker that ends them stands in the gap the later
 	// writes add their own markers to, which is what gives the cleanup two markers of one key
@@ -83,7 +84,7 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 			text.Format(txn, 2, 3, crdt.Attributes{"emphasis": nil})
 		}
 	})
-	replicaHoldsTheRoom(t, live, replica, "the tail lost its italics")
+	shadowHoldsTheRoom(t, sh, live, rendering, "the tail lost its italics")
 
 	// A bold character typed at the head of the run, and taken out again: the room keeps the
 	// markers it left, since nothing cleans up after a local transaction.
@@ -93,13 +94,13 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 			text.Insert(txn, 0, "x", crdt.Attributes{"strong": markOn})
 		}
 	})
-	replicaHoldsTheRoom(t, live, replica, "a bold character was inserted")
+	shadowHoldsTheRoom(t, sh, live, rendering, "a bold character was inserted")
 
 	writeInRoom(t, service, artifactID, "delete the character after it", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 		text := xmlTextWithPrefix(t, fragment, "x")
 		return func(txn *crdt.Transaction) { text.Delete(txn, 1, 1) }
 	})
-	replicaHoldsTheRoom(t, live, replica, "the character after it was deleted")
+	shadowHoldsTheRoom(t, sh, live, rendering, "the character after it was deleted")
 
 	// The second character loses both marks, which leaves the plain run between two marked ones.
 	writeInRoom(t, service, artifactID, "unmark the second character", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
@@ -108,11 +109,11 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 			text.Format(txn, 1, 1, crdt.Attributes{"strong": nil, "emphasis": nil})
 		}
 	})
-	replicaHoldsTheRoom(t, live, replica, "the second character was unmarked")
+	shadowHoldsTheRoom(t, sh, live, rendering, "the second character was unmarked")
 
-	// The room's own runs, so a change in what the writes above leave is told apart from a
-	// replica that drifted from them. The tail keeps the bold the seeded markdown wrote, whose
-	// value carries the marker it was written with; the head carries the write's own bold.
+	// The room's own runs, so a change in what the writes above leave is told apart from a replay
+	// copy that drifted from them. The tail keeps the bold the seeded markdown wrote, whose value
+	// carries the marker it was written with; the head carries the write's own bold.
 	const want = `"x"+strong=map[] "x" "xxy"+strong=map[marker:*] `
 	if got := textRuns(roomText(t, live, "x")); got != want {
 		t.Fatalf("the room's run is %s, and the review's shape is %s", got, want)
@@ -125,8 +126,8 @@ func testAReplicaKeepsARunTheRoomLeftPlain(t *testing.T) {
 // transactions in the room (writeInRoom: typing, marking and unmarking runs, deleting), the
 // committed live writes of the document API (joinedApplyOps, a markdown replace that bolds or
 // italicises a word, forked and published into the room), and a connected browser's own updates,
-// which the room applies as remote and cleans up after. After every commit the replica, caught up,
-// must stand exactly where the room stands: the same state vector and delete set, and the same
+// which the room applies as remote and cleans up after. After every commit the replay copy, caught
+// up, must stand exactly where the room stands: the same state vector and delete set, and the same
 // delta for every text node of the fragment.
 func testAReplicaReplaysInterleavedFormatting(t *testing.T, seeds []uint64, steps int) {
 	for _, seed := range seeds {
@@ -136,7 +137,7 @@ func testAReplicaReplaysInterleavedFormatting(t *testing.T, seeds []uint64, step
 
 func formattingRound(t *testing.T, seed uint64, steps int) {
 	t.Helper()
-	service, artifactID, sh, live, replica := newFormattingRoom(t)
+	service, artifactID, sh, live, rendering := newFormattingRoom(t)
 	bob := newRoomPeer(t, service, artifactID, 2, reuseBob, nil)
 	rng := rand.New(rand.NewPCG(644, seed))
 	word := func() string { return formattingWords[rng.IntN(len(formattingWords))] }
@@ -248,7 +249,7 @@ func formattingRound(t *testing.T, seed uint64, steps int) {
 			continue
 		}
 		kinds[made]++
-		replicaHoldsTheRoom(t, live, replica, fmt.Sprintf("step %d, %s", step, made))
+		shadowHoldsTheRoom(t, sh, live, rendering, fmt.Sprintf("step %d, %s", step, made))
 	}
 
 	waitForLandedAppends(t, service, artifactID)
@@ -268,8 +269,8 @@ func formattingDocument() string {
 
 // newFormattingRoom is a service whose settlement waits an hour and whose rooms stay resident for
 // the test's run (holdRoomsResident), with renders watched from before the formatting document is
-// seeded, its room loaded, and its replica started and caught up by one browser edit.
-func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc, *renderedReplica) {
+// seeded, its room loaded, and one browser edit committed.
+func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc, *roomRendering) {
 	t.Helper()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
@@ -279,12 +280,12 @@ func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc
 	editAsConnectedPeer(t, service, artifactID, 1, reuseAlice, replaceRun("Alpha beta", "Alpha beta beta"))
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
-	replica := service.replicaOf(live)
-	if replica == nil || replica.doc == nil || commitPositionOf(live, replica) != 1 {
+	rendering := service.renderingOf(live)
+	if rendering == nil || commitPositionOf(live, rendering) != 1 {
 		t.Fatal("the warm-up edit left no rendering state at the room's one commit")
 	}
 	sh.check(t)
-	return service, artifactID, sh, live, replica
+	return service, artifactID, sh, live, rendering
 }
 
 // roomCommit names which of the two kinds of local transaction writeInRoom commits on the room.
@@ -403,21 +404,21 @@ func roomText(t *testing.T, live *crdt.Doc, prefix string) *crdt.YXmlText {
 	return xmlTextWithPrefix(t, live.GetXmlFragment(fragmentName), prefix)
 }
 
-// deleteDifference names the clients whose tombstoned runs the replica and the room disagree on,
-// with both sides' runs: a cleanup the replica ran alone tombstones the markers of one write, and
+// deleteDifference names the clients whose tombstoned runs the replay copy and the room disagree
+// on, with both sides' runs: a cleanup the copy ran alone tombstones the markers of one write, and
 // naming them reads better than two whole delete sets of a storm's document.
-func deleteDifference(replica, room *crdt.IDSet) string {
+func deleteDifference(copied, room *crdt.IDSet) string {
 	clients := map[crdt.ClientID]bool{}
-	for _, client := range append(replica.Clients(), room.Clients()...) {
+	for _, client := range append(copied.Clients(), room.Clients()...) {
 		clients[client] = true
 	}
 	var out strings.Builder
 	for _, client := range slices.Sorted(maps.Keys(clients)) {
-		mine, theirs := fmt.Sprint(replica.Ranges(client)), fmt.Sprint(room.Ranges(client))
+		mine, theirs := fmt.Sprint(copied.Ranges(client)), fmt.Sprint(room.Ranges(client))
 		if mine == theirs {
 			continue
 		}
-		fmt.Fprintf(&out, "client %d: the replica %s, the room %s; ", client, mine, theirs)
+		fmt.Fprintf(&out, "client %d: the copy %s, the room %s; ", client, mine, theirs)
 	}
 	return out.String()
 }

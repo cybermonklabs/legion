@@ -17,21 +17,28 @@ import (
 
 // BenchmarkLiveDocumentRead measures what a read of a resident room costs by each way it can be
 // taken: walking the live tree with no lock (walk, which races the room's peers), through a copy
-// taken under the document's lock (copy), and through the update observer's replica once it holds
-// every committed update (replica). lock is how long a copy holds the live document's lock, which
-// every peer's update waits for; the replica takes no document lock, since ygo hands the room's
-// update log each update under the lock its commit already holds.
+// taken under the document's lock (copy), and through the live-document read (crdt.Doc.View, view).
 func BenchmarkLiveDocumentRead(b *testing.B) {
 	for _, size := range []int{51 << 10, 200 << 10} {
 		live := benchmarkLiveDocument(b, size)
 		name := fmt.Sprintf("%dKiB", size>>10)
 		for _, read := range []struct {
-			name string
-			read func(*crdt.Doc) (*pmdoc.Node, error)
+			name     string
+			read     func(*crdt.Doc) (*pmdoc.Node, error)
+			readView func(*Service, *crdt.Doc) (*pmdoc.Node, error)
 		}{
-			{"tree", treeOf},
+			{"tree", treeOf, func(s *Service, doc *crdt.Doc) (*pmdoc.Node, error) {
+				return s.liveTree("bench", doc)
+			}},
 			{"render", func(doc *crdt.Doc) (*pmdoc.Node, error) {
 				tree, err := treeOf(doc)
+				if err != nil {
+					return nil, err
+				}
+				_, err = documentMarkdown(tree)
+				return tree, err
+			}, func(s *Service, doc *crdt.Doc) (*pmdoc.Node, error) {
+				tree, err := s.liveTree("bench", doc)
 				if err != nil {
 					return nil, err
 				}
@@ -48,8 +55,8 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 			})
 			b.Run(name+"/"+read.name+"/copy", func(b *testing.B) {
 				for b.Loop() {
-					copied, err := snapshotDocument(live)
-					if err != nil {
+					copied := newDocumentCopy()
+					if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
 						b.Fatal(err)
 					}
 					if _, err := read.read(copied); err != nil {
@@ -57,17 +64,12 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 					}
 				}
 			})
-			b.Run(name+"/"+read.name+"/replica", func(b *testing.B) {
-				replica := benchmarkReplica(b, &Service{}, live)
+			b.Run(name+"/"+read.name+"/view", func(b *testing.B) {
+				service := &Service{}
+				benchmarkRendering(b, service, live)
 				for b.Loop() {
-					doc := replica.hold()
-					if doc == nil {
-						b.Fatal("the replica has nothing to read")
-					}
-					_, readErr := read.read(doc)
-					replica.deliver.Unlock()
-					if readErr != nil {
-						b.Fatal(readErr)
+					if _, err := read.readView(service, live); err != nil {
+						b.Fatal(err)
 					}
 				}
 			})
@@ -82,12 +84,11 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 
 // BenchmarkKeystrokeBesideReads measures how long a peer's keystroke holds up the room's other
 // browsers while reads of the room run beside it: none, one every 250 ms, or one after another,
-// each through a copy (snapshotDocument, as main read) or through readLive. ygo broadcasts a
-// peer's update only once the room's update observer has returned, so a keystroke's latency here
-// is its transaction on the live document, under whose lock the room's commit note classifies it
-// (renderedReplica.note: a splice of the block it changed), and the observer's whole turn with
-// the room's log (renderedReplica.observe): the drain, the update applied to the room's read copy,
-// and its delivery. 120 keystrokes 20 ms apart on a 200 KiB document; each run reports the
+// each through a copy or through readLive (crdt.Doc.View). ygo broadcasts a peer's update only
+// once the room's update observer has returned, so a keystroke's latency here is its transaction
+// on the live document, under whose lock the room's commit note classifies it (roomRendering.note:
+// a splice of the block it changed), and the observer's whole turn with the room's log
+// (roomRendering.observe). 120 keystrokes 20 ms apart on a 200 KiB document; each run reports the
 // latencies' percentiles in milliseconds.
 func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	live := benchmarkLiveDocument(b, 200<<10)
@@ -95,26 +96,23 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	if len(texts) == 0 {
 		b.Fatal("the document holds no paragraph text")
 	}
-	walk := func(doc *crdt.Doc) {
-		if _, err := treeOf(doc); err != nil {
-			b.Error(err)
-		}
-	}
 	readers := []struct {
 		name string
 		read func(service *Service)
 	}{
 		{"none", nil},
 		{"copy", func(*Service) {
-			copied, err := snapshotDocument(live)
-			if err != nil {
+			copied := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(copied, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
 				b.Error(err)
 				return
 			}
-			walk(copied)
+			if _, err := treeOf(copied); err != nil {
+				b.Error(err)
+			}
 		}},
 		{"readLive", func(service *Service) {
-			if err := service.readLive("bench", live, walk); err != nil {
+			if _, err := service.liveTree("bench", live); err != nil {
 				b.Error(err)
 			}
 		}},
@@ -132,7 +130,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 			}
 			b.Run(name, func(b *testing.B) {
 				service := &Service{}
-				replica := benchmarkReplica(b, service, live)
+				rendering := benchmarkRendering(b, service, live)
 				for b.Loop() {
 					stop := make(chan struct{})
 					var reading sync.WaitGroup
@@ -153,7 +151,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 						time.Sleep(20 * time.Millisecond)
 						start := time.Now()
 						live.Transact(func(txn *crdt.Transaction) { texts[0].Insert(txn, 0, "y", nil) })
-						replica.observe()
+						rendering.observe()
 						latencies = append(latencies, time.Since(start))
 					}
 					close(stop)
@@ -169,23 +167,17 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 	}
 }
 
-// benchmarkReplica is live's rendering state as a room keeps it (keepReplica), its note armed,
-// holding every update live has committed: an empty transaction gives its update log the base its
-// read copy starts from. The log is closed when the benchmark ends, so live does not go on
-// logging for it.
-func benchmarkReplica(b *testing.B, service *Service, live *crdt.Doc) *renderedReplica {
+// benchmarkRendering is live's rendering state as a room keeps it (keepRendering), with its log
+// base dropped and its note armed. The log is closed when the benchmark ends, so live does not go
+// on logging for it.
+func benchmarkRendering(b *testing.B, service *Service, live *crdt.Doc) *roomRendering {
 	b.Helper()
 	log := live.OpenUpdateLog()
 	testcleanup.Add(b, log.Close)
-	replica := service.keepReplica("bench", live, log, nil, nil, nil)
-	replica.arm(live)
-	live.Transact(func(*crdt.Transaction) {})
-	replica.observe()
-	if replica.hold() == nil {
-		b.Fatal("the replica holds no document after its first drain")
-	}
-	replica.deliver.Unlock()
-	return replica
+	rendering := service.keepRendering("bench", live, log, nil, nil, nil)
+	rendering.dropLogBase(live)
+	rendering.arm(live)
+	return rendering
 }
 
 // benchmarkLiveDocument is a live document holding about size bytes of a spec's markdown - headings,

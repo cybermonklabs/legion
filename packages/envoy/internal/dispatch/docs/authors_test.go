@@ -368,8 +368,8 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 
 // holdObserver runs write on a goroutine of its own and returns once its mutation has reached the
 // room - and its update observer has reached hook, one of the observer's test hooks, held there -
-// so write is in the live document but not yet reflected in the room's rendered replica or its
-// ask-block bookkeeping. release lets the held observer go on and returns once write has finished.
+// so write is in the live document but not yet delivered to the room's ask-block bookkeeping.
+// release lets the held observer go on and returns once write has finished.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -406,7 +406,7 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 }
 
 // A service write (ReplaceText, distinct from ApplyOps below) is held at its own update observer -
-// its publish is in the room, but the room's rendered replica has not caught up to it yet. A
+// its publish is in the room, but the room's update observer has not delivered it yet. A
 // browser's edit then lands and is observed immediately: that observer's catch-up absorbs the
 // still-unobserved service write's change too, which a render keyed on whichever observer's own
 // origin happens to run first would misattribute to the browser (round 5's regression). Each

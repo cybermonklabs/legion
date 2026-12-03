@@ -175,7 +175,7 @@ type roomState struct {
 // work the room's state waits on, the browser edit's in-flight credit, nil for an update no
 // browser edit credited, and cursor, the durable version the room instance the update was made in
 // stands at, which gates and then takes in the update's own append (StoreUpdateContext). seq is the
-// update's commit position in that room instance (renderedReplica.seq): updates of one instance are
+// update's commit position in that room instance (roomRendering.seq): updates of one instance are
 // stored in seq order (flushThrough). roomCredit is, for a browser update measured as no change
 // while a live write was open, the peers connected as the room took it, outside F and with no
 // credit sequence of its own: the credit its append takes if the room's shadow measures it a

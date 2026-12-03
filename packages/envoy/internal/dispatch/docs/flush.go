@@ -15,7 +15,7 @@ import (
 )
 
 // A room's updates are stored in the order the room committed them. The room's commit note gives
-// each commit its position in the room instance under the document's lock (renderedReplica.seq,
+// each commit its position in the room instance under the document's lock (roomRendering.seq,
 // commitNote), its drains deliver each with that position (documentUpdateClass.seq), and every
 // durable writer of the room stores,
 // under the document's advisory lock and before an append of its own, every update of the
@@ -33,50 +33,55 @@ type roomPoint struct {
 }
 
 // atPoint reads live, the room document resident for room, as of an exact commit position: take
-// reads the room's read copy holding the room's deliver (renderedReplica.atPoint), and the call
-// answers point, the position take read it at, read, what the room knows of that state beyond
-// the state itself (replicaRead), and settles, whether an update the drain delivered is one the
-// room's settlement follows. It arms no settlement for them: each read above it does what it
-// must with settles, since a settlement's own read may arm none (treePoint). It waits for
-// deliver as the room's update observer does, but holds it only while it drains the room's log
-// and take reads the copy: its caller does its database work after, holding no lock of the
-// room's.
+// runs inside one live-document read (crdt.Doc.View), with point.seq read from the room's rendering
+// state in that same read, so what take reads and point are of one commit. After the read returns,
+// atPoint drains the room's update log under deliver so every class through point.seq is queued
+// before any caller's flushThrough. Entries the drain handed over beyond point.seq - commits that
+// landed after the read - have their settlements armed as their own observers would
+// (armDrainedSettle), and atPoint answers settles for entries through point.seq alone, without
+// arming them: each read above it does what it must with settles, since a settlement's own read
+// may arm none (treePoint).
 //
-// copied is the room's state, encoded under the document's own lock, for the reads take could
-// not be run for: a document whose load listed no rendering state, which has had no update
-// recorded, so its state is taken at position 0 and nothing is known of it beyond the state, and
-// a copy the room's read copy could not start from. Its caller decodes that state holding no lock.
-// A read copy holding no state is started from the copy the read takes from the room, and take
-// then reads it (renderedReplica.atPoint), so copied is nil for every read take ran on. The caller
-// holds no state lock and is not inside a Yjs transaction on live.
-func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint, doc *crdt.Doc)) (copied []byte, point roomPoint, read replicaRead, settles bool, err error) {
+// A document whose load listed no rendering state is read under View at position 0 with nothing
+// known of it beyond the state. The caller holds no state lock and is not inside a Yjs transaction
+// on live.
+func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint, view *crdt.ApplyView)) (point roomPoint, read replicaRead, settles bool, err error) {
 	if live == nil {
-		return nil, roomPoint{}, replicaRead{}, false, errDocUnloaded
+		return roomPoint{}, replicaRead{}, false, errDocUnloaded
 	}
 	point = roomPoint{cursor: s.cursorOf(live)}
-	replica := s.replicaOf(live)
-	if replica == nil {
-		return crdt.EncodeStateAsUpdateV1(live, nil), point, replicaRead{}, false, nil
+	rendering := s.renderingOf(live)
+	if rendering == nil {
+		live.View(func(view *crdt.ApplyView) {
+			take(point, view)
+		})
+		return point, replicaRead{}, false, nil
 	}
-	var drained uint64
-	copied, drained, read, settles = replica.atPoint(live, func(seq uint64, doc *crdt.Doc) {
-		take(roomPoint{cursor: point.cursor, seq: seq}, doc)
+	live.View(func(view *crdt.ApplyView) {
+		point.seq = rendering.seq
+		read.mark = forkReadMark{cursor: rendering.cursor, seq: point.seq}
+		if rendering.rendering != nil {
+			read.markdown = &rendering.rendering.markdown
+		}
+		take(point, view)
 	})
-	point.seq = drained
-	return copied, point, read, settles, nil
+	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
+		(*hook)(room)
+	}
+	before, after := rendering.drainAtPoint(point.seq)
+	s.armDrainedSettle(room, after.settles, after.changed, after.local)
+	return point, read, before.settles, nil
 }
 
 // readPoint is live, the room document resident for room, as of an exact commit position: its
-// state, encoded holding the room's deliver, the position it holds every update through, and what
-// the room knows of that state beyond the state itself (atPoint, replicaRead). A read copy holding
-// no state is started from a copy taken under the document's own lock, which the copy then
-// encodes; a document whose load listed no rendering state has its state taken under the
-// document's own lock instead (atPoint). The updates the drain delivered arm the room's
-// settlement, as their update observers would have.
+// state encoded inside one live-document read (ApplyView.EncodeStateAsUpdateV1), the position it
+// holds every update through, and what the room knows of that state beyond the state itself
+// (atPoint, replicaRead). The updates the drain delivered arm the room's settlement, as their
+// update observers would have.
 func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, replicaRead, error) {
 	var encoded []byte
-	copied, point, read, settles, err := s.atPoint(room, live, func(_ roomPoint, doc *crdt.Doc) {
-		encoded = crdt.EncodeStateAsUpdateV1(doc, nil)
+	point, read, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
+		encoded = view.EncodeStateAsUpdateV1()
 	})
 	if settles {
 		s.scheduleSettle(room)
@@ -84,44 +89,34 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, rep
 	if err != nil {
 		return nil, roomPoint{}, replicaRead{}, err
 	}
-	if copied != nil {
-		encoded = copied
-	}
 	return encoded, point, read, nil
 }
 
 // forkPoint is live, the room document resident for room, forked for a write whose items client
-// authors (warmFork, rebuildFork): the room's read copy cloned holding the room's deliver at an
-// exact commit position, with that position and what the room knows of the state it cloned
+// authors (warmFork, rebuildFork): live cloned inside one live-document read (ApplyView.Clone) at
+// an exact commit position, with that position and what the room knows of the state it cloned
 // (atPoint, replicaRead), whose mark it completes with whether the room held a pending delete
-// range there (forkReadMark.noPendingDeletes), read on the fork itself once it is made: the fork
-// carries the room's pending queue, and it is private, so the read takes no lock of the room's.
-// The drain, what it delivers and what it arms are the read point's.
+// range there (forkReadMark.noPendingDeletes), read on the private fork itself once it is made:
+// the fork carries the room's pending queue, so that read takes no lock of the room's. The drain,
+// what it delivers and what it arms are the read point's.
 //
 // The clone is the document a decode of the room's state builds - byte for byte in its encoding,
-// its state vector and its delete set (crdt.Doc.Clone), since nothing encodes or decodes the
+// its state vector and its delete set (ApplyView.Clone), since nothing encodes or decodes the
 // state - and is built with the options that decode uses (forkOptions), so the two cannot drift.
-// Clone takes the read copy's read lock, never live's, and it must not run inside a transaction
-// on the copy, which only a holder of deliver writes. A clone differs from the decoded copy for
-// one document alone, a source with an UndoManager attached, which keeps the content of a deleted
-// struct the decode collects; the copy has none.
-//
-// A read copy holding no state is started from the copy that read takes from the room, and the
-// fork is then cloned from it like any other. A room whose load listed no rendering state has no
-// document to clone, nor has a copy the read copy could not start from: that copy is decoded
-// here, holding no lock (buildFork). Either way the caller is handed the document that decode
-// builds.
 //
 // at, when it is not nil, is the point the room must still stand at (rebuildFork): a read that
-// drains the room to another point clones nothing and answers errForkReleased, so deliver is held
-// for no clone its caller throws away. The caller holds no state lock and is not inside a Yjs
-// transaction on live.
+// finds the room at another point copies nothing and answers errForkReleased. The caller holds no
+// state lock and is not inside a Yjs transaction on live.
 func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, replicaRead, error) {
 	var fork *crdt.Doc
-	copied, point, read, settles, err := s.atPoint(room, live, func(point roomPoint, doc *crdt.Doc) {
-		if at == nil || *at == point {
-			fork = doc.Clone(forkOptions(client)...)
+	point, read, settles, err := s.atPoint(room, live, func(point roomPoint, view *crdt.ApplyView) {
+		if at != nil && *at != point {
+			return
 		}
+		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
+			(*hook)(room)
+		}
+		fork = view.Clone(forkOptions(client)...)
 	})
 	if settles {
 		s.scheduleSettle(room)
@@ -131,51 +126,48 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 		return nil, roomPoint{}, replicaRead{}, err
 	case at != nil && *at != point:
 		return nil, roomPoint{}, replicaRead{}, errForkReleased
-	case fork == nil:
-		if fork, err = buildFork(client, copied); err != nil {
-			return nil, roomPoint{}, replicaRead{}, fmt.Errorf("fork live document: %w", err)
-		}
 	}
 	read.mark.noPendingDeletes = fork.PendingStats().DeleteRanges == 0
 	return fork, point, read, nil
 }
 
 // treePoint is the tree live, the room document resident for room, holds as of an exact commit
-// position (readSettlementTree): the tree the room's read copy holds, read holding the room's
-// deliver through pmdoc.ReadUnshared (treeOfUnshared), with the position it was read at
-// (atPoint). Only a holder of deliver reads or writes the copy (renderedReplica), which is what
-// ReadUnshared's lock-free walk of each text asks for, and the tree it hands back is the caller's
-// own (ownedValue), as pmdoc.Read's is. A read copy holding no state is started from the copy the
-// read takes from the room, and its tree is then walked. A room whose load listed no rendering
-// state has no tree to walk, nor has a copy the read copy could not start from: that copy is
-// decoded and read here, holding no lock (stateTree).
+// position (readSettlementTree): an owned tree read inside one live-document read
+// (pmdoc.ReadOwnedInView) and validated once the read returns (pmdoc.ValidateReadDocument,
+// documentSchemaError), with the position it was read at (atPoint).
 //
-// It arms no settlement for the updates it delivered and reports instead whether any is one a
-// settlement follows: the settlement reading them is the one they would arm, and arming another
-// moves the room's generation under it, which ends it as superseded. It reports that whether or
-// not the tree could be read, so its caller arms what the drain classified exactly where a caller
-// of readPoint would. The caller holds no state lock and is not inside a Yjs transaction on live.
+// It arms no settlement for the updates through point.seq that its drain delivered and reports
+// instead whether any is one a settlement follows: the settlement reading them is the one they
+// would arm, and arming another moves the room's generation under it, which ends it as superseded.
+// Commits past point.seq that its drain delivered have their settlements armed by atPoint. It
+// reports settles whether or not the tree could be read, so its caller arms what the drain
+// classified exactly where a caller of readPoint would. The caller holds no state lock and is not
+// inside a Yjs transaction on live.
 func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, bool, error) {
-	var tree *pmdoc.Node
-	var treeErr error
-	copied, point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, doc *crdt.Doc) {
-		var valid pmdoc.ValidDocument
-		if valid, treeErr = treeOfUnshared(doc); treeErr == nil {
-			tree = valid.Node()
-		}
+	if live == nil {
+		return nil, roomPoint{}, false, errDocUnloaded
+	}
+	fragment := s.fragmentOf(live)
+	var snapshot *pmdoc.Node
+	var readErr error
+	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
+		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
 	})
 	if err != nil {
 		return nil, roomPoint{}, settles, err
 	}
-	if copied != nil {
-		tree, treeErr = stateTree(copied)
+	if readErr == nil {
+		valid, err := pmdoc.ValidateReadDocument(snapshot)
+		if err == nil {
+			return valid.Node(), point, settles, nil
+		}
+		readErr = err
 	}
-	return tree, point, settles, treeErr
+	return nil, point, settles, documentSchemaError(readErr)
 }
 
 // stateTree is the tree of state, a room's state as a read point copied it (readPoint): a
-// version's capture of the room it versions, and the tree read of a room that has no read copy to
-// read, or whose copy its read copy could not start from (treePoint).
+// version's capture of the room it versions.
 func stateTree(state []byte) (*pmdoc.Node, error) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
@@ -185,24 +177,26 @@ func stateTree(state []byte) (*pmdoc.Node, error) {
 }
 
 // committedSince reports whether live, the room document resident for room, has committed anything
-// since point, an earlier read point of it (readPoint). It drains the room's log as readPoint does,
-// delivering what it drains, but copies nothing, so a reader that needs the room's state only when
-// the room has moved pays for the copy only then. A point of another room instance, or of none,
-// is one the room has moved past, and so is any point of a room whose load listed no rendering
-// state, which cannot say. The caller holds no state lock and is not inside a Yjs transaction on
-// live.
+// since point, an earlier read point of it (readPoint). It reads the position inside one live-document
+// read and drains the room's log as readPoint does, delivering what it drains, but copies nothing,
+// so a reader that needs the room's state only when the room has moved pays for the copy only then.
+// A point of another room instance, or of none, is one the room has moved past, and so is any point
+// of a room whose load listed no rendering state, which cannot say. The caller holds no state lock
+// and is not inside a Yjs transaction on live.
 func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) bool {
 	if point.cursor == nil || point.cursor != s.cursorOf(live) {
 		return true
 	}
-	replica := s.replicaOf(live)
-	if replica == nil {
+	rendering := s.renderingOf(live)
+	if rendering == nil {
 		return true
 	}
-	seq, settles := replica.drainedSeq()
-	if settles {
-		s.scheduleSettle(room)
-	}
+	var seq uint64
+	live.View(func(*crdt.ApplyView) {
+		seq = rendering.seq
+	})
+	settles, changed, local := rendering.observe()
+	s.armDrainedSettle(room, settles, changed, local)
 	return seq != point.seq
 }
 

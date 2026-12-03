@@ -1976,8 +1976,6 @@ var nonRoomCommitSites = map[string]string{
 	"Service.ReplaceText":                          "a scratch document of the replacement",
 	"Service.storedWithUpdates":                    "a stored document's decode with the room's unstored updates",
 	"refuseUpdateItemCap":                          "a fresh copy of the update it checks",
-	"renderedReplica.takeLocked":                   "the base's rendered replica, a copy of the room",
-	"renderedReplica.start":                        "the base's rendered replica, a copy of the room",
 	"roomShadow.applyLocked":                       "a write's shadow, a fork of the room",
 	"Service.lostAtStoredHead":                     "a stored document's decode",
 	"AppendRenderOnlySchemaViolationForTest":       "a fresh document whose update it appends to the store",
@@ -1985,7 +1983,6 @@ var nonRoomCommitSites = map[string]string{
 	"appendSchemaInvalidUpdate":                    "a fresh document whose update it appends to the store",
 	"appendTextEmbed":                              "a stored document's decode, written back to the store",
 	"encodeDocumentTreeHolding":                    "a fresh document it encodes a tree from",
-	"snapshotDocument":                             "a copy of the room",
 	"servicePersistenceAdapter.StoreUpdateContext": "a fresh copy of the update it checks",
 }
 
@@ -1995,6 +1992,12 @@ var nonRoomCommitSites = map[string]string{
 var commitNothingApplies = []string{
 	"Service.warmLiveDocument", "settlement.take", "Service.docTree", "Service.VerifyMark",
 	"Service.captureLiveTextAndAuthors", "Service.closeRoomInstance", "Service.retireSettlementRoom",
+}
+
+// commitNothingTransactions are the functions whose Transact call commits nothing to the room:
+// each callback is an empty function literal leaving its transaction parameter unnamed.
+var commitNothingTransactions = []string{
+	"roomRendering.dropLogBase",
 }
 
 // commitSite is one call that can commit into a document: which call, in which function, where.
@@ -2144,13 +2147,36 @@ func applyCallbackWrites(site commitSite, writers []string) string {
 	return reason
 }
 
+// emptyTransactionWrites says why site's Transact callback may commit into the room, or "" when it
+// is an empty function literal whose transaction parameter is unnamed.
+func emptyTransactionWrites(site commitSite) string {
+	if len(site.expr.Args) < 1 {
+		return "its callback is no argument the test can read"
+	}
+	callback, ok := site.expr.Args[0].(*ast.FuncLit)
+	if !ok {
+		return "its callback is no function literal the test can read"
+	}
+	for _, field := range callback.Type.Params.List {
+		for _, name := range field.Names {
+			if name.Name != "" && name.Name != "_" {
+				return fmt.Sprintf("its callback names its transaction parameter %q", name.Name)
+			}
+		}
+	}
+	if callback.Body != nil && len(callback.Body.List) > 0 {
+		return "its callback body is not empty"
+	}
+	return ""
+}
+
 // TestEveryLiveCommitSiteHasARow lists, by enclosing function, every call in the package's
 // non-test files that can commit into a document - Server.Apply, applyCaptured, applySuppressed,
 // applyRemoteBatch, publishLiveUpdate, rewriteLive, crdt.ApplyUpdateV1 and every ygo transaction -
 // and fails naming each one that is no row of TestEveryCommitIntoALiveRoomIsClassifiedOnce (each
 // row names the functions it exercises), no call on a document that is no room's
-// (nonRoomCommitSites), and no Server.Apply that commits nothing (commitNothingApplies, whose
-// callback it reads).
+// (nonRoomCommitSites), and no Server.Apply or empty Transact that commits nothing
+// (commitNothingApplies, commitNothingTransactions, whose callbacks it reads).
 func TestEveryLiveCommitSiteHasARow(t *testing.T) {
 	t.Parallel()
 	exercised := map[string][]string{}
@@ -2178,6 +2204,15 @@ func TestEveryLiveCommitSiteHasARow(t *testing.T) {
 		}
 		if site.call == "srv.Apply" && slices.Contains(commitNothingApplies, site.function) {
 			reason := applyCallbackWrites(site, writers)
+			if reason == "" {
+				t.Logf("%s: %s in %s: commits nothing", site.position, site.call, site.function)
+				continue
+			}
+			t.Errorf("%s: the call of %s in %s is listed as one that commits nothing, but %s", site.position, site.call, site.function, reason)
+			continue
+		}
+		if slices.Contains(transactionCallNames, site.call) && slices.Contains(commitNothingTransactions, site.function) {
+			reason := emptyTransactionWrites(site)
 			if reason == "" {
 				t.Logf("%s: %s in %s: commits nothing", site.position, site.call, site.function)
 				continue

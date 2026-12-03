@@ -30,8 +30,8 @@ import (
 // both. The second and third tests are the two paths on which a room credits such a commit at
 // all, and both are deterministic on any ygo. A nil-origin commit that changes the room's text is
 // a content change, so one made while a browser is connected is the one that would credit that
-// browser for an edit it never made (the base reached it through the replica's recover, which
-// classified every update it could not place as a content change). And a commit classified as no change
+// browser for an edit it never made (before the commit note, a recovery classified every update it
+// could not place as a content change). And a commit classified as no change
 // while a live write is open is measured again by that write's shadow, which stores it as a
 // change with the browsers the room recorded for it wherever the shadow's own render differs
 // (storedClasses).
@@ -389,7 +389,7 @@ func testADeleteThatDanglesABoldRun(t *testing.T) {
 	}
 
 	sh.check(t)
-	replicaHoldsTheRoom(t, room, service.replicaOf(room), "the browser's delete and ygo's cleanup of it")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the browser's delete and ygo's cleanup of it")
 	line := paragraphLine(t, roomMarkdown(t, service, artifactID), nilOriginParagraph)
 	t.Logf("the room's paragraph after the delete: %q", line)
 	if strings.Contains(line, nilOriginWord) || strings.Contains(line, "**") {
@@ -481,7 +481,7 @@ func testANilOriginCommitThatChangesTheText(t *testing.T) {
 	alice.send(func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), "!", nil) })
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
-	replicaHoldsTheRoom(t, room, service.replicaOf(room), "the nil-origin commit and the keystroke after it")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the nil-origin commit and the keystroke after it")
 }
 
 // testANilOriginCommitAnOpenWritesShadowMeasures is the other path on which a room credits a
@@ -498,8 +498,8 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	service, artifactID, sh := newRenderReuseService(t)
 	watch := watchNilOriginCredits(t, service, artifactID)
 
-	// Bob is connected and types: his keystroke is the room's first commit, which starts the
-	// replica, and he is the browser the shadow credit would name.
+	// Bob is connected and types: his keystroke is the room's first commit, and he is the browser
+	// the shadow credit would name.
 	bob := newRoomPeer(t, service, artifactID, 2, reuseBob, nil)
 	typed := bob.text(nilOriginParagraph)
 	bob.send(func(txn *crdt.Transaction) { typed.Insert(txn, typed.Len(), " and typed.", nil) })
@@ -556,5 +556,5 @@ func testANilOriginCommitAnOpenWritesShadowMeasures(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 
 	sh.check(t)
-	replicaHoldsTheRoom(t, room, service.replicaOf(room), "the nil-origin commit under an open write")
+	shadowHoldsTheRoom(t, sh, room, service.renderingOf(room), "the nil-origin commit under an open write")
 }

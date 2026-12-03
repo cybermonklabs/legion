@@ -394,7 +394,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// necessarily changes the content a version stores, and what it leaves is weighed as a new
 	// document's rendering is (SeedText): against nothing, with no anchor marks before it and no
 	// typed-block state to be the only change. Other writes compare the markdown before and after,
-	// the measure the room's commit note classifies a live update by (renderedReplica.note): a
+	// the measure the room's commit note classifies a live update by (roomRendering.note): a
 	// write that leaves the rendered markdown alone - an anchor mark, an attribute no rendering
 	// carries - changes nothing a version stores.
 	contentChanged, weighedFrom := true, (*pmdoc.Node)(nil)
@@ -446,7 +446,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// What the room's commit note can take in place of rendering the room after this update
 	// (publishedRendering): this operation's rendering, offsets and layout, for a warm fork, with
 	// the fork's state vector now the operation has run on it, read on the private fork, which the
-	// note compares with the room's after the publish (renderedReplica.publishedOn).
+	// note compares with the room's after the publish (roomRendering.publishedOn).
 	var rendering publishedRendering
 	if op.read.warm() {
 		rendering = publishedRendering{forkReadMark: op.read, rendered: replicaRenderingWith(markdown, offsets, layout), forkVector: fork.StateVector()}
@@ -476,7 +476,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 // and the very layout this render would make.
 //
 // Only a warm operation's rendering is ever taken from here (publishedRendering), and the room
-// that takes it splices later commits into the layout beside its markdown (renderedReplica.note),
+// that takes it splices later commits into the layout beside its markdown (roomRendering.note),
 // so a warm fork takes the write's rendering only with the layout that render recorded
 // (renderTreeWithLayout) and renders the fork for one otherwise. A cold fork needs none: no
 // room is offered its rendering.
@@ -530,7 +530,7 @@ func writtenRendering(written *renderedTree, warm bool, tree pmdoc.ValidDocument
 //     operation's: its publish changes only the marks map, outside the fragment, so the room's
 //     commit note finds it touched no block and renders nothing, unless the publish's apply
 //     drained a parked edit, which changes the fragment and is classified from the state it left
-//     (renderedReplica.note).
+//     (roomRendering.note).
 //
 // A marks-map Set always adds an item, so the write always changes the fork: unlike applyLive it
 // never answers websocket.ErrNoChanges. A panic in it is its error (recoverMutation), as there.
@@ -1259,7 +1259,18 @@ func (s *Service) TextWithToken(ctx context.Context, artifactID string) (string,
 // It returns the tree instead where the caller holds a fork, the room is behind the stored head,
 // or the tree does not admit a cache entry. No stored state and no room gives neither.
 func (s *Service) readDocument(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
-	read, tree, held, err := s.heldDocument(ctx, artifactID, true)
+	read, tree, held, err := s.heldDocument(ctx, artifactID, true, false)
+	if err != nil || held {
+		return read, tree, err
+	}
+	return s.coldRead(ctx, artifactID)
+}
+
+// readDocumentForAsks is readDocument for askedText: on a resident room whose entry holds an ask
+// block, it also reads an owned tree inside the same live-document read (residentRead), so the
+// resident entry keeps no tree and askedText drops the tree when the call returns.
+func (s *Service) readDocumentForAsks(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
+	read, tree, held, err := s.heldDocument(ctx, artifactID, true, true)
 	if err != nil || held {
 		return read, tree, err
 	}
@@ -1269,13 +1280,14 @@ func (s *Service) readDocument(ctx context.Context, artifactID string) (*documen
 // heldTree is the admission read of a document this server holds. It takes the tree alone, never
 // the resident rendering, so admission can still make its own check and preload.
 func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node, bool, error) {
-	_, tree, held, err := s.heldDocument(ctx, artifactID, false)
+	_, tree, held, err := s.heldDocument(ctx, artifactID, false, false)
 	return tree, held, err
 }
 
 // heldDocument reads a document this server holds, once a failed room's recovery is done. A
 // joined transaction's fork comes first (joinRead). Otherwise it reads the resident room,
-// using its rendering when render is true. held is false where neither holds the document.
+// using its rendering when render is true (and an owned tree beside it for ask-holding documents
+// when wantAskTree is true). held is false where neither holds the document.
 // The read is older than neither the stored head (readStoredHead) nor the resident room: a
 // room behind that head - another process stored an update its catch-up has not applied yet - is
 // read as the stored document merged with the updates only that room holds (storedWithUpdates),
@@ -1283,7 +1295,7 @@ func (s *Service) heldTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 // is what keeps such a read from going backwards: the stored document at that head is missing the
 // room's own update whose append is still in flight, and no read takes back text the room has
 // already sent its browsers.
-func (s *Service) heldDocument(ctx context.Context, artifactID string, render bool) (*documentRead, *pmdoc.Node, bool, error) {
+func (s *Service) heldDocument(ctx context.Context, artifactID string, render, wantAskTree bool) (*documentRead, *pmdoc.Node, bool, error) {
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return nil, nil, false, err
 	}
@@ -1312,8 +1324,8 @@ func (s *Service) heldDocument(ctx context.Context, artifactID string, render bo
 		return nil, tree, true, err
 	}
 	if render {
-		if replica := s.replicaOf(live); replica != nil {
-			read, tree, err := replica.residentRead(ctx, live)
+		if rendering := s.renderingOf(live); rendering != nil {
+			read, tree, err := rendering.residentRead(ctx, live, wantAskTree)
 			return read, tree, true, err
 		}
 	}

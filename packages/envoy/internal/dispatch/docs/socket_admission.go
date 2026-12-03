@@ -42,7 +42,7 @@ type admissionRendering struct {
 // load ygo makes of the room next (servicePersistenceAdapter.LoadDoc), so a cold connection reads
 // and decodes the history once, and what that check made of that state (admissionRendering), which
 // the room's load takes in place of reading and rendering the room again (onLoadDocument) and
-// keeps as the room's first rendering (keepReplica), so a cold connection renders the document
+// keeps as the room's first rendering (keepRendering), so a cold connection renders the document
 // once too. The map holds the first socket's offer of a room
 // (offerPreload): a socket whose offer loses keeps no reference to its own, and an entry ends at
 // the room's load whether or not that load took it - the load takes it (takePreload) or, for one
@@ -51,6 +51,14 @@ type admissionRendering struct {
 type preloadedDocument struct {
 	loaded   persistence.LoadResult
 	rendered admissionRendering
+}
+
+// release empties the preload and returns what it held, so a socket whose withdraw closure still
+// points at it keeps neither the loaded history nor its admission rendering alive.
+func (p *preloadedDocument) release() (persistence.LoadResult, admissionRendering) {
+	loaded, rendered := p.loaded, p.rendered
+	p.loaded, p.rendered = persistence.LoadResult{}, admissionRendering{}
+	return loaded, rendered
 }
 
 // takePreload is the update a socket's admission check loaded for room, with what that check read
@@ -66,9 +74,7 @@ func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRen
 	if !ok {
 		return persistence.LoadResult{}, admissionRendering{}, false
 	}
-	preload := value.(*preloadedDocument)
-	loaded, rendered := preload.loaded, preload.rendered
-	preload.loaded, preload.rendered = persistence.LoadResult{}, admissionRendering{}
+	loaded, rendered := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
 		return persistence.LoadResult{}, admissionRendering{}, false
@@ -488,7 +494,11 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 	if resident || lost {
 		return func() {}
 	}
-	return func() { s.preloads.CompareAndDelete(room, preload) }
+	return func() {
+		if s.preloads.CompareAndDelete(room, preload) {
+			preload.release()
+		}
+	}
 }
 
 // authorize is ygo's authorization of a document socket ServeHTTP admitted, read-only unless its

@@ -358,7 +358,7 @@ func attrsFromY(raw any) (Attrs, error) {
 
 // ownedValue is value, an attribute value a Yjs document holds, with every map and slice in it
 // copied. ygo hands a reader the document's own values - a mark's attribute map, an element's
-// list - and a tree read from a document others read after it, such as a room's replica, would
+// list - and a tree read from a document others read after it, such as a live room, would
 // otherwise carry its holder's edits to them into every later read.
 func ownedValue(value any) any {
 	switch value := value.(type) {

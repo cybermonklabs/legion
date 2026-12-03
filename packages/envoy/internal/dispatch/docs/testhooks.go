@@ -328,26 +328,26 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
 	if live := s.srv.GetDoc(artifactID); live != nil {
-		if replica := s.replicaOf(live); replica != nil {
-			live.View(func(*crdt.ApplyView) { notes = slices.Clone(replica.notes) })
+		if rendering := s.renderingOf(live); rendering != nil {
+			live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes) })
 		}
 	}
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
 }
 
-// CommitPositionForTest is the commit position of artifactID's resident room (renderedReplica.seq),
+// CommitPositionForTest is the commit position of artifactID's resident room (roomRendering.seq),
 // read inside one read of the room's document, or an error where no room is resident.
 func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
 	live := s.srv.GetDoc(artifactID)
 	if live == nil {
 		return 0, fmt.Errorf("%s: no room is resident", artifactID)
 	}
-	replica := s.replicaOf(live)
-	if replica == nil {
+	rendering := s.renderingOf(live)
+	if rendering == nil {
 		return 0, fmt.Errorf("%s: the resident room keeps no rendering state", artifactID)
 	}
 	var seq uint64
-	live.View(func(*crdt.ApplyView) { seq = replica.seq })
+	live.View(func(*crdt.ApplyView) { seq = rendering.seq })
 	return seq, nil
 }
 
@@ -362,10 +362,66 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor any, seq ui
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
+// has read the commit position and before it copies the document. nil clears it.
+func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterForkPointPosition.Store(nil)
+		return
+	}
+	s.commitHooks.afterForkPointPosition.Store(&hook)
+}
+
+// OnReadPointDrainForTest sets the hook atPoint runs after its live-document read has returned and
+// before its drain under deliver. nil clears it.
+func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.beforeReadPointDrain.Store(nil)
+		return
+	}
+	s.commitHooks.beforeReadPointDrain.Store(&hook)
+}
+
 // NoteReusedForTest is the service-wide count of commits whose note took its write's published
 // rendering (renderPathCounts.noteReused).
 func (s *Service) NoteReusedForTest() int64 {
 	return int64(s.renderPaths.noteReused.Load())
+}
+
+// ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
+// keeps a document tree, and whether that entry records holdsAsk.
+func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return false, false
+	}
+	rendering := s.renderingOf(live)
+	if rendering == nil {
+		return false, false
+	}
+	rendering.resident.mu.Lock()
+	entry := rendering.resident.entry
+	rendering.resident.mu.Unlock()
+	if entry == nil {
+		return false, false
+	}
+	return entry.tree != nil, entry.holdsAsk
+}
+
+// RoomLogHoldsBaseForTest runs artifactID's resident room's own drain of its update log under
+// deliver and answers whether that drain handed over a base.
+func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
+	live := s.srv.GetDoc(artifactID)
+	if live == nil {
+		return false, fmt.Errorf("%s: no room is resident", artifactID)
+	}
+	rendering := s.renderingOf(live)
+	if rendering == nil {
+		return false, fmt.Errorf("%s: the resident room keeps no rendering state", artifactID)
+	}
+	hasBase, settles, changed, local := rendering.observeWithBase()
+	s.armDrainedSettle(artifactID, settles, changed, local)
+	return hasBase, nil
 }
 
 // documentRenders is the record a test installs over every rendering of a document tree this

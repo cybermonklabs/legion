@@ -52,7 +52,7 @@ func renderedList(rendered []string) string {
 // the upload changes it, and renders the replacement it parsed (renderTreeWithOffsets), which it
 // answers its caller with; applyLive takes that second rendering for the tree the write left,
 // which is the very tree it rendered, rather than rendering the same text over again
-// (writtenRendering). Nothing else renders: the warm room's replica holds the rendering of the
+// (writtenRendering). Nothing else renders: the warm room keeps the rendering of the
 // state the fork was read from, so applyLive takes that one rather than rendering the fork, and
 // the room's update observer classifies the published update by the rendering the write made of
 // it. The base rendered three times: applyLive rendered the tree the write left
@@ -78,10 +78,10 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox.\n")
 	// The seed's settlement stamps the block ids and writes the first version, and the upload
-	// before the measured one leaves the room's replica holding the state it wrote, as any room
-	// a browser or an earlier upload has written stands. The measured upload therefore meets a
-	// settled document in a warm room, as a real upload does: its read of the fork is the
-	// replica's (warmFork), so the rendering of the document before it is known without rendering
+	// before the measured one leaves the room's rendering state holding the state it wrote, as any
+	// room a browser or an earlier upload has written stands. The measured upload therefore meets a
+	// settled document in a warm room, as a real upload does: its read of the fork takes the room's
+	// rendering (warmFork), so the rendering of the document before it is known without rendering
 	// it, and the room's update observer classifies its update by the rendering it published.
 	settleCurrentGeneration(t, service, artifactID)
 	const beforeUpload = "The quick brown fox jumps.\n"
