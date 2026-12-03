@@ -10,6 +10,7 @@ package agentstream
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -45,13 +46,15 @@ type Source interface {
 	// and the only thing that tells a session that cannot stream from one that has not spoken
 	// yet - every plugin release that can stream answers, and none that cannot does.
 	Replay(ctx context.Context, sessionID string) (Frame, error)
+	// History asks for an older page without attaching a viewer. It returns the session's
+	// reply verbatim, ErrNoResponder if nobody is listening, or ctx.Err() if the wait ends.
+	History(ctx context.Context, sessionID, before string) (Frame, error)
 	// Watch tells the session a viewer is attached. A session hears nothing for long enough
 	// stops publishing, so a viewer that stays open keeps calling it.
 	Watch(sessionID string) error
 }
 
-// ErrNoResponder is a replay request nobody was listening for. It is not a failure of the relay
-// and not an empty history: it says this session is not on the live view's control subject.
+// ErrNoResponder means nobody is listening on the session's control subject.
 var ErrNoResponder = errors.New("agent stream: no responder on the session's control subject")
 
 // NATS is the production Source: core NATS, never JetStream.
@@ -78,42 +81,91 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
-// Replay asks on a reply subject that names the session (bus.SessionReplySubject under a new
-// inbox): a session's own grant (natsgrant.Session) publishes bus.SessionReplies, its replies
-// under its own id alone, in place of every _INBOX. subject, so a session on that grant cannot
-// answer nats.go's own request inbox, and no other session on such a grant can answer this one. A
-// holder of the shared session user or of a host user subscribes every session's control subject
-// and may publish to every _INBOX. subject, so it still can, and Replay returns whatever history
-// it sends. The answer is taken over a channel subscription of this request's own, as
-// bus.Client.RequestCore takes the connection probe's.
+// Replay asks the session for its live transcript.
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
-	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
-	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, err := n.conn.ChanSubscribe(reply, replies)
+	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// A slow session leaves the viewer with a live stream and no history.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream replay: %w", err)
 	}
-	defer func() { _ = subscription.Unsubscribe() }()
-	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, []byte(controlReplay)); err != nil {
-		return nil, fmt.Errorf("request agent stream replay: %w", err)
+	return frame, nil
+}
+
+func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, error) {
+	body, err := json.Marshal(struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+		Before  string `json:"before"`
+	}{contracts.AgentStreamProtocol, "history", before})
+	if err != nil {
+		return nil, err
+	}
+	frame, err := n.controlReply(ctx, sessionID, body, true)
+	if err != nil {
+		return nil, fmt.Errorf("request agent stream history: %w", err)
+	}
+	return frame, nil
+}
+
+// The NATS connection lock can delay subscription, publication, or cleanup.
+// The caller's wait does not depend on those calls.
+func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
+	type result struct {
+		frame Frame
+		err   error
+	}
+	answers := make(chan result, 1)
+	go func() {
+		frame, err := n.requestControl(ctx, ctx, sessionID, body, requireConnected)
+		answers <- result{frame, err}
+	}()
+	select {
+	case answer := <-answers:
+		return answer.frame, answer.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// requestControl uses a unique Core NATS reply subject limited to the requested session.
+// A session on a scoped NATS grant can answer only its own requests.
+func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	if requireConnected && !n.conn.IsConnected() {
+		return nil, nats.ErrDisconnected
+	}
+	reply := bus.SessionReplySubject(nats.NewInbox(), sessionID)
+	replies := make(chan *nats.Msg, nats.RequestChanLen)
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	subscription, err := n.conn.ChanSubscribe(reply, replies)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { go func() { _ = subscription.Unsubscribe() }() }()
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
+	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
+		return nil, err
 	}
 	select {
 	case answer := <-replies:
+		if err := receive.Err(); err != nil {
+			return nil, err
+		}
 		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-			// Nobody is listening on the session's control subject: the server's no-responders
-			// status.
 			return nil, ErrNoResponder
 		}
-		frame := make(Frame, len(answer.Data))
-		copy(frame, answer.Data)
-		return frame, nil
-	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// Somebody may well be there and slow: the viewer gets the live stream with no history
-			// behind it, which is what a session that just started offers anyway.
-			return nil, nil
-		}
-		return nil, fmt.Errorf("request agent stream replay: %w", ctx.Err())
+		return answer.Data, nil
+	case <-receive.Done():
+		return nil, receive.Err()
 	}
 }
 

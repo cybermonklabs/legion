@@ -940,6 +940,13 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = "agentstream."
 
+const (
+	AgentStreamProtocol           = 1
+	AgentStreamHistoryCursorBytes = 256
+	AgentStreamHistoryMessages    = 200
+	AgentStreamHistoryBytes       = 524288
+)
+
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"
 }

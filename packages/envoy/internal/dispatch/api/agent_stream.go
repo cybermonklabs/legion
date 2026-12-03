@@ -187,9 +187,17 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	call := testHookCall{Hook: hookPublishFrame, Session: sessionID}
-	switch as := r.URL.Query().Get("as"); as {
+	query := r.URL.Query()
+	switch as := query.Get("as"); as {
 	case "replay":
 		call.As, call.Frame = as, string(frame)
+	case "history":
+		before := soleValue(query["before"])
+		if !agentstream.ValidHistoryCursor(before) {
+			writeInvalidHistoryCursor(w, r)
+			return
+		}
+		call.As, call.Before, call.Frame = as, before, string(frame)
 	case "drop":
 		// Ends every agent view of this session as dropped, as a lost connection does. The page
 		// subscribes again, which asks the session for its replay again and rebuilds the whole

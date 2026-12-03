@@ -55,6 +55,11 @@ var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/agents/{session_id}/artifacts": {
 		{Name: "the list, on a person's broker token, naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
+	"GET /api/v2/agents/{session_id}/stream/history": {
+		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
+		{Name: "an empty cursor", Change: refusalQuery("before", ""), Code: apicode.InvalidQuery},
+		{Name: "a cursor the session did not answer", Change: refusalQuery("before", "unanswered"), Code: apicode.AgentHistoryNoAnswer},
+	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(tourNewerContentVersion), Code: apicode.DocNewerContent},
 		{Name: "the blocks of a version outside the schema", Change: refusalStoredVersion(tourMarkdownRefused), Code: apicode.DocSchema},

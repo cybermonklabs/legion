@@ -1112,9 +1112,10 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if !route.ResultsScope {
 		codes = append(codes, apicode.ResultsOnlyToken)
 	}
-	if route.Read.Writes != readWritesNothing {
+	if route.Read.Writes != readWritesNothing || route.Read.RefuseReadOnly {
 		codes = append(codes, apicode.ReadOnlyToken)
-	} else if route.Read.AsOf == asOfNoHistory {
+	}
+	if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 		codes = append(codes, apicode.AsOfTokenNotServed)
 	}
 	gated := len(route.OAuthScopes) > 0 || len(route.Authorities) > 0

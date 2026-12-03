@@ -596,7 +596,7 @@
     },
     "/api/v1/agents/{session_id}/stream/_test/publish": {
       "post": {
-        "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
+        "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
         "operationId": "postApiV1AgentsBySessionIdStreamTestPublish",
         "parameters": [
           {
@@ -615,6 +615,13 @@
             }
           },
           {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -624,7 +631,7 @@
           }
         ],
         "requestBody": {
-          "description": "the frame to publish, read whole and published unparsed; under ?as=responder it is read as {\"responding\": bool} instead",
+          "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead",
           "content": {
             "application/json": {
               "schema": {
@@ -662,6 +669,80 @@
         ],
         "x-test-hook": true,
         "x-write-scope": "session"
+      }
+    },
+    "/api/v1/agents/{session_id}/stream/history": {
+      "get": {
+        "description": "Relay one page of earlier conversation frames from the named session, oldest first. Send the opaque before cursor, or before=probe to check for history support without reading turns. A successful probe returns an empty frames array. Dispatch does not store or cache the page. A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. Like the live socket, this route does not accept read-only credentials.",
+        "operationId": "getApiV1AgentsBySessionIdStreamHistory",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStreamHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ]
       }
     },
     "/api/v1/artifacts/_test/quiesce": {
@@ -15598,6 +15679,39 @@
           "state",
           "open_asks",
           "last_activity"
+        ],
+        "type": "object"
+      },
+      "AgentStreamHistoryResponse": {
+        "properties": {
+          "earlier": {
+            "type": "string"
+          },
+          "frames": {
+            "items": {},
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "history"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "v": {
+            "enum": [
+              1
+            ],
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "kind",
+          "session_id",
+          "frames"
         ],
         "type": "object"
       },

@@ -1,7 +1,12 @@
 import { mkdirSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
-import { AGENT_STREAM_SUBJECT_PREFIX } from "../src/agent-stream";
+import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_SUBJECT_PREFIX,
+} from "../src/agent-stream";
 import {
   BROKER_REQUEST_REASON_MAX,
   DASHBOARD_ENTRY_CHUNK_PATTERN,
@@ -1162,6 +1167,13 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // "notifications." deliberately: that family is what the notification stream captures, so every
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = ${JSON.stringify(AGENT_STREAM_SUBJECT_PREFIX)}
+
+const (
+	AgentStreamProtocol = ${AGENT_STREAM_PROTOCOL}
+	AgentStreamHistoryCursorBytes = ${AGENT_STREAM_HISTORY_CURSOR_BYTES}
+	AgentStreamHistoryMessages = ${AGENT_STREAM_LIMITS.historyMessages}
+	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
+)
 
 func AgentStreamFramesSubject(sessionID string) string {
 	return AgentStreamSubjectPrefix + sessionID + ".frames"

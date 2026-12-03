@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,7 +41,8 @@ type routeTour struct {
 	routes map[string]apiRoute
 	// listener is the Envoy listener Dispatch asks about sessions (newFakeListener), behind the
 	// delivery routes tourDeliveryListener answers for tourRecipient.
-	listener *fakeListener
+	listener    *fakeListener
+	agentStream *agentstream.Memory
 	// github is GitHub, behind an App key Dispatch holds.
 	github *tourGitHub
 	// secrets is the secrets broker the credential pages relay to.
@@ -70,6 +72,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		t.Fatalf("generate the App's key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	agentStream := agentstream.NewMemory()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks:       true,
 		envoyURL:        listenerURL,
@@ -77,6 +80,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		githubAPIBase:   githubURL,
 		agentSecretsURL: secrets.server.URL,
 		brokerTokens:    stubBrokerTokens(t, brokerTokens),
+		agentStream:     agentStream,
 	})
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -87,6 +91,7 @@ func newRouteTour(t *testing.T) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 	}
