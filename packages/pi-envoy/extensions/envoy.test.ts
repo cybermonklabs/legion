@@ -51,7 +51,7 @@ import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-se
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
-import { TaskHeader } from "@legion/envoy-client/relay-frame";
+import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame";
 import {
   renderSessionAnswers,
   sessionAnswersFailureLine,
@@ -265,6 +265,20 @@ const DIRECT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
 const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
 /** Another direct message from the same person: their next Send, not a retry of the first. */
 const NEXT_MESSAGE_ID = "55555555-5555-4555-8555-555555555555";
+
+const DIRECT_SEND_RELAY_HEADERS = { [RelayHeader.storedAt]: "2026-09-30T00:00:01.123456789Z" };
+
+function expectedDirectSendTiming(body: unknown) {
+  const elapsed =
+    typeof body === "object" && body !== null && "plugin_receipt_to_accept_ms" in body
+      ? body.plugin_receipt_to_accept_ms
+      : undefined;
+  expect(elapsed).toBeWithin(0, Infinity);
+  return {
+    envoy_stored_at: DIRECT_SEND_RELAY_HEADERS[RelayHeader.storedAt],
+    plugin_receipt_to_accept_ms: elapsed,
+  };
+}
 
 /**
  * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
@@ -14297,7 +14311,7 @@ console.log(JSON.stringify(args));
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
         await bootDirectSession("direct-send");
 
-      agent.push(directDispatchEnvelope("steer", "direct-send"));
+      agent.push(directDispatchEnvelope("steer", "direct-send"), "", DIRECT_SEND_RELAY_HEADERS);
       await delivered(1);
 
       expect(accepts).toEqual([
@@ -14305,7 +14319,10 @@ console.log(JSON.stringify(args));
           authorization: `Bearer ${DISPATCH_TOKEN}`,
           // The accept is a write, so it carries an Idempotency-Key of its own.
           key: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/),
-          body: { actor: { id: "ses_delivery", kind: "session" } },
+          body: {
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(accepts[0]?.body),
+          },
           path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         },
       ]);
@@ -16993,7 +17010,7 @@ console.log(JSON.stringify(args));
             bodyTruncated: true,
           });
 
-          agent.push(frame);
+          agent.push(frame, "", DIRECT_SEND_RELAY_HEADERS);
           await until(
             "the delivery to be accepted or reported as not taken",
             () =>
@@ -17019,10 +17036,14 @@ console.log(JSON.stringify(args));
             "the resumed session's agent subject to be subscribed again",
             () => natsState.controls.get("notifications.agent.ses_delivery") !== agent
           );
-          natsState.controls.get("notifications.agent.ses_delivery")?.push(frame);
+          natsState.controls
+            .get("notifications.agent.ses_delivery")
+            ?.push(frame, "", DIRECT_SEND_RELAY_HEADERS);
           await until("the person's line to reach the host", () => inputs.length === 1);
 
-          expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+          expect(accepts.map((accept) => accept.body)).toEqual([
+            { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+          ]);
           expect(inputs).toEqual([
             { options: { tag: DIRECT_MESSAGE_ID, origin: "outside" }, text: DIRECT_MESSAGE_BODY },
           ]);
@@ -17225,10 +17246,16 @@ console.log(JSON.stringify(args));
           });
         move.fire = () => moveHost(fixture, "ses_after_send");
 
-        agent.push(directDispatchEnvelope("steer", "typed-send-left-in-accept"));
+        agent.push(
+          directDispatchEnvelope("steer", "typed-send-left-in-accept"),
+          "",
+          DIRECT_SEND_RELAY_HEADERS
+        );
         await replied(1);
 
-        expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
+        expect(accepts.map((accept) => accept.body)).toEqual([
+          { actor, ...expectedDirectSendTiming(accepts[0]?.body) },
+        ]);
         expect(replies).toEqual([{ body: { actor, attempt: 1, body: notSent }, path: replyPath }]);
         expect(inputs).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
