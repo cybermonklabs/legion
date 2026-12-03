@@ -24,6 +24,7 @@ export function AskOwnerLink({
   className = "",
   inboxOwner = false,
   owner,
+  sizedByKey = false,
 }: {
   askId?: string;
   /** Flex sizing from the host's line, e.g. `grow`. */
@@ -31,6 +32,8 @@ export function AskOwnerLink({
   /** Marks the link an Inbox row's `o` binding follows; a group header's link is never one. */
   inboxOwner?: boolean;
   owner: OpenAskOwner;
+  /** In a wrapping line, only the issue key counts toward the link's preferred width. */
+  sizedByKey?: boolean;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
   const issue = owner.issue;
@@ -46,7 +49,7 @@ export function AskOwnerLink({
         {...referenceTriggerProps({ key, kind: "issue" })}
       >
         <span className="shrink-0 font-semibold">{key}</span>
-        <TruncatedText>{title}</TruncatedText>
+        <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
       </Link>
     );
   }
@@ -56,7 +59,7 @@ export function AskOwnerLink({
   const { name, project, slug } = document;
   return (
     <Link
-      className={`min-w-0 truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}`}
+      className={`min-w-0 truncate text-sm font-semibold ${linkText} ${linkHoverText} ${className}${sizedByKey ? " w-0" : ""}`}
       data-inbox-owner={marker}
       to={buildProjectPath({
         item: askId === undefined ? undefined : { id: askId, kind: "ask" },
@@ -75,7 +78,15 @@ export function AskOwnerLink({
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
  *  the issue by key; a row with neither an issue nor a document has nothing to link. */
-export function InboxOwnerLink({ ask, rowOwner }: { ask: InboxRow; rowOwner: boolean }): ReactNode {
+export function InboxOwnerLink({
+  ask,
+  rowOwner,
+  sizedByKey = false,
+}: {
+  ask: InboxRow;
+  rowOwner: boolean;
+  sizedByKey?: boolean;
+}): ReactNode {
   const key = askIssueKey(ask);
   const owner: OpenAskOwner | null =
     ask.document !== undefined
@@ -86,7 +97,15 @@ export function InboxOwnerLink({ ask, rowOwner }: { ask: InboxRow; rowOwner: boo
   if (owner === null) {
     return <p className={`truncate text-sm ${textMutedOnCanvas}`}>Document ask</p>;
   }
-  return <AskOwnerLink askId={ask.id} className="grow" inboxOwner={rowOwner} owner={owner} />;
+  return (
+    <AskOwnerLink
+      askId={ask.id}
+      className="grow"
+      inboxOwner={rowOwner}
+      owner={owner}
+      sizedByKey={sizedByKey}
+    />
+  );
 }
 
 /** A thread row's owner, wherever one is drawn: the short row beside the reading pane, the
@@ -97,10 +116,12 @@ export function InboxOwnerLink({ ask, rowOwner }: { ask: InboxRow; rowOwner: boo
  *  way. */
 export function ThreadOwnerLine({
   className,
+  sizedByKey = false,
   thread,
 }: {
   /** The classes the host's line gives the session's name. */
   className: string;
+  sizedByKey?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
   const row = inboxThreadRow(thread);
@@ -113,5 +134,7 @@ export function ThreadOwnerLine({
     );
   }
   const owner = threadOwner(thread);
-  return owner === null ? null : <AskOwnerLink className="grow" owner={owner} />;
+  return owner === null ? null : (
+    <AskOwnerLink className="grow" owner={owner} sizedByKey={sizedByKey} />
+  );
 }

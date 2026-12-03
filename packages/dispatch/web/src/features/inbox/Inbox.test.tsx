@@ -30,8 +30,8 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { dismissedThreadsQuery, projectsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
+  ApprovalGateLine,
   Artifact,
-  ArtifactApproval,
   AskRead,
   Comment,
   CredentialPendingRow,
@@ -5599,8 +5599,7 @@ test("a row the reader defers hands the selection to the next one, and the last 
 });
 
 describe("the approval mark", () => {
-  type GateLine = { approval: ArtifactApproval; artifact_id: string; step: string };
-  const approved: GateLine = {
+  const approved: ApprovalGateLine = {
     approval: { latest_version: 1, state: "approved", version: 1 },
     artifact_id: "artifact-1",
     step: "spec",
@@ -5610,10 +5609,10 @@ describe("the approval mark", () => {
   const threadId = `reply:${thread.thread_id}`;
   const rows = [ask.id, threadId];
 
-  function answerGatedRows(approval_gate?: GateLine[]) {
+  function answerGatedRows(approval_gate?: ApprovalGateLine[]) {
     const gate = approval_gate === undefined ? {} : { approval_gate };
-    const listedAsk: InboxRow & { approval_gate?: GateLine[] } = { ...ask, ...gate };
-    const listedThread: typeof thread & { approval_gate?: GateLine[] } = { ...thread, ...gate };
+    const listedAsk = issueAsk(gate);
+    const listedThread = replyRow(thread.thread_id, gate);
     const reads = [
       spyOn(api, "getInbox").mockResolvedValue([listedAsk]),
       spyOn(api, "listMyReplies").mockImplementation(async ({ state }) =>
@@ -5721,6 +5720,7 @@ describe("the approval mark", () => {
       },
     ];
     const readProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const readSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
@@ -5749,6 +5749,7 @@ describe("the approval mark", () => {
       view.unmount();
       client.clear();
       readProjects.mockRestore();
+      readSources.mockRestore();
     }
   });
 });

@@ -7,18 +7,12 @@ import { replyRow } from "../features/threads/replies-fixture";
 import { eventRefreshTargets } from "./event-refresh";
 import { dismissedThreadsQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type {
-  ArtifactApproval,
-  DispatchEvent,
-  InboxRow,
-  IssueDetails,
-  MyRepliesResponse,
-} from "./types";
+import type { ApprovalGateLine, DispatchEvent, IssueDetails, MyRepliesResponse } from "./types";
 
 const VIEWER = "alice@example.com";
 const ISSUE_KEY = "CORE-1";
 const SPEC_ID = `${ISSUE_KEY}-spec`;
-const APPROVAL_GATE: { approval: ArtifactApproval; artifact_id: string; step: string }[] = [
+const APPROVAL_GATE: ApprovalGateLine[] = [
   { approval: { latest_version: 1, state: "awaiting" }, artifact_id: SPEC_ID, step: "spec" },
 ];
 
@@ -105,13 +99,10 @@ function projectUpdated(project: string) {
   );
 }
 
-const askRow: InboxRow & { approval_gate?: typeof APPROVAL_GATE } = {
-  ...issueAsk(),
-  approval_gate: APPROVAL_GATE,
-};
+const askRow = issueAsk({ approval_gate: APPROVAL_GATE });
 
 function threadPage(id: string): MyRepliesResponse {
-  const row = { ...replyRow(id, { project: "CORE" }), approval_gate: APPROVAL_GATE };
+  const row = replyRow(id, { approval_gate: APPROVAL_GATE, project: "CORE" });
   return { as_of: "2026-11-21T00:00:00Z", limit: 0, offset: 0, rows: [row], total: 1 };
 }
 
@@ -189,6 +180,14 @@ test("ask.opened of a question still refreshes the Inbox read whatever it holds"
   const opened = ask("ask.opened", "CORE-2", { kind: "question" });
   expect(refreshed(opened).asks).toBe(true);
   expect(refreshed(opened, { empty: true }).asks).toBe(true);
+});
+
+test("moving an issue under a parent refreshes approval on its cached Inbox rows", () => {
+  const moved = { ancestors: ["CORE-9"], changed: ["parent"], parent: "CORE-9" };
+  expect(refreshed(event("issue.updated", moved))).toMatchObject(MOVED);
+  expect(refreshed(event("issue.updated", moved, { issue_key: "CORE-2" }))).toMatchObject(
+    UNCHANGED
+  );
 });
 
 test("project.updated refreshes both reads of rows that hold a row of its project and every issue read of it, and neither of the two reads for another project", () => {

@@ -84,6 +84,7 @@ import { inboxThreadSentBy, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type InboxListRow,
+  rowApprovalGate,
   rowId,
   rowLastActivityAt,
   rowPriority,
@@ -109,7 +110,7 @@ import {
   SNOOZE_SELECTOR,
   useReadingViewLanding,
 } from "./ReadingView";
-import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { RowApprovalMark, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
 import { SnoozeControl } from "./SnoozeControl";
 import {
   type InboxSection,
@@ -272,14 +273,9 @@ interface ShortRowProps {
  * - Line one, **Title**: the mark checkbox, the kind's icon, what the row is about, and the time
  *   it was last written in. It is one group that never wraps: at any width the title is the one
  *   element that shortens, ending in an ellipsis with its whole text as the title.
- * - Line two, **Marks**: the priority tag, an ask's urgency, and the row's owner, which
- *   truncates; then **Actions**, the row's own controls (a thread's Copy reference and
- *   Dismiss), at the right edge.
- *
- * Every mark and every control is `shrink-0`, so the title and the owner are what shorten and
- * neither the marks, the key nor a control is ever cut. A second line too narrow for Marks at
- * their smallest and the Actions beside them gives way a whole group at a time: the Actions move
- * to a line of their own.
+ * - Line two, **Marks**: the approval mark, priority tag and an ask's urgency. The owner and
+ *   any actions wrap together when the issue key and controls no longer fit next to the marks.
+ *   The title can shorten; the key, marks and controls do not.
  *
  * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
  * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
@@ -288,7 +284,6 @@ interface ShortRowProps {
  * title link's target, so the first row's words start right under the page's one bar.
  */
 function ShortRowFrame({
-  actions,
   age,
   check,
   group: groupKey,
@@ -301,15 +296,13 @@ function ShortRowFrame({
   text,
   title,
 }: Omit<ShortRowProps, "phone"> & {
-  /** The row's own controls, drawn at the right of line two; undefined for a row with none. */
-  actions?: ReactNode;
   /** When the row was last written in, as its own kind reads a time. */
   age: ReactNode;
   /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
   check: ReactNode;
   group: string;
   onRelease: (() => void) | undefined;
-  /** The row's owner, the end of line two's Marks group. */
+  /** The row's owner and any controls that wrap with it. */
   owner: ReactNode;
   row: InboxListRow;
   section: InboxSection;
@@ -339,20 +332,14 @@ function ShortRowFrame({
             {age}
           </time>
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6">
-          <div
-            className="flex min-w-0 flex-1 basis-40 items-baseline gap-2"
-            data-inbox-row-context=""
-          >
-            <RowPriorityTag priority={rowPriority(row)} />
-            <RowUrgencyMark urgency={rowUrgency(row)} />
-            {owner}
-          </div>
-          {actions === undefined ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-              {actions}
-            </div>
-          )}
+        <div
+          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
+          data-inbox-row-context=""
+        >
+          <RowApprovalMark gate={rowApprovalGate(row)} />
+          <RowPriorityTag priority={rowPriority(row)} />
+          <RowUrgencyMark urgency={rowUrgency(row)} />
+          <div className="flex min-w-0 grow items-baseline gap-2">{owner}</div>
         </div>
         {text === undefined ? null : (
           <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
@@ -415,7 +402,7 @@ function AskShortRow({
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={<InboxOwnerLink ask={ask} rowOwner />}
+      owner={<InboxOwnerLink ask={ask} rowOwner sizedByKey />}
       row={row}
       section={section}
       selected={selected}
@@ -464,12 +451,6 @@ function ThreadShortRow({
   const reference = threadReferenceRoute(thread);
   return (
     <ShortRowFrame
-      actions={
-        <>
-          {reference === undefined ? null : <CopyRefButton route={reference} />}
-          <DismissControl shown={selected} thread={thread} />
-        </>
-      }
       age={<Timestamp at={rowLastActivityAt(row)} />}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
@@ -478,7 +459,17 @@ function ThreadShortRow({
       onRelease={onRelease}
       onSelect={onSelect}
       owner={
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
+        <>
+          <ThreadOwnerLine
+            className={`truncate text-sm ${textMutedOnCanvas}`}
+            sizedByKey
+            thread={thread}
+          />
+          <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
+            {reference === undefined ? null : <CopyRefButton route={reference} />}
+            <DismissControl shown={selected} thread={thread} />
+          </div>
+        </>
       }
       row={row}
       section={section}
@@ -506,9 +497,9 @@ function ThreadShortRow({
 /**
  * The drawer's row: the question's whole card, under a head of two lines, each a named group:
  *
- * - Line one, **Identity**: the mark checkbox, the kind's icon, the issue or document the
- *   question belongs to (its key whole, its title cut with an ellipsis), and the reply chip,
- *   which takes at most two fifths of the line and cuts its own words.
+ * - Line one, **Identity**: the mark checkbox, the kind's icon, then the approval mark,
+ *   the owner (its key whole, its title cut with an ellipsis) and the reply chip. The owner
+ *   wraps under the approval mark if its key cannot fit beside it.
  * - Line two, **Actions**: the urgency, the priority control, "Assign to me" and Snooze, the
  *   controls that defer or reroute the question. Too narrow a line wraps them as whole
  *   controls, and a refusal from Snooze or Assign to me is a full-width line inside the group.
@@ -558,8 +549,11 @@ function InboxCardRow({
           {reads}
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
           <RowKindIcon type={rowType(row)} />
-          <InboxOwnerLink ask={ask} rowOwner />
-          <InboxRowChip ask={ask} />
+          <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
+            <RowApprovalMark gate={rowApprovalGate(row)} />
+            <InboxOwnerLink ask={ask} rowOwner sizedByKey />
+            <InboxRowChip ask={ask} />
+          </div>
         </div>
         <div
           className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"

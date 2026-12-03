@@ -25,6 +25,11 @@ everything waiting for you, each as a short row: what kind of row it is, what it
 it was last written in, and the issue or document it belongs to. The right column holds the row
 you selected, whole.
 
+An issue's row shows its approval state.
+If the issue has approval steps, the row shows the first step that does not have current approval.
+If all steps have current approval, it shows the last step.
+The reading column shows all the steps, and a row with no issue has no approval mark.
+
 ![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, a decision block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
 
 Drag the line between the two columns to change how wide each one is. It is also a slider: give
@@ -272,6 +277,8 @@ If you select several rows, the bar dismisses them together.
 An open question has no **Dismiss** control: answer or snooze it instead.
 
 **View → Show → Dismissed** lists dismissed threads, newest dismissal first.
+The view loads the next page when you scroll near the end of the rows it has loaded.
+You can also choose **Show 200 more** to load the next page.
 Choose **Move to Inbox** to put a thread back.
 A new reply from somebody else brings the thread back unread.
 Your reply from the **Dismissed** view leaves the thread there.
