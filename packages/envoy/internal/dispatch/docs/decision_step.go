@@ -641,7 +641,7 @@ type caughtUpEvent struct {
 // later one, in the order of their ids. It takes the store's lock order (api/inbox_read.go's
 // markInboxReadThreads), as every writer of an ask's answer does: the ask's owner row first - its
 // issue, or the document an ask on no issue belongs to, read off the row without a lock and taken
-// through events.LockOwnerRows - then the ask's row, `for no key update`, and only then the nodes
+// through store.LockOwnerRows - then the ask's row, `for no key update`, and only then the nodes
 // and the tuples asks.Settle and asks.CatchUpFollower write. An ask whose owner moved between the
 // two is tried again at the next pass. An ask whose row is gone, or names no node, is the
 // backfill's: the row is stated whole when it is marked.
@@ -681,9 +681,9 @@ func (s *DecisionStep) catchUpAsk(ctx context.Context, askID string, unstated []
 		return 0, nil, err
 	}
 	defer tx.Rollback(ctx)
-	owners := events.OwnerRows{}
+	owners := store.OwnerRows{}
 	owners.Add(issue, document)
-	if err := events.LockOwnerRows(ctx, tx, owners); err != nil {
+	if err := store.LockOwnerRows(ctx, tx, owners); err != nil {
 		return 0, nil, err
 	}
 	var marked bool

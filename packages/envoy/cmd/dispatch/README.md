@@ -1912,6 +1912,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
   A build at 1 names 1 in the `dashboard_builds` row its boot publishes too (migration `20261115200014_owner_lock_legacy_gate`), and an earlier build's row reads 0.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take, the same way.
+  The previous release takes advisory locks for all owner kinds in one statement, sorted by hash.
+  This build takes one kind per statement: documents, then issues, then projects.
+  During a roll, writers on the two builds that share two owners of different kinds can deadlock, as two writers on the previous release could.
+  Postgres checks for the deadlock after `deadlock_timeout` and aborts one transaction; neither write is applied in part.
 
 - **An earlier build in the fleet.**
   An earlier build is in the fleet while a row of it in `server_processes` has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the registry's prune age, `processes.PruneAge`), so until it is deregistered or pruned, or for an hour after it last arrived (`store.OwnerLockMarkWindow`).

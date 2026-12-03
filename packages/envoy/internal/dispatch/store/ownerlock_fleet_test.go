@@ -439,9 +439,13 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 			return false, err
 		}
 	case advisoryWriter:
-		// The advisory statement alone, whatever its fleet read answers: the writer whose fleet
-		// read found no earlier build.
-		if _, err := tx.Exec(ctx, OwnerLockStatement, ownerLockArgs(lockKeys(owners))...); err != nil {
+		// Take this build's advisory locks without the rows, whatever the fleet reads answer.
+		groups, count := ownerLockKeyGroups(ownerLockExclusive, owners)
+		batch := &pgx.Batch{}
+		for _, keys := range groups[:count] {
+			batch.Queue(OwnerLockStatement, ownerLockArgs(keys)...)
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err
 		}
 	case fleetModeWriter:

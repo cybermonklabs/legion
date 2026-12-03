@@ -179,7 +179,7 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
-			"opens (lockAskOwners, events.LockOwnerRows)",
+			"opens (lockAskOwners, store.LockOwnerRows)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
