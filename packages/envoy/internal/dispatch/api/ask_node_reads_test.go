@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -364,7 +365,7 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	crossProjectAsker(t, handler, database, embedder, "XASKN")
 	createSuggestionProject(t, handler, "XNODE")
 	owner := createSearchIssue(t, handler, "XNODE", "Backlog runbook", "What to do when the backlog grows.")
@@ -378,7 +379,7 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	}
 
 	const leg = "the answered questions of other projects (relatedOtherProjects)"
-	suggestions := crossProjectCheck(directServer(deps), "XASKN")
+	suggestions := crossProjectCheckHeld(t, deps, "XASKN")
 	var item *model.WriteSuggestion
 	for index := range suggestions.OtherProjects {
 		if suggestions.OtherProjects[index].ID == offered {
