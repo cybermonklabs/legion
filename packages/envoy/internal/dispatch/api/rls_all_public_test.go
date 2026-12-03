@@ -266,7 +266,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			t.Errorf("the live event frame differs: the request store's server sent\n%s\nand the baseline's\n%s", frames[1], frames[0])
 		}
 		spec := strings.TrimSpace(world.values["spec"])
-		var answers [][]byte
+		var answers [][][]byte
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
 			t.Cleanup(listener.Close)
@@ -274,8 +274,16 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			peer := docstest.Dial(t, url, asUser(rlsOwner), spec, crdt.New())
 			answers = append(answers, testwait.Receive(t, "the room's answer to the peer's sync step 1", peer.Answers))
 		}
-		if !bytes.Equal(answers[0], answers[1]) {
-			t.Errorf("the document socket's sync step 2 differs: the request store's server sent %d bytes, the baseline's %d", len(answers[1]), len(answers[0]))
+		if !slices.EqualFunc(answers[0], answers[1], bytes.Equal) {
+			answerBytes := func(run [][]byte) int {
+				total := 0
+				for _, frame := range run {
+					total += len(frame)
+				}
+				return total
+			}
+			t.Errorf("the document socket's answer differs: the request store's server sent %d frames (%d bytes), the baseline's %d frames (%d bytes)",
+				len(answers[1]), answerBytes(answers[1]), len(answers[0]), answerBytes(answers[0]))
 		}
 	})
 }
