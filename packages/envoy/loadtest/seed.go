@@ -149,7 +149,8 @@ func seed(ctx context.Context, a *api, projects []seedProject, comments, workers
 	run := seedRun()
 	for _, p := range projects {
 		res := a.callRetryKeyed(ctx, "POST", "/api/v1/projects", who{person: seedPerson}, map[string]any{"key": p.key, "name": "Load " + p.key}, seedKey(run, "project."+p.key))
-		if !res.ok() && res.status != 409 {
+		// A bare 409 is not enough: under a key it can also be KEY_IN_FLIGHT, a create not finished.
+		if !res.ok() && !res.landed() && res.errorCode() != "PROJECT_EXISTS" {
 			return sf, fmt.Errorf("create project %s: %d %s %v", p.key, res.status, trunc(res.body), res.err)
 		}
 		sf.Projects = append(sf.Projects, p.key)
