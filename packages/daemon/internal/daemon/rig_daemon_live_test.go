@@ -104,7 +104,9 @@ func TestRigDaemonLive(t *testing.T) {
 	}
 	l.replaced = l.rigDaemon.transfer(world, l.routes.switchMoment)
 	if world.MergeForward {
-		l.reviewer = l.claims[l.token(claim.RoleReviewer)].session
+		if reviewer := l.claims[l.token(claim.RoleReviewer)]; reviewer != nil {
+			l.reviewer = reviewer.session
+		}
 	}
 	l.awaitReady(stop)
 	l.writeReady(files.ready)

@@ -46,6 +46,7 @@ import (
 //	-run '^TestRigDaemon$/^the_transfer$'
 //	-run '^TestRigDaemon$/^the_stacked_merge$'
 //	-run '^TestRigDaemon$/^the_moments$'
+//	-run '^TestRigDaemon$/^the_case_steps$'
 //	-run '^TestRigDaemon$/^the_retro_after_a_close$'
 //	-run '^TestRigDaemon$/^the_stacked_merge_before_merging$'
 func TestRigDaemon(t *testing.T) {
@@ -168,6 +169,7 @@ func TestRigDaemon(t *testing.T) {
 	})
 
 	t.Run("the moments", testRigMoments)
+	t.Run("the case steps", testRigCaseSteps)
 	t.Run("the retro after a close", testRigRetroAfterClose)
 }
 

@@ -185,10 +185,13 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 		passAll()
 		transfer()
 	case "accepting":
-		at := before("reviewer")
-		r.passSteps(0, at)
+		acceptance := before("acceptance:owner")
+		if acceptance == 0 {
+			r.t.Fatal("the accepting moment needs a step before acceptance:owner")
+		}
+		r.passSteps(0, acceptance-1)
 		transfer()
-		r.passSteps(at, before("acceptance:owner"))
+		r.passSteps(acceptance-1, acceptance)
 	case "implementing":
 		if file.MoveBack != nil {
 			passAll()
@@ -197,13 +200,20 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 	case "reviewing":
 		r.passSteps(0, before("reviewer"))
 	case "retro-closed", "retro-merged":
-		at := before("acceptance:owner")
-		r.passSteps(0, at)
-		transfer()
+		last := len(steps) - 1
+		r.passSteps(0, last)
+		// If the implementer also works the last step, keep its fake claimant until
+		// that step passes; its replacement is the retro's claimant.
+		if steps[last] != "implementer" {
+			transfer()
+		}
 		if file.Moment == "retro-merged" {
 			r.mergeAtMoment()
 		}
-		r.passSteps(at, len(steps))
+		r.passSteps(last, len(steps))
+		if steps[last] == "implementer" {
+			transfer()
+		}
 		if file.Moment == "retro-closed" {
 			r.closeMergedForRetro()
 		}
@@ -350,9 +360,12 @@ func fakeMomentFile(name string) rigWorldFile {
 	return file
 }
 
-func newFakeMoment(t *testing.T, name string) (*rigDaemon, rigWorldFile) {
+func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigWorldFile) {
 	t.Helper()
 	file := fakeMomentFile(name)
+	if len(steps) > 0 {
+		file.Steps = steps
+	}
 	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps},
 		"", "", file), file
 }
@@ -404,6 +417,30 @@ func testRigMoments(t *testing.T) {
 				}
 				pane.endTurn()
 			}
+		})
+	}
+}
+
+func testRigCaseSteps(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		moment string
+		steps  []string
+		at     phase.Phase
+	}{
+		{"retro-closed", []string{"implementer", "tester", "reviewer"}, phase.Done},
+		{"retro-merged", []string{"implementer", "tester", "reviewer"}, phase.Retro},
+		{"accept-unmet", []string{"implementer", "tester", "acceptance:owner"}, phase.Accepting},
+	} {
+		t.Run(tc.moment, func(t *testing.T) {
+			r, file := newFakeMoment(t, tc.moment, tc.steps...)
+			replaced := r.transfer(file, nil)
+			r.wantPhaseAfter(tc.moment+"'s moment", tc.at)
+			pane := r.worker(rigMomentRoles[file.Moment])
+			if replaced == "" || pane.session == replaced {
+				t.Fatalf("%s did not replace the session %q", pane.token, replaced)
+			}
+			r.wantMomentDelivery(pane, file, tc.at)
 		})
 	}
 }
@@ -511,8 +548,9 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 	r.t.Helper()
 	switch file.Moment {
 	case "accepting":
-		r.wantMomentNotice(pane.token, "the reviewer's phase-finished notice", func(n record.Notice) bool {
-			return n.Kind == "phase-finished" && n.Role == claim.RoleReviewer && n.Phase == phase.Reviewing
+		previous := stepPhase(r.t, file.Steps[slices.Index(file.Steps, "acceptance:owner")-1])
+		r.wantMomentNotice(pane.token, "the preceding step's phase-finished notice", func(n record.Notice) bool {
+			return n.Kind == "phase-finished" && n.Role == phase.RoleFor(previous) && n.Phase == previous
 		})
 	case "child-status":
 		child := r.issueRow(file.Child.Issue)
