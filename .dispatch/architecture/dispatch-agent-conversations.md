@@ -8,3 +8,9 @@ The live view's **Attach file** button opens the browser's file chooser by keybo
 Selecting a file or image uploads it as an artifact of the displayed session.
 The reference joins that session's draft without replacing any text or sending the message.
 Closing the chooser without a selection leaves the draft unchanged.
+
+When an Oh My Pi `ask` call has a readable form and no tool result, the live view shows the question, context and choice labels outside the tool disclosure.
+Reply in the message box with Delivery mode set to **Send**.
+Send delivers a chat message to the same session and cancels the terminal form.
+It does not submit the form or approve a tool.
+The preview and its reply instructions disappear when the tool result arrives.

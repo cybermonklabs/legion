@@ -1,0 +1,143 @@
+import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
+
+import { getSentMessages, listedSession, setLiveSessions } from "./agents";
+import { publishAgentStreamFrame } from "./api";
+import { frontLiveView } from "./live-views";
+import { expect, test } from "./test";
+
+function questionFields(question: string): string {
+  return `
+    <p>Both plans can roll back. Compare cost &amp; time.</p>
+    <fieldset><legend>${question}</legend>
+      <label><input type="radio" name="plan" value="plan_a">Canary &amp; monitor</label><label><input type="radio" name="plan" value="plan_b">Staged rollout</label>
+    </fieldset>
+    <label>Review window<select name="review"><option value="window_0">Same day</option><option value="window_1">Next morning</option></select></label>
+    <input type="hidden" name="key" value="terminal_only_value">
+    <textarea name="notes">terminal_only_draft</textarea>
+    <img src="/native-preview.png" alt="Terminal diagram">
+  `;
+}
+
+function toolFrame(seq: number, id: string, argsText: string, streaming = false, toolName = "ask") {
+  return {
+    kind: "message",
+    message: {
+      at: 1_000,
+      id,
+      parts: [{ argsText, toolCallId: id, toolName, type: "tool-call" }],
+      role: "assistant",
+      streaming,
+    },
+    seq,
+    v: 1,
+  } satisfies AgentStreamFrame;
+}
+
+// @pr: A pending terminal question must be readable and answerable from the live view.
+test("native questions appear before disclosure and take a chat reply @pr", async ({ page }) => {
+  const sessionId = "01a0e0c1-0000-7000-8000-00000000d335";
+  const designer = listedSession(sessionId, "Designer");
+  await setLiveSessions([
+    { ...designer, capabilities: [...(designer.capabilities ?? []), "steer"] },
+  ]);
+  const question = "Which release plan should we use?";
+  const html = questionFields(question);
+  const argsText = JSON.stringify({ html }, null, 2);
+  const clipped = capAgentStreamText(
+    JSON.stringify({ html: html + "x".repeat(AGENT_STREAM_LIMITS.toolChars) }, null, 2),
+    AGENT_STREAM_LIMITS.toolChars
+  );
+  await publishAgentStreamFrame(
+    sessionId,
+    {
+      frames: [
+        toolFrame(1, "replayed", argsText),
+        toolFrame(2, "clipped", clipped),
+        toolFrame(3, "other-tool", argsText, false, "read"),
+      ],
+      session_id: sessionId,
+      v: 1,
+    },
+    "replay"
+  );
+  await page.goto(`/agents/${sessionId}/live`);
+
+  const view = frontLiveView(page);
+  const pending = view.getByTestId("agent-native-question");
+  const words = pending.getByText(question);
+  await expect(words).toBeVisible();
+  await expect
+    .poll(async () => (await words.innerText()).split("\n"))
+    .toEqual([
+      "Both plans can roll back. Compare cost & time.",
+      question,
+      "Canary & monitor",
+      "Staged rollout",
+      "Review window",
+      "Same day",
+      "Next morning",
+    ]);
+  await expect(
+    pending.getByText("Reply in the message box with Delivery mode set to Send.")
+  ).toBeVisible();
+  await expect(pending.locator("form, input, select, textarea, img")).toHaveCount(0);
+  const tools = view.getByTestId("agent-tool-call");
+  await expect(tools).toHaveCount(3);
+  await expect(pending).toHaveCount(1);
+  const replayed = view.locator('[data-message-id="replayed"]').getByTestId("agent-tool-call");
+  const disclosure = replayed.getByRole("button");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+
+  const mode = view.getByRole("combobox", { name: "Delivery mode" });
+  await expect(mode).toHaveValue("steer");
+  await expect(mode.locator("option:checked")).toHaveText("Send");
+  const composer = view.getByTestId("agent-composer");
+  const input = composer.locator("textarea");
+  const reply = "Use Canary & monitor and review it the same day.";
+  await input.fill(reply);
+  await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+  await input.press("Enter");
+  await expect
+    .poll(async () =>
+      (await getSentMessages()).map((sent) => {
+        const payload = JSON.parse(String(sent.payload)) as { delivery: { mode: string } };
+        return { message: sent.message, mode: payload.delivery.mode, session: sent.target_session };
+      })
+    )
+    .toEqual([{ message: reply, mode: "steer", session: sessionId }]);
+  await expect(words).toBeVisible();
+
+  // The harness supplies the result that Oh My Pi emits when a Send interrupts its form.
+  await publishAgentStreamFrame(sessionId, {
+    kind: "tool-result",
+    result: {
+      at: 2_000,
+      isError: true,
+      output: "Ask interrupted by message",
+      toolCallId: "replayed",
+      toolName: "ask",
+    },
+    seq: 4,
+    v: 1,
+  } satisfies AgentStreamFrame);
+  await expect(pending).toHaveCount(0);
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await disclosure.click();
+  await expect(replayed.getByTestId("agent-tool-result")).toHaveText("Ask interrupted by message");
+
+  // A live snapshot may contain valid JSON before its HTML form is complete.
+  const liveQuestion = "Which rollout plan should we use?";
+  const complete = `<form>${questionFields(liveQuestion)}</form>`;
+  const partial = JSON.stringify({ html: complete.replace("</form>", "") }, null, 2);
+  await publishAgentStreamFrame(sessionId, toolFrame(5, "streamed", partial, true));
+  const streamed = view.locator('[data-message-id="streamed"]').getByTestId("agent-tool-call");
+  await expect(streamed.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+  await expect(pending).toHaveCount(0);
+
+  await publishAgentStreamFrame(
+    sessionId,
+    toolFrame(6, "streamed", JSON.stringify({ html: complete }, null, 2))
+  );
+  await expect(streamed.getByTestId("agent-native-question").getByText(liveQuestion)).toBeVisible();
+  await expect(streamed.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+});

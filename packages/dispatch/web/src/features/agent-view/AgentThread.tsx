@@ -57,6 +57,7 @@ import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import type { LivePlace } from "./live-views";
+import { readNativeQuestion } from "./native-question";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
@@ -75,6 +76,11 @@ const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify
  *  session's output and a viewer is usually reading the prose around it. */
 const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
   const [expanded, setExpanded] = useState(false);
+  const pendingAsk = toolName === "ask" && result === undefined;
+  const question = useMemo(
+    () => (pendingAsk ? readNativeQuestion(argsText) : undefined),
+    [pendingAsk, argsText]
+  );
   const failed = isError === true;
   const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
   return (
@@ -82,6 +88,16 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
       className={`my-1 rounded-lg border px-3 py-1 ${card} ${failed ? calloutDangerBorder : borderDefault}`}
       data-testid="agent-tool-call"
     >
+      {question === undefined ? null : (
+        <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
+          <p className="text-xs font-semibold">Question from the agent</p>
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
+          <p className={`text-xs ${textSecondaryOnCanvas}`}>
+            Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
+            Your message closes the terminal form without submitting it.
+          </p>
+        </div>
+      )}
       <button
         aria-expanded={expanded}
         className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
