@@ -162,7 +162,8 @@ var askOpeningWriterCensus = map[string]string{
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
 	// The lists' corpus fixture of dispatch://INFRA-7293 seeds plain asks, none an approval
-	// request, into a database that no server serves while it writes.
+	// request, into the database of a list-page test or of the load stack's seed (loadgen
+	// seed-lists), before the reads they measure.
 	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
 	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
 }

@@ -268,7 +268,7 @@ var statusLabelsOrParentWriters = []struct{ path, reason string }{
 	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
 		serverImportsNone},
 	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
-	{"internal/dispatch/store/storetest/listseed/listseed.go", "the lists' corpus fixture (dispatch://INFRA-7293): it seeds synthetic issues, with their statuses, into a database that the list-page tests and the load stack's seed (loadgen seed-lists) write before a server reads it, " +
+	{"internal/dispatch/store/storetest/listseed/listseed.go", "the lists' corpus fixture (dispatch://INFRA-7293): it seeds synthetic issues, with their statuses, into the database of a list-page test or of the load stack's seed (loadgen seed-lists), before the reads they measure, " +
 		serverImportsNone},
 }
 
