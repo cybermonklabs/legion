@@ -1053,7 +1053,7 @@ func TestRunResolvesProviderKeysAtBootAndKeepsThemThroughThePrune(t *testing.T) 
 		t.Fatal(err)
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.environ = tmuxBootEnviron(cfg.StateDir, "PATH="+workerbin.LauncherDir(cfg.StateDir)+string(filepath.ListSeparator)+bin)
+	o.environ = tmuxBootEnviron(cfg.StateDir, "PATH="+workerbin.LauncherDir(cfg.StateDir)+string(filepath.ListSeparator)+bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	writeFile(t, filepath.Join(cfg.StateDir, "secrets", "left-by-a-crash"))
 
 	startDaemon(t, cfg, o)
