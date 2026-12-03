@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -178,6 +179,51 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}))
 	if next.Key != "TEST-2" {
 		t.Fatalf("issue created after the refusal = %q, want TEST-2", next.Key)
+	}
+}
+
+// A candidate's snippet is its headline set back into its title, as a search hit's is, so it is
+// the title as written with the shared words marked: a tag the title holds stands in it, and a
+// U+E000 the title holds is text, never a mark. Each of the gate's statements is read: the score
+// (duplicateScoreQuery) for a title and spec it can score, and the equality
+// (duplicateEqualLexemesQuery) for a title of two words with no spec. Under HighlightAll,
+// ts_headline writes a short tag as the title holds it, and leaves out one longer than 2,047
+// bytes (measured on PostgreSQL 18.7), which a title of 1,000 characters holds as a quoted
+// attribute of three-byte characters; the set-back puts it back.
+func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
+	t.Parallel()
+	handler, _ := newDuplicateTestHandler(t)
+	longTag := `<img alt="` + strings.Repeat("語", 690) + `">`
+	for _, row := range []struct {
+		name, project, title, spec string
+	}{
+		{"a tag, scored", "DUPA", "Astrolabe calibration drifts <img src=x> after a reseat", duplicateSpecAstrolabe},
+		{"a tag over 2,047 bytes, scored", "DUPE", "Astrolabe calibration drifts " + longTag + " after a reseat", duplicateSpecAstrolabe},
+		{"a stored U+E000, scored", "DUPB", "Astrolabe calibration \uE000 drifts after a reseat", duplicateSpecAstrolabe},
+		{"a tag, equal lexemes", "DUPC", "Gyroscope <img src=x> drift", ""},
+		{"a tag over 2,047 bytes, equal lexemes", "DUPF", "Gyroscope " + longTag + " drift", ""},
+		{"a stored U+E000, equal lexemes", "DUPD", "Gyroscope \uE000 drift", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			createDuplicateTestProject(t, handler, row.project)
+			issue := map[string]any{"project": row.project, "title": row.title}
+			if row.spec != "" {
+				issue["spec"] = row.spec
+			}
+			first := requireCreatedIssue(t, createIssueRequest(t, handler, issue))
+			refusal := requireDuplicateRefusal(t, createIssueRequest(t, handler, issue))
+			if len(refusal.Candidates) != 1 || refusal.Candidates[0].Key != first.Key {
+				t.Fatalf("candidates = %#v, want %s alone", refusal.Candidates, first.Key)
+			}
+			snippet := refusal.Candidates[0].Snippet
+			if got, want := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(snippet), html.EscapeString(row.title); got != want {
+				t.Errorf("snippet %q reads %q without its marks, want the title as written, %q", snippet, got, want)
+			}
+			if marks := strings.Count(snippet, "<mark>"); marks == 0 || marks != strings.Count(snippet, "</mark>") {
+				t.Errorf("snippet %q holds %d <mark> and %d </mark>, want as many of each and at least one",
+					snippet, marks, strings.Count(snippet, "</mark>"))
+			}
+		})
 	}
 }
 

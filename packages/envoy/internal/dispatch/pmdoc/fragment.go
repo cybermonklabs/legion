@@ -56,13 +56,14 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // SearchSnippet is the Markdown to read for a search hit: headline, the text ts_headline answered
 // with the start and stop sentinels around what the query matched, set back into source, the
 // text ts_headline read, and widened to the constructs of source it cut into. start and stop are
-// each one character of the private-use area U+E000 to U+F8FF, and source holds neither, as the
-// pair the search statement picks for each row is (searchSentinelLateralSQL in
-// internal/dispatch/api/search.go): no character of source is then read as a match. The sentinels
-// stay in the answer for the display read and the HTML snippet to mark. mode is the mode the hit's
-// snippet is read for display in (DisplaySnippetJSON), the mode of the text it was cut from
-// (texttrees.ModeOfKind), and so the mode SearchSnippet reads where an answer and its source draw
-// code in: the check reads the tree the reader is shown.
+// each one character of the private-use area U+E000 to U+F8FF, and source holds neither: the
+// search and the near-copy check pass the row's pair where it is free (sentinelPairLateralSQL in
+// internal/dispatch/api/search.go), and no source where it is not (hitSnippet there), so no
+// character of source is read as a match. The sentinels stay in the answer for the display read
+// and the HTML snippet to mark. mode is the mode the hit's snippet is read for display in
+// (DisplaySnippetJSON), the mode of the text it was cut from (texttrees.ModeOfKind), and so the
+// mode SearchSnippet reads where an answer and its source draw code in: the check reads the tree
+// the reader is shown.
 //
 // The source is read because the headline alone does not say what its words are. ts_headline
 // chooses a window of words and drops the punctuation it does not count as words, so the cut

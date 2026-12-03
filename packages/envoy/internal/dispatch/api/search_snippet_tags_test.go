@@ -282,19 +282,26 @@ func TestSearchSnippetsKeepTagsBesideStoredSentinels(t *testing.T) {
 // The search statement picks from eight pairs, U+E000 and U+E001 to U+E00E and U+E00F
 // (searchSentinelLateralSQL). A window that holds a character of the first seven pairs is read
 // with the eighth, so its tag stands as written. A window that holds a character of every pair is
-// cut with the first pair and read alone: its tag is a space, and its stored U+E000 reads as a mark.
+// cut with the first pair and read alone: its tag is a space, and a stored U+E000 the headline
+// holds reads as a mark. In the last row those characters stand in the window 40 words before the
+// match, outside the headline, so only scanSearchRows' empty source (hitSnippet) reads it alone:
+// set back into a source that holds its sentinels, the cut would keep the tag.
 func TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
+	every := "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C\uE00F"
 	for _, row := range []struct {
-		name, project, held, word string
+		name, project, body, word string
 		keepsTag                  bool
+		marks                     int
 	}{
-		{"the eighth pair free", "LAST", "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C", "zqlast", true},
-		{"no pair free", "FULL", "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C\uE00F", "zqfull", false},
+		{"the eighth pair free", "LAST", "Keep \uE000\uE003\uE004\uE007\uE008\uE00B\uE00C beside <b>x</b> zqlast here", "zqlast", true, 1},
+		{"no pair free", "FULL", "Keep " + every + " beside <b>x</b> zqfull here", "zqfull", false, 2},
+		{"no pair free, outside the headline", "AWAY", "Keep " + every + " note." + strings.Repeat(" w", 40) +
+			" beside <b>x</b> zqaway here" + strings.Repeat(" w", 30), "zqaway", false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			issue := createInteractionIssue(t, handler, row.project, "Sentinel pairs held", "Keep "+row.held+" beside <b>x</b> "+row.word+" here")
+			issue := createInteractionIssue(t, handler, row.project, "Sentinel pairs held", row.body)
 			resp := decodeBody[model.SearchResponse](t, treesRequest(t, handler, "/api/v1/search?q="+row.word, true))
 			result := searchResultOf(resp, "document", issue.PrimaryArtifactID)
 			if result == nil {
@@ -306,8 +313,8 @@ func TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree(t *t
 			if got := strings.Contains(result.Snippet, "&lt;b&gt;x&lt;/b&gt;"); got != row.keepsTag {
 				t.Errorf("snippet %q keeps the tag: %v, want %v", result.Snippet, got, row.keepsTag)
 			}
-			if got, want := strings.Count(result.Snippet, "<mark>"), map[bool]int{true: 1, false: 2}[row.keepsTag]; got != want {
-				t.Errorf("snippet %q holds %d <mark> tags, want %d", result.Snippet, got, want)
+			if got := strings.Count(result.Snippet, "<mark>"); got != row.marks {
+				t.Errorf("snippet %q holds %d <mark> tags, want %d", result.Snippet, got, row.marks)
 			}
 		})
 	}

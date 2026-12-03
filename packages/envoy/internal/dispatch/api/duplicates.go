@@ -16,9 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const duplicateHeadlineOptions = "StartSel=" + markStart + ", StopSel=" + markEnd + ", HighlightAll=true"
+// duplicateHeadlineOptions is ts_headline's options for a candidate's title after the row's
+// StartSel and StopSel (headlineColumnsSQL): every match marked, so the whole title is the
+// headline.
+const duplicateHeadlineOptions = "HighlightAll=true"
 
 // duplicateCandidateLimit is how many candidates the gate names: the five a 409 has always named.
 const duplicateCandidateLimit = 5
@@ -163,7 +167,9 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // the lexeme.
 //
 // A candidate's headline marks the words of its title the new text shares: its query is the
-// shared lexemes, as the title rule it replaces built it.
+// shared lexemes, as the title rule it replaces built it. It is cut and read as a search hit's is
+// (headlineColumnsSQL), with the title's own sentinel pair, so a tag the title holds stays in the
+// candidate's snippet as written.
 //
 // A candidate is left out when the new title names other issues than the candidate is about
 // (duplicateNamesAnotherIssue).
@@ -196,10 +202,11 @@ scored as (
    group by h.key
 )
 select s.key, i.title, i.status, s.shared, s.score,
-       ts_headline('english', search_text(i.title),
-         to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(s.shared_lex) x)), $6) as headline
+       ` + headlineColumnsSQL("title.text",
+	"to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(s.shared_lex) x))", "$6") + `
   from scored s join issues i on i.key = s.key
- where s.score >= $5
+  cross join lateral (select search_text(i.title) as text) title
+` + sentinelPairLateralSQL("title.text") + ` where s.score >= $5
    and not (` + duplicateNamesAnotherIssue("$7") + `)
  order by s.score desc, i.updated_at desc
  limit ` + strconv.Itoa(duplicateCandidateLimit) + `
@@ -244,15 +251,16 @@ with new_text as (
          tsvector_to_array(search_vector('', search_document_text($3))) as spec_lex
 )
 select i.key, i.title, i.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
-       ts_headline('english', search_text(i.title),
-         to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(n.title_lex) x)), $5) as headline
+       ` + headlineColumnsSQL("title.text",
+	"to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(n.title_lex) x))", "$5") + `
   from new_text n
   join issues i
     on i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
    and i.title_lexemes = n.title_lex
   left join artifacts a on a.issue_key = i.key and a.kind = 'doc' and a.is_primary
   left join document_search d on d.artifact_id = a.id
- where cardinality(n.title_lex) > 0
+  cross join lateral (select search_text(i.title) as text) title
+` + sentinelPairLateralSQL("title.text") + ` where cardinality(n.title_lex) > 0
    and coalesce(tsvector_to_array(d.search), '{}') = n.spec_lex
  order by i.updated_at desc
  limit ` + strconv.Itoa(duplicateCandidateLimit) + `
@@ -509,19 +517,24 @@ func (s *server) readDuplicateCandidates(
 }
 
 // scanDuplicateCandidates reads the near-copy check's rows, (key, title, status, shared, score,
-// headline), and closes them.
+// then headlineColumnsSQL's headline, title text and sentinel pair), and closes them. A
+// candidate's snippet is its headline set back into the title's text as a search hit's is
+// (hitSnippet), read as an issue hit is, so a tag the title holds stays as written.
 func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 	defer rows.Close()
 	candidates := []scoredDuplicate{}
 	for rows.Next() {
 		var candidate scoredDuplicate
-		var headline string
+		var headline, text, start, stop string
+		var pairFree bool
 		if err := rows.Scan(
-			&candidate.Key, &candidate.Title, &candidate.Status, &candidate.SharedTerms, &candidate.Score, &headline,
+			&candidate.Key, &candidate.Title, &candidate.Status, &candidate.SharedTerms, &candidate.Score,
+			&headline, &text, &start, &stop, &pairFree,
 		); err != nil {
 			return nil, err
 		}
-		candidate.Snippet = markSnippet(headline, markStart, markEnd)
+		snippet := hitSnippet(headline, text, start, stop, pairFree, texttrees.ModeOfKind("issue"))
+		candidate.Snippet = markSnippet(snippet, start, stop)
 		candidate.Href = "/issues/" + candidate.Key
 		candidates = append(candidates, candidate)
 	}

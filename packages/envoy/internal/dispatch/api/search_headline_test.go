@@ -22,8 +22,15 @@ const searchRowShape = `select 1::int, 1::int, 'document'::text, 'issue'::text,
 	'0f3b7c1e-8f0a-4a2b-9c6d-2b1f5a7e4c10'::text, null::text, null::text, 0.42::float8, $1::text, $2::text,
 	'` + markStart + `'::text, '` + markEnd + `'::text, true`
 
-// headlineOptionsFor is the options searchHeadlineSelectSQL hands ts_headline for a row whose pair
-// is start and stop.
+// markStart and markEnd are the first pair of sentinelPairLateralSQL, the one a row whose text
+// holds no private-use character is cut and read with.
+const (
+	markStart = "\uE000"
+	markEnd   = "\uE001"
+)
+
+// headlineOptionsFor is the options headlineColumnsSQL hands ts_headline for a row whose pair is
+// start and stop.
 func headlineOptionsFor(start, stop string) string {
 	return "StartSel=" + start + ", StopSel=" + stop + ", " + headlineOptions
 }
