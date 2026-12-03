@@ -77,6 +77,8 @@ export interface UserTurnAcceptOptions {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   /** The id this session accepts as, read at the call so a `/clear` moves it. */
   readonly actorId: string;
+  /** Throws if the frame's relay or recipient no longer owns this accept. */
+  readonly checkRecipient: () => void;
   /** Where the host says why a frame kept its card. */
   readonly warn: (refusal: UserTurnRefusal) => void;
 }
@@ -142,11 +144,16 @@ export async function acceptUserTurn(
   }
   await options.handle(key, delivery);
   try {
+    options.checkRecipient();
     const dispatch = await options.dispatch();
     if (dispatch === undefined) return undefined;
-    const accepted = await dispatch.acceptMessageDelivery(delivery.id, delivery.attempt, {
-      actor: { id: options.actorId, kind: "session" },
-    });
+    options.checkRecipient();
+    const accepted = await dispatch.acceptMessageDelivery(
+      delivery.id,
+      delivery.attempt,
+      { actor: { id: options.actorId, kind: "session" } },
+      options.checkRecipient
+    );
     const turn = turnFromAccept(accepted);
     if (turn === undefined) {
       options.warn({ delivery, reason: "no-body" });

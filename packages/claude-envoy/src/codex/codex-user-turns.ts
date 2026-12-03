@@ -54,17 +54,18 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { state, warn } = options
 
   return {
-    async prepare(rendered, checkRecipient) {
+    async prepare(rendered, checkRecipient, startHandoff = checkRecipient) {
       const btw = rendered.delivery
-      if (btw?.mode === "btw") return () => answerBtw(btw, options.ask, options.reply, warn)
+      if (btw?.mode === "btw") {
+        return () => {
+          startHandoff()
+          answerBtw(btw, options.ask, options.reply, warn)
+        }
+      }
       const accepted = await acceptUserTurn({
         actorId: options.sessionId(),
-        dispatch: async () => {
-          checkRecipient()
-          const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-          checkRecipient()
-          return dispatch
-        },
+        checkRecipient,
+        dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
         handle: state.handle,
         handled: state.handled,
         rendered,
@@ -82,6 +83,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
         return () => {
+          startHandoff()
           const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
           if (said !== undefined) {
             void options.reply(delivery, { body: said }).catch((error: unknown) => {
@@ -91,6 +93,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         }
       }
       return () => {
+        startHandoff()
         options.expect(turn.body, turn.messageId)
         return options.deliver({
           content: turn.body,

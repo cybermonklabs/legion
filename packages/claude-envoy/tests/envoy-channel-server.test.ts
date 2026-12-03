@@ -85,8 +85,13 @@ const DISPATCH_TOKEN = fixtureSecret("dsp")
  * The listener's relay of one stored frame to this session's consumer, the one path a message
  * reaches it by; its replies go to an inbox of its own, named after its sequence.
  */
-function relayed(nats: FakeNats, seq: number, raw: string): void {
-  nats.emitRelay("ses_claude", { subject: directSubject, seq, raw, reply: `_INBOX.${seq}` })
+function relayed(nats: FakeNats, seq: number, raw: string, recipient = "ses_claude"): void {
+  nats.emitRelay(recipient, {
+    subject: legacyAgentSubject(recipient),
+    seq,
+    raw,
+    reply: `_INBOX.${seq}`,
+  })
 }
 
 /** One answer `recordingReply` was asked to post: the delivery it answers, and the answer. */
@@ -150,7 +155,12 @@ test("writes each Envoy envelope into the session as the rendered card that name
 
 /** A comment event on CORE-1's owner topic, as Dispatch's outbox publishes it: `payload` is the
  *  event's own. */
-function commentEventRaw(type: string, eventId: string, payload: Record<string, unknown>): string {
+function commentEventRaw(
+  type: string,
+  eventId: string,
+  payload: Record<string, unknown>,
+  quiet = false,
+): string {
   return JSON.stringify({
     event_id: eventId,
     source: "dispatch",
@@ -166,7 +176,7 @@ function commentEventRaw(type: string, eventId: string, payload: Record<string, 
       type,
       actor: { kind: "user", id: "alice" },
       notify: true,
-      quiet: false,
+      quiet,
       created_at: "2026-11-02T00:00:00Z",
       payload: {
         id: "22222222-2222-4222-8222-222222222222",
@@ -335,7 +345,11 @@ async function paneSendHarness(acceptGate?: {
       const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
       accepts.push({ messageId, request: body, handled })
       if (acceptGate?.messageId === messageId) await acceptGate.waiting
-      return Response.json({ message_id: messageId, body: `stored ${messageId}`, delivery: "steer" })
+      return Response.json({
+        message_id: messageId,
+        body: `stored ${messageId}`,
+        delivery: "steer",
+      })
     }),
   })
   try {
@@ -375,6 +389,7 @@ async function paneSendHarness(acceptGate?: {
     )
     return {
       accepts,
+      channel,
       firstWrite,
       handoff,
       nats,
@@ -414,7 +429,9 @@ for (const first of ["Send", "card"] as const) {
       relayed(
         nats,
         1,
-        first === "Send" ? listenerSend("first", { messageId: FIRST_SEND, recipient }) : deliveryRaw,
+        first === "Send"
+          ? listenerSend("first", { messageId: FIRST_SEND, recipient })
+          : deliveryRaw,
       )
       await waitFor(async () => writes.length === 1, "Claude's first write to start")
       relayed(nats, 2, listenerSend("second", { messageId: SECOND_SEND, recipient }))
@@ -437,7 +454,10 @@ for (const first of ["Send", "card"] as const) {
 
       firstWrite.resolve()
       await waitFor(async () => writes.length === 2, "Claude's second write to start")
-      await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the first frame's done")
+      await waitFor(
+        async () => nats.repliesOn("_INBOX.1").includes("done"),
+        "the first frame's done",
+      )
       expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId, SECOND_SEND])
       expect(writes[1]?.content).toBe(`stored ${SECOND_SEND}`)
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
@@ -446,7 +466,10 @@ for (const first of ["Send", "card"] as const) {
       ])
 
       secondWrite.resolve()
-      await waitFor(async () => nats.repliesOn("_INBOX.2").includes("done"), "the second frame's done")
+      await waitFor(
+        async () => nats.repliesOn("_INBOX.2").includes("done"),
+        "the second frame's done",
+      )
       expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "done"])
       expect((await readReplayState(replayFile)).ledger.map((entry) => entry.event_id)).toEqual([
@@ -463,8 +486,17 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
   const waitingSend = "33333333-3333-4333-8333-333333333333"
   const newSend = "44444444-4444-4444-8444-444444444444"
   const accept = Promise.withResolvers<void>()
-  const { accepts, firstWrite, handoff, nats, registrations, secondWrite, stateDirectory, stop, writes } =
-    await paneSendHarness({ messageId: SECOND_SEND, waiting: accept.promise })
+  const {
+    accepts,
+    firstWrite,
+    handoff,
+    nats,
+    registrations,
+    secondWrite,
+    stateDirectory,
+    stop,
+    writes,
+  } = await paneSendHarness({ messageId: SECOND_SEND, waiting: accept.promise })
   const oldId = "ses_claude"
   const nextId = "ses_new"
   try {
@@ -486,15 +518,12 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
     for (const seq of [1, 2, 3, 4]) {
       expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", "nak"])
     }
-    const subject = legacyAgentSubject(nextId)
-    nats.emitRelay(nextId, {
-      subject,
-      seq: 5,
-      raw: listenerSend("after-clear", { messageId: newSend, recipient: nextId }),
-      reply: "_INBOX.5",
-    })
+    relayed(nats, 5, listenerSend("after-clear", { messageId: newSend, recipient: nextId }), nextId)
     accept.resolve()
-    await waitFor(async () => accepts.some(({ messageId }) => messageId === newSend), "the new accept")
+    await waitFor(
+      async () => accepts.some(({ messageId }) => messageId === newSend),
+      "the new accept",
+    )
     expect(accepts).toEqual([
       {
         messageId: FIRST_SEND,
@@ -529,6 +558,92 @@ test("a /clear keeps queued Sends out of the new session before and after Dispat
     await stop()
   }
 })
+
+for (const stop of ["shutdown", "a return to the same session id"] as const) {
+  test(`does not start queued acceptance from an old relay after ${stop}`, async () => {
+    const accept = Promise.withResolvers<void>()
+    const {
+      accepts,
+      channel,
+      firstWrite,
+      handoff,
+      nats,
+      registrations,
+      secondWrite,
+      stateDirectory,
+      stop: cleanUp,
+      writes,
+    } = await paneSendHarness({ messageId: FIRST_SEND, waiting: accept.promise })
+    const recipient = "ses_claude"
+    try {
+      relayed(nats, 1, deliveryRaw)
+      await waitFor(async () => writes.length === 1, "the host to receive the first card")
+      relayed(nats, 2, listenerSend("accepting", { messageId: FIRST_SEND, recipient }))
+      relayed(nats, 3, listenerSend("waiting", { messageId: SECOND_SEND, recipient }))
+      relayed(nats, 4, roleForwardRaw)
+      // The duplicate is answered only after the old relay has claimed and queued the first copy.
+      relayed(nats, 5, roleForwardRaw)
+      await waitFor(
+        async () => accepts.length === 1 && nats.repliesOn("_INBOX.5").includes("done"),
+        "one accept on the wire and frames queued behind it",
+      )
+
+      if (stop === "shutdown") {
+        await channel.shutdown()
+      } else {
+        const move = async (id: string): Promise<void> => {
+          const registration = `subscribe ${id} [aside,steer]`
+          const before = registrations.filter((line) => line === registration).length
+          await writeSessionHandoff(handoff, id)
+          await waitFor(
+            async () => registrations.filter((line) => line === registration).length > before,
+            `the relay for ${id} to register`,
+          )
+        }
+        await move("ses_new")
+        await move(recipient)
+        // This copy must not see the claim of the old relay's still-queued card.
+        relayed(nats, 6, roleForwardRaw)
+        await waitFor(
+          async () => nats.repliesOn("_INBOX.6").includes("received"),
+          "the new relay to receive the card",
+        )
+      }
+      for (const seq of [1, 2, 3, 4]) {
+        expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", "nak"])
+      }
+
+      firstWrite.resolve()
+      accept.resolve()
+      if (stop !== "shutdown") {
+        await waitFor(
+          async () => writes.length === 2,
+          "the resumed session to start writing the card",
+        )
+        expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
+        expect(nats.repliesOn("_INBOX.6")).toEqual(["received"])
+      }
+      secondWrite.resolve()
+      // This skipped event waits behind the queued work without adding a write.
+      await channel.delivery.enqueue({
+        subject: "notifications.dispatch.issue.CORE-1.comment",
+        raw: commentEventRaw("comment.created", "quiet-barrier", { body: "not shown" }, true),
+      })
+      expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+      expect(
+        (await readUserTurnState(userTurnStateFile(stateDirectory, recipient))).handled,
+      ).toEqual([handledAttemptKey(FIRST_SEND, 1)])
+      if (stop === "shutdown") {
+        expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+      } else {
+        expect(await nats.settled("_INBOX.6")).toBe("done")
+      }
+    } finally {
+      accept.resolve()
+      await cleanUp()
+    }
+  })
+}
 
 test("a Dispatch Retry the listener re-sends under the same dedupe key reaches Claude once", async () => {
   const nats = new FakeNats()

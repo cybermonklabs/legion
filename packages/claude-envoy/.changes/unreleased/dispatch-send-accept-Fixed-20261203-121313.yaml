@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Dispatch can record a Send or Aside to Claude Code while an earlier message still waits for Claude Code to confirm its write. Claude Code still receives messages in order.
+  Claude Code and Codex no longer start an old relay's queued accept or host handoff after shutdown or a session change.
 time: 2026-12-03T12:13:13Z
 custom:
     Issue: dispatch-send-accept

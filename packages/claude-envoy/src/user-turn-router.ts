@@ -242,11 +242,13 @@ export interface UserTurnRouter {
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
    * The returned action runs in delivery order and throws if the host cannot take the frame.
-   * Check the recipient after any wait before asking Dispatch to accept or calling the host.
+   * Check the recipient before an accept. Call `startHandoff` just before starting host work,
+   * after any reads that the action needs in order to write.
    */
   prepare(
     rendered: RenderInboundResult,
     checkRecipient: () => void,
+    startHandoff?: () => void,
   ): Promise<(() => void | Promise<void>) | undefined>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
@@ -330,12 +332,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
-      dispatch: async () => {
-        checkRecipient()
-        const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-        checkRecipient()
-        return dispatch
-      },
+      checkRecipient,
+      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
       handle: state.handle,
       handled: state.handled,
       rendered,
@@ -373,7 +371,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
     eventId: string | undefined,
-    checkRecipient: () => void,
+    startHandoff: () => void,
   ): Promise<void> => {
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -382,7 +380,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       false,
       shownPictures,
     )
-    checkRecipient()
+    startHandoff()
     const blocks = claudeContentBlocks(pictures.content)
     // Expected before the message is handed over: the session reports the row as an event of its
     // own, which can reach this process before the call that delivered it answers.
@@ -549,22 +547,28 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async prepare(rendered, checkRecipient) {
+    async prepare(rendered, checkRecipient, startHandoff = checkRecipient) {
       const btw = rendered.delivery
-      if (btw?.mode === "btw") return () => runBtw(btw)
+      if (btw?.mode === "btw") {
+        return () => {
+          startHandoff()
+          runBtw(btw)
+        }
+      }
       const accept = await accepted(rendered, checkRecipient)
       if (accept === undefined) return undefined
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
         return () => {
+          startHandoff()
           void runTyped(delivery, turn.body).catch((error: unknown) => {
             warn(`a command from Dispatch failed — ${messageFor(error)}`)
           })
         }
       }
       // The Envoy event id makes the person's write and the card its resend becomes one write.
-      return () => inject(delivery, turn, rendered.envelope?.event_id, checkRecipient)
+      return () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff)
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,

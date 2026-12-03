@@ -1550,7 +1550,8 @@ describe("envoy OMP extension", () => {
       natsState.published
         .filter(
           (published) =>
-            published.subject.startsWith(inbox) && new TextDecoder().decode(published.data) === reply
+            published.subject.startsWith(inbox) &&
+            new TextDecoder().decode(published.data) === reply
         )
         .map((published) => published.subject.slice(inbox.length));
 
@@ -1611,6 +1612,121 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("message_end")?.({ message }, context);
     }
     expect(repliesFor("done")).toEqual(["card", "first", "second"]);
+  });
+
+  for (const move of ["leaves", "leaves and resumes"] as const) {
+    test(`does not start an old relay's queued card when the host ${move}`, async () => {
+      const readingAsks = Promise.withResolvers<void>();
+      const releaseAsks = Promise.withResolvers<void>();
+      const accepting = Promise.withResolvers<void>();
+      let host = "ses_delivery";
+      let started = false;
+      const query = move === "leaves" ? "queued-card-move" : "queued-card-resume";
+      const { agent, context, fixture, replied } = await bootDirectSession(query, {
+        accept: () => {
+          accepting.resolve();
+          return { accepted: true };
+        },
+        dispatch: async (url) => {
+          if (url.pathname !== "/api/v1/asks/open") return undefined;
+          if (host === "ses_delivery" && !started) {
+            started = true;
+            readingAsks.resolve();
+            await releaseAsks.promise;
+          }
+          return noOpenAsks(host);
+        },
+        hostSessionID: () => host,
+        idle: () => true,
+        sideTurn: () => "PROCEEDING",
+      });
+      const queued = personStatusEvent("queued-card");
+      const queuedWrites = () =>
+        fixture.deliveries.filter(({ content }) => content.includes("dispatch-queued-card"));
+      try {
+        agent.push(personStatusEvent("held-card"));
+        await settled("the first card's Open Asks request", readingAsks.promise);
+        agent.push(queued, "_INBOX.queued-card-move");
+        agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
+        // The consumer can start this accept only after the second card queued its handoff.
+        await settled("the accept behind the queued card", accepting.promise);
+
+        host = "ses_after_card";
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        expect(
+          natsState.published
+            .filter(({ subject }) => subject === "_INBOX.queued-card-move")
+            .map(({ data }) => new TextDecoder().decode(data))
+        ).toEqual(["received", "nak"]);
+
+        if (move === "leaves and resumes") {
+          host = "ses_delivery";
+          await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+          const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+          if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
+          resumed.push(queued);
+          await until("the new relay to hand over the card", () => queuedWrites().length === 1);
+        }
+
+        releaseAsks.resolve();
+        // The accepted turn's refusal runs after the closed relay's queued card.
+        await settled("the closed session to refuse its accepted turn", replied(1));
+        expect(queuedWrites()).toHaveLength(move === "leaves" ? 0 : 1);
+        expect(
+          fixture.deliveries.some(({ content }) => content.includes("dispatch-held-card"))
+        ).toBe(true);
+      } finally {
+        releaseAsks.resolve();
+      }
+    });
+  }
+
+  test("does not POST a queued Send when the host moves during its credential trade", async () => {
+    const broker = stubBroker("accept-before-first-post");
+    const trading = Promise.withResolvers<void>();
+    const releaseTrade = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<string>();
+    const inbox = "_INBOX.accept-before-first-post";
+    let host = "ses_delivery";
+    try {
+      const { accepts, agent, fixture, inputs, replies } = await bootDirectSession(
+        "accept-before-first-post",
+        {
+          dispatchCredential: "broker",
+          dispatch: async (url, init) => {
+            const response = await broker.trade(url, init);
+            if (response !== undefined) {
+              trading.resolve();
+              await releaseTrade.promise;
+            }
+            return response;
+          },
+          hostSessionID: () => host,
+          sendUserInput: async () => ({ handled: "prompt" }),
+        }
+      );
+      natsState.onPublish = (subject) => {
+        if (subject !== inbox) return;
+        const reply = new TextDecoder().decode(natsState.published.at(-1)?.data);
+        if (reply !== "received") answered.resolve(reply);
+      };
+      agent.push(directDispatchEnvelope("steer", "accept-before-first-post"), inbox);
+      await settled("the Send's credential trade", trading.promise);
+      expect(
+        fixture.entries.filter(({ customType }) => customType === "envoy-dispatch-handled-attempt")
+      ).toHaveLength(1);
+
+      // The host moved, but no switch event has updated the plugin or closed the relay yet.
+      host = "ses_after_trade";
+      releaseTrade.resolve();
+      expect(await settled("the relay's disposition of the Send", answered.promise)).toBe("nak");
+      expect(accepts).toEqual([]);
+      expect(inputs).toEqual([]);
+      expect(replies).toEqual([]);
+    } finally {
+      releaseTrade.resolve();
+      broker.stop();
+    }
   });
 
   test("arms the session a person's card goes to when the host moves during the arming read", async () => {
@@ -16327,9 +16443,7 @@ console.log(JSON.stringify(args));
           expect(existsSync(join(work, "ran"))).toBe(false);
           expect(movedSessionFrames()).toEqual([]);
           expect(streamFrames()).toEqual([]);
-          expect(
-            sends.filter((send) => String(send.content).includes("!touch ran"))
-          ).toEqual([]);
+          expect(sends.filter((send) => String(send.content).includes("!touch ran"))).toEqual([]);
           expect(
             fixture.deliveries.filter((delivery) =>
               delivery.content.includes("A person ran this shell command")

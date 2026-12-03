@@ -16,6 +16,9 @@ Once Dispatch answers, or if the frame needed no accept, the relay adds it to th
 Earlier Open Asks, full-card-body and picture reads do not delay the next accept.
 An accepted turn uses Dispatch's stored body; a human card still waits for its own Open Asks read before it can wake the host.
 Releasing the pump is not settlement: each frame occupies a slot in the consumer's window until its own `done` or `nak`.
+The relay checks that it still owns the frame and that the host still has the recipient open before the first accept POST.
+Closing a relay releases claims for queued handoffs before the new relay can receive their copies.
+An untargeted card already in preparation can still follow a host move. An accepted turn that can no longer reach its recipient gets a refusal.
 
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.
 

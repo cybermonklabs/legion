@@ -19,6 +19,7 @@ import {
 } from "@legion/envoy-client/consumer-delivery"
 import {
   createDeliveryDedupe,
+  type DeliveryClaim,
   type DispatchDelivery,
   inboundTimestamp,
   postDeliveryReply,
@@ -286,12 +287,12 @@ export interface ChannelDelivery {
    * is posted), and `true` without a write for an event whose card the session already has.
    * `late` is a relay frame delivered before or stored before the current epoch
    * (`ConsumerFrame.late`): a late BTW is suppressed.
+   * A relay supplies its lifetime and tracks when each frame starts handoff.
    */
-  enqueue(input: {
-    readonly subject: string
-    readonly raw: string
-    readonly late?: boolean
-  }): Promise<boolean>
+  enqueue(
+    input: { readonly subject: string; readonly raw: string; readonly late?: boolean },
+    lifetime?: { readonly isOpen: () => boolean; readonly started: () => void },
+  ): Promise<boolean>
   /** Latest inbound metadata, most recent first; no envelope body is retained. */
   inbox(): readonly ChannelInboxEntry[]
 }
@@ -705,7 +706,7 @@ export function createChannelDelivery(input: {
   }
 
   return {
-    enqueue({ subject, raw, late }) {
+    enqueue({ subject, raw, late }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
@@ -719,6 +720,7 @@ export function createChannelDelivery(input: {
         input.stderr(
           `envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`,
         )
+        lifetime?.started()
         return input.reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }).then(
           () => false,
           (error: unknown) => {
@@ -738,12 +740,20 @@ export function createChannelDelivery(input: {
         return tail.then(() => false)
       }
       if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
-      const checkRecipient = (): void => {
+      const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
             `the delivery names session ${recipient}, and this process serves ${input.identity.id}`,
           )
         }
+      }
+      const checkRecipient = (): void => {
+        checkSession()
+        if (lifetime?.isOpen() === false) throw new Error("the delivery's relay is closed")
+      }
+      const startHandoff = (): void => {
+        checkRecipient()
+        lifetime?.started()
       }
       const router = rendered.delivery === undefined ? undefined : input.router?.()
       const prepared =
@@ -751,7 +761,7 @@ export function createChannelDelivery(input: {
           ? undefined
           : preparing.then(() => {
               checkRecipient()
-              return router.prepare(rendered, checkRecipient)
+              return router.prepare(rendered, checkRecipient, startHandoff)
             })
       if (prepared !== undefined) {
         preparing = prepared.then(
@@ -765,11 +775,12 @@ export function createChannelDelivery(input: {
         // A failed write leaves the frame for replay under the same Envoy event id, which the
         // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
         if (write === undefined) {
+          startHandoff()
           await input.notifier.notification(notification(rendered, rendered.content))
         } else {
           await write()
         }
-        checkRecipient()
+        checkSession()
         list(rendered)
         return true
       })
@@ -965,8 +976,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // The stop gates (`./stop-gates`): once the stop has begun, the tell gate drops every notice
   // card (`notice`) and stderr line (`sessionStderr`) of this session's own, and the write gate
   // refuses every role record and ledger entry. Each reads `shuttingDown`. The stop's own lines
-  // are written to stderr with no gate (`shutdown`). A relay frame already past
-  // `deliverRelayed`'s read is a delivered message, not a notice: it passes no gate.
+  // are written to stderr with no gate (`shutdown`).
+  // The relay checks the stop before starting acceptance or handing each frame to the host.
   const sessionStderr = gatedStderr(() => shuttingDown)
   const delivery = createChannelDelivery({
     identity,
@@ -1160,6 +1171,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   interface Relay {
     readonly sessionID: string
     readonly delivery: ConsumerDelivery
+    /** Claims whose frames have not yet been handed to the host or handler. */
+    readonly waitingHandoffs: Set<DeliveryClaim>
     /** The id's state file, which also holds the relay's snapshot. */
     readonly state: ReplayStateWriter
     /** Undefined while the session holds no live connection (`connectionLost`), and once the
@@ -1173,6 +1186,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     stopped: { readonly error: unknown } | undefined
   }
   let relay: Relay | undefined
+  const relayOpen = (owner: Relay): boolean =>
+    !shuttingDown && relay === owner && owner.sessionID === identity.id
 
   /**
    * A `subscription.removed` the relay delivered: the topics it names leave this session, the
@@ -1202,12 +1217,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
     // gets the frame again.
-    if (shuttingDown || relay !== owner || owner.sessionID !== identity.id) {
+    if (!relayOpen(owner)) {
       frame.nak()
       return
     }
     await closeRemovedSubscriptions(frame)
-    if (shuttingDown || relay !== owner || owner.sessionID !== identity.id) {
+    if (!relayOpen(owner)) {
       frame.nak()
       return
     }
@@ -1218,18 +1233,37 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       frame.done()
       return
     }
+    owner.waitingHandoffs.add(claim)
+    let handed = false
+    const isOpen = () => relayOpen(owner)
     let shown: boolean
     try {
-      const queued = delivery.enqueue({ subject: frame.subject, raw: frame.data, late: frame.late })
+      const queued = delivery.enqueue(
+        { subject: frame.subject, raw: frame.data, late: frame.late },
+        {
+          isOpen,
+          started: () => {
+            handed = true
+            owner.waitingHandoffs.delete(claim)
+          },
+        },
+      )
       frame.release()
       shown = await queued
     } catch (error) {
       claim.release()
+      if (!handed && !isOpen()) {
+        frame.nak()
+        return
+      }
       throw error
+    } finally {
+      owner.waitingHandoffs.delete(claim)
     }
     if (!shown) {
       claim.release()
-      frame.done()
+      if (!handed && !isOpen()) frame.nak()
+      else frame.done()
       return
     }
     // Recorded before the claim settles and before `done`, so no redelivery shows it again.
@@ -1290,6 +1324,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const owner: Relay = {
       sessionID,
       delivery: consumer,
+      waitingHandoffs: new Set(),
       state,
       subscription: undefined,
       stopped: undefined,
@@ -1398,6 +1433,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const owner = relay
     if (owner === undefined) return
     relay = undefined
+    for (const claim of owner.waitingHandoffs) claim.release()
+    owner.waitingHandoffs.clear()
     owner.delivery.close()
     owner.subscription?.unsubscribe()
     owner.subscription = undefined

@@ -1599,6 +1599,8 @@ interface WriteOptions {
   readonly key?: string | undefined;
   /** Cipher's proxy the write goes through (`#throughProxy`), for a person's review alone. */
   readonly via?: ProxyTransport | undefined;
+  /** A synchronous check before the first request of an acceptance. */
+  readonly beforeFirstSend?: (() => void) | undefined;
 }
 
 /**
@@ -3034,17 +3036,20 @@ export class DispatchClient {
    *  message's stored body, which is what it injects. Dispatch allows one acceptance per message,
    *  of a person's own direct Send or Aside to this session (no issue, no broadcast), of its
    *  latest attempt, which a person asked for within the last minute and which did not fail; any
-   *  refusal throws a `DispatchServiceError` naming the check. */
+   *  refusal throws a `DispatchServiceError` naming the check. If `beforeFirstSend` throws after
+   *  the credential is ready, no POST is sent. Once the POST starts, its keyed retries proceed. */
   async acceptMessageDelivery(
     id: string,
     attempt: number,
-    input: { readonly actor: Actor }
+    input: { readonly actor: Actor },
+    beforeFirstSend?: () => void
   ): Promise<AcceptedMessageDelivery> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      input
+      input,
+      { beforeFirstSend }
     );
   }
 
@@ -3526,7 +3531,8 @@ export class DispatchClient {
       "application/json",
       undefined,
       write,
-      options.via
+      options.via,
+      options.beforeFirstSend
     );
     return {
       status: answer.response.status,
@@ -4168,7 +4174,8 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     write: WriteCall,
-    via?: ProxyTransport
+    via?: ProxyTransport,
+    beforeFirstSend?: () => void
   ): Promise<WriteAnswer> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
@@ -4238,6 +4245,8 @@ export class DispatchClient {
           presented,
         };
       }
+      // A local refusal before the first POST is not a failed transport attempt to retry.
+      if (progress.sent === 0) beforeFirstSend?.();
       const sent = { as: identity, with: presented };
       progress.sent += 1;
       let response: Response;
