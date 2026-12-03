@@ -156,8 +156,10 @@ collect:
 				var request struct {
 					SubjectsFilter string `json:"subjects_filter"`
 				}
-				if err := json.Unmarshal(message.Data, &request); err != nil {
-					t.Fatalf("decode recovery scan stream request %q: %v", message.Data, err)
+				if len(message.Data) != 0 {
+					if err := json.Unmarshal(message.Data, &request); err != nil {
+						t.Fatalf("decode recovery scan stream request %q: %v", message.Data, err)
+					}
 				}
 				streamFilters = append(streamFilters, request.SubjectsFilter)
 			default:
@@ -191,7 +193,8 @@ collect:
 		t.Fatalf("the recovery scan stream filters are %v, want two plain reads and one exact absent-subject read", streamFilters)
 	}
 	if !scan.complete {
-		t.Fatal("the stable scan did not certify its complete initial pending set")
+		info, infoErr := client.JS().ConsumerInfo(bus.Stream, name)
+		t.Fatalf("the stable scan did not certify its complete initial pending set: consumer=%+v err=%v", info, infoErr)
 	}
 	if !scan.has(subject) || scan.has(contracts.LegacyAgentSubject(absent)) {
 		t.Fatalf("the stable scan subjects are %+v, want only %s", scan.present, subject)
