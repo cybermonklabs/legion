@@ -333,30 +333,29 @@ type defaultParts struct {
 // Anything else is refused: an operator (1 + 1), a column reference, a subquery, COALESCE and
 // the like.
 func (c *classifier) defaultPartsOf(expr *pg_query.Node) (parts defaultParts, ok bool, err error) {
-	kind, _, ok := nodeOf(expr)
-	if !ok {
+	switch node := expr.GetNode().(type) {
+	case nil:
 		return parts, false, nil
-	}
-	switch kind {
-	case "TypeCast":
-		cast := expr.GetTypeCast()
+	case *pg_query.Node_TypeCast:
+		cast := node.TypeCast
 		if parts.null, ok = constant(cast.GetArg()); !ok {
 			return parts, false, nil
 		}
 		parts.cast, ok, err = c.admittedType(cast.GetTypeName())
 		return parts, ok, err
-	case "SQLValueFunction":
+	case *pg_query.Node_SqlvalueFunction:
 		return parts, true, nil
-	case "FuncCall":
-		call := expr.GetFuncCall()
+	case *pg_query.Node_FuncCall:
+		call := node.FuncCall
 		if !defaultCallFields.admits(call.ProtoReflect()) {
 			return parts, false, nil
 		}
 		ok, err = c.admittedCall(names(call.GetFuncname()))
 		return parts, ok, err
+	default:
+		parts.null, ok = constant(expr)
+		return parts, ok, nil
 	}
-	parts.null, ok = constant(expr)
-	return parts, ok, nil
 }
 
 // admittedType judges a type a statement names, a TypeName node: an added column's type
@@ -469,19 +468,11 @@ func (c *classifier) admittedCall(name pgx.Identifier) (bool, error) {
 // A_ArrayExpr whose every element is an A_Const, and whether it is a null A_Const. A nested array
 // is refused.
 func constant(expr *pg_query.Node) (null, ok bool) {
-	kind, _, ok := nodeOf(expr)
-	if !ok {
-		return false, false
-	}
-	switch kind {
-	case "A_Const":
-		return aConst(expr.GetAConst())
-	case "A_ArrayExpr":
-		for _, element := range expr.GetAArrayExpr().GetElements() {
-			kind, _, ok := nodeOf(element)
-			if !ok || kind != "A_Const" {
-				return false, false
-			}
+	switch node := expr.GetNode().(type) {
+	case *pg_query.Node_AConst:
+		return aConst(node.AConst)
+	case *pg_query.Node_AArrayExpr:
+		for _, element := range node.AArrayExpr.GetElements() {
 			if _, ok := aConst(element.GetAConst()); !ok {
 				return false, false
 			}

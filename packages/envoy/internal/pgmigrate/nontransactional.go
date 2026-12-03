@@ -31,10 +31,8 @@ func concurrentIndex(sql string) (indexStatement, error) {
 	if err != nil {
 		return indexStatement{}, concurrentIndexParseError(err)
 	}
-	statements, ok := statementsOf(sql, tree)
-	if !ok {
-		statements = nil
-	}
+	// An unreadable tree gives nil statements, which concurrentIndexOf refuses.
+	statements, _ := statementsOf(sql, tree)
 	return concurrentIndexOf(statements)
 }
 
@@ -51,16 +49,16 @@ func concurrentIndexParseError(err error) error {
 
 // concurrentIndexOf reads the one CREATE INDEX CONCURRENTLY IF NOT EXISTS of a non-transactional
 // migration from its already-parsed statements, which the census parsed once for the whole
-// migration. It keeps each refusal's text and its order: a count other than one; a statement that
-// is not an IndexStmt; a UNIQUE index, refused before the flags, keeping the fields read; and a
-// build without CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name.
+// migration. It refuses, in this order: a count other than one; a statement that is not an
+// IndexStmt; a UNIQUE index, refused before the flags, keeping the fields read; and a build without
+// CONCURRENTLY, without IF NOT EXISTS, or with no index name or no table name.
 func concurrentIndexOf(statements []statement) (indexStatement, error) {
 	var index indexStatement
 	if len(statements) != 1 {
 		return index, errors.New("non-transactional migration must contain exactly one CREATE INDEX CONCURRENTLY IF NOT EXISTS statement")
 	}
 	build := statements[0].tree.GetIndexStmt()
-	if statements[0].node != "IndexStmt" || build == nil {
+	if build == nil {
 		return index, errors.New("non-transactional migration must be CREATE INDEX CONCURRENTLY IF NOT EXISTS")
 	}
 	index.Idxname = build.GetIdxname()

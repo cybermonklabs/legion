@@ -41,8 +41,8 @@ func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
 // statement is one statement of a migration: the type of its parse node, the node's typed parse
 // tree, and the statement's own text, where the parser places it in the migration (boundedWrites
 // reads the tables each statement touches from it). node is the name of the member's message
-// descriptor, which is libpg_query's JSON key ("InsertStmt"), so every refusal that prints a node
-// name prints the same words.
+// descriptor, which is libpg_query's JSON key ("InsertStmt"), so a refusal that prints a node name
+// prints libpg_query's name for it.
 type statement struct {
 	node string
 	tree *pg_query.Node
@@ -88,7 +88,7 @@ func parseStatements(sql string) ([]statement, bool) {
 // JSON writes as the one key of an object ("A_Const"), and the member's message. ok is false for a
 // nil node and for a Node with no member: a NULL list element, or a member that these generated
 // types do not declare, which lands in the Node's unknown bytes. A Node with no member is a node
-// that cannot be read, as {} is today.
+// that cannot be read.
 func nodeOf(n *pg_query.Node) (kind string, m protoreflect.Message, ok bool) {
 	if n == nil {
 		return "", nil, false
@@ -116,7 +116,7 @@ type fieldList struct {
 // invalid message, for a message whose descriptor name is not the list's kind, for a message that
 // sets a field whose JSONName() is not in the list, and for a message that carries unknown bytes:
 // a field a later libpg_query writes that these generated types do not declare lands there, and
-// ProtoReflect().Range never visits it.
+// ProtoReflect().Has, which reads only the fields the descriptor declares, never sees it.
 func (l *fieldList) admits(m protoreflect.Message) bool {
 	if m == nil || !m.IsValid() {
 		return false
@@ -127,20 +127,18 @@ func (l *fieldList) admits(m protoreflect.Message) bool {
 	if len(m.GetUnknown()) > 0 {
 		return false
 	}
-	admitted := true
-	m.Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
-		if !slices.Contains(l.fields, fd.JSONName()) {
-			admitted = false
+	fields := m.Descriptor().Fields()
+	for i := range fields.Len() {
+		if fd := fields.Get(i); m.Has(fd) && !slices.Contains(l.fields, fd.JSONName()) {
 			return false
 		}
-		return true
-	})
-	return admitted
+	}
+	return true
 }
 
-// The census's field allow-lists: one for each use, their words named by JSONName(), so each keeps
-// the words today's reader held. A node a caller passes its own list, so a field is refused on one
-// use and admitted on another.
+// The census's field allow-lists: one for each use, their words named by
+// FieldDescriptor.JSONName(), libpg_query's JSON keys. A node a caller passes its own list, so a
+// field is refused on one use and admitted on another.
 var (
 	addedColumnFields     = &fieldList{use: "added column", kind: "ColumnDef", fields: []string{"colname", "typeName", "is_local", "location", "constraints", "collClause", "compression", "storage_name"}}
 	defaultCallFields     = &fieldList{use: "default call", kind: "FuncCall", fields: []string{"funcname", "funcformat", "location"}}

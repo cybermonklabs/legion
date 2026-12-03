@@ -485,8 +485,7 @@ func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) 
 	}
 	// A column list names whole columns: an array element or a field of one is refused.
 	for _, col := range insert.GetCols() {
-		kind, target, ok := nodeOf(col)
-		if !ok || kind != "ResTarget" || !insertColumnFields.admits(target) {
+		if !insertColumnFields.admits(col.GetResTarget().ProtoReflect()) {
 			return unread, nil
 		}
 	}
@@ -506,7 +505,7 @@ func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) 
 		}
 	}
 	query := insert.GetSelectStmt().GetSelectStmt()
-	if query == nil || !valuesQueryFields.admits(query.ProtoReflect()) || len(query.GetValuesLists()) == 0 ||
+	if !valuesQueryFields.admits(query.ProtoReflect()) || len(query.GetValuesLists()) == 0 ||
 		query.GetLimitOption() != pg_query.LimitOption_LIMIT_OPTION_DEFAULT || query.GetOp() != pg_query.SetOperation_SETOP_NONE {
 		return "an insert whose rows come from a query, not from a VALUES list, is not one", nil
 	}
@@ -515,11 +514,11 @@ func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) 
 		return fmt.Sprintf("an insert of %s rows, above the %s a bounded write may hold, is not one", Thousands(int64(len(rows))), Thousands(BoundedWriteRows)), nil
 	}
 	for _, row := range rows {
-		kind, list, ok := nodeOf(row)
-		if !ok || kind != "List" || !listItemsFields.admits(list) {
+		list := row.GetList()
+		if !listItemsFields.admits(list.ProtoReflect()) {
 			return unread, nil
 		}
-		for _, item := range row.GetList().GetItems() {
+		for _, item := range list.GetItems() {
 			if why, err := w.literal(item, "an insert whose values hold"); err != nil || why != "" {
 				return why, err
 			}
@@ -531,7 +530,7 @@ func (w *writeReading) boundedInsert(insert *pg_query.InsertStmt, table string) 
 // literal says why value, a value an insert gives or a value an update sets, is no literal, in
 // words that follow what, or "" where it is one (boundedWrites says what one is).
 func (w *writeReading) literal(value *pg_query.Node, what string) (string, error) {
-	if kind, _, ok := nodeOf(value); ok && kind == "SetToDefault" {
+	if value.GetSetToDefault() != nil {
 		return what + " DEFAULT is not one", nil
 	}
 	_, ok, err := w.c.defaultPartsOf(value)
@@ -573,18 +572,18 @@ func (w *writeReading) boundedUpdate(update *pg_query.UpdateStmt, table string, 
 	}
 	key := strings.Join(facts.primaryKey, ", ")
 	for _, target := range update.GetTargetList() {
-		kind, set, ok := nodeOf(target)
-		if !ok || kind != "ResTarget" || !setColumnFields.admits(set) {
+		set := target.GetResTarget()
+		if !setColumnFields.admits(set.ProtoReflect()) {
 			return "an update that sets part of a column (an array element or a field) is not one", nil
 		}
-		column := target.GetResTarget().GetName()
+		column := set.GetName()
 		switch {
 		case slices.Contains(facts.primaryKey, column):
 			return fmt.Sprintf("an update that sets %s, a column of its primary key (%s), is not one", column, key), nil
 		case slices.Contains(facts.referenced, column):
 			return fmt.Sprintf("an update that sets %s, which a foreign key references, is not one", column), nil
 		}
-		if why, err := w.literal(target.GetResTarget().GetVal(), "an update that sets a column to"); err != nil || why != "" {
+		if why, err := w.literal(set.GetVal(), "an update that sets a column to"); err != nil || why != "" {
 			return why, err
 		}
 	}
@@ -632,45 +631,38 @@ func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][
 		}
 		var row []*pg_query.Node
 		for _, arg := range and.GetArgs() {
-			kind, _, ok := nodeOf(arg)
-			if !ok || kind != "A_Expr" {
+			expr := arg.GetAExpr()
+			if !equality(expr) || expr.GetKind() != pg_query.A_Expr_Kind_AEXPR_OP {
 				return nil, nil, false
 			}
-			compare, equal := equality(arg.GetAExpr())
-			if !equal || compare.kind != pg_query.A_Expr_Kind_AEXPR_OP {
-				return nil, nil, false
-			}
-			column, ok := columnOf(compare.lexpr, qualifier)
+			column, ok := columnOf(expr.GetLexpr(), qualifier)
 			if !ok {
 				return nil, nil, false
 			}
-			columns, row = append(columns, column), append(row, compare.rexpr)
+			columns, row = append(columns, column), append(row, expr.GetRexpr())
 		}
 		return columns, [][]*pg_query.Node{row}, true
 	}
-	if kind != "A_Expr" {
+	expr := where.GetAExpr()
+	if !equality(expr) {
 		return nil, nil, false
 	}
-	compare, equal := equality(where.GetAExpr())
-	if !equal {
-		return nil, nil, false
-	}
-	switch compare.kind {
+	switch expr.GetKind() {
 	case pg_query.A_Expr_Kind_AEXPR_OP:
-		column, ok := columnOf(compare.lexpr, qualifier)
-		return []string{column}, [][]*pg_query.Node{{compare.rexpr}}, ok
+		column, ok := columnOf(expr.GetLexpr(), qualifier)
+		return []string{column}, [][]*pg_query.Node{{expr.GetRexpr()}}, ok
 	case pg_query.A_Expr_Kind_AEXPR_IN:
-		items, ok := nodeFields(compare.rexpr, listItemsFields)
+		items, ok := nodeFields(expr.GetRexpr(), listItemsFields)
 		if !ok {
 			return nil, nil, false
 		}
-		if column, ok := columnOf(compare.lexpr, qualifier); ok {
+		if column, ok := columnOf(expr.GetLexpr(), qualifier); ok {
 			for _, item := range items {
 				rows = append(rows, []*pg_query.Node{item})
 			}
 			return []string{column}, rows, true
 		}
-		args, ok := nodeFields(compare.lexpr, keyRowFields)
+		args, ok := nodeFields(expr.GetLexpr(), keyRowFields)
 		if !ok {
 			return nil, nil, false
 		}
@@ -693,31 +685,25 @@ func keyRows(where *pg_query.Node, qualifier string) (columns []string, rows [][
 	return nil, nil, false
 }
 
-// comparison is an A_Expr of keyRows: its kind, and the two sides of its operator.
-type comparison struct {
-	kind         pg_query.A_Expr_Kind
-	lexpr, rexpr *pg_query.Node
-}
-
-// equality reads an A_Expr's fields, ok false where it holds a field outside its kind, its
-// operator, its two sides and its location, or where its operator is anything but an unqualified =.
-func equality(expr *pg_query.A_Expr) (compare comparison, ok bool) {
-	name := names(expr.GetName())
-	if !keyComparisonFields.admits(expr.ProtoReflect()) || len(name) != 1 || name[0] != "=" {
-		return comparison{}, false
+// equality says whether expr, an A_Expr of keyRows, holds no field outside its kind, its operator,
+// its two sides and its location, and whether its operator is an unqualified =.
+func equality(expr *pg_query.A_Expr) bool {
+	if !keyComparisonFields.admits(expr.ProtoReflect()) {
+		return false
 	}
-	return comparison{kind: expr.GetKind(), lexpr: expr.GetLexpr(), rexpr: expr.GetRexpr()}, true
+	name := names(expr.GetName())
+	return len(name) == 1 && name[0] == "="
 }
 
 // nodeFields reads a node of list's kind, admitted by list, as the items of its one list field:
 // a List's items or a RowExpr's args; ok false where that list is empty, and for any other node.
 func nodeFields(raw *pg_query.Node, list *fieldList) ([]*pg_query.Node, bool) {
-	kind, m, ok := nodeOf(raw)
-	if !ok || kind != list.kind || !list.admits(m) {
+	_, m, _ := nodeOf(raw)
+	if !list.admits(m) {
 		return nil, false
 	}
 	var items []*pg_query.Node
-	switch kind {
+	switch list.kind {
 	case "List":
 		items = raw.GetList().GetItems()
 	case "RowExpr":
@@ -733,11 +719,11 @@ func nodeFields(raw *pg_query.Node, list *fieldList) ([]*pg_query.Node, bool) {
 // the name writtenRelation reads the table by. A star, a column of another relation and a name of
 // three parts are refused.
 func columnOf(raw *pg_query.Node, qualifier string) (string, bool) {
-	kind, m, ok := nodeOf(raw)
-	if !ok || kind != "ColumnRef" || !columnReferenceFields.admits(m) {
+	ref := raw.GetColumnRef()
+	if !columnReferenceFields.admits(ref.ProtoReflect()) {
 		return "", false
 	}
-	name := names(raw.GetColumnRef().GetFields())
+	name := names(ref.GetFields())
 	if slices.Contains(name, "") {
 		return "", false
 	}
@@ -774,28 +760,25 @@ func sameColumns(columns, key []string) bool {
 // constant to the column's own type, which needs the migration's catalog (admittedType). A numeric
 // or a boolean constant, a cast to any other type, and every other literal are refused.
 func (w *writeReading) keyLiteral(value *pg_query.Node, typ uint32) (bool, error) {
-	kind, m, ok := nodeOf(value)
-	if !ok {
-		return false, nil
-	}
-	switch kind {
-	case "A_Const":
-		c := value.GetAConst()
+	switch node := value.GetNode().(type) {
+	case *pg_query.Node_AConst:
+		c := node.AConst
+		null, read := aConst(c)
 		switch {
-		case !constantFields.admits(m):
+		case !read:
 			return false, nil
-		case c.GetSval() != nil, c.GetIsnull():
+		case c.GetSval() != nil || null:
 			return true, nil
 		case c.GetIval() != nil:
 			// int8, int2 and int4, in pg_type.
 			return slices.Contains([]uint32{20, 21, 23}, typ), nil
 		}
-	case "TypeCast":
-		cast := value.GetTypeCast()
-		if !keyCastFields.admits(m) {
+	case *pg_query.Node_TypeCast:
+		cast := node.TypeCast
+		if !keyCastFields.admits(cast.ProtoReflect()) {
 			return false, nil
 		}
-		if arg, _, read := nodeOf(cast.GetArg()); !read || arg != "A_Const" {
+		if _, isConst := cast.GetArg().GetNode().(*pg_query.Node_AConst); !isConst {
 			return false, nil
 		}
 		if _, ok := constant(cast.GetArg()); !ok {

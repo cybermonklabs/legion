@@ -614,10 +614,10 @@ func TestTheTypedReaderRefusesAnUnknownFieldOnAnAllowListedNode(t *testing.T) {
 	}
 }
 
-// The JSON walk read every object holding a funcname key, which includes CreateFunctionStmt,
-// CreateTrigStmt, and a CreateEventTrigStmt nested inside a statement alongside FuncCall. The typed
-// walk must keep those direct funcname reads at any depth so treeNamesOf sets setConfig for each
-// of them and leaves it false for other function names.
+// treeNamesOf reads the funcname of every FuncCall, CreateFunctionStmt, CreateTrigStmt and
+// CreateEventTrigStmt the walk meets, a CreateEventTrigStmt nested inside a statement among them,
+// at any depth: it sets setConfig for each that names set_config and leaves it false for other
+// function names.
 func TestTheTypedReaderReadsTheFunctionNameOfEachCreateFunctionAndCreateTrigger(t *testing.T) {
 	t.Parallel()
 
@@ -742,7 +742,7 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 	}
 }
 
-// The JSON walk inspected every object carrying a relname or funcname key. Over the pinned
+// treeNamesOf reads each raw parse node that declares relname or funcname. Over the pinned
 // pg_query_go protobuf schema, exactly six messages declare either field: the five that treeNamesOf
 // reads and WithCheckOption, a planner node that no raw parse tree holds. Holding this inventory
 // fails the test if a future pg_query_go adds another holder. The rows also verify relation
@@ -990,8 +990,8 @@ func TestParseStatementsReadsEachStatementsKindAndText(t *testing.T) {
 
 // Protobuf getters collapse an unset oneof arm with a zero value inside a set arm (0 in ival,
 // false in boolval, and "" in sval). constant, aConst, and keyLiteral must read the selected
-// A_Const arm rather than its Go zero value, matching the base JSON reader on every constant form
-// and on the shipped empty-string default in 0007_enrollment_slot.up.sql.
+// A_Const arm rather than its Go zero value, on every constant form and on the shipped
+// empty-string default in 0007_enrollment_slot.up.sql.
 func TestConstantsReadTheArmTheParserSets(t *testing.T) {
 	t.Parallel()
 
@@ -1097,16 +1097,9 @@ func TestForeignKeyTargetsReadEachReferencesClause(t *testing.T) {
 		return targets
 	}
 	equalTargets := func(a, b []keyTarget) bool {
-		a, b = sorted(a), sorted(b)
-		if len(a) != len(b) {
-			return false
-		}
-		for i := range a {
-			if a[i].table != b[i].table || !slices.Equal(a[i].columns, b[i].columns) {
-				return false
-			}
-		}
-		return true
+		return slices.EqualFunc(sorted(a), sorted(b), func(x, y keyTarget) bool {
+			return x.table == y.table && slices.Equal(x.columns, y.columns)
+		})
 	}
 
 	for _, tc := range []struct {
