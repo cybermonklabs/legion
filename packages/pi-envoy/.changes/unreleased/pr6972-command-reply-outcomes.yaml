@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Oh My Pi replies to a `/` or `!` Send, it tells Dispatch whether the command ran, was refused, or was not sent. A command that previously had no reply still has none.
+time: 2026-12-03T22:43:56Z
+custom:
+    Issue: pr6972

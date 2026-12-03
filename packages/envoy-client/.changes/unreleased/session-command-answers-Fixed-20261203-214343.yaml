@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   `dispatch answers` and the session context show marked `/` and `!` Sends as command history, not as requests to the agent. Each shows the recorded outcome. Items from servers that do not send an outcome keep their previous format.
+  The shared delivery reply can carry the terminal outcome of a command accepted as a Send.
 time: 2026-12-03T21:43:43Z
 custom:
     Issue: session-command-answers

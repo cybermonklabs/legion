@@ -959,6 +959,58 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
   }
 })
 
+test("a replacement Claude session posts the reply without the old command's outcome", async () => {
+  const sent: { readonly url: string; readonly body: unknown }[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch: keyedLayer(async (request: Request) => {
+      const { pathname, search } = new URL(request.url)
+      sent.push({ url: pathname + search, body: await request.json() })
+      return Response.json({})
+    }),
+  })
+  try {
+    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
+    const identity = new SessionIdentity("ses_claude", process.cwd())
+    const acceptingSessionId = identity.id
+    identity.set("ses_after_clear")
+    const id = "66666666-6666-4666-8666-666666666666"
+    const replyPath = `/api/v1/messages/${id}/reply`
+
+    await postDispatchReply(
+      identity,
+      sessionConfigFile("claude", process.env),
+      {
+        resource: "message",
+        id,
+        attempt: 1,
+        mode: "steer",
+        replyPath,
+        replyFields: {},
+        issueKey: null,
+        body: "/context",
+      },
+      { body: "Original output.", command_outcome: "ran", followUp: true },
+      CLAUDE_ENVOY_USER_AGENT,
+      acceptingSessionId,
+    )
+
+    expect(sent).toEqual([
+      {
+        url: `${replyPath}?follow_up=true`,
+        body: {
+          actor: { kind: "session", id: "ses_after_clear" },
+          attempt: 1,
+          body: "Original output.",
+        },
+      },
+    ])
+  } finally {
+    server.stop(true)
+  }
+})
+
 // A report Dispatch made and gave no copy of its answer for (`409 KEY_COMMITTED`, behind the keyed
 // layer, which names the report's key back on it) answered the attempt: its line says it landed,
 // never that it could not be reported.

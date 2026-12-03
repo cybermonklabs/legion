@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the Claude Code session that accepted a slash Send posts its final reply, it tells Dispatch whether the command ran or was refused. A still-running notice does not report an outcome.
+time: 2026-12-03T22:43:56Z
+custom:
+    Issue: pr6972

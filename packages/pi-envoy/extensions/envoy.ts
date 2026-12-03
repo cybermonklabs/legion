@@ -47,6 +47,7 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type DeliveryClaim,
+  type DeliveryReplyArgs,
   type DispatchDelivery,
   inboundTimestamp,
   postDeliveryReply,
@@ -177,6 +178,7 @@ import {
   HANDLED_ATTEMPT_ENTRY,
   handledAttempts,
   handledMessages,
+  type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
@@ -465,6 +467,36 @@ const LATE_BTW_NOTE =
  *  here (`MOVED_SESSION_REASON`), so one sentence meets a person wherever a delivery stops
  *  for this. */
 const MOVED_SESSION_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
+
+const TYPED_SLASH_COMMAND = /^\/\S+/;
+
+function typedInputAnswer(
+  turn: AcceptedUserTurn,
+  result: TypedInputOutcome
+): DeliveryReplyArgs | undefined {
+  const body = typedInputReply(turn.body, result);
+  if (body === undefined) return undefined;
+  if (turn.mode !== "steer") return { body };
+  const command = TYPED_SLASH_COMMAND.exec(turn.body)?.[0];
+  if (command === undefined) return { body };
+  if (
+    "error" in result ||
+    "hostVersion" in result ||
+    result.handled === "terminal-only" ||
+    result.handled === "unavailable"
+  ) {
+    return { body, command_outcome: "refused" };
+  }
+  // Oh My Pi 18.18.6 reports these model and effort refusals as handled commands.
+  // Match only their fixed output on the command that produces it.
+  const refused =
+    result.handled === "command" &&
+    ((command === "/model" &&
+      (body.startsWith("Failed to set model: No API key for ") ||
+        body.startsWith("Unknown model: "))) ||
+      (command === "/effort" && body.startsWith("Unknown thinking level: ")));
+  return { body, command_outcome: refused ? "refused" : "ran" };
+}
 
 /**
  * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
@@ -1551,7 +1583,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // none answers the same attempt again with an error, or says the delivery failed.
   const postDispatchReply = async (
     delivery: DispatchDelivery,
-    result: { readonly body?: string; readonly error?: string },
+    result: DeliveryReplyArgs,
     replySessionID: string
   ): Promise<void> => {
     if (!sessionOpen(replySessionID)) {
@@ -1831,15 +1863,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
     replySessionID: string,
-    body: string
+    result: DeliveryReplyArgs
   ): Promise<void> => {
     try {
-      await postDispatchReply(delivery, { body }, replySessionID);
+      await postDispatchReply(delivery, result, replySessionID);
     } catch (error) {
       if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
       await postDispatchReply(
         delivery,
-        { body: `Your command ran, and Dispatch refused its output: ${error.message}` },
+        { ...result, body: `Your command ran, and Dispatch refused its output: ${error.message}` },
         replySessionID
       );
     }
@@ -1893,17 +1925,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Why this session runs no command, read once here: the claim below is taken only when there
     // is no answer, and `ran` answers the person with the one read here rather than reading the
     // three conditions again.
-    const refusalFor = (): string | undefined => {
+    const replyFor = (
+      body: string,
+      outcome: NonNullable<DeliveryReplyArgs["command_outcome"]>
+    ): DeliveryReplyArgs => (turn.mode === "steer" ? { body, command_outcome: outcome } : { body });
+    const refusalFor = (): DeliveryReplyArgs | undefined => {
       // A session shutting down starts no command: what it started would outlive the session it
       // was asked of, and nothing here would be left to answer for it.
-      if (shuttingDown) return shellCommandShutdownReport(line);
+      if (shuttingDown) return replyFor(shellCommandShutdownReport(line), "not_sent");
       // The session this message was addressed to is not the one open here any more, by this
       // instance's own id or by the host's live one. The command would run in the conversation
       // the host moved to, in its directory, so nothing is run and the person is told that.
-      if (!open) return shellCommandMovedReport(line);
+      if (!open) return replyFor(shellCommandMovedReport(line), "not_sent");
       // This session is running a command already, so this one is refused naming that command
       // rather than queued behind it.
-      if (running !== undefined) return shellCommandBusyReport(line, running.command);
+      if (running !== undefined) {
+        return replyFor(shellCommandBusyReport(line, running.command), "refused");
+      }
       return undefined;
     };
     const refusal = refusalFor();
@@ -1913,7 +1951,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // command another session is running leaves this one free to run its own.
     const claim = { command, stop: () => {} };
     if (refusal === undefined) runningShellCommands.set(session, claim);
-    const ran = async (): Promise<string> => {
+    const ran = async (): Promise<DeliveryReplyArgs> => {
       if (refusal !== undefined) return refusal;
       // No await stands between the `open` read above, the directory read for it, the refusal
       // read from them and the spawn this call makes: `ran` is called in the same run that read
@@ -1923,10 +1961,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // path lets a `/new` or a `/resume` land inside it, and the whole command then runs for
       // the conversation the host moved to, in its directory.
       try {
+        let started = false;
         const result = await runShellCommand(command, {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
+            started = true;
             claim.stop = stop;
           },
         });
@@ -1970,7 +2010,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             { deliverAs: "nextTurn", triggerTurn: false }
           );
         }
-        return report;
+        return replyFor(report, started ? "ran" : "refused");
       } finally {
         if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
       }
@@ -2075,13 +2115,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            return typedInputReply(turn.body, result);
+            return typedInputAnswer(turn, result);
           },
           (error: unknown) => {
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
-            return typedInputReply(turn.body, { error: messageFor(error) });
+            return typedInputAnswer(turn, { error: messageFor(error) });
           }
         )
         .then(async (reply) => {
@@ -2497,9 +2537,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // attempt, so each answer below settles rather than releases - Dispatch holds the
           // message delivered and refuses a re-send of it - and the reply is what tells the
           // person what became of their line.
-          const answerAndSettle = (body: string): void => {
+          const answerAndSettle = (reply: DeliveryReplyArgs): void => {
             offWorker(async () => {
-              await postDispatchReply(accepted.delivery, { body }, session);
+              await postDispatchReply(accepted.delivery, reply, session);
               await taken();
             });
           };
@@ -2509,7 +2549,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // was sent. Plain text there has no refusal and goes to the model as before.
           const refusal =
             sendUserInput === undefined
-              ? typedInputReply(turn.body, { hostVersion: VERSION })
+              ? typedInputAnswer(turn, { hostVersion: VERSION })
               : undefined;
           // A `!command` is the session's own to run: nothing is written for it and the host
           // never sees it, which is why it is read here rather than inside the send, where the
@@ -2526,7 +2566,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             // run as the conversation it moved to, and that conversation's answer would be
             // posted under the name of the session the person wrote to. The reply is what tells
             // the person their message is still theirs to send again.
-            answerAndSettle(MOVED_SESSION_REFUSAL);
+            const commandNotSent =
+              turn.mode === "steer" &&
+              (TYPED_SLASH_COMMAND.test(turn.body) || shellCommandFrom(turn.body) !== undefined);
+            answerAndSettle({
+              body: MOVED_SESSION_REFUSAL,
+              ...(commandNotSent && { command_outcome: "not_sent" }),
+            });
           } else if (sendUserInput === undefined) {
             // Noted right before the send, after the pictures load: a run that ends while they
             // load clears every text note (endInjectedUserTurns), and this turn must still be found.

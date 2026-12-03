@@ -8,7 +8,11 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
-import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery"
+import {
+  type DeliveryReplyArgs,
+  type DispatchDelivery,
+  renderInbound,
+} from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
   DispatchGatewayError,
@@ -136,13 +140,7 @@ interface Harness {
   readonly state: UserTurnState
   readonly stateFile: string
   readonly directory: string
-  readonly replies: {
-    readonly delivery: DispatchDelivery
-    readonly body?: string
-    /** Whether the answer asked Dispatch to post it although the attempt is already answered
-     *  (`?follow_up=true`), which every answer after the first needs. */
-    readonly followUp?: boolean
-  }[]
+  readonly replies: ({ readonly delivery: DispatchDelivery } & DeliveryReplyArgs)[]
   /** Every pick handed to the live view, every reply posted and every settings refresh, in the
    *  order they happened. */
   readonly order: string[]
@@ -180,7 +178,7 @@ async function harness(input: {
   const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
   const stateFile = userTurnStateFile(directory, SESSION)
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
-  const replies: { delivery: DispatchDelivery; body?: string }[] = []
+  const replies: Harness["replies"] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
   const warnings: string[] = []
@@ -203,14 +201,7 @@ async function harness(input: {
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result) => {
       order.push(`reply:${result.body ?? result.error ?? ""}`)
-      // `followUp` is the field an answer after the first needs; until the router carries one
-      // the read is simply absent, which is what the test below pins.
-      const asked = "followUp" in result ? result.followUp : undefined
-      replies.push({
-        delivery,
-        ...(result.body === undefined ? {} : { body: result.body }),
-        ...(asked === undefined ? {} : { followUp: asked }),
-      })
+      replies.push({ delivery, ...result })
       if (input.repliesLand === true) {
         throw REPLY_LANDED
       }
@@ -401,25 +392,36 @@ test("a message taken while no row could exist is never recorded as shown, so it
   }
 })
 
-test("a prompt that never entered the idle session is answered on Dispatch and recorded as no row", async () => {
-  // A prompt the session refused is the person's to be told about: their own words were
-  // dropped, and Dispatch is where they are waiting. Anything else that went wrong leaves the
-  // frame unanswered instead (`../src/mod-session`, `deliver`).
-  const mod = fakeMod({
-    "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
-  })
-  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
-  try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-    await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
-    await session.state.idle()
+for (const [name, body] of [
+  ["plain text", "ship it"],
+  ["a bang line", "!printf hi"],
+  ["a blank bang line", "! \t"],
+] as const) {
+  test(`answers a dropped prompt as an ordinary reply: ${name}`, async () => {
+    // A prompt the session refused is the person's to be told about: their own words were
+    // dropped, and Dispatch is where they are waiting. A bang line is also a prompt in Claude.
+    const mod = fakeMod({
+      "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
+    })
+    const session = await harness({ link: mod.link, accept: () => accepted(body) })
+    try {
+      expect(await session.router.route(frame(personSends(body)))).toBe(true)
+      await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
+      await session.state.idle()
 
-    expect(session.replies[0]?.body).toContain("a UserPromptSubmit hook blocked it")
-    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
-  } finally {
-    await rm(session.directory, { recursive: true, force: true })
-  }
-})
+      expect(session.replies[0]?.body).toBe(
+        "This message was not run: the session dropped the prompt: a UserPromptSubmit hook blocked it",
+      )
+      expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      expect(mod.madeOf("session.message")).toHaveLength(1)
+      expect(mod.madeOf("command.run")).toEqual([])
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
+
 test("the body goes to the mod as the person's own message, and its row is recorded", async () => {
   const mod = fakeMod({ "session.message": () => ({ as: "row", uuid: "row-1" }) })
   const session = await harness({ link: mod.link, accept: () => accepted("look at this") })
@@ -521,22 +523,31 @@ test("a body the mod took as a prompt is recorded as no row of its own", async (
   }
 })
 
-test("a slash message runs as the command it is and its output is the reply", async () => {
-  const mod = fakeMod({ "command.run": () => ({ text: "Compacted 42 messages." }) })
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("/compact keep the plan"),
-  })
-  try {
-    expect(await session.router.route(frame(personSends("/compact keep the plan")))).toBe(true)
-    await waitFor(async () => session.replies.length === 1, "the command's reply")
+for (const [name, body, mode, outcome] of [
+  ["as Send", "/compact keep the plan", "steer", "ran"],
+  ["as Aside", "/compact keep the plan", "aside", undefined],
+  ["without a command name", "/", "steer", undefined],
+] as const) {
+  test(`a slash message runs and posts the mod's output ${name}`, async () => {
+    const output = "Done: 42 entries."
+    const mod = fakeMod({ "command.run": () => ({ text: output }) })
+    const session = await harness({ link: mod.link, accept: () => accepted(body, mode) })
+    try {
+      // The frame says Send even when the accepted attempt is an Aside.
+      expect(await session.router.route(frame(personSends(body)))).toBe(true)
+      await waitFor(async () => session.replies.length === 1, "the command's reply")
 
-    expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
-    expect(session.replies.map((posted) => posted.body)).toEqual(["Compacted 42 messages."])
-  } finally {
-    await rm(session.directory, { recursive: true, force: true })
-  }
-})
+      if (body !== "/") {
+        expect(mod.madeOf("command.run")).toEqual([{ command: "compact", args: "keep the plan" }])
+      }
+      expect(session.replies[0]?.body).toBe(output)
+      if (outcome === undefined) expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      else expect(session.replies[0]?.command_outcome).toBe(outcome)
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  })
+}
 
 // Measured on 2.1.310 in a terminal session: `$.command.run("context")` resolves
 // `{context: ["## Context Usage\n\n**Model:** …"]}` with no `text` field at all
@@ -602,6 +613,7 @@ test("a command that printed nothing is answered saying so rather than with sile
     await waitFor(async () => session.replies.length === 1, "the command's reply")
 
     expect(session.replies.map((posted) => posted.body)).toEqual([commandPrintedNothing("/clear")])
+    expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -688,6 +700,7 @@ test("a command that has not ended in time is answered that it is waiting, and i
     await waitFor(async () => session.replies.length === 1, "the waiting reply")
 
     expect(session.replies[0]?.body).toContain("/clear is still running")
+    expect(session.replies[0]).not.toHaveProperty("command_outcome")
 
     held.resolve()
     await waitFor(async () => session.replies.length === 2, "the command's output")
@@ -695,6 +708,8 @@ test("a command that has not ended in time is answered that it is waiting, and i
       expect.stringContaining("/clear is still running"),
       "done at the terminal",
     ])
+    expect(session.replies[1]?.followUp).toBe(true)
+    expect(session.replies[1]?.command_outcome).toBe("ran")
   } finally {
     held.resolve()
     await rm(session.directory, { recursive: true, force: true })
@@ -710,12 +725,12 @@ test("a command that has not ended in time is answered that it is waiting, and i
 // a Claude Code 2.1.310 pane: `/context` inside a turn got the waiting reply, the mod's POST of
 // the table was answered 200 with nothing inserted, and the conversation holds one reply
 // (INFRA-1026).
-test("the answer that follows a waiting reply asks Dispatch to post it", async () => {
+test("the refusal that follows a waiting reply asks Dispatch to post it", async () => {
   const held = Promise.withResolvers<void>()
   const mod = fakeMod({
     "command.run": async () => {
       await held.promise
-      return { text: "done at the terminal" }
+      throw new Error("the terminal refused the command")
     },
   })
   const session = await harness({
@@ -727,13 +742,39 @@ test("the answer that follows a waiting reply asks Dispatch to post it", async (
     await session.router.route(frame(personSends("/clear")))
     await waitFor(async () => session.replies.length === 1, "the waiting reply")
     held.resolve()
-    await waitFor(async () => session.replies.length === 2, "the command's output")
+    await waitFor(async () => session.replies.length === 2, "the command's refusal")
 
     // The first answer settles the attempt, so it asks for nothing; the second is the one
     // Dispatch drops without the ask.
     expect(session.replies.map((posted) => posted.followUp === true)).toEqual([false, true])
+    expect(session.replies[0]).not.toHaveProperty("command_outcome")
+    expect(session.replies[1]).toMatchObject({
+      body: "/clear was not run: the terminal refused the command",
+      command_outcome: "refused",
+    })
   } finally {
     held.resolve()
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a disconnected Claude Code session refuses the slash Send without running it", async () => {
+  const mod = fakeMod()
+  const session = await harness({
+    link: { ...mod.link, connected: () => false },
+    accept: () => accepted("/compact"),
+  })
+  try {
+    expect(await session.router.route(frame(personSends("/compact")))).toBe(true)
+    await waitFor(async () => session.replies.length === 1, "the disconnected session's reply")
+
+    expect(mod.madeOf("command.run")).toEqual([])
+    expect(session.replies[0]).toMatchObject({
+      body: "/compact was not run: this session has no link to Claude Code",
+      command_outcome: "refused",
+      followUp: false,
+    })
+  } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
 })
@@ -750,6 +791,7 @@ test("a model pick sets the model and answers naming it, with the header refresh
 
     expect(mod.madeOf("config.set")).toEqual([{ key: "model", value: "claude-opus-4-1" }])
     expect(session.order).toEqual(["refresh", `reply:${modelPicked("anthropic/claude-opus-4-1")}`])
+    expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }
@@ -767,6 +809,7 @@ test("a thinking pick sets the effort of every later request and answers naming 
     // out: Claude Code reports an effort only on a request of its own, and an idle session
     // makes none.
     expect(session.order).toEqual(["picked:high", "refresh", `reply:${thinkingPicked("high")}`])
+    expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }

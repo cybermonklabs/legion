@@ -44,6 +44,7 @@ import {
 } from "@legion/envoy-client/askgate-marker";
 import { brokerTokenFor, forgetBrokerClients } from "@legion/envoy-client/broker-credential";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery";
 import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -407,6 +408,7 @@ async function bootDirectSession(
   query: string,
   options: {
     readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
+    readonly replyRefusal?: (count: number) => Response | undefined;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
@@ -505,6 +507,11 @@ async function bootDirectSession(
         // dispatch-http.ts), so the reply would fail and the session would post its failure as a
         // second reply after the row had read the first.
         const key = new Headers(init?.headers).get("Idempotency-Key");
+        const refusal = options.replyRefusal?.(replies.length);
+        if (refusal !== undefined) {
+          if (key !== null) refusal.headers.set("Idempotency-Key", key);
+          return refusal;
+        }
         return Response.json(
           {},
           { status: 201, ...(key !== null && { headers: { "Idempotency-Key": key } }) }
@@ -15019,34 +15026,98 @@ console.log(JSON.stringify(args));
         });
       }
 
-      for (const [name, result, reply] of [
+      for (const [name, line, result, reply, outcome, mode = "steer"] of [
         [
           "a built-in only the terminal runs",
+          "/new",
           { handled: "terminal-only" },
           "/new runs only in the session's own terminal; nothing was sent.",
+          "refused",
         ],
         [
           "a host mode that cannot run it",
+          "/new",
           { handled: "unavailable" },
           "/new was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "refused",
         ],
         [
           "a built-in that printed its output",
+          "/jobs",
           { handled: "command", output: "3 jobs running" },
           "3 jobs running",
+          "ran",
         ],
-        // `/force:<tool> <prompt>` prints its confirmation, then submits the prompt.
         [
           "a built-in that printed its output and then submitted a prompt",
+          "/force:read read the file",
           { handled: "prompt", output: "Next turn forced to use read." },
           "Next turn forced to use read.",
+          "ran",
         ],
-      ] as const satisfies readonly (readonly [string, UserInputResult, string])[]) {
+        [
+          "a model switch without a credential",
+          "/model openai/gpt-5.5",
+          { handled: "command", output: "Failed to set model: No API key for openai" },
+          "Failed to set model: No API key for openai",
+          "refused",
+        ],
+        [
+          "an unknown model",
+          "/model missing",
+          { handled: "command", output: "Unknown model: missing" },
+          "Unknown model: missing",
+          "refused",
+        ],
+        [
+          "an unknown thinking level",
+          "/effort missing",
+          { handled: "command", output: "Unknown thinking level: missing" },
+          "Unknown thinking level: missing",
+          "refused",
+        ],
+        [
+          "another command that prints words like a model refusal",
+          "/diagnostics",
+          { handled: "command", output: "Unknown model: missing" },
+          "Unknown model: missing",
+          "ran",
+        ],
+        [
+          "a command that was accepted as an Aside",
+          "/jobs",
+          { handled: "command", output: "3 jobs running" },
+          "3 jobs running",
+          undefined,
+          "aside",
+        ],
+        [
+          "a bare slash",
+          "/",
+          { handled: "unavailable" },
+          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          undefined,
+        ],
+        [
+          "a blank bang line",
+          "! \t",
+          { handled: "unavailable" },
+          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          undefined,
+        ],
+      ] as const satisfies readonly (readonly [
+        string,
+        string,
+        UserInputResult,
+        string,
+        DeliveryReplyArgs["command_outcome"],
+        ("steer" | "aside")?,
+      ])[]) {
         test(`answers ${name} with the session's reply`, async () => {
           const { agent, delivered, replied, replies } = await bootDirectSession(
             `typed-input-reply-${name}`,
             {
-              accept: () => ({ accepted: true, body: "/new" }),
+              accept: () => ({ accepted: true, body: line, delivery: mode }),
               sendUserInput: async () => result,
             }
           );
@@ -15057,20 +15128,63 @@ console.log(JSON.stringify(args));
 
           expect(replies).toEqual([
             {
-              body: { actor: { id: "ses_delivery", kind: "session" }, attempt: 1, body: reply },
+              body: {
+                actor: { id: "ses_delivery", kind: "session" },
+                attempt: 1,
+                body: reply,
+                ...(outcome === undefined ? {} : { command_outcome: outcome }),
+              },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
         });
       }
 
-      for (const [name, firstResult] of [
-        ["a prompt", { handled: "prompt" }],
-        ["a skill", { handled: "skill" }],
-        ["a command with no output", { handled: "command" }],
-        ["a command with whitespace output", { handled: "command", output: "  \n" }],
-        ["a prompt with whitespace output", { handled: "prompt", output: "  \n" }],
-      ] as const satisfies readonly (readonly [string, UserInputResult])[]) {
+      test("keeps the command outcome and fallback words when Dispatch refuses the output", async () => {
+        const output = "part one\0part two";
+        const { agent, replied, replies } = await bootDirectSession("typed-input-reply-fallback", {
+          accept: () => ({ accepted: true, body: "/diagnostics" }),
+          sendUserInput: async () => ({ handled: "command", output }),
+          replyRefusal: (count) =>
+            count === 1
+              ? Response.json(
+                  { code: "NUL_CHARACTER", error: "the reply contains a NUL character" },
+                  { status: 400 }
+                )
+              : undefined,
+        });
+
+        agent.push(directDispatchEnvelope("steer", "typed-input-reply-fallback"));
+        await replied(2);
+
+        expect(replies.map((reply) => reply.body)).toEqual([
+          {
+            actor: { id: "ses_delivery", kind: "session" },
+            attempt: 1,
+            body: output,
+            command_outcome: "ran",
+          },
+          {
+            actor: { id: "ses_delivery", kind: "session" },
+            attempt: 1,
+            body: "Your command ran, and Dispatch refused its output: the reply contains a NUL character",
+            command_outcome: "ran",
+          },
+        ]);
+      });
+
+      for (const [name, line, firstResult] of [
+        ["a prompt", DIRECT_MESSAGE_BODY, { handled: "prompt" }],
+        ["a skill", "/skill:summary", { handled: "skill" }],
+        ["a command with no output", "/silent", { handled: "command" }],
+        ["a command with whitespace output", "/silent", { handled: "command", output: "  \n" }],
+        [
+          "a prompt with whitespace output",
+          DIRECT_MESSAGE_BODY,
+          { handled: "prompt", output: "  \n" },
+        ],
+        ["an unknown slash input that became a prompt", "/unknown", { handled: "prompt" }],
+      ] as const satisfies readonly (readonly [string, string, UserInputResult])[]) {
         test(`posts no reply for ${name}`, async () => {
           let inputs = 0;
           const { agent, delivered, replied, replies } = await bootDirectSession(
@@ -15078,7 +15192,7 @@ console.log(JSON.stringify(args));
             {
               accept: (count) => ({
                 accepted: true,
-                body: count === 1 ? DIRECT_MESSAGE_BODY : "/new",
+                body: count === 1 ? line : "/new",
               }),
               sendUserInput: async () => {
                 inputs++;
@@ -15101,6 +15215,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 2,
                 body: "/new runs only in the session's own terminal; nothing was sent.",
+                command_outcome: "refused",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -15197,6 +15312,7 @@ console.log(JSON.stringify(args));
             actor: { id: "ses_delivery", kind: "session" },
             attempt: 1,
             body: "/compact was not run: compaction is already running",
+            command_outcome: "refused",
           },
         ]);
       });
@@ -15220,6 +15336,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "/compact was not run: sync failure",
+          command_outcome: "refused",
         });
         expect(
           envoyPluginInterface()
@@ -15248,6 +15365,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "/new runs only in the session's own terminal; nothing was sent.",
+          command_outcome: "refused",
         });
       });
 
@@ -15256,7 +15374,7 @@ console.log(JSON.stringify(args));
       // reply that says so is still the accepting session's, signed as it.
       test("refuses a typed picture command whose session the host left during the picture read, under the session that accepted it", async () => {
         const slug = "typed-input-picture-reply-session";
-        const body = `Look:\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
+        const body = `/new\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
         const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 1, 2]);
         const picture = Promise.withResolvers<Response>();
         const requested = Promise.withResolvers<void>();
@@ -15296,6 +15414,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "The message was not sent: this session is no longer the one open here.",
+          command_outcome: "not_sent",
         });
         expect(inputs).toEqual([]);
       });
@@ -15334,6 +15453,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "The message was not sent: this session is no longer the one open here.",
+          command_outcome: "not_sent",
         });
         expect(inputs).toEqual([]);
       });
@@ -15601,6 +15721,7 @@ console.log(JSON.stringify(args));
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "!printf hi\n\n```\nhi\n```",
+              command_outcome: "ran",
             },
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
@@ -15671,6 +15792,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: "!true\n\nThe command printed nothing.",
+          command_outcome: "ran",
         });
       });
 
@@ -15687,7 +15809,39 @@ console.log(JSON.stringify(args));
         const answer =
           "!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.";
         expect(streamFrames()[0]?.message.parts).toEqual([{ text: answer, type: "text" }]);
-        expect(replies[0]?.body).toMatchObject({ body: answer });
+        expect(replies[0]?.body).toMatchObject({ body: answer, command_outcome: "ran" });
+      });
+
+      test("answers that a shell which could not launch did not run", async () => {
+        const { agent, replied, replies, work } = await bootShellSession("shell-cannot-launch", {
+          accept: () => ({ accepted: true, body: "!printf hi" }),
+        });
+        rmSync(work, { recursive: true });
+
+        agent.push(directDispatchEnvelope("steer", "shell-cannot-launch"));
+        await replied(1);
+
+        expect(replies[0]?.body).toMatchObject({
+          body: expect.stringMatching(
+            /^!printf hi\n\nThe command printed nothing\.\n\nThe command could not start: .+\.$/s
+          ),
+          command_outcome: "refused",
+        });
+      });
+
+      test("runs a shell command accepted as an Aside without giving it a Send outcome", async () => {
+        const { agent, replied, replies } = await bootShellSession("shell-accepted-aside", {
+          accept: () => ({ accepted: true, body: "!printf hi", delivery: "aside" }),
+        });
+
+        agent.push(directDispatchEnvelope("steer", "shell-accepted-aside"));
+        await replied(1);
+
+        expect(replies[0]?.body).toEqual({
+          actor: { id: "ses_delivery", kind: "session" },
+          attempt: 1,
+          body: "!printf hi\n\n```\nhi\n```",
+        });
       });
 
       // The limit is the module's own timer, so the row holds it on Bun's fake clock from before
@@ -15782,10 +15936,12 @@ console.log(JSON.stringify(args));
 
         expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject({
           body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
+          command_outcome: "refused",
         });
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toMatchObject(
           {
             body: "!sleep 600\n\nThe command printed nothing.\n\nThe command was stopped after 1000 ms.",
+            command_outcome: "ran",
           }
         );
       });
@@ -16006,6 +16162,7 @@ console.log(JSON.stringify(args));
 
           expect(replies[0]?.body).toMatchObject({
             body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
+            command_outcome: "not_sent",
           });
           // No command ran, so no report reached any of the three surfaces.
           expect(streamFrames()).toEqual([]);
@@ -16074,6 +16231,7 @@ console.log(JSON.stringify(args));
 
         expect(replies[0]?.body).toMatchObject({
           body: "!touch ran\n\nThe command was not run: this session is no longer the one open here.",
+          command_outcome: "not_sent",
         });
         // Nothing ran: neither directory holds the file the command would have written.
         expect(existsSync(join(other, "ran"))).toBe(false);
@@ -16370,6 +16528,7 @@ console.log(JSON.stringify(args));
               actor: { id: "ses_delivery", kind: "session" },
               attempt: 1,
               body: "!printf hi\n\n```\nhi\n```",
+              command_outcome: "ran",
             },
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
@@ -16505,6 +16664,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "!printf hi\n\n```\nhi\n```",
+                command_outcome: "ran",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -16675,6 +16835,7 @@ console.log(JSON.stringify(args));
                 actor: { id: "ses_delivery", kind: "session" },
                 attempt: 1,
                 body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
+                command_outcome: "not_sent",
               },
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
@@ -16742,6 +16903,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_after_shell", kind: "session" },
           attempt: 1,
           body: "!touch ran; printf second\n\n```\nsecond\n```",
+          command_outcome: "ran",
         });
         expect(existsSync(join(other, "ran"))).toBe(true);
         expect(existsSync(join(work, "ran"))).toBe(false);
@@ -16755,6 +16917,7 @@ console.log(JSON.stringify(args));
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: `!touch running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
+          command_outcome: "ran",
         });
       });
 
@@ -16867,6 +17030,7 @@ console.log(JSON.stringify(args));
 
         expect(replies[0]?.body).toMatchObject({
           body: "!printf hi\n\nThe command was not run: this session is shutting down.",
+          command_outcome: "not_sent",
         });
         expect(sends).toEqual([]);
         expect(streamFrames()).toEqual([]);
@@ -17534,6 +17698,7 @@ console.log(JSON.stringify(args));
           body: expect.stringMatching(
             /^\/compact was not run: this session's agent, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
           ),
+          command_outcome: "refused",
         },
       ]);
     });
@@ -18007,6 +18172,10 @@ console.log(JSON.stringify(args));
         "openai/gpt-5.5",
       ]);
       expect(repliesWhenPublished).toEqual([0]);
+      expect(replies[0]?.body).toMatchObject({
+        body: "Model set to openai/gpt-5.5.",
+        command_outcome: "ran",
+      });
     });
 
     test("still answers replay when a getter throws", async () => {
