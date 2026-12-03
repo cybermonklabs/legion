@@ -82,8 +82,10 @@ import (
 // refresh runs on the recorded pool during the first save ("search term statistics refreshed for a
 // project the related-item check found without them") and hands the parser nothing today; a
 // refresh that called a recorded function during a save would change that save's count and fail
-// it. This test does not call t.Parallel, so the package's parallel tests cannot share the recorder.
+// it.
 func TestSavingAPathologicalBodyIsBounded(t *testing.T) {
+	// Not parallel: pmdoc.RecordChildEditsForTest records every document write in the process,
+	// so writes from parallel tests would add to this test's counts.
 	database := storetest.Open(t)
 	assertParserReachedByBareName(t, database)
 	recorded, parsed := recordPathologicalParserInput(t, database)
