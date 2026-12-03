@@ -57,11 +57,11 @@ Commented       | 200                | TestCloseAttemptAnswers: commented / 200
 Commented       | 4xx                | close refused after the comment: the next pass posts no second comment and closes
 Commented       | 5xx applied        | TestACloseGitHubAppliedUnderA5xxAnswerIsRecordedWithItsEvent/done
 Commented       | 5xx not applied    | idle retry records the status it checked before PATCH
-Commented       | Closed by a person | a person closes after an unapplied 5xx
+Commented       | Closed by a person | TestCloseAttemptAnswers: commented / closed by a person
 Commented       | Merged             | TestCloseAttemptAnswers: commented / merged
 Commented       | Locked or archived | TestCloseAttemptAnswers: commented / locked or archived
 Commented       | Grant missing      | TestCloseAttemptAnswers: commented / grant missing
-Commented       | App close, then reopen | the App closes and a person reopens
+Commented       | App close, then reopen | TestCloseAttemptAnswers: commented / App close, then reopen
 Refused         | 200                | close refused after the comment: the next pass posts no second comment and closes
 Refused         | 4xx                | TestCloseAttemptAnswers: refused / 4xx
 Refused         | 5xx applied        | TestCloseAttemptAnswers: refused / 5xx applied
@@ -70,6 +70,7 @@ Refused         | Closed by a person | the close is refused, a person closes the
 Refused         | Merged             | TestCloseAttemptAnswers: refused / merged
 Refused         | Locked or archived | TestCloseAttemptAnswers: refused / locked or archived
 Refused         | Grant missing      | a sent close is repaired without the installation grant
+Refused         | App close, then reopen | the App closes and a person reopens
 Dropped         | All answers above  | A dropped entry is never a candidate, so Dispatch does not ask GitHub again for it.
 Closed          | All answers above  | A recorded close is never a candidate, so Dispatch does not ask GitHub again for it.
 */
@@ -222,20 +223,13 @@ func (p *pass) appClose(ctx context.Context, row candidate, owner, repo string, 
 		return false, err
 	}
 	p.eventReads++
-	events, err := p.github.ListIssueCloseEventsSince(ctx, reader, owner, repo, row.number, *row.attempt.commentedAt)
-	if err != nil {
-		return false, err
+	isAppClose := func(event githubapp.IssueEvent) bool {
+		return event.Actor.Login == p.appBot && event.Actor.Type == "Bot"
 	}
-	if closed && len(events) > 1 {
-		events = events[:1]
-	}
-	for i := range events {
-		actor := &events[i].Actor
-		if actor.Login == p.appBot && actor.Type == "Bot" {
-			return true, nil
-		}
-	}
-	return false, nil
+	event, found, err := p.github.NewestIssueCloseEventSince(ctx, reader, owner, repo, row.number, *row.attempt.commentedAt, func(event githubapp.IssueEvent) bool {
+		return closed || isAppClose(event)
+	})
+	return found && (!closed || isAppClose(event)), err
 }
 
 // findCloseComment looks for the App's marker with the read token. A POST GitHub kept but did not

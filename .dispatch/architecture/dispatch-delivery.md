@@ -23,6 +23,8 @@ It records the close on the original issue only if the newest close event is by 
 It drops a merged attempt or a closed attempt without that evidence.
 If Dispatch sent a close and the pull request is open, the same events tell it whether the App closed it and someone reopened it.
 Dispatch records that close without sending a new close request.
+The search goes newest first and stops at the first close event for a closed pull request, or the first close by the App for an open one.
+It stops without a match at an event older than the comment or the end of the history, and refuses to read more than ten pages.
 A GitHub 4xx other than a rate limit clears the sent marker.
 A 5xx keeps the marker, which Dispatch clears if the pull request is open and the events show no close by the App.
 If an open attempt is no longer eligible, Dispatch drops it if it has a comment or deletes it if it has none.

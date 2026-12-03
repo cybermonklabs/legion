@@ -3,6 +3,7 @@ package prclose
 import (
 	"net/http"
 	"testing"
+	"time"
 )
 
 // TestCloseAttemptAnswers covers the cells in records.go that need a particular stored state.
@@ -21,6 +22,7 @@ func TestCloseAttemptAnswers(t *testing.T) {
 		merged     = "merged"
 		locked     = "locked or archived"
 		noGrant    = "grant missing"
+		reopened   = "App close, then reopen"
 	)
 	get, post, patch := http.MethodGet, http.MethodPost, http.MethodPatch
 	for _, tc := range []struct {
@@ -37,9 +39,11 @@ func TestCloseAttemptAnswers(t *testing.T) {
 		{unknown, merged, []string{get, get}, "merged", 0, 0, true, false, false},
 		{unknown, noGrant, []string{get, get}, "open", 0, 0, false, false, false},
 		{commented, ok, []string{get, patch}, "closed", 1, 1, false, false, true},
+		{commented, person, []string{get}, "closed", 1, 0, true, false, false},
 		{commented, merged, []string{get}, "merged", 1, 0, true, false, false},
 		{commented, locked, []string{get}, "open", 1, 0, false, true, false},
 		{commented, noGrant, []string{get}, "open", 1, 0, false, false, false},
+		{commented, reopened, []string{get}, "open", 1, 1, false, false, true},
 		{refused, denied, []string{get, patch}, "open", 1, 0, false, true, false},
 		{refused, applied, []string{get, patch}, "closed", 1, 0, false, true, true},
 		{refused, notApplied, []string{get, patch}, "open", 1, 0, false, true, true},
@@ -51,13 +55,19 @@ func TestCloseAttemptAnswers(t *testing.T) {
 			r := newRulesRig(t)
 			key := r.seedClose(1, "done", r.now)
 			r.exec(`insert into pull_request_closes (repo, number, issue_key, rule, status, entry_event, entered_at,
-				comment_id, commented_at, refused_at)
+				comment_id, commented_at, refused_at, close_sent_at)
 				select $1, 1, $2, 'done', 'done', id, created_at,
-					case when $3 then 901 end, case when $3 then created_at end, case when $4 then now() end
-				from events where issue_key = $2 and type = 'issue.closed'`, testRepo, key, tc.state != unknown, tc.state == refused)
+					case when $3 then 901 end, case when $3 then created_at end, case when $4 then now() end,
+					case when $5 then now() end
+				from events where issue_key = $2 and type = 'issue.closed'`, testRepo, key, tc.state != unknown, tc.state == refused, tc.answer == reopened)
 			switch tc.answer {
 			case person:
-				r.github.personEvent(1, "closed", r.now)
+				r.github.personEvent(1, "closed", r.now.Add(time.Second))
+			case reopened:
+				r.github.mu.Lock()
+				r.github.appCloseEvent(1, r.now.Add(time.Second))
+				r.github.mu.Unlock()
+				r.github.personEvent(1, "reopened", r.now.Add(2*time.Second))
 			case merged:
 				r.github.amendPull(1, func(p *rulesPull) { p.state = "merged" })
 			case locked:
@@ -88,7 +98,11 @@ func TestCloseAttemptAnswers(t *testing.T) {
 
 			r.pass()
 			r.assertPullMethods(1, tc.methods...)
-			r.assertIssueEventPages(1)
+			if tc.state == commented && (tc.answer == person || tc.answer == reopened) {
+				r.assertIssueEventPages(1, "1")
+			} else {
+				r.assertIssueEventPages(1)
+			}
 			r.assertGitHubState(1, tc.wantGitHub)
 			r.assertCloseCounts(1, key, 1, tc.comments, tc.closes)
 			var dropped, deferred, sent bool

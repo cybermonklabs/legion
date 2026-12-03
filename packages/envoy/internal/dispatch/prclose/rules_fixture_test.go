@@ -383,6 +383,15 @@ func (f *rulesGitHub) personEvent(number int, event string, at time.Time) {
 	f.pulls[number] = pull
 }
 
+// appCloseEvent records the App's close. The caller holds f.mu.
+func (f *rulesGitHub) appCloseEvent(number int, at time.Time) {
+	f.events[number] = append(f.events[number], rulesEvent{Event: "closed",
+		Actor: rulesEventActor{rulesAppSlug + "[bot]", "Bot"}, CreatedAt: at})
+	pull := f.pulls[number]
+	pull.state, pull.updated = "closed", at
+	f.pulls[number] = pull
+}
+
 func (f *rulesGitHub) pullRequests(number int) []rulesRequest {
 	var requests []rulesRequest
 	for _, req := range f.requests() {
@@ -551,10 +560,7 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				f.patchRefusal = 0
 				return
 			}
-			pull.state = "closed"
-			f.events[n] = append(f.events[n], rulesEvent{Event: "closed",
-				Actor: rulesEventActor{rulesAppSlug + "[bot]", "Bot"}, CreatedAt: pull.updated})
-			f.pulls[n] = pull
+			f.appCloseEvent(n, pull.updated)
 			if f.loseCloseAnswer {
 				f.loseCloseAnswer = false
 				w.WriteHeader(http.StatusBadGateway)
