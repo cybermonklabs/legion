@@ -73,6 +73,7 @@ var fieldGrammar = map[string]*regexp.Regexp{
 	"db_wait_ms":     regexp.MustCompile(`^[0-9]+$`),
 	"roster_wait_ms": regexp.MustCompile(`^[0-9]+$`),
 	"read_shape":     regexp.MustCompile(`^[a-z_=;,0-9]*$`),
+	"cut":            regexp.MustCompile(`^(as_of|token)$`),
 	"credential":     regexp.MustCompile(`^(shared-token|token:owner-[0-9]+|service:subject-[0-9]+|broker-token:person-[0-9]+|broker-token:service:subject-[0-9]+)$`),
 }
 
@@ -713,4 +714,30 @@ func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
 			t.Fatalf("cohortShortfall = %q, want only PRJC-9, which no target of the v1 issue read names", short)
 		}
 	})
+}
+
+// TestARecordedMissOfVersionZeroFillsItsPath holds the driver's path fill to the committed
+// workload's recorded miss of a version below 1 (v1-issue-artifact-version-miss-400, production's
+// /versions/0, answered 400): its targets carry the number 0, which JSON leaves out of them, and
+// each still fills {number}, as /versions/0, rather than being refused.
+func TestARecordedMissOfVersionZeroFillsItsPath(t *testing.T) {
+	var w issueReadsWorkload
+	if err := readJSONFile("issue-reads-workload.json", &w); err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(w.Variants, func(v workloadVariant) bool { return v.Name == "v1-issue-artifact-version-miss-400" })
+	if at < 0 || len(w.Variants[at].Weights) == 0 {
+		t.Fatal("the committed workload holds no target of v1-issue-artifact-version-miss-400")
+	}
+	v := w.Variants[at]
+	for _, weight := range v.Weights {
+		if weight.Target.Number != 0 {
+			t.Errorf("a target of %s names version %d, want 0 (production's /versions/0)", v.Name, weight.Target.Number)
+			continue
+		}
+		path, _, err := fillPath(v.Path, v.TargetKind, weight.Target, issueReadsTargets{})
+		if err != nil || !strings.HasSuffix(path, "/versions/0") {
+			t.Errorf("fillPath(%s, %+v) = %q, %v; want a path ending /versions/0", v.Path, weight.Target, path, err)
+		}
+	}
 }

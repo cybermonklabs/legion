@@ -314,12 +314,13 @@ func (p *placeholders) credential(c string) (string, error) {
 }
 
 // redactedFieldsKept are the fields of an access line that name no caller, place or object: the
-// line's time and level, the method and route pattern, the status and the timings, and what a
-// route noted of its own form (read_shape, a search's keyed hash and statement, a page's build).
+// line's time and level, the method and route pattern, the status and the timings, what a route
+// noted of its own form (read_shape, a search's keyed hash and statement, a page's build), and
+// where a read at a cut took its cut from (cut: as_of or token, never the cut itself).
 var redactedFieldsKept = map[string]bool{
 	"time": true, "level": true, "msg": true, "method": true, "route": true, "caller_kind": true,
 	"status": true, "elapsed_ms": true, "bytes": true, "db_ms": true, "db_calls": true, "db_wait_ms": true,
-	"roster_wait_ms": true, "read_shape": true, "search_key": true, "search_shape": true,
+	"roster_wait_ms": true, "read_shape": true, "cut": true, "search_key": true, "search_shape": true,
 	"search_fallback": true, "web_build": true, "aborted": true,
 }
 

@@ -186,9 +186,9 @@ func fillPath(template, kind string, t readTarget, targets issueReadsTargets) (p
 	default:
 		return "", "", fmt.Errorf("unknown target kind %q", kind)
 	}
-	if t.Number != 0 {
-		values["number"] = strconv.Itoa(t.Number)
-	}
+	// A version route's target always names its number: production's recorded miss of a version
+	// below 1 (/versions/0, answered 400) is the number 0, which JSON's omitempty leaves out.
+	values["number"] = strconv.Itoa(t.Number)
 	var b strings.Builder
 	for rest := template; rest != ""; {
 		open := strings.IndexByte(rest, '{')

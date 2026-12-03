@@ -402,11 +402,11 @@ func TestTheAccessReportJudgesEachLimit(t *testing.T) {
 		{name: "a 404 fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 999, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 1, elapsed: 10, status: 404}},
 			fails: "status", subject: "variant v1-issue-summary"},
 		{name: "a status below 500 other than a recorded miss's expected 404 fails", gens: []gen{
-			{variant: "v1-session-artifact-miss", path: "/api/v1/agents/session-1/artifacts/file-9.pdf", n: 99, elapsed: 2, status: 404},
-			{variant: "v1-session-artifact-miss", path: "/api/v1/agents/session-1/artifacts/file-9.pdf", n: 1, elapsed: 2, status: 200}},
-			fails: "status", subject: "variant v1-session-artifact-miss"},
+			{variant: "v1-project-artifact-miss", path: "/api/v1/projects/PRJA/artifacts/doc-9", n: 99, elapsed: 2, status: 404},
+			{variant: "v1-project-artifact-miss", path: "/api/v1/projects/PRJA/artifacts/doc-9", n: 1, elapsed: 2, status: 200}},
+			fails: "status", subject: "variant v1-project-artifact-miss"},
 		{name: "a recorded miss answering its expected 404 passes", gens: []gen{
-			{variant: "v1-session-artifact-miss", path: "/api/v1/agents/session-1/artifacts/file-9.pdf", n: 100, elapsed: 2, status: 404}}},
+			{variant: "v1-project-artifact-miss", path: "/api/v1/projects/PRJA/artifacts/doc-9", n: 100, elapsed: 2, status: 404}}},
 		{name: "an achieved rate 5% under the offered passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 950, elapsed: 10}},
 			counts: map[string]requestCounts{"v1-issue-summary": {Offered: 1000, Sent: 950, Answered: 950, Dropped: 50}}},
 		{name: "an achieved rate more than 5% under the offered fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}},

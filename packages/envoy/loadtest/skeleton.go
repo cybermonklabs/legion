@@ -765,9 +765,9 @@ func (n *captureNames) path(v workloadVariant, t readTarget) (string, int, error
 	default:
 		return "", 0, fmt.Errorf("unknown target kind %q", v.TargetKind)
 	}
-	if t.Number != 0 {
-		values["number"] = strconv.Itoa(t.Number)
-	}
+	// A version route's target always names its number, 0 for a recorded miss of /versions/0
+	// (fillPath).
+	values["number"] = strconv.Itoa(t.Number)
 	var b strings.Builder
 	for rest := v.Path; rest != ""; {
 		open := strings.IndexByte(rest, '{')
