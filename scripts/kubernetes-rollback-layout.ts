@@ -199,9 +199,11 @@ function inlineProcedureOwners(
     if (line.startsWith(LIST_END)) break;
     const migration = MIGRATION_ENTRY.exec(line)?.[0];
     if (migration === undefined) continue;
-    for (const [, anchor] of line.matchAll(
+    for (const match of line.matchAll(
       /\[(?:Rolling back |Rolling out and rolling back )[^\]]+\]\(#([\p{L}\p{N}_-]+)\)/gu
     )) {
+      const anchor = match[1];
+      if (anchor === undefined) continue;
       const before = owners.get(anchor);
       if (before === undefined || migration < before) owners.set(anchor, migration);
     }
@@ -228,8 +230,9 @@ function rollbackSections(
   const sections: RollbackSection[] = [];
   const headings = new Map<string, string>();
   for (let start = 0; start < lines.length; start++) {
-    if (inFence[start] || !ROLLBACK_HEADING.test(lines[start])) continue;
-    const heading = lines[start].slice(5).trim();
+    const line = lines[start];
+    if (line === undefined || inFence[start] === true || !ROLLBACK_HEADING.test(line)) continue;
+    const heading = line.slice(5).trim();
     const anchor = anchorOf(heading);
     const first = headings.get(anchor);
     if (first !== undefined) {
@@ -240,35 +243,40 @@ function rollbackSections(
     headings.set(anchor, heading);
     let end = start + 1;
     while (end < lines.length) {
-      const level = inFence[end] ? null : HEADING.exec(lines[end])?.[1].length;
-      if (level !== undefined && level !== null && level <= 4) break;
+      const line = lines[end];
+      if (line === undefined) break;
+      const level = inFence[end] === true ? undefined : HEADING.exec(line)?.[1]?.length;
+      if (level !== undefined && level <= 4) break;
       end++;
     }
     let last = end;
-    while (
-      last > start + 1 &&
-      (lines[last - 1].trim() === "" || /^<a id="[^"]*"><\/a>$/.test(lines[last - 1]))
-    )
+    while (last > start + 1) {
+      const line = lines[last - 1];
+      if (
+        line === undefined ||
+        (line.trim() !== "" && !/^<a id="[^"]*"><\/a>$/.test(line))
+      )
+        break;
       last--;
+    }
     const body = lines.slice(start + 1, last);
     const text = body.filter((line) => line.trim() !== "");
-    const direct = text.length === 1 ? POINTER.exec(text[0]) : null;
-    const legacy = includeLegacy && text.length === 1 ? LEGACY_POINTER.exec(text[0]) : null;
-    if (direct && direct[2] !== anchor) {
-      throw new Error(`${GUIDE}'s pointer for #${anchor} names #${direct[2]}`);
+    const onlyText = text.length === 1 ? text[0] : undefined;
+    const direct = onlyText === undefined ? null : POINTER.exec(onlyText);
+    const legacy = includeLegacy && onlyText !== undefined ? LEGACY_POINTER.exec(onlyText) : null;
+    const directAnchor = direct?.[2];
+    if (direct && directAnchor !== anchor) {
+      throw new Error(`${GUIDE}'s pointer for #${anchor} names #${directAnchor}`);
     }
-    if (legacy && legacy[1] !== anchor) {
-      throw new Error(`${GUIDE}'s legacy pointer for #${anchor} names #${legacy[1]}`);
+    const legacyAnchor = legacy?.[1];
+    if (legacy && legacyAnchor !== anchor) {
+      throw new Error(`${GUIDE}'s legacy pointer for #${anchor} names #${legacyAnchor}`);
     }
-    sections.push({
-      heading,
-      anchor,
-      start,
-      body,
-      end,
-      last,
-      pointer: direct ? posix.normalize(posix.join(GUIDE_DIR, direct[1])) : undefined,
-    });
+    const section: RollbackSection = { heading, anchor, start, body, end, last };
+    const directPath = direct?.[1];
+    if (directPath !== undefined)
+      section.pointer = posix.normalize(posix.join(GUIDE_DIR, directPath));
+    sections.push(section);
   }
   return sections;
 }
@@ -451,11 +459,15 @@ function normalizeLegacyGuide(guide: string, destinations: ReadonlyMap<string, s
   const lines = guide.split("\n").map((line) => {
     const legacy = LEGACY_POINTER.exec(line);
     if (legacy) {
-      const destination = destinations.get(legacy[1]);
-      if (destination === undefined) {
-        throw new Error(`${GUIDE}: no destination for legacy rollback pointer #${legacy[1]}`);
+      const anchor = legacy[1];
+      if (anchor === undefined) {
+        throw new Error(`${GUIDE}: legacy rollback pointer names no anchor`);
       }
-      return stubOf(legacy[1], destination);
+      const destination = destinations.get(anchor);
+      if (destination === undefined) {
+        throw new Error(`${GUIDE}: no destination for legacy rollback pointer #${anchor}`);
+      }
+      return stubOf(anchor, destination);
     }
     if (line === LEGACY_LIST_POINTER) return LIST_POINTER;
     if (line === LEGACY_LEDGER_POINTER) return LEDGER_POINTER;
@@ -633,10 +645,13 @@ function liftRollbackSections(
   const keptFence: boolean[] = [];
   const movedSections: RollbackSection[] = [];
   for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = inFence[i];
+    if (line === undefined || fence === undefined) continue;
     const section = sections.get(i);
     if (section === undefined) {
-      kept.push(lines[i]);
-      keptFence.push(inFence[i]);
+      kept.push(line);
+      keptFence.push(fence);
       continue;
     }
     const path = destinations.get(section.anchor);
@@ -644,14 +659,17 @@ function liftRollbackSections(
     const text = section.body.filter((line) => line.trim() !== "");
     if (text.length === 1 && text[0] === stubOf(section.anchor, path)) {
       for (let k = i; k < section.end; k++) {
-        kept.push(lines[k]);
-        keptFence.push(inFence[k]);
+        const line = lines[k];
+        const fence = inFence[k];
+        if (line === undefined || fence === undefined) continue;
+        kept.push(line);
+        keptFence.push(fence);
       }
     } else {
       movedSections.push(section);
       const after = lines.slice(section.last, section.end);
       const rest = stubbed.has(section.heading)
-        ? [lines[i], "", stubOf(section.anchor, path), ...after]
+        ? [line, "", stubOf(section.anchor, path), ...after]
         : after.filter((line) => line.trim() !== "");
       kept.push(...rest);
       keptFence.push(...rest.map(() => false));
@@ -677,10 +695,14 @@ function writeMovedSections(
     if (path === undefined) throw new Error(`${GUIDE}: no destination for #${section.anchor}`);
     const bodyFence = fenced(section.body);
     const shifted = section.body.map((line, i) => {
-      const deeper = HEADING.exec(line);
-      return deeper && deeper[1].length > 4 && !bodyFence[i] ? line.slice(3) : line;
+      const level = HEADING.exec(line)?.[1]?.length;
+      return level !== undefined && level > 4 && bodyFence[i] !== true ? line.slice(3) : line;
     });
-    while (shifted.length > 0 && shifted[0].trim() === "") shifted.shift();
+    while (shifted.length > 0) {
+      const first = shifted[0];
+      if (first === undefined || first.trim() !== "") break;
+      shifted.shift();
+    }
     const procedure = `${relinked([`# ${section.heading}`, "", ...shifted].join("\n"), path, destinations)}\n`;
     const output = posix.dirname(path) === MIGRATIONS_DIR ? procedures : files;
     output.set(path, appendProcedure(output.get(path), procedure));
@@ -700,14 +722,19 @@ function refusalRegion(
   const anchors = [ledgerAt, listAt].filter((at) => at >= 0);
   const anchorAt = anchors.length > 0 ? Math.min(...anchors) : -1;
   let start = anchorAt < 0 ? kept.length : anchorAt;
-  while (start > 0 && start < kept.length && !blankOrFenced(kept[start - 1], keptFence[start - 1]))
+  while (start > 0 && start < kept.length) {
+    const previous = kept[start - 1];
+    if (previous === undefined || blankOrFenced(previous, keptFence[start - 1] === true)) break;
     start--;
+  }
   let end = kept.length;
   for (let i = anchorAt + 1; anchorAt >= 0 && i < kept.length; i++) {
-    const level = keptFence[i] ? undefined : HEADING.exec(kept[i])?.[1].length;
+    const line = kept[i];
+    if (line === undefined) continue;
+    const level = keptFence[i] === true ? undefined : HEADING.exec(line)?.[1]?.length;
     if (
       (level !== undefined && level <= 3) ||
-      (listEnd >= 0 && i > listEnd && BOLD_PROCEDURE_TITLE.test(kept[i]))
+      (listEnd >= 0 && i > listEnd && BOLD_PROCEDURE_TITLE.test(line))
     ) {
       end = i;
       break;
@@ -731,12 +758,11 @@ function moveLedgerAndList(
     (line, i) => !keptFence[i] && (line === LIST_OPENING || line === LIST_POINTER)
   );
   let ledgerEnd = ledgerAt;
-  while (
-    ledgerEnd >= 0 &&
-    ledgerEnd + 1 < kept.length &&
-    !blankOrFenced(kept[ledgerEnd + 1], keptFence[ledgerEnd + 1])
-  )
+  while (ledgerEnd >= 0 && ledgerEnd + 1 < kept.length) {
+    const line = kept[ledgerEnd + 1];
+    if (line === undefined || blankOrFenced(line, keptFence[ledgerEnd + 1] === true)) break;
     ledgerEnd++;
+  }
   const listEnd =
     listAt < 0
       ? -1
@@ -752,12 +778,12 @@ function moveLedgerAndList(
   let item: string[] | null = null;
   let pointerAt = -1;
   let ledgerSeen = false;
-  for (let i = 0; i < kept.length; i++) {
-    const line = kept[i];
+  for (const [i, line] of kept.entries()) {
+    const fenced = keptFence[i] === true;
     const inLedger = ledgerAt >= 0 && i > ledgerAt && i <= ledgerEnd;
     const inList = listAt >= 0 && i > listAt && i < listEnd;
-    if (keptFence[i] || !(inLedger || inList)) item = null;
-    if (keptFence[i]) {
+    if (fenced || !(inLedger || inList)) item = null;
+    if (fenced) {
       out.push(line);
       continue;
     }
@@ -842,7 +868,9 @@ function separateSharedMigrationEntries(files: Map<string, string>): void {
     if (posix.dirname(path) !== MIGRATIONS_DIR) continue;
     const match = shared.exec(text);
     if (!match) continue;
-    const [, primary, rest] = match;
+    const primary = match[1];
+    const rest = match[2];
+    if (primary === undefined || rest === undefined) continue;
     const links = rest.replace(/\d{14}_[A-Za-z0-9_]+/g, (name) => {
       const destination = `${MIGRATIONS_DIR}/${name}.md`;
       if (files.has(destination)) {
@@ -863,12 +891,16 @@ function pageProcedures(text: string): Map<string, string> {
   let start = -1;
   let anchor = "";
   for (let i = 0; i <= lines.length; i++) {
-    const heading = i === lines.length || inFence[i] ? null : /^# (.+)$/.exec(lines[i]);
+    const line = lines[i];
+    const heading =
+      i === lines.length || line === undefined || inFence[i] === true ? null : /^# (.+)$/.exec(line);
     if (i < lines.length && !heading) continue;
     if (start >= 0) sections.set(anchor, lines.slice(start, i).join("\n").trimEnd());
     if (heading) {
+      const title = heading[1];
+      if (title === undefined) continue;
       start = i;
-      anchor = anchorOf(heading[1]);
+      anchor = anchorOf(title);
     }
   }
   return sections;
@@ -1012,12 +1044,14 @@ export function guideBaseForCarry(base: Layout, ours: Layout, theirs: Layout): s
   const out: string[] = [];
   const prefix = "This section is a file of its own: ";
   for (let i = 0; i < lines.length; i++) {
-    const heading = inFence[i] ? null : ROLLBACK_HEADING.exec(lines[i]);
+    const line = lines[i];
+    if (line === undefined) continue;
+    const heading = inFence[i] === true ? null : ROLLBACK_HEADING.exec(line);
     if (heading && lines[i + 1] === "" && lines[i + 2]?.startsWith(prefix)) {
       const title = `${heading[1]}${heading[2]}`;
       const legacy = `${LEGACY_ROLLBACK_DIR}/${anchorOf(title)}.md`;
-      const oursKeeps = ours.guide.includes(`${lines[i]}\n`);
-      const theirsKeeps = theirs.guide.includes(`${lines[i]}\n`);
+      const oursKeeps = ours.guide.includes(`${line}\n`);
+      const theirsKeeps = theirs.guide.includes(`${line}\n`);
       const oursDropped = ours.removed?.has(legacy) && !oursKeeps;
       const theirsDropped = theirs.removed?.has(legacy) && !theirsKeeps;
       if (STUBBED.has(title) && ((oursDropped && theirsKeeps) || (theirsDropped && oursKeeps))) {
@@ -1025,7 +1059,7 @@ export function guideBaseForCarry(base: Layout, ours: Layout, theirs: Layout): s
         continue;
       }
     }
-    out.push(lines[i]);
+    out.push(line);
   }
   return out.join("\n");
 }

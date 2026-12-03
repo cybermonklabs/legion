@@ -96,9 +96,16 @@ test("historical guide anchors retain their checked-in procedure destinations", 
     )
   );
   expect(pointers).toHaveLength(STUBBED.size);
-  const links = new Map(
-    pointers.map(([, heading, file, fragment]) => [heading, { file, fragment }])
-  );
+  const links = new Map<string, { file: string; fragment: string }>();
+  for (const pointer of pointers) {
+    const heading = pointer[1];
+    const file = pointer[2];
+    const fragment = pointer[3];
+    if (heading === undefined || file === undefined || fragment === undefined) {
+      throw new Error("A historical guide anchor must include a heading, file, and fragment");
+    }
+    links.set(heading, { file, fragment });
+  }
   for (const heading of STUBBED) {
     const link = links.get(heading);
     if (link === undefined) throw new Error(`The guide no longer links to ${heading}`);

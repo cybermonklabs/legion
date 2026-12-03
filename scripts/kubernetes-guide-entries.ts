@@ -49,15 +49,23 @@ function merged(
   ours?: string,
   theirs?: string
 ): { text?: string; conflict: boolean } {
-  if (ours === theirs || theirs === base) return { text: ours, conflict: false };
-  if (ours === base) return { text: theirs, conflict: false };
+  if (ours === theirs || theirs === base) {
+    return ours === undefined ? { conflict: false } : { text: ours, conflict: false };
+  }
+  if (ours === base) {
+    return theirs === undefined ? { conflict: false } : { text: theirs, conflict: false };
+  }
   const directory = mkdtempSync(join(tmpdir(), "kubernetes-guide-carry-"));
   try {
-    const files = ["ours", "base", "theirs"].map((side) => join(directory, side));
-    for (const [i, text] of [ours, base, theirs].entries()) writeFileSync(files[i], text ?? "");
+    const oursFile = join(directory, "ours");
+    const baseFile = join(directory, "base");
+    const theirsFile = join(directory, "theirs");
+    writeFileSync(oursFile, ours ?? "");
+    writeFileSync(baseFile, base ?? "");
+    writeFileSync(theirsFile, theirs ?? "");
     const result = spawnSync(
       "git",
-      ["merge-file", "-p", "-L", labels[0], "-L", "the merge base", "-L", labels[1], ...files],
+      ["merge-file", "-p", "-L", labels[0], "-L", "the merge base", "-L", labels[1], oursFile, baseFile, theirsFile],
       { encoding: "utf8", maxBuffer: 1 << 28 }
     );
     if (result.status === null || result.status < 0)
@@ -167,15 +175,30 @@ async function carry(root: string): Promise<boolean> {
   const oursSnapshot = snapshotAt(root, sides[0]);
   const theirsSnapshot = snapshotAt(root, sides[1]);
   const destinations = resolveCanonicalDestinations([baseSnapshot, oursSnapshot, theirsSnapshot]);
-  const [base, ours, theirs] = [baseSnapshot, oursSnapshot, theirsSnapshot].map((snapshot, side) =>
-    normalizeRollbackLayout(
-      snapshot.guide,
-      snapshot.pages,
-      snapshot.source ?? "a carry input",
-      atCommit,
-      side === 1,
-      destinations
-    )
+  // Preserve the base, ours, theirs merge triad and its side-specific carry flag explicitly.
+  const base = normalizeRollbackLayout(
+    baseSnapshot.guide,
+    baseSnapshot.pages,
+    baseSnapshot.source ?? "a carry input",
+    atCommit,
+    false,
+    destinations
+  );
+  const ours = normalizeRollbackLayout(
+    oursSnapshot.guide,
+    oursSnapshot.pages,
+    oursSnapshot.source ?? "a carry input",
+    atCommit,
+    true,
+    destinations
+  );
+  const theirs = normalizeRollbackLayout(
+    theirsSnapshot.guide,
+    theirsSnapshot.pages,
+    theirsSnapshot.source ?? "a carry input",
+    atCommit,
+    false,
+    destinations
   );
   const paths = new Set([
     GUIDE,
