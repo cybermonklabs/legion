@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -23,7 +22,7 @@ func TestRateReadingIdleGraphQLCounterHasNoConflict(t *testing.T) {
 			github, base := newRateReadingGitHub(t, start.Add(40*time.Minute), start.Add(time.Hour),
 				rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 50, coreLimit: 15000, graphQLLimit: 5000})
 			client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter()))
-			clock := &passClock{fake: clocktest.New(start), passes: 3, between: func(pass int) {
+			clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
 				if !idle {
 					return
 				}

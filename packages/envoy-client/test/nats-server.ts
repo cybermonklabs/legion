@@ -11,6 +11,18 @@ const NATS_IMAGE =
   "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f";
 
 /**
+ * How long the test server waits for a client's authentication, in seconds: a hang guard, which
+ * decides no verdict, since no row using these configurations asserts it. nats-server's 2 s
+ * default refused a client under CPU load before the reply-grant scenario began. Under the
+ * calibrated load (the 96 rung: Job infra-6556-t2-au-5qv7h of the cluster's `builds` namespace,
+ * two CPUs, 8 GiB, 109 busy loops, row A 38.4 s, at 1d69eeb2, with the native nats-server
+ * v2.10.29 in the image's place), a connect to the reply-grant row's server as its session or its
+ * requester user, from the dial to the server's answer to the client's CONNECT, took at most
+ * 4 769.13 ms over 600 connects. 30 s is 6.29 times that.
+ */
+const NATS_AUTH_TIMEOUT_SECONDS = 30;
+
+/**
  * A NATS server container of its own, uniquely named, with JetStream. A test file makes it at
  * the scope that uses it, starts it in a `beforeAll` and stops it in an `afterAll`, so a start
  * that fails leaves whatever it got to for the `afterAll` to remove, rather than spending its
@@ -87,6 +99,7 @@ export function sessionGrantConfig(options: {
   const subscribe = rules(fixture.subscribe, fixture.subscribe_deny);
   return `jetstream {}
 authorization {
+  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}
   users = [
     { nkey: ${JSON.stringify(requesterKey)} }
     { nkey: ${JSON.stringify(sessionKey)}, permissions: { publish: ${publish}, subscribe: ${subscribe} } }
@@ -209,7 +222,7 @@ export function natsServer(directory: string, nkeyUser?: string): NatsServer {
     directory,
     nkeyUser === undefined
       ? "jetstream {}\n"
-      : `jetstream {}\nauthorization {\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
+      : `jetstream {}\nauthorization {\n  timeout: ${NATS_AUTH_TIMEOUT_SECONDS}\n  users = [ { nkey: ${JSON.stringify(nkeyUser)} } ]\n}\n`
   );
 }
 

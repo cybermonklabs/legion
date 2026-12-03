@@ -30,11 +30,12 @@ const rateReadingCaller = "rate_reading"
 // installation's permissions as the list named them, the used count, the limit and the reset of
 // its REST core counter and its GraphQL counter, and this process's own calls on each since its
 // last reset by caller kind (client.OwnCalls). The first pass runs at once and each next one at
-// githubrate.Next of the resets of every listed installation that the reading knows and has not
-// yet tried in their last minute: a pass that ends inside a counter's last minute it read the
-// installation outside of is followed by one at once, and a reset the reading tried in its last
-// minute asks for nothing more, whatever its header drifts to. A pass that fails to read a counter
-// keeps the reset read before it. Each installation's line says before_reset when it was written in
+// the time githubrate.NextWithin selects using the beforeReset lead (githubrate.BeforeReset in a
+// deployment) and the known resets of listed installations not yet tried in their last minute.
+// If a pass ends in a counter's last minute but read the installation before that minute, the next
+// pass runs at once. A reset the reading tried in its last minute asks for nothing more, whatever
+// its header drifts to. A pass that fails to read a counter keeps the reset read before it.
+// Each installation's line says before_reset when it was written in
 // the last minute before one of that installation's known resets, whether the pass was regular or
 // scheduled before a reset, and whether the reading succeeded or failed: a failed reading there is
 // a before_reset line carrying its error. It runs until ctx ends.
@@ -46,19 +47,19 @@ const rateReadingCaller = "rate_reading"
 // is every holder's, and each process's lines name it by its host name. A pass costs each
 // installation one core call, the workflows read; one more where the installation's repository
 // is listed again, at its first pass and after GitHub answered the remembered one 404.
-func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger) {
-	readRates(ctx, client, log, clock.Real())
+func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
+	readRates(ctx, client, log, nil, beforeReset)
 }
 
-// readRates is runRateReading on c, which says what time it is and waits for the next pass. The
-// reading's own resets and GitHub's answers are compared on it, so a test that moves it runs a
-// pass due at a reset's last minute at once.
-func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, c clock.Clock) {
+// readRates is runRateReading on clk, which says what time it is and waits for the next pass
+// (clock.Real() where it is nil). The reading's own resets and GitHub's answers are compared on
+// it, so a test that moves it runs a pass due at a reset's last minute at once.
+func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) {
 	process, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the GitHub rate reading names no process: the host name could not be read", "error", err)
 	}
-	newRateReading(client, log, process, c).run(ctx)
+	newRateReading(client, log, process, clk, beforeReset).run(ctx)
 }
 
 // rateReading is what one process's reading keeps from pass to pass: the App's numeric id and
@@ -70,6 +71,7 @@ type rateReading struct {
 	log           *slog.Logger
 	process       string
 	clock         clock.Clock
+	beforeReset   time.Duration
 	appID         string
 	appSlug       string
 	repositories  map[int64]repositoryName
@@ -117,23 +119,25 @@ func (k knownReset) untried(now time.Time) (time.Time, bool) {
 	return k.at, k.at.After(now) && !k.tried
 }
 
-// newRateReading is a reading through client and log, named process, on c, that knows nothing of
-// any installation yet.
-func newRateReading(client *githubapp.Client, log *slog.Logger, process string, c clock.Clock) *rateReading {
+// newRateReading is a reading through client and log, named process, on clock, that knows nothing
+// of any installation yet.
+func newRateReading(client *githubapp.Client, log *slog.Logger, process string, clk clock.Clock, beforeReset time.Duration) *rateReading {
 	return &rateReading{
-		client: client, log: log, process: process, clock: c,
+		client: client, log: log, process: process, clock: cmp.Or[clock.Clock](clk, clock.Real()),
+		beforeReset:  beforeReset,
 		repositories: map[int64]repositoryName{}, installations: map[int64]readingHeld{},
 	}
 }
 
-// run reads a pass at once and each next one when githubrate.Next says it is due, until ctx ends.
-// It sleeps on the reading's clock until that time, and a due time at or before now waits nothing.
+// run reads a pass at once, then uses githubrate.NextWithin with r.beforeReset to schedule each
+// next pass until ctx ends.
 func (r *rateReading) run(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, rateReadingCaller)
 	for {
 		resets := r.pass(ctx)
-		at, _ := githubrate.Next(r.clock.Now(), resets)
-		if r.clock.Sleep(ctx, at.Sub(r.clock.Now())) != nil {
+		now := r.clock.Now()
+		at, _ := githubrate.NextWithin(now, resets, r.beforeReset)
+		if r.clock.Sleep(ctx, at.Sub(now)) != nil {
 			return
 		}
 	}
@@ -149,7 +153,7 @@ type repositoryName struct {
 
 // pass reads every installation the App lists now and logs a line for each, and returns the
 // resets of the installations listed that are ahead and not yet tried in their last minute, for
-// githubrate.Next. It reads the installations with such a reset in its last minute first, so the
+// githubrate.NextWithin. It reads the installations with such a reset in its last minute first, so the
 // reading that must land before a reset is not kept behind the rest, and still reads every one. A
 // reading that fails logs its line with the error instead of the counters, so a pass logs as many
 // lines as the list held, and keeps the resets read before of every counter it did not read. A

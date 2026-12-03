@@ -43,16 +43,19 @@ const (
 	coverageFoldInterval = 10 * time.Second
 	coverageFoldJitter   = time.Second
 	coverageFoldTimeout  = coverageFoldInterval
-	// coverageFirstBackoff is the first bound of the backoff after a failed fill or recount, its
-	// base: the first retry comes within 10 s, one fold period, so a failure that clears at once
-	// leaves the counts unfilled, or not recounted, at most that much longer.
-	coverageFirstBackoff = 10 * time.Second
 	// coverageBackoffCeiling is the backoff's cap, the most a bound grows to: a fill or recount that
 	// keeps failing is tried again within 10 minutes, 5 minutes apart on average (full jitter draws
 	// each wait from 0 up to its bound), so the counts are filled or recounted within 10 minutes of
 	// a lasting failure's end, about the regular gap between two recounts (recountSchedule).
 	coverageBackoffCeiling = 10 * time.Minute
 )
+
+// CoverageFirstBackoff is the first bound of the wait after a failed fill or recount, which
+// coverageFirstBackoff starts at: the first retry comes within 10 s, one fold period, so a failure
+// that clears at once leaves the counts unfilled, or not recounted, at most that much longer. A
+// test can shorten it (ShortenCoverageBackoffForTest) but not lengthen it, so cmd/dispatch refuses
+// DISPATCH_TEST_COVERAGE_FILL_BACKOFF above it.
+const CoverageFirstBackoff = 10 * time.Second
 
 // coverageFillTimeout and coverageRecountTimeout are the fill's timeout and the recount's bound.
 // Each is sized as the larger of two times. The first is four times the fill's, or the recount's,
@@ -79,6 +82,12 @@ var (
 	// test's hook in a server process of its own, before the counts loop starts. No test of this
 	// package writes it.
 	coverageFillTimeout = 160 * time.Second
+	// coverageFirstBackoff is the first bound of the wait after a failed fill or recount, the
+	// backoff's base (CountsDeps.backoff), CoverageFirstBackoff unless a test shortened it. It is a
+	// var for one writer, ShortenCoverageBackoffForTest, which cmd/dispatch calls under a test's
+	// hook in a server process of its own, before the counts loop starts. No test of this package
+	// writes it.
+	coverageFirstBackoff = CoverageFirstBackoff
 	// coverageFillFailures is how many fills from now on fail before their first statement
 	// (errFillMadeToFail): 0 but under cmd/dispatch's DISPATCH_TEST_COVERAGE_FILL_FAILURES
 	// (FailCoverageFillsForTest), which a test of a failed fill sets.
