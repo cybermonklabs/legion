@@ -1,0 +1,211 @@
+//go:build twobuild
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testexec"
+)
+
+// forEachEarlierBuild uses both builds of the mixed lane. The same-build lane sets only
+// DISPATCH_PREVIOUS_BUILD and still exercises both transitions against that binary.
+func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
+	t.Helper()
+	t.Run("previous-release", func(t *testing.T) { check(t, openPreviousBuild(t)) })
+	t.Run("first-rollout", func(t *testing.T) { check(t, openFirstRolloutBuild(t)) })
+}
+
+// unmigratedPair gives the earlier build an empty database to migrate by serving on it.
+func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
+	t.Helper()
+	return &twoBuilds{
+		dispatchPair: newPairOn(t, openReleaseDB(t, storetest.Empty(t))),
+		build:        earlier, binary: cmdtest.Build(t, "envoy-dispatch"),
+	}
+}
+
+const laneReadProjects = "/api/v1/projects"
+
+func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.T) {
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		b := unmigratedPair(t, earlier)
+		old := b.startPrevious(t, nil)
+		before := laneRegistry(t, b.database)
+		if len(before) != 1 {
+			t.Fatalf("registry before migration = %v, want only the earlier build", before)
+		}
+
+		// The candidate waits to publish, so the old build's read and write must finish while
+		// migrate is still running, regardless of how fast the rest of the step is.
+		unlock := holdReleaseAssetLock(t, b.database)
+		step := startLaneMigrate(t, b.binary, b.databaseURL(t), lanePage(t))
+		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step)
+		getJSON(t, old, laneReadProjects, nil)
+		old.createProject(t, "ROLL", "Written during migrate")
+		unlock()
+		requireLaneMigrate(t, step)
+		if got := laneRegistry(t, b.database); !slices.Equal(got, before) {
+			t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
+		}
+
+		current := b.startCurrent(t, nil)
+		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
+			t.Fatalf("registry after readiness = %v, want candidate beside %v", got, before)
+		}
+		for _, p := range []*dispatchProcess{old, current} {
+			if _, err := readLaneProjects(p, "Written during migrate"); err != nil {
+				t.Errorf("%s: %v", b.buildName(p), err)
+			}
+		}
+	})
+}
+
+func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testing.T) {
+	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
+		b := unmigratedPair(t, earlier)
+		old := b.startPrevious(t, nil)
+		stop(t, old)
+		requireLaneMigrate(t, startLaneMigrate(t, b.binary, b.databaseURL(t), lanePage(t)))
+		current := b.startCurrent(t, nil)
+		current.createProject(t, "BACK", "Written by the candidate")
+		before := laneRegistry(t, b.database)
+		if len(before) != 1 {
+			t.Fatalf("registry before rollback = %v, want only the candidate", before)
+		}
+		old = b.startPrevious(t, nil)
+		if _, err := readLaneProjects(old, "Written by the candidate"); err != nil {
+			t.Fatalf("restarted earlier build: %v", err)
+		}
+		old.createProject(t, "UNDO", "Written by the restarted build")
+		if _, err := readLaneProjects(current, "Written by the restarted build"); err != nil {
+			t.Errorf("candidate: %v", err)
+		}
+		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
+			t.Errorf("registry after rollback = %v, want restarted earlier build beside %v", got, before)
+		}
+	})
+}
+
+func laneRegistry(t *testing.T, db *store.Store) []string {
+	t.Helper()
+	return migrateRead[[]string](t, db, `select coalesce(array_agg(instance::text order by instance), '{}') from server_processes`)
+}
+
+// readLaneProjects is the pair's serving verdict, without failing the caller. The planted DDL
+// control exercises this same verdict and checks that the earlier process actually answered 500.
+func readLaneProjects(p *dispatchProcess, want string) (int, error) {
+	answer, err := p.trySend(http.MethodGet, laneReadProjects, "", asUser(dispatchTestLogin))
+	if err != nil {
+		return 0, err
+	}
+	if answer.status != http.StatusOK || !strings.Contains(string(answer.body), want) {
+		return answer.status, fmt.Errorf("GET %s = %s, want HTTP 200 containing %q", laneReadProjects, answer, want)
+	}
+	return answer.status, nil
+}
+
+func TestTheHarnessSendsMigrateOnlyToABuildThatHasIt(t *testing.T) {
+	dsn := storetest.Empty(t)
+	binary := cmdtest.Build(t, "envoy-dispatch")
+	dir := t.TempDir()
+	shim, recorded := filepath.Join(dir, "historical-dispatch"), filepath.Join(dir, "argv")
+	// The shim records the exact argument boundaries, rejects every migrate invocation, and
+	// delegates the no-argument serving boot to a real binary.
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+	script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$#" "$@" >> %s
+if [ "${1:-}" = migrate ]; then
+  [ "${DATABASE_URL+set}" != set ] || exit 3
+  exit 2
+fi
+exec %s "$@"
+`, quote(recorded), quote(binary))
+	if err := testexec.WriteFile(shim, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Ask for a migrate step from the shim too. Only the capability probe can stop the
+	// harness sending it the real subcommand.
+	migrateInOrder(t, dsn, laneStep{shim, "migrate"}, laneStep{binary, "migrate"})
+	requireEarlierBuildFirst(t, openReleaseDB(t, dsn), "")
+	got, err := os.ReadFile(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2\nmigrate\n--help\n0\n"; string(got) != want {
+		t.Fatalf("historical argv log = %q, want %q (help probe and argument-free boot only)", got, want)
+	}
+}
+
+func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
+	b := unmigratedPair(t, openPreviousBuild(t))
+	old := b.startPrevious(t, nil)
+	if _, err := readLaneProjects(old, "[]"); err != nil {
+		t.Fatal(err)
+	}
+	binary := candidateWithLaneMigration(t, "unreadable", `alter table projects rename column name to lane_project_name;`)
+	requireLaneMigrate(t, startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t)))
+	if code, err := readLaneProjects(old, "[]"); code != http.StatusInternalServerError || err == nil {
+		t.Fatalf("pair verdict after renaming projects.name = %d, %v; want the earlier build's HTTP 500", code, err)
+	}
+}
+
+func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
+	// The exact same binary, including its migrations and commit, stands on both sides.
+	const commit = "a777777777777777777777777777777777777777"
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
+	boot, step := laneStep{binary, "boot"}, laneStep{binary, "migrate"}
+	for _, row := range []struct {
+		name  string
+		steps []laneStep
+	}{
+		{"boot then migrate", []laneStep{boot, step}},
+		{"migrate omitted", []laneStep{boot}},
+		{"migrate first", []laneStep{step, boot}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dsn := storetest.Empty(t)
+			migrateInOrder(t, dsn, row.steps...)
+			db := openReleaseDB(t, dsn)
+			if row.name == "boot then migrate" {
+				requireEarlierBuildFirst(t, db, commit)
+			} else if err := earlierBuildFirst(t.Context(), db, commit); err == nil || !strings.Contains(err.Error(), "want successful boot") {
+				t.Fatalf("order verdict = %v, want a refusal of %s", err, row.name)
+			}
+		})
+	}
+}
+
+// candidateWithLaneMigration adds one embedded migration without editing the checkout. Both
+// controls use a version after the release under test so the earlier build cannot have run it.
+func candidateWithLaneMigration(t *testing.T, name, sql string) string {
+	t.Helper()
+	file := "20991231235959_twobuild_" + name + ".up.sql"
+	source, err := filepath.Abs(filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	migration, overlay := filepath.Join(dir, file), filepath.Join(dir, "overlay.json")
+	if err := os.WriteFile(migration, []byte(sql+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]map[string]string{"Replace": {source: migration}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlay}})
+}

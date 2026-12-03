@@ -175,8 +175,8 @@ var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner
 // beside an earlier build in the fleet (store's noteOwnerLockMode).
 const rowModeLine = "owner locks now take the owner's row too"
 
-// startNamed starts a process of the previous build (previous) or of this tree, its connections
-// named application, and returns once it answers /healthz.
+// startNamed starts a process whose connections carry application, and waits for the earlier
+// build's health or the candidate's step-on readiness.
 func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
 	t.Helper()
 	options := b.options(nil)
@@ -187,9 +187,8 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 		b.a.waitHealthy(t)
 		return b.a
 	}
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, url, options)
-	b.b.waitHealthy(t)
+	b.b = b.launchCurrent(t, url, nil)
+	waitReadyz(t, b.b)
 	return b.b
 }
 

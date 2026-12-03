@@ -2,11 +2,10 @@
 
 // Two builds of Dispatch serving one Postgres and one NATS at once, which is what a rolling release
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
-// tree). Each row starts one envoy-dispatch of each build, on one database at this tree's schema
-// that the builds migrated in production's order (laneDatabase: the previous build boots on it,
-// which is the SQL half of the rule in cmd/dispatch/README.md) and one NATS server, with one
-// signing key, and drives the surface the other build's clients use: the CLI
-// (twobuild_cli_test.go), the stored documents and the document
+// tree). The earlier build boots first, then the candidate runs migrate on the same database
+// (laneDatabase). The upgrade and rollback rows also serve from the earlier build during the
+// step. Each pair shares a NATS server and signing key and drives the other build's clients: the
+// CLI (twobuild_cli_test.go), the stored documents and the document
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
@@ -32,8 +31,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -45,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ───── the previous build ───────────────────────────────────────────────────
@@ -180,7 +184,7 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	binary := cmdtest.Build(t, "envoy-dispatch")
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, binary)), build: build, binary: binary}
-	requireEarlierBuildFirst(t, b)
+	requireEarlierBuildFirst(t, b.database, build.commit)
 	return b
 }
 
@@ -201,11 +205,11 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store
 // pull request that edits a shipped migration, its replaces line in place
 // (TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration, which runs
 // this function with such a pair). The arrival mark a boot of a build before the owner lock stamps
-// (owner_lock_legacy_mark) is cleared after the boots, as every test database starts without one.
+// (owner_lock_legacy_mark) is cleared after the release step, as every test database starts without one.
 func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
-		migrateInOrder(t, url, earlier, later)
+		migrateInOrder(t, url, laneStep{earlier, "boot"}, laneStep{later, "migrate"})
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -221,32 +225,108 @@ func laneDatabase(t *testing.T, key, earlier, later string) *store.Store {
 	})
 }
 
-// lanePageEntry is the entry chunk of lanePage, the dashboard every process migrateInOrder boots
-// serves.
+// lanePageEntry is the entry chunk of the dashboard used by the candidate step and serving boot.
 const lanePageEntry = "/assets/index-twobuild-lane.js"
 
-// migrateInOrder boots each of binaries in turn alone on the database url names, with a NATS
-// server of its own, and stops it as a deploy does once it serves: the first migrates the empty
-// database, as a release before this one migrated production's, and each after it migrates the
-// database forward, as each rollout does. Each process deregisters as it stops, so none counts in
-// a later process's fleet. Each serves one dashboard, lanePage, and publishes it at boot, as every
-// release's process does: the database's row of that page (dashboard_builds) keeps the commit of
-// the process that published it first, since a later publish of the same page renews only its last
-// start (requireEarlierBuildFirst reads it). The page is no build a row starts, so no row's process
-// serves it and no row reads it.
-func migrateInOrder(t *testing.T, url string, binaries ...string) {
+type laneStep struct {
+	binary string
+	step   string
+}
+
+// migrateInOrder records each completed step in a schema owned by the harness, not the app. The
+// preceding build boots even when it knows migrate: this is also the order when CI pairs the
+// candidate with itself. An unsupported binary may boot, but cannot leave a migrate witness.
+func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) {
 	t.Helper()
-	_, nats := multiprocessNATS(t)
+	db, err := store.Open(testwait.Context(t), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Pool.Close()
+	migrateSQL(t, db, `create schema twobuild_harness;
+		create table twobuild_harness.lane_steps (
+			seq int primary key, build_commit text not null, step text not null, exit_code int not null
+		)`)
 	page := lanePage(t)
-	for _, binary := range binaries {
-		p := startDispatchProcessWith(t, url, dispatchOptions{NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: binary, WebDist: page})
-		p.waitHealthy(t)
-		stop(t, p)
+	for i, step := range steps {
+		var commit string
+		kind := step.step
+		if supported := hasLaneMigrate(t, step.binary); supported && kind == "migrate" {
+			p := startLaneMigrate(t, step.binary, dsn, page)
+			commit = requireLaneMigrate(t, p)
+		} else {
+			kind = "boot"
+			_, nats := multiprocessNATS(t)
+			p := startDispatchProcessWith(t, dsn, dispatchOptions{
+				NATSURL: nats, SigningKey: multiprocessSigningKey, Binary: step.binary, WebDist: page,
+			})
+			p.waitHealthy(t)
+			var health struct{ Commit string }
+			getJSON(t, p, "/healthz", &health)
+			commit = health.Commit
+			stop(t, p)
+			releaseProcessExit(t, p.Process, 0)
+		}
+		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3, 0)`, i+1, commit, kind)
 	}
 }
 
-// lanePage writes the web dist migrateInOrder's processes serve: an index.html that names
-// lanePageEntry, and that file.
+// hasLaneMigrate probes help without inheriting any settings or a database URL.
+func hasLaneMigrate(t *testing.T, binary string) bool {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate", "--help")
+	cmd.Env = []string{}
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &exit) && exit.ExitCode() == 2:
+		return false
+	default:
+		t.Fatalf("probe %s migrate --help: %v:\n%s", binary, err, out)
+		return false
+	}
+}
+
+func startLaneMigrate(t *testing.T, binary, dsn, webDist string) *cmdtest.Process {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate")
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{
+		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir,
+		"DATABASE_URL=" + dsn, "DISPATCH_WEB_DIST=" + webDist,
+		"DISPATCH_AGENT_TOKEN=" + dispatchTestAgentToken, "DISPATCH_IDENTITY=header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
+	}
+	return cmdtest.Start(t, "Dispatch migrate", cmd)
+}
+
+// requireLaneMigrate requires both successful process exit and publication by that process. The
+// completion line identifies the stamped commit or, for a local unstamped binary, its hash.
+func requireLaneMigrate(t *testing.T, p *cmdtest.Process) string {
+	t.Helper()
+	releaseProcessExit(t, p, 0)
+	const completed = "migrate: completed release build "
+	var commit string
+	published := false
+	for line := range strings.SplitSeq(p.Output.String(), "\n") {
+		if build, ok := strings.CutPrefix(line, completed); ok {
+			commit = build
+		}
+		if strings.Contains(line, `msg="dispatch: published dashboard assets"`) &&
+			strings.Contains(line, "entry="+lanePageEntry+" ") {
+			published = true
+		}
+	}
+	if commit == "" || !published {
+		t.Fatalf("migrate did not identify its release and publish %s:\n%s", lanePageEntry, p.Output)
+	}
+	return commit
+}
+
+// lanePage writes the same bytes in every test, so the candidate starts with the dashboard build
+// that its migrate step published, even when the database was cloned from a lane template.
 func lanePage(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -264,23 +344,35 @@ func lanePage(t *testing.T) string {
 	return dir
 }
 
-// requireEarlierBuildFirst fails the test unless b's earlier build booted first on b's database,
-// before this tree did, which is production's order. The database's row of lanePage keeps the
-// commit of the first process that published it (migrateInOrder), and of the two only the earlier
-// build's binary carries a commit (build-dispatch-build.sh stamps it; cmdtest.Build stamps none).
-// A database the earlier build never booted on, as storetest.Open's, holds no such row, and one
-// this tree booted first names the empty commit.
-func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
+// requireEarlierBuildFirst fails the test unless the lane recorded an earlier boot and a candidate
+// migrate, in that order. The verdict is also used by the order test's negative controls.
+func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit string) {
 	t.Helper()
-	var commits []string
-	if err := b.database.Pool.QueryRow(context.Background(),
-		"select coalesce(array_agg(commit order by commit), '{}') from dashboard_builds where entry = $1", lanePageEntry).Scan(&commits); err != nil {
-		t.Fatalf("read which build published the lane's page first: %v", err)
+	if err := earlierBuildFirst(testwait.Context(t), db, earlierCommit); err != nil {
+		t.Fatal(err)
 	}
-	if len(commits) != 1 || commits[0] != b.build.commit {
-		t.Fatalf("the database the rows run on was not migrated first by the %s: its rows of the lane's page (%s in dashboard_builds) name the commits %q; want exactly %s, the build that boots first in production's order (laneDatabase)",
-			b.previousName(), lanePageEntry, commits, b.build.commit)
+}
+
+func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error {
+	type record struct {
+		Seq         int
+		BuildCommit string
+		Step        string
+		ExitCode    int
 	}
+	rows, err := db.Pool.Query(ctx, `select seq, build_commit, step, exit_code from twobuild_harness.lane_steps order by seq`)
+	if err != nil {
+		return fmt.Errorf("read the two-build order witness: %w", err)
+	}
+	steps, err := pgx.CollectRows(rows, pgx.RowToStructByPos[record])
+	if err != nil {
+		return fmt.Errorf("read the two-build order witness: %w", err)
+	}
+	if len(steps) != 2 || steps[0] != (record{1, earlierCommit, "boot", 0}) ||
+		steps[1].Seq != 2 || steps[1].Step != "migrate" || steps[1].BuildCommit == "" || steps[1].ExitCode != 0 {
+		return fmt.Errorf("two-build order witness = %+v; want successful boot of %q, then successful candidate migrate", steps, earlierCommit)
+	}
+	return nil
 }
 
 // options is what both builds' processes start with: the pair's NATS, the one signing key, and env.
@@ -302,14 +394,22 @@ func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatch
 	return b.a
 }
 
-// startCurrent starts a process of this tree and returns once it answers /healthz.
+// startCurrent starts the candidate over a database its migrate command prepared.
 func (b *twoBuilds) startCurrent(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
-	options := b.options(env)
-	options.Binary = b.binary
-	b.b = startDispatchProcessWith(t, b.databaseURL(t), options)
-	b.b.waitHealthy(t)
+	b.b = b.launchCurrent(t, b.databaseURL(t), env)
+	waitReadyz(t, b.b)
 	return b.b
+}
+
+func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]string) *dispatchProcess {
+	t.Helper()
+	values := map[string]string{}
+	maps.Copy(values, env)
+	values["DISPATCH_MIGRATE_STEP"] = "on"
+	options := b.options(values)
+	options.Binary, options.WebDist = b.binary, lanePage(t)
+	return startDispatchProcessWith(t, dsn, options)
 }
 
 func (b *twoBuilds) previous() *dispatchProcess { return b.a }
