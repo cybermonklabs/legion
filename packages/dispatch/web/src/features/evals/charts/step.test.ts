@@ -151,7 +151,7 @@ function modelOf(kind: StepKind, one: StepCase, rows = one.rows): PlotModel {
           },
     now: one.now === undefined ? undefined : Date.parse(at(one.now)),
     readings: readingsOf(rows.map((row) => itemRow(row, kind))),
-    slug: "admission",
+    slug: "cap-steps",
     window: WINDOW,
   });
   if (!isPlotModel(drawn)) throw new Error(`the ${kind} model holds no plot`);
