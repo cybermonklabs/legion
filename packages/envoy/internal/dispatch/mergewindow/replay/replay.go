@@ -83,13 +83,14 @@ type Post struct {
 // worker served and the questions it found no answer for in the record; and every request a client
 // of the replay tried to send to another host, which the replay refused.
 type Result struct {
-	Posts      []Post
-	Unmatched  []int
-	GitHub     []Request
-	Unexpected []Request
-	Worker     []Request
-	Unanswered int
-	Foreign    []Request
+	Posts               []Post
+	Unmatched           []int
+	GitHub              []Request
+	Unexpected          []Request
+	Worker              []Request
+	Unanswered          int
+	UnansweredQuestions []string
+	Foreign             []Request
 }
 
 // Run replays rec into st, a migrated database of its own, and answers what the evaluator posted.
@@ -148,7 +149,7 @@ func run(ctx context.Context, st *store.Store, rec *Record, opt Options, miss *w
 	runErr := rp.run(ctx)
 	res := rp.result
 	res.GitHub, res.Unexpected = github.served()
-	res.Worker, res.Unanswered = worker.served()
+	res.Worker, res.Unanswered, res.UnansweredQuestions = worker.served()
 	res.Foreign = guard.refused()
 	if runErr != nil {
 		return res, runErr

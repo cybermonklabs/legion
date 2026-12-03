@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `merge-window-replay` replays a past window of GitHub's recorded history through the merge
+  window's evaluator, as Dispatch runs it, and checks each verdict it posts against the window's
+  rules. `record` reads a window of a repository's pull requests (GraphQL timelines, repository
+  activity, check runs) and Dispatch's event log into a record; `collect` lists the conflict
+  questions and forward-merge pairs a replay of the record asks that it does not answer;
+  `answer` asks them of the conflict worker's own method over a local clone or an origin;
+  `fold` adds the answers to the record; `replay` replays it with a fake GitHub and a fake
+  worker that answer from the record, sends no request to any other host, and exits non-zero on
+  a verdict that breaks a rule, an unanswered question or an unread fact that got a new success.
+  Its report also lists each merge that broke a ready pull request of higher delivery rank, with
+  the window's verdict at that merge's queue entry.
+time: 2026-12-03T14:00:00Z
+custom:
+    Issue: INFRA-7584

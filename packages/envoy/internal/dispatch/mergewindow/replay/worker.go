@@ -2,6 +2,7 @@ package replay
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -22,9 +23,11 @@ type fakeWorker struct {
 	clock clock.Clock
 	miss  *workerMiss
 
-	mu         sync.Mutex
-	requests   []Request
-	unanswered int
+	mu                  sync.Mutex
+	requests            []Request
+	unanswered          int
+	unansweredSeen      map[string]bool
+	unansweredQuestions []string
 }
 
 // workerMiss replaces the fake worker's missing-answer behavior for Collect: conflict and
@@ -72,7 +75,7 @@ func (w *fakeWorker) conflicts(body []byte) (int, any) {
 		return http.StatusBadRequest, map[string]any{"message": "invalid request JSON"}
 	}
 	response := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
-	missed := 0
+	var missed []string
 	for k, q := range req.Questions {
 		a, ok := w.rec.AnswerAt(req.Base, q)
 		if !ok {
@@ -81,7 +84,7 @@ func (w *fakeWorker) conflicts(body []byte) (int, any) {
 			} else {
 				a = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Error: noAnswer, Method: conflicts.MethodVersion}
 			}
-			missed++
+			missed = append(missed, describeConflictQuestion(req.Base, q))
 		}
 		response.Answers[k] = a
 	}
@@ -96,7 +99,7 @@ func (w *fakeWorker) forwardMerges(body []byte) (int, any) {
 		return http.StatusBadRequest, map[string]any{"message": "invalid request JSON"}
 	}
 	response := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, len(req.Pairs))}
-	missed := 0
+	var missed []string
 	for k, pair := range req.Pairs {
 		a, ok := w.rec.ForwardMergeAt(req.Base, pair)
 		if !ok {
@@ -105,7 +108,7 @@ func (w *fakeWorker) forwardMerges(body []byte) (int, any) {
 			} else {
 				a = conflicts.ForwardMergeAnswer{Pair: pair, Error: noAnswer}
 			}
-			missed++
+			missed = append(missed, describeForwardMergePair(req.Base, pair))
 		}
 		response.Answers[k] = a
 	}
@@ -135,16 +138,41 @@ func (w *fakeWorker) forwardMergeAt(base string, pair conflicts.ForwardMergePair
 	return conflicts.ForwardMergeAnswer{}, false
 }
 
-// count adds missed to the questions the record held no answer for.
-func (w *fakeWorker) count(missed int) {
+// describeConflictQuestion names a conflict question at base using short SHAs.
+func describeConflictQuestion(base string, q conflicts.Question) string {
+	if q.Below != "" {
+		return fmt.Sprintf("at %s: landing %s below %s against %s", short(base), short(q.Head), short(q.Below), short(q.Protected))
+	}
+	return fmt.Sprintf("at %s: landing %s against %s", short(base), short(q.Head), short(q.Protected))
+}
+
+// describeForwardMergePair names a forward-merge pair at base using short SHAs.
+func describeForwardMergePair(base string, pair conflicts.ForwardMergePair) string {
+	return fmt.Sprintf("at %s: forward-merge %s to %s", short(base), short(pair.From), short(pair.To))
+}
+
+// count adds missed questions to the count and deduplicated list of unanswered questions.
+func (w *fakeWorker) count(missed []string) {
+	if len(missed) == 0 {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.unanswered += missed
+	w.unanswered += len(missed)
+	if w.unansweredSeen == nil {
+		w.unansweredSeen = map[string]bool{}
+	}
+	for _, q := range missed {
+		if !w.unansweredSeen[q] {
+			w.unansweredSeen[q] = true
+			w.unansweredQuestions = append(w.unansweredQuestions, q)
+		}
+	}
 }
 
 // served is every request the worker served, in order, and the questions it found no answer for.
-func (w *fakeWorker) served() ([]Request, int) {
+func (w *fakeWorker) served() ([]Request, int, []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return slices.Clone(w.requests), w.unanswered
+	return slices.Clone(w.requests), w.unanswered, slices.Clone(w.unansweredQuestions)
 }

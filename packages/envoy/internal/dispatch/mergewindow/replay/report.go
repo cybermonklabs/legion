@@ -15,17 +15,18 @@ import (
 // tried to send to a host but the fakes and every request the fake GitHub did not know, each
 // unread fact of the record with the number of posts that named it, and the merges R4 lists.
 type Report struct {
-	Repo       string
-	From, To   time.Time
-	Posts      int
-	Unmatched  int
-	Verdicts   map[mergewindow.VerdictKind]int
-	Judgement  Judgement
-	Unanswered int
-	Foreign    []Request
-	Unexpected []Request
-	Unread     []UnreadNamed
-	Merges     []BrokenMerge
+	Repo                string
+	From, To            time.Time
+	Posts               int
+	Unmatched           int
+	Verdicts            map[mergewindow.VerdictKind]int
+	Judgement           Judgement
+	Unanswered          int
+	UnansweredQuestions []string
+	Foreign             []Request
+	Unexpected          []Request
+	Unread              []UnreadNamed
+	Merges              []BrokenMerge
 }
 
 // UnreadNamed is one Unread of the record and the number of posts that named its fact: a line of
@@ -40,7 +41,7 @@ type UnreadNamed struct {
 func NewReport(rec *Record, res *Result, judgement Judgement, merges []BrokenMerge) Report {
 	r := Report{Repo: rec.Repo, From: rec.From, To: rec.To, Posts: len(res.Posts), Unmatched: len(res.Unmatched),
 		Verdicts: map[mergewindow.VerdictKind]int{}, Judgement: judgement, Unanswered: res.Unanswered,
-		Foreign: res.Foreign, Unexpected: res.Unexpected, Merges: merges}
+		UnansweredQuestions: res.UnansweredQuestions, Foreign: res.Foreign, Unexpected: res.Unexpected, Merges: merges}
 	for _, post := range res.Posts {
 		if post.Verdict == nil {
 			continue
@@ -158,6 +159,12 @@ func (r Report) String() string {
 	for _, m := range r.Merges {
 		if m.Unchecked != "" {
 			line("- R4, the merge of #%d at %s against #%d: %s", m.Merged, stamp(m.At), m.Broken, m.Unchecked)
+		}
+	}
+	if len(r.UnansweredQuestions) > 0 {
+		line("\nUnanswered questions (%d distinct):", len(r.UnansweredQuestions))
+		for _, q := range r.UnansweredQuestions {
+			line("- %s", q)
 		}
 	}
 	line("\nUnread facts of the record (%d):", len(r.Unread))

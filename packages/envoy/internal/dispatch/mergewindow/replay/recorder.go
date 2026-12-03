@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -48,6 +49,10 @@ type RecordOptions struct {
 	// where an answer's rateLimit.remaining is below it, the recorder waits until the answer's
 	// rateLimit.resetAt before it reads on. 0 is 40% of the answer's limit.
 	Reserve int
+	// ReserveFraction, when Reserve <= 0 and ReserveFraction > 0, is the fraction of
+	// rateLimit.limit left to the token's other readers (0 < ReserveFraction < 1).
+	// When both Reserve and ReserveFraction are 0, 40% of the limit is reserved.
+	ReserveFraction float64
 	// Wait waits until a time: a rate limit's reset, or the backoff of a failed read. Nil waits on
 	// the wall clock.
 	Wait func(ctx context.Context, until time.Time) error
@@ -119,6 +124,8 @@ func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo s
 		return nil, fmt.Errorf("the window's start %s is not before its end %s", stamp(from), stamp(to))
 	case to.After(readAt):
 		return nil, fmt.Errorf("the window ends at %s, after the read at %s: a record holds a past window", stamp(to), stamp(readAt))
+	case opt.ReserveFraction < 0 || opt.ReserveFraction >= 1 || math.IsNaN(opt.ReserveFraction):
+		return nil, fmt.Errorf("the reserve fraction %v is outside [0, 1)", opt.ReserveFraction)
 	}
 	r := &recorder{
 		gh: gh, d: d, opt: opt, owner: owner, name: name,
@@ -245,7 +252,11 @@ func (r *recorder) graphQL(ctx context.Context, query string, variables map[stri
 func (r *recorder) reserve(ctx context.Context, limit rateLimit) error {
 	keep := r.opt.Reserve
 	if keep <= 0 {
-		keep = limit.Limit * 2 / 5
+		if r.opt.ReserveFraction > 0 {
+			keep = int(math.Round(float64(limit.Limit) * r.opt.ReserveFraction))
+		} else {
+			keep = limit.Limit * 2 / 5
+		}
 	}
 	if limit.Remaining >= keep {
 		return nil

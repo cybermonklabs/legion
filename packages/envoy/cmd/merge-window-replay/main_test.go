@@ -1,0 +1,572 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testexec"
+)
+
+func requireDatabaseInCI(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv(storetest.DatabaseURLEnv)
+	if dsn == "" {
+		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", storetest.DatabaseURLEnv)
+	}
+	return dsn
+}
+
+func fixtureLines(prefix string, edits map[int]string) string {
+	var b strings.Builder
+	for i := 1; i <= 9; i++ {
+		line, edited := edits[i]
+		if !edited {
+			line = fmt.Sprintf("%s%d", prefix, i)
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+// buildSmallFixture builds a small, real-git fixture record (without conflict answers yet) over
+// mergewindowtest.NewOrigin and returns the record, the worktree clone holding its commits, and
+// every commit SHA and message created for leak checks.
+func buildSmallFixture(t *testing.T) (*replay.Record, string, []string, []string) {
+	t.Helper()
+	origin := mergewindowtest.NewOrigin(t)
+	cloneDir := origin.Clone(t)
+	var shas, messages []string
+	commit := func(parent, message string, files map[string]string) string {
+		sha := origin.Commit(t, cloneDir, parent, message, files)
+		shas = append(shas, sha)
+		messages = append(messages, message)
+		return sha
+	}
+
+	base := commit(origin.SHA("main"), "fixture base commit secret-msg-0", map[string]string{
+		"a.txt": fixtureLines("a", nil),
+		"b.txt": fixtureLines("b", nil),
+	})
+	one := commit(base, "pr one edits a3 secret-msg-1", map[string]string{
+		"a.txt": fixtureLines("a", map[int]string{3: "a3 one"}),
+	})
+	two := commit(base, "pr two edits a3 secret-msg-2", map[string]string{
+		"a.txt": fixtureLines("a", map[int]string{3: "a3 two"}),
+	})
+	threeA := commit(base, "pr three edits b5 secret-msg-3a", map[string]string{
+		"b.txt": fixtureLines("b", map[int]string{5: "b5 three"}),
+	})
+	threeB := commit(threeA, "pr three edits b8 secret-msg-3b", map[string]string{
+		"b.txt": fixtureLines("b", map[int]string{5: "b5 three", 8: "b8 three"}),
+	})
+	landed := commit(base, "pr one lands on main secret-msg-4", map[string]string{
+		"a.txt": fixtureLines("a", map[int]string{3: "a3 one"}),
+	})
+
+	from := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) time.Time { return from.Add(d) }
+	atPtr := func(d time.Duration) *time.Time { return new(at(d)) }
+	p1, p2 := 1, 2
+
+	makePull := func(n int, ref, title string, opened time.Time, head, issue string, more replay.Pull) replay.Pull {
+		p := more
+		p.Number = n
+		p.HeadRef = ref
+		p.HeadRepo = mergewindowtest.Repo
+		p.URL = fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, n)
+		p.Opened = opened
+		if p.States == nil {
+			p.States = []replay.StateAt{{At: opened, State: "open"}}
+		}
+		if p.Heads == nil {
+			p.Heads = []replay.HeadAt{{At: opened, SHA: head}}
+		}
+		p.Bases = []replay.BaseAt{{At: opened, Ref: "main"}}
+		p.Drafts = []replay.DraftAt{{At: opened}}
+		p.Titles = []replay.TextAt{{At: opened, Text: title}}
+		p.Bodies = []replay.TextAt{{At: opened, Text: "Fixture PR body."}}
+		p.Attribution = []replay.AttributionAt{{At: opened, Issue: issue}}
+		return p
+	}
+
+	rec := &replay.Record{
+		Version:        replay.RecordVersion,
+		Repo:           mergewindowtest.Repo,
+		From:           from,
+		To:             at(time.Hour),
+		ReadAt:         at(2 * time.Hour),
+		DefaultBranch:  "main",
+		RequiredChecks: []string{"ci"},
+		Main: []replay.MainAt{
+			{At: from, SHA: base},
+			{At: at(25 * time.Minute), SHA: landed},
+		},
+		Projects: []replay.Project{{Key: "RPL", DefaultRepo: mergewindowtest.Repo}},
+		Issues: []replay.Issue{
+			{Key: "RPL-1", Project: "RPL", Number: 1, States: []replay.IssueAt{{At: at(-24 * time.Hour), Priority: &p1, Rank: "a", Status: "in_progress"}}},
+			{Key: "RPL-2", Project: "RPL", Number: 2, States: []replay.IssueAt{{At: at(-24 * time.Hour), Priority: &p2, Rank: "b", Status: "in_progress"}}},
+			{Key: "RPL-3", Project: "RPL", Number: 3, States: []replay.IssueAt{{At: at(-24 * time.Hour), Priority: &p2, Rank: "c", Status: "in_progress"}}},
+		},
+		Pulls: []replay.Pull{
+			makePull(1, "one", "feat: one", at(-30*time.Minute), one, "RPL-1", replay.Pull{
+				States:      []replay.StateAt{{At: at(-30 * time.Minute), State: "open"}, {At: at(25 * time.Minute), State: "merged"}},
+				Reviews:     []replay.Review{{ID: 101, Author: "alice", State: "APPROVED", Commit: one, SubmittedAt: at(3 * time.Minute), WriteAccess: true}},
+				Checks:      []replay.CheckRun{{Head: one, Name: "ci", ID: 1001, Status: "completed", Conclusion: "success", StartedAt: at(10 * time.Second), CompletedAt: atPtr(70 * time.Second)}},
+				Queue:       []replay.QueueStay{{Entered: at(20 * time.Minute), Left: atPtr(25 * time.Minute), Reason: "merged"}},
+				MergeCommit: landed,
+			}),
+			makePull(2, "two", "feat: two", at(-30*time.Minute), two, "RPL-2", replay.Pull{
+				Reviews: []replay.Review{{ID: 102, Author: "alice", State: "APPROVED", Commit: two, SubmittedAt: at(4 * time.Minute), WriteAccess: true}},
+				Checks:  []replay.CheckRun{{Head: two, Name: "ci", ID: 1002, Status: "completed", Conclusion: "success", StartedAt: at(20 * time.Second), CompletedAt: atPtr(80 * time.Second)}},
+			}),
+			makePull(3, "three", "feat: three", at(-30*time.Minute), threeA, "RPL-3", replay.Pull{
+				Heads: []replay.HeadAt{{At: at(-30 * time.Minute), SHA: threeA}, {At: at(15 * time.Minute), SHA: threeB}},
+				Reviews: []replay.Review{
+					{ID: 103, Author: "alice", State: "APPROVED", Commit: threeA, SubmittedAt: at(5 * time.Minute), WriteAccess: true},
+				},
+				Checks: []replay.CheckRun{
+					{Head: threeA, Name: "ci", ID: 1003, Status: "completed", Conclusion: "success", StartedAt: at(30 * time.Second), CompletedAt: atPtr(90 * time.Second)},
+					{Head: threeB, Name: "ci", ID: 1004, Status: "completed", Conclusion: "success", StartedAt: at(16 * time.Minute), CompletedAt: atPtr(17 * time.Minute)},
+				},
+			}),
+		},
+	}
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("small fixture invalid: %v", err)
+	}
+	return rec, cloneDir, shas, messages
+}
+
+// TestTheCommandReplaysARecord exercises the full merge-window-replay command pipeline against the
+// pod's PostgreSQL server and a real git origin: collect on a stripped record, sharded answer --git
+// without modifying the clone's config, fold, collect on the complete record (needs nothing),
+// replay (exit 0, prints counts and writes --report), replay with one answer removed (exit 1 naming
+// the unanswered question), and replay --window over an uncovered span (exit 1 naming the span).
+func TestTheCommandReplaysARecord(t *testing.T) {
+	dbURL := requireDatabaseInCI(t)
+	ctx := t.Context()
+	tmp := t.TempDir()
+
+	rec, cloneDir, shas, messages := buildSmallFixture(t)
+	strippedPath := filepath.Join(tmp, "stripped.json.gz")
+	if err := replay.WriteRecord(strippedPath, rec); err != nil {
+		t.Fatalf("WriteRecord(stripped): %v", err)
+	}
+
+	configPath := filepath.Join(cloneDir, ".git", "config")
+	configBefore, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read clone .git/config: %v", err)
+	}
+
+	invoke := func(args ...string) (int, string, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		code := run(ctx, args, &stdout, &stderr, logger)
+		return code, stdout.String(), stderr.String()
+	}
+
+	// 1. collect on the stripped record discovers needed questions across both bases.
+	neededPath := filepath.Join(tmp, "needed.json.gz")
+	code, out, errOut := invoke("collect", "--record", strippedPath, "--database", dbURL, "--out", neededPath)
+	if code != 0 {
+		t.Fatalf("collect(stripped) exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	needed, err := replay.ReadNeeded(neededPath)
+	if err != nil {
+		t.Fatalf("ReadNeeded: %v", err)
+	}
+	if needed.Empty() {
+		t.Fatalf("collect(stripped) returned empty Needed; expected questions")
+	}
+	if len(needed.Bases) < 2 {
+		t.Fatalf("collect(stripped) found %d bases, want at least 2", len(needed.Bases))
+	}
+	for _, secret := range append(slices.Clone(shas), messages...) {
+		if strings.Contains(out, secret) {
+			t.Errorf("collect output leaked %q:\n%s", secret, out)
+		}
+	}
+
+	// 2. answer --git over the fixture origin's clone across 2 shards.
+	ans0Path := filepath.Join(tmp, "out", "answers-0.json.gz")
+	ans1Path := filepath.Join(tmp, "out", "answers-1.json.gz")
+	for i, ansPath := range []string{ans0Path, ans1Path} {
+		shard := fmt.Sprintf("%d/2", i)
+		code, out, errOut = invoke(
+			"answer",
+			"--repo", rec.Repo,
+			"--git", cloneDir,
+			"--questions", neededPath,
+			"--shard", shard,
+			"--parallel", "2",
+			"--requests", "2",
+			"--out", ansPath,
+		)
+		if code != 0 {
+			t.Fatalf("answer(shard %s) exit %d\nstdout:\n%s\nstderr:\n%s", shard, code, out, errOut)
+		}
+		if !strings.Contains(out, "Answered for "+rec.Repo) {
+			t.Errorf("answer(shard %s) stdout missing summary:\n%s", shard, out)
+		}
+		for _, secret := range append(slices.Clone(shas), messages...) {
+			if strings.Contains(out, secret) {
+				t.Errorf("answer(shard %s) stdout leaked %q:\n%s", shard, secret, out)
+			}
+		}
+		for _, path := range []string{"a.txt", "b.txt"} {
+			if strings.Contains(out, path) {
+				t.Errorf("answer(shard %s) stdout leaked file path %q:\n%s", shard, path, out)
+			}
+		}
+	}
+	configAfter, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read clone .git/config after answer: %v", err)
+	}
+	if !bytes.Equal(configBefore, configAfter) {
+		t.Fatalf("answer modified clone's .git/config")
+	}
+
+	// 3. fold merges both answer shards into a complete record (exercising multi-value --answers).
+	completePath := filepath.Join(tmp, "complete.json.gz")
+	code, out, errOut = invoke("fold", "--record", strippedPath, "--answers", ans0Path, ans1Path, "--out", completePath)
+	if code != 0 {
+		t.Fatalf("fold exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "Folded 2 answer files") {
+		t.Errorf("fold stdout missing count:\n%s", out)
+	}
+
+	// 4. collect on the complete record needs nothing.
+	neededCompletePath := filepath.Join(tmp, "needed-complete.json.gz")
+	code, out, errOut = invoke("collect", "--record", completePath, "--database", dbURL, "--out", neededCompletePath)
+	if code != 0 {
+		t.Fatalf("collect(complete) exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	neededComplete, err := replay.ReadNeeded(neededCompletePath)
+	if err != nil {
+		t.Fatalf("ReadNeeded(complete): %v", err)
+	}
+	if !neededComplete.Empty() {
+		t.Fatalf("collect(complete) still needs %d bases; want empty Needed", len(neededComplete.Bases))
+	}
+
+	// 5. replay on the complete record with exact --window exits 0, prints counts, and writes --report.
+	reportPath := filepath.Join(tmp, "report.txt")
+	exactWindow := rec.From.UTC().Format(time.RFC3339) + "/" + rec.To.UTC().Format(time.RFC3339)
+	code, out, errOut = invoke("replay", "--record", completePath, "--database", dbURL, "--window", exactWindow, "--report", reportPath)
+	if code != 0 {
+		t.Fatalf("replay(complete) exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	for _, want := range []string{
+		"Merge window replay of " + rec.Repo,
+		": OK\n",
+		"Posts:",
+		"Verdict lines by kind:",
+		"Rule checks the record decided:",
+		"Questions the record held no answer for: 0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("replay(complete) stdout missing %q:\n%s", want, out)
+		}
+	}
+	reportBytes, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("read --report file: %v", err)
+	}
+	if string(reportBytes) != out {
+		t.Errorf("--report file content differs from stdout")
+	}
+
+	// 6. replay with one conflict answer removed exits 1 and names the unanswered question.
+	missingRec, err := replay.ReadRecord(completePath)
+	if err != nil {
+		t.Fatalf("ReadRecord(complete): %v", err)
+	}
+	if len(missingRec.Answers) == 0 || len(missingRec.Answers[0].Added) == 0 {
+		t.Fatalf("complete record has no recorded conflict answers to remove")
+	}
+	removedQ := missingRec.Answers[0].Added[0]
+	removedBase := missingRec.Commits[missingRec.Answers[0].Base]
+	removedHead := missingRec.Commits[removedQ[1]]
+	removedProtected := missingRec.Commits[removedQ[2]]
+	missingRec.Answers[0].Added = missingRec.Answers[0].Added[1:]
+	missingRec.Answers[0].Other = slices.DeleteFunc(missingRec.Answers[0].Other, func(a replay.Answer) bool {
+		return a.Question == removedQ
+	})
+	for i := 1; i < len(missingRec.Answers); i++ {
+		missingRec.Answers[i].Removed = slices.DeleteFunc(missingRec.Answers[i].Removed, func(q [3]int) bool {
+			return q == removedQ
+		})
+	}
+	if err := missingRec.Validate(); err != nil {
+		t.Fatalf("missingRec invalid after removing one answer: %v", err)
+	}
+	missingPath := filepath.Join(tmp, "missing.json.gz")
+	if err := replay.WriteRecord(missingPath, missingRec); err != nil {
+		t.Fatalf("WriteRecord(missing): %v", err)
+	}
+
+	code, out, errOut = invoke("replay", "--record", missingPath, "--database", dbURL)
+	if code != 1 {
+		t.Fatalf("replay(missing answer) exit %d, want 1\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "NOT OK") {
+		t.Errorf("replay(missing answer) stdout missing NOT OK:\n%s", out)
+	}
+	if strings.Contains(out, "Questions the record held no answer for: 0") {
+		t.Errorf("replay(missing answer) reported 0 unanswered questions:\n%s", out)
+	}
+	wantNamed := fmt.Sprintf("at %s: landing %s against %s",
+		removedBase[:7], removedHead[:7], removedProtected[:7])
+	if !strings.Contains(out, wantNamed) {
+		t.Errorf("replay(missing answer) stdout did not name the unanswered question %q:\n%s", wantNamed, out)
+	}
+	if !strings.Contains(errOut, "unanswered") {
+		t.Errorf("replay(missing answer) stderr did not name unanswered questions:\n%s", errOut)
+	}
+
+	// 7. replay --window over a span the record does not cover exits 1 naming the span.
+	for _, uncovered := range []string{
+		"2026-06-01T08:00:00Z/2026-06-01T10:00:00Z", // starts before record
+		"2026-06-01T09:00:00Z/2026-06-01T11:00:00Z", // ends after record
+	} {
+		code, out, errOut = invoke("replay", "--record", completePath, "--database", dbURL, "--window", uncovered)
+		if code != 1 {
+			t.Fatalf("replay(--window %s) exit %d, want 1\nstdout:\n%s\nstderr:\n%s", uncovered, code, out, errOut)
+		}
+		if !strings.Contains(errOut, uncovered) || !strings.Contains(errOut, exactWindow) {
+			t.Errorf("replay(--window %s) stderr did not name both spans (%q and %q):\n%s", uncovered, uncovered, exactWindow, errOut)
+		}
+	}
+}
+
+func TestGHReaderGraphQLAndREST(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	ownersDir := filepath.Join(tmp, "owners")
+	if err := os.MkdirAll(filepath.Join(ownersDir, "acme"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envDump := filepath.Join(tmp, "gh_config_dir.txt")
+	stdinDump := filepath.Join(tmp, "graphql_stdin.json")
+
+	stubGH := filepath.Join(tmp, "gh")
+	script := fmt.Sprintf(`#!/bin/sh
+set -e
+printf '%%s' "${GH_CONFIG_DIR:-}" > %q
+if [ "$1" = "api" ] && [ "$2" = "graphql" ] && [ "$3" = "--input" ] && [ "$4" = "-" ]; then
+  cat > %q
+  if grep -q "trigger_error" %q; then
+    printf '{"errors":[{"message":"boom one"},{"message":"boom two"}]}'
+    exit 1
+  fi
+  printf '{"data":{"rateLimit":{"cost":7,"limit":5000,"remaining":4993,"resetAt":"2026-06-01T10:00:00Z"},"viewer":{"login":"bot"}}}'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "-i" ]; then
+  case "$3" in
+    repos/acme/app/activity*)
+      printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nLink: <https://api.github.com/repositories/42/activity?per_page=100&after=cur1>; rel="next", <https://api.github.com/repositories/42/activity?per_page=100>; rel="prev"\r\n\r\n[{"id":1}]'
+      exit 0
+      ;;
+    repos/acme/app/fail)
+      printf 'HTTP/2.0 502 Bad Gateway\r\n\r\n{"message":"bad gateway"}'
+      exit 1
+      ;;
+  esac
+fi
+echo "unexpected args: $*" >&2
+exit 2
+`, envDump, stdinDump, stdinDump)
+	if err := testexec.WriteFile(stubGH, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile(stub gh): %v", err)
+	}
+
+	reader := newGHGitHubReader("acme/app", ownersDir)
+	reader.ghBin = stubGH
+
+	data, err := reader.GraphQL(t.Context(), "query Test { viewer { login } }", map[string]any{"owner": "acme"})
+	if err != nil {
+		t.Fatalf("GraphQL: %v", err)
+	}
+	if !strings.Contains(string(data), `"login":"bot"`) {
+		t.Fatalf("unexpected GraphQL data: %s", data)
+	}
+	if got := reader.Points(); got != 7 {
+		t.Fatalf("Points() = %d, want 7", got)
+	}
+	gotCfg, err := os.ReadFile(envDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(ownersDir, "acme"); string(gotCfg) != want {
+		t.Fatalf("GH_CONFIG_DIR = %q, want %q", string(gotCfg), want)
+	}
+	stdinBytes, err := os.ReadFile(stdinDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req map[string]any
+	if err := json.Unmarshal(stdinBytes, &req); err != nil {
+		t.Fatalf("unmarshal stdin payload: %v", err)
+	}
+	if req["query"] != "query Test { viewer { login } }" {
+		t.Fatalf("stdin query = %v", req["query"])
+	}
+
+	if _, err := reader.GraphQL(t.Context(), "query trigger_error { x }", nil); err == nil || !strings.Contains(err.Error(), "boom one") {
+		t.Fatalf("GraphQL error = %v, want message naming boom one", err)
+	}
+
+	body, next, err := reader.REST(t.Context(), "repos/acme/app/activity?per_page=100")
+	if err != nil {
+		t.Fatalf("REST: %v", err)
+	}
+	if string(body) != `[{"id":1}]` {
+		t.Fatalf("REST body = %s", body)
+	}
+	if want := "repositories/42/activity?per_page=100&after=cur1"; next != want {
+		t.Fatalf("REST next = %q, want %q", next, want)
+	}
+
+	if _, _, err := reader.REST(t.Context(), "repos/acme/app/fail"); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Fatalf("REST 502 error = %v, want HTTP 502", err)
+	}
+
+	// Owner without a directory in ownersDir leaves GH_CONFIG_DIR unset.
+	other := newGHGitHubReader("missing-owner/app", ownersDir)
+	if other.configDir != "" {
+		t.Fatalf("missing owner configDir = %q, want empty", other.configDir)
+	}
+}
+
+func TestDispatchReaderGetAndNotFound(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	stubDispatch := filepath.Join(tmp, "dispatch")
+	script := `#!/bin/sh
+set -e
+if [ "$1" = "api" ] && [ "$2" = "--path" ]; then
+  case "$3" in
+    /api/v1/projects)
+      printf '[{"key":"RPL"}]'
+      exit 0
+      ;;
+    /api/v1/issues/RPL-1?as_of=*)
+      printf 'Left out at 2026-06-01T09:00:00Z: links\n{"key":"RPL-1"}'
+      exit 0
+      ;;
+    /api/v1/issues/NONE-1)
+      echo 'NOT_FOUND: not found' >&2
+      exit 1
+      ;;
+    /api/v1/fail)
+      echo 'INTERNAL: server failed' >&2
+      exit 1
+      ;;
+  esac
+fi
+echo "unexpected args: $*" >&2
+exit 2
+`
+	if err := testexec.WriteFile(stubDispatch, []byte(script), 0o755); err != nil {
+		t.Fatalf("WriteFile(stub dispatch): %v", err)
+	}
+
+	reader := &dispatchCLIReader{dispatchBin: stubDispatch}
+	body, err := reader.Get(t.Context(), "/api/v1/projects")
+	if err != nil {
+		t.Fatalf("Get(projects): %v", err)
+	}
+	if string(body) != `[{"key":"RPL"}]` {
+		t.Fatalf("projects body = %s", body)
+	}
+
+	body, err = reader.Get(t.Context(), "/api/v1/issues/RPL-1?as_of=2026-06-01T09:00:00Z")
+	if err != nil {
+		t.Fatalf("Get(as_of): %v", err)
+	}
+	if string(body) != `{"key":"RPL-1"}` {
+		t.Fatalf("as_of body = %s, want Left out line dropped", body)
+	}
+
+	_, err = reader.Get(t.Context(), "/api/v1/issues/NONE-1")
+	if !errors.Is(err, replay.ErrNotFound) {
+		t.Fatalf("Get(404) err = %v, want errors.Is(_, replay.ErrNotFound)", err)
+	}
+
+	_, err = reader.Get(t.Context(), "/api/v1/fail")
+	if err == nil || errors.Is(err, replay.ErrNotFound) {
+		t.Fatalf("Get(500) err = %v, want non-ErrNotFound error", err)
+	}
+}
+
+func TestCommandFlagsAndHelpers(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	invoke := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		return run(ctx, args, &stdout, &stderr, slog.New(slog.DiscardHandler)), stdout.String(), stderr.String()
+	}
+
+	// answer requires exactly one of --git and --origin.
+	if code, _, errOut := invoke("answer", "--questions", "q.json.gz", "--out", "a.json.gz"); code != 1 || !strings.Contains(errOut, "exactly one of --git and --origin") {
+		t.Errorf("answer neither git nor origin: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("answer", "--git", "g", "--origin", "https://github.com", "--questions", "q.json.gz", "--out", "a.json.gz"); code != 1 || !strings.Contains(errOut, "exactly one of --git and --origin") {
+		t.Errorf("answer both git and origin: code=%d err=%q", code, errOut)
+	}
+
+	// answer refuses mismatched --repo.
+	tmp := t.TempDir()
+	neededPath := filepath.Join(tmp, "needed.json.gz")
+	if err := replay.WriteNeeded(neededPath, &replay.Needed{Repo: "acme/app"}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := invoke("answer", "--repo", "other/repo", "--origin", "https://github.com", "--questions", neededPath, "--out", filepath.Join(tmp, "a.json.gz")); code != 1 || !strings.Contains(errOut, "does not match") {
+		t.Errorf("answer mismatched --repo: code=%d err=%q", code, errOut)
+	}
+
+	// record refuses out-of-range --reserve.
+	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--reserve", "1.0"); code != 1 || !strings.Contains(errOut, "--reserve") {
+		t.Errorf("record --reserve 1.0: code=%d err=%q", code, errOut)
+	}
+
+	// replay refuses malformed --window.
+	if code, _, errOut := invoke("replay", "--record", "r.json.gz", "--database", "postgres://localhost/db", "--window", "not-a-span"); code != 1 || !strings.Contains(errOut, "--window") {
+		t.Errorf("replay bad --window: code=%d err=%q", code, errOut)
+	}
+
+	// expandMultiValueFlag handles space-separated --answers followed by --out.
+	got := expandMultiValueFlag([]string{"--record", "r.json", "--answers", "a1.json", "a2.json", "--out", "o.json"}, "answers")
+	want := []string{"--record", "r.json", "--answers", "a1.json", "--answers", "a2.json", "--out", "o.json"}
+	if !slices.Equal(got, want) {
+		t.Errorf("expandMultiValueFlag = %v, want %v", got, want)
+	}
+
+	// withDatabase swaps path and drops dbname/database while preserving other query pairs.
+	u, err := url.Parse("postgres://user:pass@127.0.0.1:5432/original?sslmode=disable&dbname=old&options=-c%20statement_timeout%3D5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotURL, wantURL := withDatabase(*u, "mwr_123"), "postgres://user:pass@127.0.0.1:5432/mwr_123?sslmode=disable&options=-c%20statement_timeout%3D5000"; gotURL != wantURL {
+		t.Errorf("withDatabase = %q, want %q", gotURL, wantURL)
+	}
+}
