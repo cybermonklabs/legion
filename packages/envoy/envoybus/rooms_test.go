@@ -1489,9 +1489,15 @@ func (h roomHub) jetStreamAnswersOnARoomSubject(t *testing.T) {
 	require.NoError(t, listener.PublishRequest(
 		"$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+".$KV."+bus.InterestBucket+".forged", relaySubject, nil))
 	flushRefused(t, listener)
-	testwait.Eventually(t, "both answers to be counted as unverified", func() bool {
-		return sub.Dropped().Unverified == 2
+	// Both answers arrive, each either counted as unverified or handed on: a delivery handed to the
+	// handler is named, so a seal that lets one through shows what the listener put in the room.
+	testwait.Eventually(t, "both answers to be counted as unverified or handed on", func() bool {
+		return sub.Dropped().Unverified+uint64(len(inbox)) == 2
 	})
+	for len(inbox) > 0 {
+		m := <-inbox
+		t.Errorf("the handler was given a delivery on %s: %q", m.Subject, m.Data)
+	}
 	require.Equal(t, envoybus.RoomDrops{Unverified: 2}, sub.Dropped())
 	require.Zero(t, sub.PeakRetained().QueueMessages)
 	requireNoRoomDelivery(t, sub, inbox, dropped)
