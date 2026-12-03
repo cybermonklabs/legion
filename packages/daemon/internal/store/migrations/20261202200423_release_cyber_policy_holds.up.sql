@@ -35,13 +35,16 @@
 -- and holds nothing, which is the state this release leaves. A later release drops it once no
 -- release it can roll back to names it.
 --
--- There is no way back to run: the release before boots on this database as it stands, reads the
+-- The way back changes no row: the release before boots on this database as it stands, reads the
 -- released claims as failed under `provider_error`, and treats a start row without `decided` as
--- one that names no decision. That release writes `decided` again on each start someone decides,
--- and a roll-forward does not run this file again, so before this release boots again after such a
--- rollback, with every daemon of the database stopped, the second statement below is run by hand
--- (docs/rollbacks/20261202200423_release_cyber_policy_holds.md). A held_for that release writes
--- needs nothing: this release reads no held_for.
+-- one that names no decision. It deletes the version row alone, so the roll-forward runs this file
+-- again over what that release wrote meanwhile: a held_for it recorded, and a `decided` it wrote
+-- on a start someone decided, which this release's decoder would refuse
+-- (docs/rollbacks/20261202200423_release_cyber_policy_holds.md).
+--
+-- begin;
+-- delete from schema_version where version = 20261202200423;
+-- commit;
 update claims set held_for = '' where held_for <> '';
 
 update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';

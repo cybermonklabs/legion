@@ -705,10 +705,9 @@ empty on every row, so the release before reads each released claim as failed un
 `provider_error` and holds none of them, and reads a start with no `decided` as one nobody decided.
 A claim that release fails under `cyber_policy` after the rollback it holds again, and this release
 reads that claim as failed under `provider_error` once it is back, since it reads no `held_for`.
-That release also writes `decided` on each start someone decides, and the migration does not run
-again on the roll-forward, so before this release boots again, with every daemon of the database
-stopped, take the key off:
-`update outbox set payload = payload - 'decided' where kind = 'supervise' and payload ? 'decided';`.
+That release also writes `decided` on each start someone decides, which this release refuses. The
+migration's way back deletes its version row alone (`docs/rollbacks/20261202200423_release_cyber_policy_holds.md`),
+so the roll-forward runs the migration again and takes the key off, and clears `held_for`, again.
 
 **A turn that no prompt of the daemon's ran** — a phase reminder the plugin starts itself, an Envoy
 message, a background job's result — has no prompt result, so the daemon judges it from the

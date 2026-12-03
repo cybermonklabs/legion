@@ -14,6 +14,17 @@ import (
 // releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261202200423
 
+// runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
+// on conn: a test that walks the way backs of every migration above an older one down to that one
+// runs it between the way back of 20261203030000_merged_into_issue_base and the older ones.
+func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
+	t.Helper()
+	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
+	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", release, err)
+	}
+}
+
 // heldFailure is the sentence the release before wrote for a claim it failed and held on OpenAI's
 // cyber-policy refusal.
 const heldFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
@@ -127,6 +138,23 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 			t.Fatalf("run %d: the outbox payloads = %v, want the decided start as the plain one, %s, and the notice as it was, %s",
 				run+1, got, before[1], before[2])
 		}
+	}
+
+	// The way back deletes the version row alone and changes no row, so the roll-forward runs the
+	// file again over a hold the release before wrote meanwhile.
+	runTheReleaseHoldsWayBack(t, openWayBackConn(t, store))
+	const version = `select count(*)::text from schema_version where version = $1`
+	if got := rowsAsText(t, store, version, releaseHoldsVersion); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the version rows of %d after the way back = %v, want none", releaseHoldsVersion, got)
+	}
+	if _, err := store.pool.Exec(ctx, `update claims set held_for = 'cyber_policy' where token = 'legion-LEGION-210-tester'`); err != nil {
+		t.Fatalf("hold a claim as the release before holds one: %v", err)
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	if got := rowsAsText(t, store, `select count(*)::text from claims where held_for <> ''`); !reflect.DeepEqual(got, []string{"0"}) {
+		t.Fatalf("the held claims after the roll forward = %v, want none: the roll-forward runs the file again", got)
 	}
 }
 
