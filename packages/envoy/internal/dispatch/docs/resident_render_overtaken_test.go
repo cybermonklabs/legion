@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -100,23 +99,4 @@ func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(agent, browser))
 	defer release()
 	residentReadOracle(t, strings.Replace(prose, residentTarget, browser, 1), blockID).check(t, service, id)
-}
-
-const (
-	residentLead   = "# Café\n\n" + residentTarget + "\n\n"
-	residentTarget = "Delete this prefix from the target."
-)
-
-// residentTargetBlockID returns the ID of the paragraph that residentLead puts second.
-func residentTargetBlockID(t *testing.T, peer *roomPeer) string {
-	t.Helper()
-	tree, err := treeOf(peer.doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	blockID, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
-	if blockID == "" {
-		t.Fatal("the target paragraph has no block ID")
-	}
-	return blockID
 }

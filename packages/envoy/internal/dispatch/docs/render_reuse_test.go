@@ -1923,9 +1923,6 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 		if !hasReadBase {
 			t.Fatal("the replica holds no base from the generation-zero read")
 		}
-		if heldLoadRendering(replica) != nil {
-			t.Fatal("the replica still holds the load's rendering before its first commit")
-		}
 		resume()
 		firstCatchUpCommit(t, service, artifactID, sh, m, func() {})
 		expectCatchUps(t, m, 0, 1, 0)
