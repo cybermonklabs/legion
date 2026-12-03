@@ -11,27 +11,103 @@ import (
 )
 
 // reviewedGraphNodesTriggers are graph_nodes' triggers as pgmigrate's reviewedTriggers entries
-// reviewed them: each trigger's definition as pg_get_triggerdef prints it, and the source of the
-// function both run as pg_proc.prosrc holds it. The census admits a bounded write of graph_nodes
-// above its table limit beside these triggers by name alone, and reads no trigger's body
-// (pgmigrate's unreviewedTriggers), so a migration that changes either trigger or its function
-// changes what was reviewed, and this test fails until a person reads the new text and writes it
-// here and on that list.
+// reviewed them: each trigger's definition as pg_get_triggerdef prints it, the function it runs
+// (reviewedGraphNodesFunctions), and the source of that function as pg_proc.prosrc holds it
+// (reviewedFunctionSources). The census admits a bounded write of graph_nodes above its table
+// limit beside these triggers by name alone, and reads no trigger's body (pgmigrate's
+// unreviewedTriggers), so a migration that changes a trigger or its function changes what was
+// reviewed, and this test fails until a person reads the new text and writes it here and on that
+// list.
 var reviewedGraphNodesTriggers = map[string]string{
-	"graph_nodes_block_schema_written": "CREATE TRIGGER graph_nodes_block_schema_written AFTER INSERT OR UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((new.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
-	"graph_nodes_block_schema_removed": "CREATE TRIGGER graph_nodes_block_schema_removed AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN ((old.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
+	"graph_nodes_block_schema_written":        "CREATE TRIGGER graph_nodes_block_schema_written AFTER INSERT OR UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((new.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
+	"graph_nodes_block_schema_removed":        "CREATE TRIGGER graph_nodes_block_schema_removed AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN ((old.kind = ANY (ARRAY['supertag'::text, 'attribute'::text]))) EXECUTE FUNCTION block_schema_changed()",
+	"graph_nodes_question_revisions_inserted": "CREATE TRIGGER graph_nodes_question_revisions_inserted AFTER INSERT ON public.graph_nodes FOR EACH ROW WHEN (((new.visibility = 'author'::text) AND (new.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
+	"graph_nodes_question_revisions_changed":  "CREATE TRIGGER graph_nodes_question_revisions_changed AFTER UPDATE ON public.graph_nodes FOR EACH ROW WHEN ((((old.visibility IS DISTINCT FROM new.visibility) OR ((old.made_by IS DISTINCT FROM new.made_by) AND ((old.visibility = 'author'::text) OR (new.visibility = 'author'::text)))) AND ((old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])) OR (new.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text]))))) EXECUTE FUNCTION graph_nodes_question_revisions()",
+	"graph_nodes_question_revisions_deleted":  "CREATE TRIGGER graph_nodes_question_revisions_deleted AFTER DELETE ON public.graph_nodes FOR EACH ROW WHEN (((old.visibility = 'author'::text) AND (old.kind = ANY (ARRAY['artifact'::text, 'ask'::text, 'comment'::text, 'message'::text])))) EXECUTE FUNCTION graph_nodes_question_revisions()",
+}
+
+// reviewedGraphNodesFunctions is the function each reviewed trigger runs.
+var reviewedGraphNodesFunctions = map[string]string{
+	"graph_nodes_block_schema_written":        "block_schema_changed",
+	"graph_nodes_block_schema_removed":        "block_schema_changed",
+	"graph_nodes_question_revisions_inserted": "graph_nodes_question_revisions",
+	"graph_nodes_question_revisions_changed":  "graph_nodes_question_revisions",
+	"graph_nodes_question_revisions_deleted":  "graph_nodes_question_revisions",
+}
+
+// reviewedFunctionSources is the source of each function the reviewed triggers run, as pg_proc.prosrc
+// holds it.
+var reviewedFunctionSources = map[string]string{
+	"block_schema_changed":           reviewedBlockSchemaChanged,
+	"graph_nodes_question_revisions": reviewedQuestionRevisions,
 }
 
 // reviewedBlockSchemaChanged is block_schema_changed's source as 20261109051232_graph_supertags
-// created it, the body both triggers run: one notification on one channel with no payload, which
-// Postgres folds into one per transaction, and no table read.
+// created it, the body both of its triggers run: one notification on one channel with no payload,
+// which Postgres folds into one per transaction, and no table read.
 const reviewedBlockSchemaChanged = "\nbegin\n  perform pg_notify('dispatch_block_schema', '');\n  return null;\nend "
 
-// The two graph_nodes triggers on pgmigrate's reviewed list, over a store this tree's runner
-// migrated, are the triggers the list's entries reviewed: the list names exactly the enabled
-// triggers graph_nodes holds, and each one's definition and its function's source are the reviewed
-// text. The control changes the function's body in the test's own database, as a later migration
-// could, and the same comparison must then name it.
+// reviewedQuestionRevisions is graph_nodes_question_revisions' source as
+// 20261203165018_question_map_revisions created it, the body the question map's three triggers run.
+// For each side of the written node (one, or two where an update of the primary key changes the
+// kind or the id) that is an artifact, ask, comment or message node it reads at most one row by a
+// unique key (artifacts_ref_key_key by ref_key, or asks_id_text, comments_id_text,
+// messages_id_text by id::text) and calls the four bumps of the question map's revisions for at
+// most four keys of it: question_document_bump and question_owner_bump, each of which reads at most
+// 17 rows of its key and writes at most 17, and waits on no lock. It writes no other table.
+const reviewedQuestionRevisions = `
+declare
+  kinds text[];
+  ids text[];
+  side integer;
+  held record;
+  anchored uuid;
+begin
+  if tg_op = 'INSERT' then
+    kinds := array[new.kind];
+    ids := array[new.id];
+  elsif tg_op = 'DELETE' then
+    kinds := array[old.kind];
+    ids := array[old.id];
+  elsif old.kind = new.kind and old.id = new.id then
+    kinds := array[new.kind];
+    ids := array[new.id];
+  else
+    kinds := array[old.kind, new.kind];
+    ids := array[old.id, new.id];
+  end if;
+  for side in 1 .. array_length(kinds, 1) loop
+    if kinds[side] = 'artifact' then
+      for held in select a.id from artifacts a where a.ref_key = ids[side] loop
+        perform question_document_bump(held.id);
+      end loop;
+    elsif kinds[side] = 'ask' then
+      for held in select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor ->> 'artifact_id' as anchor_artifact from asks k where k.id::text = ids[side] loop
+        anchored := case when pg_input_is_valid(held.anchor_artifact, 'uuid') then held.anchor_artifact::uuid end;
+        perform question_document_bump(held.block_artifact_id);
+        perform question_document_bump(anchored);
+        perform question_document_bump(held.artifact_id);
+        perform question_owner_bump(held.issue_key, held.artifact_id);
+      end loop;
+    elsif kinds[side] = 'comment' then
+      for held in select c.issue_key, c.artifact_id from comments c where c.id::text = ids[side] loop
+        perform question_owner_bump(held.issue_key, held.artifact_id);
+      end loop;
+    elsif kinds[side] = 'message' then
+      for held in select m.issue_key from messages m where m.id::text = ids[side] loop
+        perform question_owner_bump(held.issue_key, null);
+      end loop;
+    end if;
+  end loop;
+  return null;
+end `
+
+// The graph_nodes triggers on pgmigrate's reviewed list (the two of the block schema and the three
+// of the question map's revisions), over a store this tree's runner migrated, are the triggers the
+// list's entries reviewed: the list names exactly the enabled triggers graph_nodes holds, and each
+// one's definition, function and function's source are the reviewed text. The controls change a
+// trigger and a function's body in the test's own database, as a later migration could, and the
+// same comparison must then name them.
 func TestTheReviewedTriggersAreTheOnesTheStoreHolds(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
@@ -95,7 +171,8 @@ end $$`); err != nil {
 }
 
 // reviewedTriggerDifferences is each of the reviewed triggers whose definition, or whose
-// function's source, is not the reviewed text, and the function once where its source differs.
+// function, or whose function's source, is not the reviewed text, and each function once where
+// its source differs.
 func reviewedTriggerDifferences(t *testing.T, ctx context.Context, store *Store, names []string) []string {
 	t.Helper()
 	var differences []string
@@ -115,13 +192,14 @@ func reviewedTriggerDifferences(t *testing.T, ctx context.Context, store *Store,
 		if definition != want {
 			differences = append(differences, fmt.Sprintf("%s: defined as %q, reviewed as %q", name, definition, want))
 		}
-		if function != "block_schema_changed" {
-			differences = append(differences, fmt.Sprintf("%s: runs %s, reviewed as running block_schema_changed", name, function))
+		reviewedFunction := reviewedGraphNodesFunctions[name]
+		if function != reviewedFunction {
+			differences = append(differences, fmt.Sprintf("%s: runs %s, reviewed as running %s", name, function, reviewedFunction))
 			continue
 		}
-		if source != reviewedBlockSchemaChanged && !functions[function] {
+		if reviewedSource := reviewedFunctionSources[function]; source != reviewedSource && !functions[function] {
 			functions[function] = true
-			differences = append(differences, fmt.Sprintf("%s: its source is %q, reviewed as %q", function, source, reviewedBlockSchemaChanged))
+			differences = append(differences, fmt.Sprintf("%s: its source is %q, reviewed as %q", function, source, reviewedSource))
 		}
 	}
 	return differences
