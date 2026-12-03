@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -153,7 +152,7 @@ func TestStatementTimings(t *testing.T) {
 	}
 	issueIDs := []string{subjects.Issue}
 	runner.Pair(t, "refs.BacklinkCounts over an issue",
-		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL(store.GraphEdgesView, "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
+		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL("graph_edges", "issue", false), Args: []any{"issue", issueIDs, nodeKinds}},
 		benchtime.Statement{SQL: issueCount, Args: []any{issueIDs, nodeKinds, VisibilityArg(model.Actor{})}})
 
 	// The ask page's count: every ask of one issue at once, each ask's own clarification thread
@@ -167,7 +166,7 @@ func TestStatementTimings(t *testing.T) {
 		t.Fatal("backlinkArms declares no arm for an ask, so the ask page's count has no statement")
 	}
 	runner.Pair(t, "refs.BacklinkCounts over an issue's asks",
-		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL(store.GraphEdgesView, "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
+		benchtime.Statement{SQL: docstest.ViewBacklinkCountSQL("graph_edges", "ask", true), Args: []any{"ask", askIDs, nodeKinds, AskBacklinkExclusions}},
 		benchtime.Statement{SQL: askCount, Args: []any{askIDs, nodeKinds, VisibilityArg(model.Actor{}), AskBacklinkExclusions}})
 
 	// The edges pairs' subjects, each with the count it was chosen by.
@@ -179,7 +178,7 @@ func TestStatementTimings(t *testing.T) {
 	comment := itemBlocksSubject(t, runner, ItemComment)
 	document := timingSubject(t, runner, "subjects.AnchoredDocument, by its ref_key", "links that end at its current blocks", `
 		select a.ref_key, (select count(*) from document_blocks d
-		                   join `+store.GraphEdgesView+` g on g.to_kind = 'block' and g.to_id = d.node_id
+		                   join graph_edges g on g.to_kind = 'block' and g.to_id = d.node_id
 		                   where d.artifact_id = a.id)
 		from artifacts a where a.id = $1::uuid`, subjects.AnchoredDocument)
 
@@ -263,8 +262,8 @@ func TestStatementTimings(t *testing.T) {
 		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
 		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
 	runner.PairWithin(t, "refs.Edges in, the issue, under main's index of targets",
-		[]benchtime.Statement{{SQL: mainOverTheView(mainEdgesInIssue), Args: issueEdges, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: mainOverTheView(mainEdgesInIssue), Args: issueEdges, Setup: headsTargetIndex}})
+		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: mainsTargetIndex}},
+		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}})
 
 	// The probe fixture's pairs, after every pair that measures the seed as it is.
 	fixture := writeProbeFixture(t)
@@ -272,8 +271,8 @@ func TestStatementTimings(t *testing.T) {
 	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue, true)
 	probeEdges := []any{"issue", fixture.issue}
 	runner.Pair(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
-		benchtime.Statement{SQL: mainOverTheView(mainEdgesInIssue), Args: probeEdges, Setup: mainsTargetIndex},
-		benchtime.Statement{SQL: mainOverTheView(mainEdgesInIssue), Args: probeEdges, Setup: headsTargetIndex})
+		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex},
+		benchtime.Statement{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex})
 	recorder := &statementRecorder{Queryer: runner.Conn()}
 	if _, err := DocumentIsCited(context.Background(), recorder, fixture.documentID, fixture.documentRefKey); err != nil {
 		t.Fatalf("read whether %s is cited: %v", fixture.documentRefKey, err)
@@ -355,7 +354,7 @@ func itemBlocksSubject(t *testing.T, runner *benchtime.Runner, kind ItemKind) st
 	}
 	return timingSubject(t, runner, "the "+string(kind)+" whose "+blocks+" most links end at", "links", `
 		select b.`+tables.item+`::text, count(*) from `+tables.blocks+` b
-		join `+store.GraphEdgesView+` g on g.to_kind = '`+kind.BlockKind()+`' and g.to_id = b.node_id
+		join graph_edges g on g.to_kind = '`+kind.BlockKind()+`' and g.to_id = b.node_id
 		where b.position is not null
 		group by b.`+tables.item+` order by count(*) desc, b.`+tables.item+` limit 1`)
 }
@@ -391,7 +390,7 @@ func (read timedEdgesRead) sides(t *testing.T, runner *benchtime.Runner) (bencht
 		t.Fatalf("%s: the head's statement binds %#v, and not %#v, the node and the lists main's held statement is bound with (%#v)",
 			read.name, head.args, read.headArgs, read.mainArgs)
 	}
-	return benchtime.Statement{SQL: mainOverTheView(read.main), Args: read.mainArgs}, benchtime.Statement{SQL: head.sql, Args: head.args}
+	return benchtime.Statement{SQL: read.main, Args: read.mainArgs}, benchtime.Statement{SQL: head.sql, Args: head.args}
 }
 
 // linksIntoIssue is a statement's count of the link rows that end at the issue whose key issue
@@ -712,7 +711,7 @@ func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []stri
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+mainOverTheView(mainEdgesInIssue), "issue", issue).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, format json) "+mainEdgesInIssue, "issue", issue).Scan(&raw); err != nil {
 		t.Fatalf("explain the in read of %s under %s: %v", issue, under, err)
 	}
 	var checkXmin bool

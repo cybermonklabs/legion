@@ -25,8 +25,8 @@
 --                        recorded its rows when that build wrote it (graphcensus's
 --                        pastBoundRowsPass).
 --
--- tuples_stored is the comment's marker for those relations, and the edge view reads it (migration
--- 20261126045005): the store's arms answer the pointers of a comment whose row here holds true,
+-- tuples_stored is the comment's marker for those relations, and graph_edges reads it (migration
+-- 20261126045002): the store's arms answer the pointers of a comment whose row here holds true,
 -- and the five old arms over comments the pointers of every other. comments.node_kind cannot be
 -- that marker. The node store's build names the node on rows whose pointers are no tuples - every
 -- comment that build and its backfill write - so a test on node_kind would answer an older reply

@@ -12,8 +12,8 @@
 --                       another child moves, and a row whose item or far end the store cannot key,
 --                       which states no tuple.
 --
--- It is the row's marker for that one relation, and the edge view reads it (migration
--- 20261126045005): the refs arm answers a row that has no row here and the store's citation arm the
+-- It is the row's marker for that one relation, and graph_edges reads it (migration
+-- 20261126045003): the refs arm answers a row that has no row here and the store's citation arm the
 -- tuple of a row that has one. The marker is the row's and not its source's. A test on the
 -- comment's, message's or ask's own marker would split the arm by source, and a build of the
 -- release before this one, editing or re-indexing an item this release wrote during a roll or

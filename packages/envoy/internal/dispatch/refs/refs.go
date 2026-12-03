@@ -1,6 +1,6 @@
 // Package refs indexes Dispatch links and reads the reference graph. Mentions are derived from
 // source text into refs; structural relations stay in the columns that own them and the
-// edge view unions both into one typed edge relation. Artifact targets use ref_key
+// graph_edges view unions both into one typed edge relation. Artifact targets use ref_key
 // (`<issue-or-project>/<slug>`, or `agent/<session id>/<slug>` for an agent's conversation) so
 // every owner's documents and files share one address; artifact sources are the artifact uuid.
 // Closure reads an issue's references one hop in each direction: every node the issue's own
@@ -88,8 +88,8 @@ type Replacement struct {
 // holds, each row the insert writes is the item's citation, a `mentions` tuple out of the item's
 // node - the kind every refs row holds - to the row's own far end, and the row's row of
 // ref_tuples_stored is written beside it in the same statement (migration 20261116135959), which is
-// what the edge view reads to answer it from that tuple rather than from its refs arm (migration
-// 20261126045005). A row it deletes that had one is retracted, and the row's key cascades it away;
+// what graph_edges reads to answer it from that tuple rather than from its refs arm (migration
+// 20261126045003). A row it deletes that had one is retracted, and the row's key cascades it away;
 // a row that had none had no tuple to retract. A surviving row keeps its marker and earns nothing:
 // a row an older build wrote for the item keeps none, and the refs arm keeps answering it. An item
 // the store holds no node of and a far end past the store's address bound state no tuple and have
@@ -951,7 +951,7 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
-		from `+store.GraphEdgesView+` e
+		from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
 		left join artifact_versions v on v.artifact_id = a.id

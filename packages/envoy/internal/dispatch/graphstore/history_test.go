@@ -205,24 +205,24 @@ func TestAnAttributeHistoryReadsBackAsARelationHistoryDoes(t *testing.T) {
 	for _, written := range steps {
 		var edges int
 		if err := pool.QueryRow(ctx, `
-			select count(*) from `+store.GraphEdgesView+`
+			select count(*) from graph_edges
 			where from_kind = $1 and from_id = $2 and kind = 'part_of' and to_kind = 'artifact' and to_id = $3`,
 			nodeKind, nodeID, written.far).Scan(&edges); err != nil {
-			t.Fatalf("read %s for the far end %q: %v", store.GraphEdgesView, written.far, err)
+			t.Fatalf("read graph_edges for the far end %q: %v", written.far, err)
 		}
 		if edges != 1 {
-			t.Errorf("%s holds %d part_of edges from %s/%s to artifact/%q, want the one its %s tuple states: the tuple arm answers that relation",
-				store.GraphEdgesView, edges, nodeKind, nodeID, written.far, relation)
+			t.Errorf("graph_edges holds %d part_of edges from %s/%s to artifact/%q, want the one its %s tuple states: the tuple arm answers that relation",
+				edges, nodeKind, nodeID, written.far, relation)
 		}
 	}
 	for _, written := range steps {
 		var edges int
-		if err := pool.QueryRow(ctx, `select count(*) from `+store.GraphEdgesView+` where to_id = $1`, written.value).Scan(&edges); err != nil {
-			t.Fatalf("read %s for the value %q: %v", store.GraphEdgesView, written.value, err)
+		if err := pool.QueryRow(ctx, `select count(*) from graph_edges where to_id = $1`, written.value).Scan(&edges); err != nil {
+			t.Fatalf("read graph_edges for the value %q: %v", written.value, err)
 		}
 		if edges != 0 {
-			t.Errorf("%s holds %d edges whose far end is the value %q, want none: the tuple arm excludes a literal far end",
-				store.GraphEdgesView, edges, written.value)
+			t.Errorf("graph_edges holds %d edges whose far end is the value %q, want none: the tuple arm excludes a literal far end",
+				edges, written.value)
 		}
 	}
 }

@@ -1659,8 +1659,8 @@ type commentStoreWrite struct {
 	unprojected bool
 	// pointersStored is whether the write states the comment's pointers (statePointers), which
 	// is what the comment's row of comment_tuples_stored holds as its tuples_stored, written right
-	// before its insert: the edge view answers the pointers of a comment whose row holds true from
-	// the tuples, and of any other from the old arms over comments (migration 20261126045005).
+	// before its insert: graph_edges answers the pointers of a comment whose row holds true from
+	// the tuples, and of any other from the old arms over comments (migration 20261126045002).
 	pointersStored bool
 }
 

@@ -13,7 +13,7 @@
 -- is one whose writer stated the block in the store - its node and its part_of to the comment,
 -- message or ask it is a block of - and a link row whose key sits in its side table is one whose
 -- writer stated that link as a tuple out of the block's node (refs.IndexItem, refs.PlanAskParts),
--- so the edge view answers both from the tuples (migration 20261126045005). A row an older build
+-- so graph_edges answers both from the tuples (migration 20261126045003). A row an older build
 -- writes during a roll holds no row here, and its old arm answers it until the backfill takes it
 -- once.
 --

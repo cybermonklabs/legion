@@ -17,8 +17,8 @@
 --
 -- The pair (node_kind, node_address) is the row's marker. A message whose row here names its node
 -- is one whose writer stated its pointers in the store - replies_to, part_of, addressed_to and
--- broadcast_id - and who wrote it (graphstore.MessageFacts, graphstore.AuthorFacts), so the edge
--- view answers its replies_to edges from the tuples (migration 20261126045005). A message an older
+-- broadcast_id - and who wrote it (graphstore.MessageFacts, graphstore.AuthorFacts), so
+-- graph_edges answers its replies_to edges from the tuples (migration 20261126045001). A message an older
 -- build inserts during a roll holds no row here, and its old arms answer it until the backfill
 -- takes it once.
 --
