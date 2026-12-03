@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
+import { useRef } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -15,23 +16,36 @@ import {
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { watchMoves } from "../../__tests__/laid-out-rows";
+import { endWindowScroll } from "../../__tests__/scroll-box";
 import { answerAskSnoozes, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { dismissedThreadsQuery, projectsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
+  ArtifactApproval,
   AskRead,
   Comment,
   CredentialPendingRow,
   DispatchEvent,
   InboxRow,
   Issue,
+  MyRepliesResponse,
+  MyReplyRow,
+  Project,
 } from "../../api/types";
+import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
+import { IssueHeader } from "../issue/IssueHeader";
+import { stateForIssue } from "../issue/pins";
+import { MarginProvider } from "../margin/margin-context";
+import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -5429,4 +5443,459 @@ test("a row the reader defers hands the selection to the next one, and the last 
     getIssue.mockRestore();
     snoozeAsk.mockRestore();
   }
+});
+
+describe("the approval mark", () => {
+  type GateLine = { approval: ArtifactApproval; artifact_id: string; step: string };
+  const approved: GateLine = {
+    approval: { latest_version: 1, state: "approved", version: 1 },
+    artifact_id: "artifact-1",
+    step: "spec",
+  };
+  const ask = issueAsk();
+  const thread = replyRow("c1");
+  const threadId = `reply:${thread.thread_id}`;
+  const rows = [ask.id, threadId];
+
+  function answerGatedRows(approval_gate?: GateLine[]) {
+    const gate = approval_gate === undefined ? {} : { approval_gate };
+    const listedAsk: InboxRow & { approval_gate?: GateLine[] } = { ...ask, ...gate };
+    const listedThread: typeof thread & { approval_gate?: GateLine[] } = { ...thread, ...gate };
+    const reads = [
+      spyOn(api, "getInbox").mockResolvedValue([listedAsk]),
+      spyOn(api, "listMyReplies").mockImplementation(async ({ state }) =>
+        threadsAnswer(state === "inbox" ? [listedThread] : [])
+      ),
+      mockAskReads([ask]),
+      mockIssueReads(),
+      spyOn(api, "listComments").mockResolvedValue([]),
+    ];
+    return () => {
+      for (const read of reads) read.mockRestore();
+    };
+  }
+
+  function marksOf(id: string): string[] {
+    return [...shortRow(id).querySelectorAll("[data-inbox-approval]")].map(
+      (mark) => mark.textContent ?? ""
+    );
+  }
+
+  test("each of the four row renderers draws one approval mark", async () => {
+    const restore = answerGatedRows([approved]);
+    const width = movableReadingPaneWidth(1440);
+    const marks: string[][][] = [];
+    try {
+      for (const [px, pane] of [
+        [1440, true],
+        [1024, false],
+        [1440, false],
+      ] as const) {
+        width.setWidth(px);
+        const { unmount } = renderInbox("/", { pane });
+        try {
+          await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+          // The page uses AskShortRow and ThreadShortRow; the drawer uses
+          // InboxCardRow and ThreadCardRow at either width.
+          expect(shortRow(ask.id).querySelector("[data-inbox-row-head]") !== null).toBe(pane);
+          expect(shortRow(threadId).querySelector("[data-inbox-thread-card]") !== null).toBe(!pane);
+          marks.push(rows.map(marksOf));
+        } finally {
+          unmount();
+        }
+      }
+      expect(marks).toEqual([
+        [["Approved v1"], ["Approved v1"]],
+        [["Approved v1"], ["Approved v1"]],
+        [["Approved v1"], ["Approved v1"]],
+      ]);
+    } finally {
+      width.restore();
+      restore();
+    }
+  });
+
+  test("a row whose entry carries no gate field draws no mark and no approval attribute", async () => {
+    const restore = answerGatedRows();
+    const { unmount } = renderInbox("/", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+      for (const id of rows) {
+        expect(marksOf(id), id).toEqual([]);
+        expect(shortRow(id).textContent ?? "", id).not.toMatch(
+          /Not requested|Approved v|Awaiting approval|Draft/
+        );
+      }
+    } finally {
+      unmount();
+      restore();
+    }
+  });
+
+  test("a step word this build does not know draws the state alone and is counted as the first step not approved", async () => {
+    const restore = answerGatedRows([
+      {
+        approval: { latest_version: 1, state: "awaiting", waiting_on: "human" },
+        artifact_id: "artifact-9",
+        step: "thresholds",
+      },
+      approved,
+    ]);
+    const { unmount } = renderInbox("/", { pane: false });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(expect.arrayContaining(rows)));
+      expect(rows.map(marksOf)).toEqual([["Awaiting approval"], ["Awaiting approval"]]);
+    } finally {
+      unmount();
+      restore();
+    }
+  });
+
+  test("an issue read with no gate field leaves the issue page's one chip", async () => {
+    const spec: Artifact = {
+      ...specArtifact,
+      approval: { latest_version: 1, state: "awaiting", waiting_on: "human" },
+    };
+    const issue = { ...issueFixture, artifacts: [spec] };
+    const projects: Project[] = [
+      {
+        created_at: "2026-09-09T00:00:00Z",
+        gated_steps: ["criteria", "spec"],
+        key: issue.project,
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
+      },
+    ];
+    const readProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    // The shell already knows the project gates both steps. The older issue read does not.
+    client.setQueryData(projectsQuery().queryKey, projects);
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MarginProvider>
+            <IssueHeader
+              documentArtifact={spec}
+              isClosed={false}
+              issue={issue}
+              priorityWrite={idlePriorityWrite}
+              state={stateForIssue(undefined, issue.key)}
+            />
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const actions = within(await screen.findByTestId("issue-state-actions"));
+      expect(actions.getAllByRole("button", { name: "Awaiting approval" })).toHaveLength(1);
+      expect(actions.queryByTestId("issue-approval-steps")).toBeNull();
+    } finally {
+      view.unmount();
+      client.clear();
+      readProjects.mockRestore();
+    }
+  });
+});
+
+function threadsAnswer(rows: readonly MyReplyRow[]): MyRepliesResponse {
+  return {
+    as_of: "2026-10-12T02:00:00Z",
+    limit: 0,
+    offset: 0,
+    rows: [...rows],
+    total: rows.length,
+  };
+}
+
+// happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
+// list's 12 px gap, without importing any of the window's implementation to set it up.
+const DISMISSED_ROW_PX = 50;
+const DISMISSED_GAP_PX = 12;
+const DISMISSED_STRIDE_PX = DISMISSED_ROW_PX + DISMISSED_GAP_PX;
+const DISMISSED_BOX_PX = 600;
+
+function dismissedThreads(count: number, from = 1): MyReplyRow[] {
+  return Array.from({ length: count }, (_, index) =>
+    replyRow(`d${from + index}`, { unread: false, unread_count: 0 })
+  );
+}
+
+function dismissedId(n: number): string {
+  return `reply:d${n}`;
+}
+
+function markOf(id: string): HTMLElement {
+  return within(shortRow(id)).getByRole("checkbox");
+}
+
+function layDismissedRows(boxTestId: string): () => void {
+  const realRect = Element.prototype.getBoundingClientRect;
+  const isBox = (element: Element) => element.getAttribute("data-testid") === boxTestId;
+  const listIn = (box: Element) =>
+    [...box.querySelectorAll("ul")].find((list) => list.querySelector("[data-inbox-row]") !== null);
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (isBox(this)) return new DOMRect(0, 0, 800, DISMISSED_BOX_PX);
+    const box = this.closest<HTMLElement>(`[data-testid="${boxTestId}"]`);
+    if (box === null) return realRect.call(this);
+    const row = this.closest("[data-inbox-row][data-index]");
+    if (row !== null) {
+      const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;
+      return new DOMRect(0, top - box.scrollTop, 800, DISMISSED_ROW_PX);
+    }
+    if (this === listIn(box)) return new DOMRect(0, -box.scrollTop, 800, 0);
+    return realRect.call(this);
+  });
+  const sizes: Record<string, (element: HTMLElement) => number | undefined> = {
+    clientHeight: (element) => (isBox(element) ? DISMISSED_BOX_PX : undefined),
+    offsetHeight: (element) =>
+      isBox(element)
+        ? DISMISSED_BOX_PX
+        : element.matches("[data-inbox-row][data-index]")
+          ? DISMISSED_ROW_PX
+          : undefined,
+    offsetWidth: (element) => (isBox(element) ? 800 : undefined),
+    scrollHeight: (element) => {
+      const list = isBox(element) ? listIn(element) : undefined;
+      if (!list) return undefined;
+      const drawn = list.querySelectorAll("[data-inbox-row][data-index]").length;
+      const padding =
+        (Number.parseFloat(list.style.paddingTop) || 0) +
+        (Number.parseFloat(list.style.paddingBottom) || 0);
+      return padding + Math.max(0, drawn * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX);
+    },
+  };
+  const descriptors = Object.entries(sizes).map(([name, measure]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+    Object.defineProperty(HTMLElement.prototype, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        return measure(this) ?? descriptor?.get?.call(this) ?? 0;
+      },
+    });
+    return { descriptor, name };
+  });
+  return () => {
+    rect.mockRestore();
+    for (const { descriptor, name } of descriptors) {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    }
+  };
+}
+
+async function scrollDismissedBox(box: HTMLElement, top: number): Promise<void> {
+  act(() => {
+    box.scrollTop = top;
+    box.dispatchEvent(new Event("scroll"));
+  });
+  await endWindowScroll();
+}
+
+function DismissedDrawer() {
+  const box = useRef<HTMLElement>(null);
+  return (
+    <aside aria-label="Inbox" aria-modal="true" data-testid="inbox-drawer" ref={box} role="dialog">
+      <Inbox filter={{ show: "dismissed" }} keymapScope={DIALOG_SCOPE} pane={false} scroller={box} />
+    </aside>
+  );
+}
+
+function openDismissed(
+  pages: () => readonly (readonly MyReplyRow[])[],
+  where: "page" | "drawer" = "page"
+) {
+  const narrow = where === "page" ? widenToReadingPane() : undefined;
+  const boxId = where === "page" ? "inbox-list" : "inbox-drawer";
+  const restoreLayout = layDismissedRows(boxId);
+  const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
+    if (state !== "dismissed") return threadsAnswer([]);
+    const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
+    const held = pages();
+    const answer = threadsAnswer(held[index] ?? []);
+    return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
+  });
+  const reads = [
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    mockIssueReads(),
+    spyOn(api, "listComments").mockResolvedValue([]),
+  ];
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[where === "page" ? "/?show=dismissed" : "/agents"]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <main>{where === "page" ? <Inbox /> : <DismissedDrawer />}</main>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    box: () => screen.getByTestId(boxId),
+    client,
+    cursors: () =>
+      listReplies.mock.calls.flatMap(([query]) =>
+        query?.state === "dismissed" && query.cursor !== undefined ? [query.cursor] : []
+      ),
+    close: () => {
+      view.unmount();
+      client.clear();
+      listReplies.mockRestore();
+      for (const read of reads) read.mockRestore();
+      restoreLayout();
+      narrow?.();
+    },
+  };
+}
+
+describe("the Dismissed window", () => {
+  test("a focused row the person scrolls out of the window is no loss: it goes, and the focus moves nowhere and nothing scrolls", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)]);
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      expect(rowIds().length).toBeLessThan(60);
+      const box = view.box();
+      act(() => markOf(dismissedId(5)).focus());
+      const moves = watchMoves();
+      try {
+        const top = 40 * DISMISSED_STRIDE_PX;
+        await scrollDismissedBox(box, top);
+        await afterFrameAndTasks();
+        expect(rowIds()).not.toContain(dismissedId(5));
+        expect(document.activeElement).toBe(document.body);
+        expect(box.scrollTop).toBe(top);
+        expect(moves.focused).toEqual([]);
+        expect(moves.scrolled).toEqual([]);
+      } finally {
+        moves.restore();
+      }
+    } finally {
+      view.close();
+    }
+  });
+
+  test("in the drawer, a focused row scrolled out of the window leaves the focus on the drawer itself, with no scroll", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)], "drawer");
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      expect(rowIds().length).toBeLessThan(60);
+      const box = view.box();
+      act(() => markOf(dismissedId(5)).focus());
+      const moves = watchMoves();
+      try {
+        const top = 40 * DISMISSED_STRIDE_PX;
+        await scrollDismissedBox(box, top);
+        await afterFrameAndTasks();
+        expect(rowIds()).not.toContain(dismissedId(5));
+        expect(document.activeElement).toBe(box);
+        expect(box.scrollTop).toBe(top);
+        expect(moves.focused).toEqual([{ options: { preventScroll: true }, target: box }]);
+        expect(moves.scrolled).toEqual([]);
+      } finally {
+        moves.restore();
+      }
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a row scrolled out of the window is drawn again when the person scrolls back", async () => {
+    const view = openDismissed(() => [dismissedThreads(60)]);
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
+      const first = rowIds();
+      const box = view.box();
+      await scrollDismissedBox(box, 40 * DISMISSED_STRIDE_PX);
+      expect(rowIds()).not.toContain(dismissedId(5));
+      await scrollDismissedBox(box, 0);
+      expect(rowIds()).toEqual(first);
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a row another tab restores stays drawn in its place while it stays the row under the hand, the focus inside it and nothing scrolled, and once it is not the view draws it no more", async () => {
+    let held = dismissedThreads(30);
+    const view = openDismissed(() => [held]);
+    const user = userEvent.setup();
+    try {
+      const id = dismissedId(3);
+      await waitFor(() => expect(rowIds()).toContain(id));
+      const before = rowIds();
+      const mark = markOf(id);
+      act(() => mark.focus());
+
+      held = held.filter((thread) => thread.thread_id !== "d3");
+      await act(() => view.client.refetchQueries({ queryKey: dismissedThreadsQuery().queryKey }));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(before);
+      expect(document.activeElement).toBe(mark);
+      expect(view.box().scrollTop).toBe(0);
+
+      const next = markOf(dismissedId(4));
+      for (let pressed = 0; pressed < 20 && document.activeElement !== next; pressed += 1) {
+        await user.tab();
+        if (document.activeElement !== next) expect(rowIds()).toContain(id);
+      }
+      expect(document.activeElement).toBe(next);
+      await waitFor(() => expect(rowIds()).not.toContain(id));
+      expect(rowIds()).toEqual(held.slice(0, rowIds().length).map((row) => `reply:${row.thread_id}`));
+    } finally {
+      view.close();
+    }
+  });
+
+  test("`j` from the row in hand at the window's end draws the next row and brings it into view", async () => {
+    const view = openDismissed(() => [dismissedThreads(40)]);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      const drawn = rowIds();
+      expect(drawn.length).toBeLessThan(40);
+      const end = drawn.at(-1) ?? "";
+      const after = dismissedId(Number(end.slice("reply:d".length)) + 1);
+      await user.click(shortRow(end));
+      await waitFor(() => expect(selectedIds()).toEqual([end]));
+      expect(rowIds()).not.toContain(after);
+
+      await user.keyboard("j");
+      const box = view.box();
+      await waitFor(() => expect(box.scrollTop).toBeGreaterThan(0));
+      // Report the scroll like a browser; happy-dom does not send the event itself.
+      act(() => box.dispatchEvent(new Event("scroll")));
+      await endWindowScroll();
+      await waitFor(() => expect(selectedIds()).toEqual([after]));
+      const row = shortRow(after).getBoundingClientRect();
+      expect(row.top).toBeGreaterThanOrEqual(0);
+      expect(row.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
+    } finally {
+      view.close();
+    }
+  });
+
+  test("a scroll that brings the window to the end of the loaded rows reads the next page once, with the first page's cursor", async () => {
+    const view = openDismissed(() => [dismissedThreads(40), dismissedThreads(40, 41)]);
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await endWindowScroll();
+      expect(view.cursors()).toEqual([]);
+      const box = view.box();
+      const loadedEnd = 40 * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX;
+      await scrollDismissedBox(box, loadedEnd - DISMISSED_BOX_PX);
+      await afterFrameAndTasks();
+      expect(view.cursors()).toEqual(["page-1"]);
+      await scrollDismissedBox(box, loadedEnd);
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(50)));
+      expect(view.cursors()).toEqual(["page-1"]);
+    } finally {
+      view.close();
+    }
+  });
 });
