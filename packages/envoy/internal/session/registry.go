@@ -111,9 +111,12 @@ type SessionEntry struct {
 	// token's own list, sorted, each once, and [] for a registration that presented none or
 	// whose token lists none. Every listener that verifies broker tokens writes it at each
 	// registration (cmd/listener's sessionEntryFromSubscribe), and an entry an earlier build
-	// wrote decodes it as nil, which every reader takes as none. The edge listener reads it to
-	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
-	// the registry's own record: no answer of the listener's API carries it.
+	// wrote decodes it as nil, which every reader takes as none, except cmd/listener's
+	// gainedKeys, which takes an earlier build's record as one that may list the project and
+	// restarts the session's consumer for it; that only hands the session again what it
+	// acknowledged since. The edge listener reads it to hold a send and a read to the target's
+	// projects (cmd/listener's project_scope.go). It is the registry's own record: no answer of
+	// the listener's API carries it.
 	Projects []string `json:"projects"`
 	// Person is the person the token that wrote this registration acts for, in the form
 	// ciphertoken.Caller.Person takes, and "" for a registration whose token names no person (a

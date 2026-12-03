@@ -51,10 +51,10 @@ body: |-
   key's first put, from which the project's messages are stored in the private form; Dispatch keeps
   it in the new column `projects.private_since`, filled by migration `20261202191856` for each
   project closing or private when it runs, and writes it unchanged at each later put of the key.
-  A session whose consumer filter gains a project's private form is restarted at the time it was
-  first owed the project's messages, less 5 seconds: the project's `private_since`, or, for a
-  person a later value of the key began to name, the time of that put where the listener's copy
-  followed the bucket without a gap since. The restart is logged at INFO,
+  A session whose consumer filter gains a project's private form is restarted at the latest
+  moment from which it was owed the project's messages, less 5 seconds: the project's
+  `private_since`, or, for a person a later value of the key began to name, the time of that put
+  where the listener's copy followed the bucket without a gap since. The restart is logged at INFO,
   `session consumer restarted at or before a project's key time: …`, and can deliver again, once,
   what the session acknowledged since that time; a session whose token newly lists the project is
   not restarted.

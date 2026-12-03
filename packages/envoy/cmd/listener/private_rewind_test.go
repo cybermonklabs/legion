@@ -624,7 +624,7 @@ const (
 //
 // The restart point bounds only how far back a refilter moves the consumer. A consumer whose
 // place in the stream is before that point keeps its place, and delivers each event of the
-// project stored after it, events stored before the session was first owed them among them.
+// project stored after it, events stored before the restart point among them.
 func TestASessionThatGainsAPrivateProjectRestartsWhereItWasFirstOwedItsMessages(t *testing.T) {
 	t.Parallel()
 	t.Run("first_value_names_the_person", func(t *testing.T) {

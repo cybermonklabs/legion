@@ -466,8 +466,8 @@ type filterAnswer struct {
 //
 // A project projects does not list is in no filter, and neither is one the view answers public.
 // A project the view answers private is in the filter of a session that sees it
-// (projectAnswer.seenBy), and a write that gives the form restarts the consumer from when the
-// session was first owed the project's private messages (owedSinceLocked).
+// (projectAnswer.seenBy), and a write that gives the form restarts the consumer from the latest
+// moment from which the session was owed the project's private messages (owedSinceLocked).
 //
 // A project the view answers unknown is in the filter, with that same restart, only where the last
 // valid value the view holds of its key, of its copy or carried (getLocked), names person, or
@@ -516,11 +516,11 @@ func (v *privateProjects) privateFilter(project string, projects []string, perso
 	}
 }
 
-// owedSinceLocked is when a session of person ("" for a token that names none) was first owed the
-// private messages of the project whose valid value held holds, under mu: the time of the put that
-// began to name person (heldValue.namedAt) where the view recorded one and has had no gap since it
-// applied held (unbrokenLocked), and the value's private_since otherwise, which can only hand the
-// session again what it was handed already.
+// owedSinceLocked is the latest moment from which a session of person ("" for a token that names
+// none) was owed the private messages of the project whose valid value held holds, under mu: the
+// time of the put that began to name person (heldValue.namedAt) where the view recorded one and
+// has had no gap since it applied held (unbrokenLocked), and the value's private_since otherwise,
+// which can only hand the session again what it was handed already.
 func (v *privateProjects) owedSinceLocked(held heldValue, value privatebucket.Project, person string) time.Time {
 	if at, named := held.namedAt[person]; named && v.unbrokenLocked(held) {
 		return at

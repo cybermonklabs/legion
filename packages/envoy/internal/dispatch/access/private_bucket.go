@@ -346,10 +346,11 @@ func projectPeopleSQL(p string) string {
 		where coalesce(` + store.PersonSeesProjectSQL("candidate.login", "coalesce(person.member_kind, 'full')", p) + `, false))`
 }
 
-// readProjects is the value of each project of keys as q reads it, whatever its state, in key
-// order; a key no project holds has none. Each value carries the project's stored private_since,
-// so every put of a key writes the time of its first put. q must read every project and person:
-// the caller runs it as the owner (store.AsOwner).
+// readProjects is the value of each project of keys as q reads it, in key order. Each key must be
+// a project that is closing or private, whose private_since is set, as every caller's keys are; a
+// key no project holds has no value, and a project with no private_since is an error. Each value
+// carries the project's stored private_since, so every put of a key writes the time of its first
+// put. q must read every project and person: the caller runs it as the owner (store.AsOwner).
 func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucket.Project, error) {
 	if len(keys) == 0 {
 		return nil, nil
@@ -364,9 +365,14 @@ func readProjects(ctx context.Context, q Querier, keys []string) ([]privatebucke
 	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (privatebucket.Project, error) {
 		var key string
 		var channels, people []string
-		var privateSince time.Time
-		err := row.Scan(&key, &channels, &people, &privateSince)
-		return privatebucket.NewProject(key, channels, people, privateSince), err
+		var privateSince *time.Time
+		if err := row.Scan(&key, &channels, &people, &privateSince); err != nil {
+			return privatebucket.Project{}, err
+		}
+		if privateSince == nil {
+			return privatebucket.Project{}, fmt.Errorf("project %s has no private_since, so it is neither closing nor private", key)
+		}
+		return privatebucket.NewProject(key, channels, people, *privateSince), nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the bucket's values of projects %v: %w", keys, err)

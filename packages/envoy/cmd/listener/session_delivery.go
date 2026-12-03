@@ -206,9 +206,12 @@ type sessionDelivery struct {
 	// delivery without one.
 	privateProjects *privateProjects
 	// sessions is the session registry whose stored record of a session (session.SessionEntry)
-	// the rewind rule reads for a write that gives the session's consumer every project's private
-	// form, "*" (gainedKeys), and privateFilterProjects reads for a session this replica has not
-	// admitted: connectSessionDelivery takes it, and refuses a delivery without one.
+	// the rewind rule reads at each write that gives the session's consumer the private form of a
+	// project it did not carry (gainedKeys), for the projects that record lists: a project the write
+	// names restarts the consumer only where the record lists it, lists no projects (nil) or is
+	// missing, and "*" restarts it for each project the record lists, judged with the record's
+	// person. privateFilterProjects reads the record for a session this replica has not admitted.
+	// connectSessionDelivery takes the registry, and refuses a delivery without one.
 	sessions *session.SessionRegistry
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
@@ -497,8 +500,10 @@ func (m *sessionDelivery) carriedPrivateProjects(ctx context.Context, sessionID 
 // project. A write that gains no such project asks for nothing and changes the filter in place, so
 // a session that gains no private filter is never restarted, and neither is one whose gain comes
 // only from its token newly listing the project (gainedKeys). The filter rule
-// (privateFilterProjects) reads the same answer of the view, so a filter gains a project's private
-// form only where a write restarts the consumer for it.
+// (privateFilterProjects) reads the same answer of the view, so every gain the rewind rule
+// restarts the consumer for is a gain of the filter, and the filter's gains that restart nothing
+// are those of a project with no key time and those that come only from the token newly listing
+// the project.
 //
 // Every private-form message of a project is stored at or after its private_since: Dispatch sets
 // it before it writes the key, writes the key before the closing commits, and stores the project's
@@ -516,7 +521,7 @@ func (m *sessionDelivery) rewind(sessionID string, current, next []string) (bus.
 	since := slices.MinFunc(gained, func(a, b gainedKey) int { return a.at.Compare(b.at) }).at.Add(-keyTimeMargin)
 	return bus.SessionRewind{Since: since, Restarted: func(start bus.SessionConsumerStart) {
 		for _, key := range gained {
-			m.logger.Info("session consumer restarted at or before a project's key time: the filter write gave it the project's private filters, so it delivers again from shortly before the session was first owed the project's private messages",
+			m.logger.Info("session consumer restarted at or before a project's key time: the filter write gave it the project's private filters, so it delivers again from shortly before the latest moment from which the session was owed the project's private messages",
 				slog.String("session_id", sessionID), slog.String("project", key.project), slog.Time("key_time", key.at),
 				slog.Time("since", since), slog.Uint64("consumer_start", start.StartSeq))
 		}
