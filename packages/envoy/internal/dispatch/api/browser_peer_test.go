@@ -84,7 +84,11 @@ func (p *syncedPeer) connect(t *testing.T) {
 	socketID := strconv.FormatInt(p.sockets.next.Add(1), 10)
 	headers := p.headers.Clone()
 	headers.Set(socketHeader, socketID)
-	conn := docstest.Dial(t, p.wsURL+"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion()), headers, p.artifactID, p.doc)
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	conn := docstest.Dial(t, p.wsURL+"?schema_version="+version, headers, p.artifactID, p.doc)
+	if _, err := conn.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate browser peer: %v", err)
+	}
 	p.mu.Lock()
 	p.conn = conn
 	p.socketID = socketID

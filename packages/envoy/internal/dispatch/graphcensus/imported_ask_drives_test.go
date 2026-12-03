@@ -321,8 +321,12 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	t.Helper()
 	server := httptest.NewServer(r.documents)
 	t.Cleanup(server.Close)
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + version
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
+	if _, err := peer.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate alice's browser: %v", err)
+	}
 	// roomHolds reports whether the state one answer of the room carries, its frames applied in
 	// order as a browser applies them (docstest.AnswerDoc), holds everything the browser's document
 	// does: applying the browser's document over it changes nothing.
