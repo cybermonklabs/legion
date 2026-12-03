@@ -8,11 +8,9 @@ import {
   type Request,
   roleLaneEnvelope,
   sendRelayFrame,
-  systemBlocks,
 } from "@legion/pi-shared/test/omp-harness";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
-import { SYSTEM_PROMPT_HOOK_BLOCK } from "./system-prompt-block-hook";
 
 /** The model of every row: an id whose catalog rule binds thinking to the prompt prefix. */
 export const MODEL = "claude-opus-5-5";
@@ -34,14 +32,6 @@ export function streamed(blocks: readonly Block[], id: string, cache = true): Re
 /** The text of every message of a request, as JSON: where a card's summary or a prompt is found. */
 export function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
-}
-
-/** How many times the hook's block is in a request's system prompt. */
-export function hookBlocks(request: Request): number {
-  return systemBlocks(request).reduce(
-    (count, text) => count + text.split(SYSTEM_PROMPT_HOOK_BLOCK).length - 1,
-    0
-  );
 }
 
 /** What a case names of one card once the session has registered: the frame's stream sequence,

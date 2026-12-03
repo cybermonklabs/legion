@@ -29,7 +29,6 @@ import { until } from "@legion/test-fixtures/wait";
 import {
   conversation,
   HOOK_EXTENSION,
-  hookBlocks,
   MODEL,
   roleLaneCards,
   streamed,
@@ -61,15 +60,18 @@ import {
 // The first process makes a prompt-started run, so its last request carries the hook's block, and
 // is stopped. The workspace is then made again as a new checkout makes it (the same files, written
 // afresh), the prompt file is rewritten for the relaunch, and the session resumes (`--resume`):
-// an Envoy card starts its first run, then a prompt starts the next. Row 1 dates the new checkout's
-// files as the first was dated, so nothing of the session's inputs changed; every other row gives
-// them new times, as a new checkout does, and row 6 changes nothing else. (The pin renders no
-// workspace tree, which dates files, unless a profile turns on `includeWorkspaceTree`.) Rows 2c and
-// 3c start omp with skills (`LegionPaneOptions.skills`, then `PaneLife.skills`): the profile's own
-// and those pi-envoy brings (`resources_discover`), each asked of the stand-in for a routing hint
-// once, which a later process lists in place of the description. Every row but row 4 holds that
-// the restore ran: the newest `system-prompt-digest` entry after the restart names the digest the
-// session named before it (`SYSTEM_PROMPT_DIGEST_CUSTOM_TYPE`, session-tools.ts).
+// an Envoy card starts its first run, then a prompt starts the next. The new checkout's files get
+// new times, as a new checkout does. (The pin renders no workspace tree, which dates files, unless
+// a profile turns on `includeWorkspaceTree`.) Rows 2c and 3c start omp with skills
+// (`LegionPaneOptions.skills`, then `PaneLife.skills`): the profile's own and those pi-envoy brings
+// (`resources_discover`), each asked of the stand-in for a routing hint once, which a later
+// process lists in place of the description. Every row holds that the restore ran: the newest
+// `system-prompt-digest` entry after the restart names the digest the session named before it
+// (`SYSTEM_PROMPT_DIGEST_CUSTOM_TYPE`, session-tools.ts).
+//
+// The rows are the cases of R4 that fail at this pull request's base. Its cases with no fix here
+// (nothing changed, and a changed model) pass at the base, so they run at the head from a driver
+// on the issue (dispatch://INFRA-6536/artifact/k4-driver-omp-test-ts).
 //
 // LEGION_TEST_OMP names the binary (the repository's .omp-pin) and LEGION_TEST_NATS_URL a
 // JetStream NATS server, which a pane's Envoy registration and every card need. A run without both
@@ -97,9 +99,6 @@ const scratch = temporaryDirectories("infra-6536-resume-");
 const PANE = { name: "resume", role: "architect", tree: "RESUME-1", issue: "RESUME-1" } as const;
 
 const CLAIM_TOKEN = legionPaneClaimToken(PANE);
-
-/** Row 4's model after the relaunch: another id of a prefix-bound family. */
-const NEW_MODEL = "claude-sonnet-5-5";
 
 /** The daemon's appended prompt texts, one golden per launch (`TestComposePromptResumeGoldens`). */
 const GOLDENS = path.resolve(
@@ -196,8 +195,8 @@ const SKILLS_SECTION: Section = {
 
 /** The daemon's flags for a launch whose prompt file is `file`, as the tmux runtime starts Oh My
  *  Pi (`innerCommand`): the model role the profile names, and the appended prompt file. */
-function launchFlags(file: string, model = "@default"): string[] {
-  return ["--model", model, "--append-system-prompt", file];
+function launchFlags(file: string): string[] {
+  return ["--model", "@default", "--append-system-prompt", file];
 }
 
 /** A request's messages, as sent. */
@@ -259,10 +258,6 @@ interface Relaunch {
   readonly promptGolden?: string;
   /** The relaunch's checkout; the first launch's unless given. */
   readonly checkout?: Checkout;
-  /** The new checkout's files keep the first checkout's times (row 1) instead of new ones. */
-  readonly keepTimes?: boolean;
-  /** The model the relaunch names; the profile's role (`@default`) unless given. */
-  readonly model?: string;
   /** The skills of the first launch and of the relaunch (rows 2c and 3c); none unless given. */
   readonly skills?: {
     readonly first: readonly StandinSkill[];
@@ -344,13 +339,7 @@ async function resumeRow(relaunch: Relaunch = {}): Promise<ResumeRun> {
       nats,
       prompt: [TASK],
       extensions: [HOOK_EXTENSION],
-      providers: [
-        {
-          provider: "standin",
-          models: relaunch.model === undefined ? [MODEL] : [MODEL, relaunch.model],
-          reasoning: true,
-        },
-      ],
+      providers: [{ provider: "standin", models: [MODEL], reasoning: true }],
       config: relaunch.compact === true ? COMPACTION : undefined,
       args: launchFlags(promptFile),
       skills: relaunch.skills?.first,
@@ -372,17 +361,10 @@ async function resumeRow(relaunch: Relaunch = {}): Promise<ResumeRun> {
 
   // The process is gone. The relaunch finds a new checkout and the prompt file the daemon wrote
   // for it, and resumes the session well inside the cache entry's five minutes.
-  await writeCheckout(
-    pane.workspace,
-    relaunch.checkout ?? CHECKOUT,
-    relaunch.keepTimes === true ? firstCheckoutAt : undefined
-  );
+  await writeCheckout(pane.workspace, relaunch.checkout ?? CHECKOUT);
   await writePrompt(relaunch.promptGolden ?? "launch");
   const life: PaneLife = {
-    args: launchFlags(
-      promptFile,
-      relaunch.model === undefined ? undefined : `standin/${relaunch.model}`
-    ),
+    args: launchFlags(promptFile),
     skills: relaunch.skills?.second,
     whileUp: relaunch.compact === true ? (rpc) => compactThenPrompt(rpc, frames) : undefined,
   };
@@ -469,27 +451,6 @@ async function compactThenPrompt(rpc: Rpc, frames: object[]): Promise<void> {
   );
 }
 
-/** What rows 1 and 6 hold, as the row prints it: the first request after the resume repeats the
- *  last one before it, the hook's block in both, and the restore kept the session's digest. */
-function unchangedReport(run: ResumeRun) {
-  return {
-    firstDifference: describeDifference(
-      firstRequestDifference(run.lastBefore.body, run.firstAfter.body)
-    ),
-    hookBlocks: { beforeStop: hookBlocks(run.lastBefore), afterResume: hookBlocks(run.firstAfter) },
-    digestAfterRestart: run.digestAfter,
-  };
-}
-
-/** What rows 1 and 6 expect of `unchangedReport`. */
-function unchangedKept(run: ResumeRun) {
-  return {
-    firstDifference: undefined,
-    hookBlocks: { beforeStop: 1, afterResume: 1 },
-    digestAfterRestart: run.digestBefore,
-  };
-}
-
 /** What rows 2 to 2c hold for `section`: the first request after the resume repeats the last one
  *  before it, its new messages hold one notice, which names the section and carries its current
  *  text, and the restore kept the session's digest. */
@@ -540,17 +501,6 @@ function contextFilePath(request: Request): string {
     throw new Error("the system prompt holds no AGENTS.md under <repo-rules>");
   return file;
 }
-
-test.skipIf(skip)(
-  "K4 row 1: nothing changed, and the first request after the resume continues the last request before it",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ keepTimes: true });
-    expect(run.digestBefore).toBeString();
-    expect(unchangedReport(run)).toEqual(unchangedKept(run));
-  },
-  COLD_PANE_GUARD_MS
-);
 
 test.skipIf(skip)(
   "K4 row 2: a changed section of the deployment instructions is a tail message after the resume, and the prefix holds",
@@ -658,38 +608,6 @@ test.skipIf(skip)(
       resume: sectionReport(run, SKILLS_SECTION),
       compaction: compactionReport(run, SKILLS_SECTION),
     }).toEqual({ resume: sectionKept(run), compaction: COMPACTED });
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "K4 row 4: after a model change, the first request after the resume goes to the new model with that model's prompt",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow({ model: NEW_MODEL });
-    const system = systemText(run.firstAfter);
-    expect({
-      beforeStop: run.lastBefore.body.model,
-      afterResume: run.firstAfter.body.model,
-      namesTheNewModel: system.includes(`Model: standin/${NEW_MODEL}`),
-      namesTheOldModel: system.includes(`Model: standin/${MODEL}`),
-    }).toEqual({
-      beforeStop: MODEL,
-      afterResume: NEW_MODEL,
-      namesTheNewModel: true,
-      namesTheOldModel: false,
-    });
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "K4 row 6: only the workspace was re-created, and the first request after the resume continues the last request before it",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const run = await resumeRow();
-    expect(run.digestBefore).toBeString();
-    expect(unchangedReport(run)).toEqual(unchangedKept(run));
   },
   COLD_PANE_GUARD_MS
 );

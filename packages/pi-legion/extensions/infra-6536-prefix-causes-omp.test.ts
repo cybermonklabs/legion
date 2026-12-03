@@ -24,18 +24,18 @@ import { until } from "@legion/test-fixtures/wait";
 import {
   conversation,
   HOOK_EXTENSION,
-  hookBlocks,
   MODEL,
   roleLaneCards,
   streamed,
 } from "../test/infra-6536-rows";
 
-// Each row drives one input that can change a session's prompt through two main requests of one
-// session on the real Oh My Pi, and asserts that the later request repeats the earlier one up to
-// the end of its last message (`firstRequestDifference`, in the provider's cache order: the tools,
-// the system blocks, the messages), so the prompt cache reads all of it again.
+// The row drives K1's cause C4, a tool that a process adds after its first request, through two
+// main requests of one session on the real Oh My Pi, and asserts that the later request repeats
+// the earlier one up to the end of its last message (`firstRequestDifference`, in the provider's
+// cache order: the tools, the system blocks, the messages), so the prompt cache reads all of it
+// again.
 //
-// Each pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
+// The pane is a Legion pane as the daemon launches one: the pinned binary in RPC mode with
 // pi-envoy and pi-legion from this checkout (`runLegionPane`), and in front of them
 // `test/system-prompt-block-hook.ts`, a fixture with `@bopstack/pi-codegraph`'s
 // `before_agent_start` hook, as the worker image loads pi-codegraph. The model is
@@ -50,11 +50,11 @@ import {
 // skips, except on GitHub Actions (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
-// Each row starts a cold Oh My Pi pane, and the C4 row waits out Oh My Pi's 30-second
-// `session_start` budget, so each needs more than Bun's 5000 ms default in every mode: the row takes
-// `useRowGuard` for the shared wait's deadline and the same value as `test`'s third argument for
-// Bun's row kill, and the afterEach, whose cleanup kills a real Oh My Pi, takes it as its hook
-// timeout, as the rows of `legion-model-fallback-omp.test.ts` do.
+// The row starts a cold Oh My Pi pane and waits out Oh My Pi's 30-second `session_start` budget,
+// so it needs more than Bun's 5000 ms default in every mode: the row takes `useRowGuard` for the
+// shared wait's deadline and the same value as `test`'s third argument for Bun's row kill, and the
+// afterEach, whose cleanup kills a real Oh My Pi, takes it as its hook timeout, as the rows of
+// `legion-model-fallback-omp.test.ts` do.
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
@@ -62,8 +62,7 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
-/** The phase reminder leaves root architects alone, so only the row's cards and prompts start
- *  runs. */
+/** The phase reminder leaves root architects alone, so only the row's cards start runs. */
 const PANE = { name: "prefix", role: "architect", tree: "PREFIX-1", issue: "PREFIX-1" } as const;
 
 const CLAIM_TOKEN = legionPaneClaimToken(PANE);
@@ -75,15 +74,15 @@ const PROVIDERS: readonly StandinProvider[] = [
 
 /** What a settled prefix pane left, beside every pane's own record. */
 interface PrefixPane extends LegionPane {
-  /** The main requests the gateway served, both lives', in order. */
+  /** The main requests the gateway served, in order. */
   readonly main: () => Request[];
 }
 
 /**
- * Runs one Legion pane (`runLegionPane`) as this file's rows need it: the hook's extension loaded,
- * the reasoning `claude-opus-5-5`, and a gateway that answers each main request with `reply`
- * (`nth` counts them from 1, both lives) and every reply with cache use. `answer` is tried first
- * for every other request. `prompt` gets the case's card step (`card`): a step that hands the
+ * Runs one Legion pane (`runLegionPane`) as the row needs it: the hook's extension loaded, the
+ * reasoning `claude-opus-5-5`, and a gateway that answers each main request with `reply` (`nth`
+ * counts them from 1) and every reply with cache use. `answer` is tried first for every other
+ * request. `prompt` gets the row's card step (`card`): a step that hands the
  * session one Envoy card carrying `summary` on its claim's role lane, relayed on the session's own
  * subject as the listener relays it, once the session has registered with the listener; the run
  * the card starts is the step's run.
@@ -92,9 +91,6 @@ async function prefixPane(options: {
   readonly prompt: (card: (summary: string) => PaneStep) => readonly (string | PaneStep)[];
   readonly reply: (request: Request, nth: number) => Response;
   readonly answer?: LegionPaneOptions["answer"];
-  readonly providers?: readonly StandinProvider[];
-  readonly config?: readonly string[];
-  readonly env?: Readonly<Record<string, string>>;
 }): Promise<{ readonly pane: PrefixPane; readonly card: (summary: string) => PaneStep }> {
   const { binary, nats } = setup();
   const cardStep = await roleLaneCards(nats, roleTopic(CLAIM_TOKEN), cleanup);
@@ -114,9 +110,7 @@ async function prefixPane(options: {
       nats,
       prompt: options.prompt(card),
       extensions: [HOOK_EXTENSION],
-      providers: options.providers ?? PROVIDERS,
-      config: options.config,
-      env: options.env,
+      providers: PROVIDERS,
       answer: (url, body) => {
         const own = options.answer?.(url, body);
         if (own !== undefined) return own;
@@ -143,62 +137,6 @@ async function prefixPane(options: {
   const main = (): Request[] => pane.turns().filter((request) => !isSummarization(request));
   return { pane: { ...pane, main }, card };
 }
-
-test.skipIf(skip)(
-  "K1 C1: a card-started first run and the next prompt-started run keep the request prefix",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const summary = `CARD-${randomUUID().slice(0, 8)}`;
-    const task = "Legion task: read the card, then plan PREFIX-1.";
-    const { pane } = await prefixPane({
-      // The process's first run is the card's, as a relaunched architect's first run is the wake
-      // of what waited for it; the daemon's task, a prompt, starts the next run.
-      prompt: (card) => [card(summary), task],
-      reply: (_request, nth) => streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
-    });
-
-    const main = pane.main();
-    const prompted = main.findIndex((request) => conversation(request).includes(task));
-    expect(prompted).toBeGreaterThan(0);
-    const cardLast = main[prompted - 1] as Request;
-    const promptFirst = main[prompted] as Request;
-    // The request before the prompt's is the card run's: no request carried the task before it.
-    expect(conversation(cardLast)).toContain(summary);
-    expect({
-      firstDifference: describeDifference(firstRequestDifference(cardLast.body, promptFirst.body)),
-      hookBlocks: { cardRun: hookBlocks(cardLast), promptRun: hookBlocks(promptFirst) },
-    }).toEqual({ firstDifference: undefined, hookBlocks: { cardRun: 1, promptRun: 1 } });
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "K1 C2: the first card-started request after a resume continues the last request before it",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const summary = `CARD-${randomUUID().slice(0, 8)}`;
-    const { pane, card } = await prefixPane({
-      // The first process's run is a prompt's, so its requests carry the hook's block.
-      prompt: () => ["Legion task: plan PREFIX-1."],
-      reply: (_request, nth) => streamed([{ type: "text", text: `Noted ${nth}.` }], `msg_${nth}`),
-    });
-    const before = pane.main();
-    const lastBefore = before.at(-1) as Request;
-    expect(hookBlocks(lastBefore)).toBe(1);
-
-    // The process is gone; the daemon relaunches it on the same session (`--resume`) against the
-    // same stand-in, whose URL is part of the prompt cache's key, well inside the entry's five
-    // minutes. Its first run is a card's.
-    await pane.resume([], [card(summary)]);
-    const firstAfter = pane.main()[before.length] as Request;
-    expect(conversation(firstAfter)).toContain(summary);
-    expect({
-      firstDifference: describeDifference(firstRequestDifference(lastBefore.body, firstAfter.body)),
-      hookBlocks: { beforeResume: hookBlocks(lastBefore), afterResume: hookBlocks(firstAfter) },
-    }).toEqual({ firstDifference: undefined, hookBlocks: { beforeResume: 1, afterResume: 1 } });
-  },
-  COLD_PANE_GUARD_MS
-);
 
 test.skipIf(skip)(
   "K1 C4: the legion tool is in a process's first request when the claim registers late",

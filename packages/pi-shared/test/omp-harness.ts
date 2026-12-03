@@ -765,7 +765,7 @@ export interface StandinSkill {
  * (`scanSkillsFromDir`, discovery/helpers.ts), then `body`. The directory is written afresh at each
  * call, so a skill an earlier call wrote and `skills` leaves out is gone.
  */
-export function writeStandinSkills(home: string, skills: readonly StandinSkill[]): void {
+function writeStandinSkills(home: string, skills: readonly StandinSkill[]): void {
   const directory = path.join(home, ".omp", "agent", "skills");
   rmSync(directory, { recursive: true, force: true });
   for (const { name, description, body = "" } of skills) {
@@ -1335,7 +1335,7 @@ export function isSkillHint(request: Request): boolean {
 }
 
 /** The text of each system prompt block, or the whole prompt when it is a string. */
-export function systemBlocks(request: Request): string[] {
+function systemBlocks(request: Request): string[] {
   const system = request.body.system;
   if (typeof system === "string") return [system];
   if (!Array.isArray(system)) return [];
