@@ -91,15 +91,16 @@ func (e *fixEnd) planAndGate(first phase.Phase, steps ...string) {
 	r := e.at()
 	r.t.Helper()
 	artifact := r.givePlan(steps...)
+	r.markRunFixesCI(e.key, true)
 	r.fact("plan-registered", "%s's plan.md %s takes steps %q", e.key, artifact, strings.Join(steps, " "))
 	r.openGate(first)
 }
 
 // testerAloneAndGate is the plan of one task whose one step is the tester's, and the person
 // approving the spec, after which the task stands in testing. The registration route refuses a
-// task with no implementer step in this release (plan.Supported), so the owner's plan.md is put in
-// Dispatch and its rows are written into the daemon's store as the route's fact writes an owner's
-// plan (the engine's writeVersion): they stand for a stored plan the route cannot write.
+// task with no implementer step (plan.Supported), so the owner's plan.md is put in Dispatch and
+// its rows are written into the daemon's store as the route's fact writes an owner's plan (the
+// engine's writeVersion): they stand for a stored plan the route cannot write.
 func (e *fixEnd) testerAloneAndGate() {
 	r := e.at()
 	r.t.Helper()
@@ -114,6 +115,7 @@ func (e *fixEnd) testerAloneAndGate() {
 	}); err != nil {
 		r.t.Fatalf("write the plan rows of %s's tester alone: %v", e.key, err)
 	}
+	r.markRunFixesCI(e.key, true)
 	r.fact("plan-seeded", "%s's plan.md %s takes the step tester alone, its rows written into the daemon's store", e.key, artifact)
 	r.openGate(phase.Testing)
 }

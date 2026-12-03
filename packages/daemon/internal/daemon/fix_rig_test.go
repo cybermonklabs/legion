@@ -164,15 +164,23 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 		r.worker(claim.RoleArchitect)
 	}
 	r.on(r.issues[0].key)
-	// While takeFirstPlan marks no run, each rig marks its own runs, so the daemon's end-to-end
-	// tests of the fix run the fix's code while main, where nothing is
-	// marked, opens no fix (fix_beside_review_test.go's control-no-fix-flag writes the mark the
-	// other way for one issue of its run).
-	for _, issue := range r.issues {
-		r.exec(`update plan_tasks set fixes_ci = true where issue = $1`, issue.key)
-	}
 	r.watch = r.startWatch()
 	return r
+}
+
+// markRunFixesCI sets fixes_ci on every plan_tasks row of key that currently holds !fixes, and
+// fails the test when no row changes: each run below ON is marked after its plan rows exist, and
+// each unmarked control flips a marked row back to false.
+func (r *fixRig) markRunFixesCI(key string, fixes bool) {
+	r.t.Helper()
+	tag, err := r.st.Pool().Exec(context.Background(), `update plan_tasks set fixes_ci = $2 where issue = $1 and fixes_ci = $3`,
+		key, fixes, !fixes)
+	if err != nil {
+		r.t.Fatalf("set fixes_ci = %t on %s's plan_tasks: %v", fixes, key, err)
+	}
+	if tag.RowsAffected() == 0 {
+		r.t.Fatalf("set fixes_ci = %t on %s's plan_tasks: changed 0 rows", fixes, key)
+	}
 }
 
 // awaitDispatchStream waits for Dispatch to have made the notification stream, which it does in
@@ -581,18 +589,6 @@ func (r *fixRig) dispatchIssue() (string, *time.Time) {
 		r.t.Fatalf("read %s in Dispatch's database: %v", r.key, err)
 	}
 	return status, closed
-}
-
-// dispatchHead is the head row Dispatch holds of the walk's pull request: its head, its state and
-// the issue it is attributed to, "" for none.
-func (r *fixRig) dispatchHead() (head, state, issue string) {
-	r.t.Helper()
-	err := r.dispatchDB.QueryRow(context.Background(), `select head_sha, state, coalesce(issue_key, '') from pull_request_heads
-		where repo = $1 and number = $2`, liveRepo, r.number).Scan(&head, &state, &issue)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		r.t.Fatalf("read Dispatch's head of %s#%d: %v", liveRepo, r.number, err)
-	}
-	return head, state, issue
 }
 
 // readout is what a wait that never came could read: the issue, its pull request and its states
