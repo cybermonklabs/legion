@@ -1604,19 +1604,30 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			values ('acme/widgets', 81, 'head-81')`)
 		seed(t, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
 			values ('acme/widgets', 81, 'head-81', '{}'::jsonb, '{}')`)
+		seed(t, `insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
+			values ('acme/widgets', 'head-81', 8102, 'success', 'Merge window', 'sha-81', now())`)
+		seed(t, `insert into merge_window_passes (repo) values ('acme/widgets')`)
+		seed(t, `insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha)
+			values ('installation-81', now(), 'acme/widgets', 'head-81')`)
+		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at)
+			values ('acme/widgets', 81, nextval('pull_request_link_read_generations'), now())`)
 		const windowRows = `select (select count(*) from merge_window_repositories where repo = 'acme/widgets')
 			+ (select count(*) from merge_window_merge_groups where repo = 'acme/widgets' and head_sha = 'group-81')
 			+ (select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 81)
 			+ (select count(*) from pull_request_window_facts where repo = 'acme/widgets' and number = 81)
-			+ (select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 81)`
+			+ (select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 81)
+			+ (select count(*) from merge_window_verdicts where repo = 'acme/widgets' and head_sha = 'head-81')
+			+ (select count(*) from merge_window_passes where repo = 'acme/widgets')
+			+ (select count(*) from merge_window_post_attempts where repo = 'acme/widgets' and head_sha = 'head-81')
+			+ (select count(*) from pull_request_link_reads where repo = 'acme/widgets' and number = 81)`
 		if read := countAs(t, bobSees, windowRows); read != 0 {
 			t.Errorf("bob, an unlisted open viewer while HUSH is private, reads %d of HUSH's merge-window rows, want none", read)
 		}
-		if read := countAs(t, aliceSees, windowRows); read != 5 {
-			t.Errorf("alice, who sees HUSH, reads %d of HUSH's merge-window rows, want all 5", read)
+		if read := countAs(t, aliceSees, windowRows); read != 9 {
+			t.Errorf("alice, who sees HUSH, reads %d of HUSH's merge-window rows, want all 9", read)
 		}
-		if read := countAs(t, personViewer(t, w.database, rlsGrouped), windowRows); read != 5 {
-			t.Errorf("lena, a limited member HUSH lists, reads %d of HUSH's merge-window rows, want all 5", read)
+		if read := countAs(t, personViewer(t, w.database, rlsGrouped), windowRows); read != 9 {
+			t.Errorf("lena, a limited member HUSH lists, reads %d of HUSH's merge-window rows, want all 9", read)
 		}
 	})
 
