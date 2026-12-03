@@ -395,8 +395,18 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // walks a seed with the word and without it, under both plan-cache modes, and holds the two to the
 // same rows). The documents a pass of rule 1 marks are the same, so a build of either text beside
 // the other reads rule 1's cursors, horizons and marks as its own rightly.
+//
+// It moved once more, from c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, when
+// the graph tuple append took a bound of its own past the role's default statement_timeout
+// (graphstore.appendStatementTimeout): refs.CommentWrite.Queue now sends, around its append, the
+// statements that keep the bound in force, set the append's and give the kept one back
+// (store.SaveStatementTimeout, store.StatementTimeoutConfig, store.RestoreStatementTimeout). Each
+// sets a setting of the transaction and reads and writes no row, and the append between them is
+// the same statement (graphstore's TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack
+// holds its bound and the one given back); with those three left out, the statements give
+// c5a0294e… again, so no row moves in or out of what a pass owes.
 var markingStatementDigests = map[int]string{
-	1: "c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3",
+	1: "d7a6cb5789b3741d72668e777edbd12b54c9c922d5a544fe950319393ecad520",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
