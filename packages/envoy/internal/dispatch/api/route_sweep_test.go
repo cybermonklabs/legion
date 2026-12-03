@@ -93,8 +93,10 @@ type sweepSocketCall struct {
 	hidden, listed, missing sweepSocketTarget
 	// hiddenWrite is a change of the hidden target, made once both subscribe, and witness a later
 	// change of the listed one, which both are shown: the ordering witness, so no subtest waits on
-	// silence or a timeout.
-	hiddenWrite, witness func(t *testing.T)
+	// silence or a timeout. Each answers the marker its frame holds. A Legion view's row and the
+	// document socket's have neither: the subscription of the listed target, made after the
+	// hidden one, is a Legion view's witness, and a room's refusal is its upgrade's answer.
+	hiddenWrite, witness func(t *testing.T) string
 }
 
 // sweepSocketRow is one socket row's builder: a function of the world.
@@ -102,10 +104,10 @@ type sweepSocketRow func(t *testing.T, w *sweepWorld) sweepSocketCall
 
 // sweepSockets is the socket row of each view GET /ws/live serves (live_frames.go's views:
 // deliveryLiveKinds and the server's liveKinds), keyed by the view's kind, and of the document
-// socket, keyed "GET /ws/doc/{room}". The inventory fails for each view or socket it does not hold,
-// for each row whose call names no control credential or no missing twin, and for each key that is
-// neither.
-var sweepSockets = map[string]sweepSocketRow{}
+// socket, keyed "GET /ws/doc/{room}" (sweepSocketBuilders, route_sweep_sockets_test.go). The
+// inventory fails for each view or socket it does not hold, for each row whose call names no
+// control credential or no missing twin, and for each key that is neither.
+var sweepSockets = sweepSocketBuilders()
 
 // sweepDocumentSocketPattern is the document socket's mount, which register mounts where
 // Deps.Docs serves HTTP, as a deployment's document service does (docs.Service).
@@ -264,14 +266,21 @@ func sweepNamesAMount(table sweepMountTable, key string) bool {
 // LIST and not TGT (plan A1, A2, C2). Its subtests are the inventory, which lists every mount and
 // socket view from the code and fails for each one the sweep does not call with a control and a
 // missing twin, and for each reader, item kind, parent chain of INFRA-7285's check c-reader-rows
-// and row-security class the world does not hold; and the sight, which proves on the world, before
+// and row-security class the world does not hold; the sight, which proves on the world, before
 // any route runs, that each reader reads each LIST control and no hidden item and that each
-// control credential reads its items. The inventory's mount part reads no database, and runs
-// before any world is seeded.
+// control credential reads its items; the mounts, a subtest of each mount for each reader, by
+// family (sweepMountRows); and the sockets, a subtest of each view of GET /ws/live and of the
+// document socket (sweepSocketRows). The inventory's mount part reads no database, and runs
+// before any world is seeded. The test logs what it does not compare (sweepUncompared).
 func TestNoRouteGivesAReaderAPrivateProjectItMayNotSee(t *testing.T) {
 	t.Parallel()
+	for _, field := range sweepUncompared {
+		t.Logf("not compared: %s: %s", field.path, field.reason)
+	}
 	t.Run("inventory", sweepInventory)
 	t.Run("sight", sweepSight)
+	t.Run("mounts", sweepMountRows)
+	t.Run("sockets", sweepSocketRows)
 }
 
 // sweepInventory is the inventory subtest (plan A1).

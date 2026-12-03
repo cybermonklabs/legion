@@ -229,6 +229,9 @@ type sweepWorld struct {
 	secrets *tourSecretsBroker
 	// listener is the mutable Envoy listener behind sweepListener, for subscriber setups.
 	listener *fakeListener
+	// stream is the agent conversation relay the server watches sessions through, which the agent
+	// view of the live socket reads.
+	stream *agentstream.Memory
 	// tour is the routeTour adapter backed by this world, steered at TGT and sweepTargetSession.
 	tour *routeTour
 	// runs is the id of the newest deploy run a GET that writes was made fresh for
@@ -293,6 +296,7 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 		tourGH:   &tourGitHub{answers: map[string]http.HandlerFunc{}},
 		secrets:  newSweepSecretsBroker(t),
 		listener: listener,
+		stream:   agentstream.NewMemory(),
 	}
 	world.runs.Store(sweepFreshRuns)
 	if full {
@@ -304,7 +308,7 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 		app:               sweepGitHubApp(),
 		githubAPIBase:     world.serveGitHub(t),
 		agentSecretsURL:   world.secrets.server.URL,
-		agentStream:       agentstream.NewMemory(),
+		agentStream:       world.stream,
 		testHooks:         options.testHooks,
 		legionStatusScope: options.legionStatusScope,
 		oidc:              options.oidc,
