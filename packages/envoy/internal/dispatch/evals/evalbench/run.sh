@@ -160,8 +160,8 @@
 # median (lib.ts's interleaveRows); a case no pair completes prints a FAIL line, which fails the
 # step.
 #
-# capture-base is k22's capture at the base head (legion/INFRA-978 82380570f8) over the
-# one-project fixture: once the consumers have caught up, GET /api/v1/delivery/timeline for the 84
+# capture-base is k22's capture at the base, main at the commit this head last merged from main,
+# over the one-project fixture: once the consumers have caught up, GET /api/v1/delivery/timeline for the 84
 # days before EVALBENCH_NOW, written to EVALBENCH_BASE_TIMELINE. pages is k22's read at this head
 # over the same fixture: once the consumers have caught up, evalbench/timelinepages reads the
 # project's timeline page by page and compares the union with that capture.

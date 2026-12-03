@@ -492,7 +492,7 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history pro
 	// Each pull request names its issue as the attribution read would (its title's key) and no
 	// trailer: its trailer keys are '{}', as legionseed writes them, since a server reads again
 	// from GitHub every row whose trailer keys are null. The copy names the two trailer columns
-	// only where the database holds them (holdsTrailerKeys): the base head 82380570f8 holds neither.
+	// only where the database holds them (holdsTrailerKeys).
 	columns := []string{"repo", "number", "title", "url", "author", "created_at", "merged_at", "first_commit_at",
 		"merge_commit_sha", "additions", "deletions", "rework", "issue_key", "sessions", "partial",
 		"attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys", "attribution_commit_keys"}
@@ -572,7 +572,7 @@ func setTriggers(ctx context.Context, tx pgx.Tx, triggers [][2]string, on bool) 
 var trailerKeyColumns = []string{"attribution_body_trailer_keys", "attribution_commit_trailer_keys"}
 
 // holdsTrailerKeys is whether the database's delivery_pull_requests holds trailerKeyColumns: this
-// head's does, and the base head 82380570f8's does not.
+// head's does, and so does main at the commit this head merges; a base from before them does not.
 func holdsTrailerKeys(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var held int
 	if err := tx.QueryRow(ctx, `
@@ -613,8 +613,8 @@ func putDeliverySettings(ctx context.Context, pool *store.Pool, project string) 
 	return nil
 }
 
-// baseSettingsStatement is the base head 82380570f8's delivery.PutSettings (delivery/store.go
-// there) on an empty store: the one delivery_settings row, which that head's delivery routes read
+// baseSettingsStatement is the base's delivery.PutSettings (delivery/store.go of main at the commit
+// this head merges) on an empty store: the one delivery_settings row, which that head's delivery routes read
 // (delivery.GetSettings), written here as a statement so the load does not rest on a writer this
 // head drops with the table.
 const baseSettingsStatement = `

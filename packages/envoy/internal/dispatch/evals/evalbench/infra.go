@@ -428,10 +428,11 @@ func planEvents(spec Spec, history projectHistory) []plannedEvent {
 // no repository mapping.
 //
 // The legion_settings row is written by legionSettingStatement, not legion.PutSettings: this
-// head's PutSettings also resets the project's row of legion_event_cursors, a table the base head
-// 82380570f8 lacks, which the one-project fixture loads at k22's base half. On a store with no
-// cursor row that reset writes nothing, and the server that migrated the store has stopped, so no
-// listener misses the notify it sends: the row is the whole effect of PutSettings here.
+// head's PutSettings also resets the project's row of legion_event_cursors, a table a base from
+// before the Legion events (such as 82380570f8) lacks, so the plain insert loads a database of
+// either. On a store with no cursor row that reset writes nothing, and the server that migrated
+// the store has stopped, so no listener misses the notify it sends: the row is the whole effect
+// of PutSettings here.
 func writeProject(ctx context.Context, pool *store.Pool, spec Spec, fixture projectFixture) (projectHistory, error) {
 	history := planIssues(spec, fixture)
 	if _, err := pool.Exec(ctx, `
@@ -462,8 +463,8 @@ func writeProject(ctx context.Context, pool *store.Pool, spec Spec, fixture proj
 }
 
 // legionSettingStatement is the insert of a project's first Legion setting that both heads'
-// legion.PutSettings run on a store with no setting (legion/store.go, at this head and at
-// 82380570f8).
+// legion.PutSettings run on a store with no setting (legion/store.go, at this head and at main at
+// the commit this head merges).
 const legionSettingStatement = `
 	insert into legion_settings (project, state_url, created_by, updated_at) values ($1, $2, $3, now())`
 

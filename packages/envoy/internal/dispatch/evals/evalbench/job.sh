@@ -76,8 +76,8 @@
 #
 # With EVALBENCH_ONE_PROJECT=1, head and base load the one-project fixture of k22 and k24
 # (evalbench's -one-project: INFRA alone, its pull requests in two repositories) and run k22's
-# halves in place of their measurement: base, at EVALBENCH_BASE=82380570f8 (legion/INFRA-978, the
-# base the checks name), captures GET /api/v1/delivery/timeline for the 84 days before the
+# halves in place of their measurement: base, at EVALBENCH_BASE, the pull request's base (main at
+# the commit this head last merged from main), captures GET /api/v1/delivery/timeline for the 84 days before the
 # history's end into EVALBENCH_BASE_TIMELINE (run.sh's capture-base), outside the repository; head
 # reads the project's timeline page by page and compares the union with that capture (run.sh's
 # pages, evalbench/timelinepages). One EVALBENCH_NOW and one EVALBENCH_SEED for the two runs give

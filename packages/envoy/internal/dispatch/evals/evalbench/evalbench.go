@@ -37,8 +37,9 @@
 // repositories, the deploy repository and one other (oneproject.go), so the Repository facet has
 // a value whose number differs from the unfiltered one; no smaller project and no reading. Its
 // delivery settings take the shape the database holds: the project's own settings at this head,
-// the one delivery_settings row at the base head 82380570f8 (legion/INFRA-978), so the same load
-// fills a database of either head with the same rows. Load checks, once the rows are written,
+// the one delivery_settings row in a base with no project_delivery_settings (main at the commit
+// this head last merged from main, k22's base), so the same load fills a database of either head
+// with the same rows. Load checks, once the rows are written,
 // that every pull request, deploy and run is in the base's population and counts for INFRA, and
 // that the window of the first paint holds merged pull requests of both repositories
 // (CheckOneProject).
@@ -192,7 +193,7 @@ func load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	case spec.Now.IsZero():
 		return nil, nil, errors.New("name the moment the history ends")
 	case spec.Base && spec.OneProject:
-		return nil, nil, errors.New("-one-project writes into a database of this head or of the base head 82380570f8, and -base into one of the base, main at the commit this head merges: name one")
+		return nil, nil, errors.New("-one-project writes the one-project fixture into a database of this head or of the base, and -base the full fixture with no reading into one of the base, main at the commit this head merges: name one")
 	case spec.OneProject && spec.K14:
 		return nil, nil, errors.New("-one-project writes INFRA alone, and -k14 adds two projects to the full fixture: name one")
 	case spec.readings() && spec.BuiltBy == "":
@@ -207,8 +208,9 @@ func load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 			return nil, nil, err
 		}
 	}
-	// The one-project fixture writes no table the base head 82380570f8 lacks, so it reads no
-	// head off the schema.
+	// The one-project fixture writes no table the base, main at the commit this head merges,
+	// lacks, and takes the shape the database holds where the two heads differ (putDeliverySettings,
+	// holdsTrailerKeys), so it reads no head off the schema.
 	var lacks []string
 	if !spec.OneProject {
 		var err error
@@ -342,8 +344,8 @@ func checkEmpty(ctx context.Context, pool *store.Pool) error {
 // resetConsumers deletes what the consumers of the loaded feeds committed over the empty store
 // (Load): the Legion facts consumer's cursors and project marks, and the day-row refresher's
 // cursors, walks, serving records, rebuilds with their staging, and the rules its rows stand built
-// under (eval_days_rules, or eval_days_settings at the base head 82380570f8, which the one-project
-// fixture loads), and the stored figures it folded, with the marks of their stale cuts, whose mark
+// under (eval_days_rules, which a base with no eval registry does not hold, the one-project
+// fixture's base among them), and the stored figures it folded, with the marks of their stale cuts, whose mark
 // of a project's built figures would otherwise survive its walks. It then writes the keyword
 // fill's cursor as caught up with the loaded log (keywordFillCaughtUpQuery). Each statement names
 // its table, so the item-row census (api's TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus) reads

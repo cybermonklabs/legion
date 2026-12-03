@@ -10,7 +10,8 @@ import (
 )
 
 // The one-project fixture (Spec.OneProject) is the one the Evals tab's checks k22 and k24 read
-// beside the base head 82380570f8 (dispatch://INFRA-2918, T27). The base's delivery timeline and
+// beside the base, main at the commit this head last merged from main (dispatch://INFRA-2918,
+// T27, and the architect's ruling of comment 7465bc2b-36d2-436d-8910-110cc0e116d3). The base's delivery timeline and
 // measures answer the whole deployment, and this head's project routes answer one project, so the
 // two agree only where everything the base reads counts for one project: INFRA alone, one deploy
 // repository, and every pull request, deploy and run in the base's population (an author of the

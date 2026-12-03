@@ -20,11 +20,10 @@
 # recompute under INFRA-2916's write drive, k4 with TEN_TIMES=0 and k19 with TEN_TIMES=1; each
 # case measures the host's Lighthouse BenchmarkIndex first and judges its browser times at an
 # index of 1500, by INFRA-979's ruling, as run.sh's header says)
-# or k22 (job.sh base over the one-project fixture at the base the checks name, legion/INFRA-978
-# 82380570f8, which captures its timeline to /scratch/base-timeline.json, then job.sh head over
-# the same fixture, which compares this commit's pages with that capture). BASE is the base: main
-# at the commit COMMIT merges, `git merge-base <COMMIT> origin/main`, which base mode builds and
-# loads.
+# or k22 (job.sh base over the one-project fixture at BASE, the pull request's base, which captures
+# its timeline to /scratch/base-timeline.json, then job.sh head over the same fixture, which
+# compares this commit's pages with that capture). BASE is the base: main at the commit COMMIT
+# merges, `git merge-base <COMMIT> origin/main`, which base mode builds and loads.
 #
 # For k28, start the seeded server again on a test database with log_destination=jsonlog and
 # log_min_duration_statement=0. Before opening a page, run `measure items -database-file <file>
@@ -260,7 +259,6 @@ spec:
         - {name: COMMIT, value: "${COMMIT}"}
         - {name: MODE, value: "${MODE}"}
         - {name: BASE, value: "${BASE}"}
-        - {name: ONE_PROJECT_BASE, value: &one-project-base "82380570f8dcebb7281fc54d7350c6794886dc98"}
         volumeMounts:
         - {name: scratch, mountPath: /scratch}
         command: ["/bin/bash", "-c"]
@@ -273,8 +271,7 @@ spec:
           git fetch --depth 1 origin "$COMMIT"
           git checkout --detach "$COMMIT"
           case "$MODE" in
-            base) git fetch --depth 1 origin "$BASE" ;;
-            k22) git fetch --depth 1 origin "$ONE_PROJECT_BASE" ;;
+            base | k22) git fetch --depth 1 origin "$BASE" ;;
           esac
           echo "MARK checkout $(git rev-parse HEAD)"
         resources:
@@ -316,7 +313,6 @@ spec:
         - {name: COMMIT, value: "${COMMIT}"}
         - {name: MODE, value: "${MODE}"}
         - {name: BASE, value: "${BASE}"}
-        - {name: ONE_PROJECT_BASE, value: *one-project-base}
         - {name: EVALBENCH_SCALE, value: "${SCALE}"}
         - {name: EVALBENCH_TEN_TIMES, value: "${TEN_TIMES}"}
         - {name: EVALBENCH_PAINT_RUNS, value: "${PAINT_RUNS}"}
@@ -355,7 +351,7 @@ spec:
             # k22's two halves: the base's capture over the one-project fixture, then this head's
             # pages over the same fixture compared with it, each in a work directory of its own.
             {
-              EVALBENCH_WORK=/scratch/work-base EVALBENCH_SOURCE=/scratch/src EVALBENCH_COMMIT="$COMMIT" EVALBENCH_BASE="$ONE_PROJECT_BASE" \
+              EVALBENCH_WORK=/scratch/work-base EVALBENCH_SOURCE=/scratch/src EVALBENCH_COMMIT="$COMMIT" EVALBENCH_BASE="$BASE" \
                 EVALBENCH_ONE_PROJECT=1 EVALBENCH_BASE_TIMELINE=/scratch/base-timeline.json bash "$bench/job.sh" base &&
               EVALBENCH_WORK=/scratch/work-head EVALBENCH_SOURCE=/scratch/src EVALBENCH_COMMIT="$COMMIT" \
                 EVALBENCH_ONE_PROJECT=1 EVALBENCH_BASE_TIMELINE=/scratch/base-timeline.json bash "$bench/job.sh" head
