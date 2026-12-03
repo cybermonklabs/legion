@@ -356,7 +356,12 @@ const xidHandoffNice = 19
 // to its thread, so the runtime ends that thread and none of the process's later work runs at that
 // niceness; that goroutine reports its failures to the test's, which alone may stop the test. The
 // one P is set inside the measured operation, since Measure runs its operation with idle Ps beside
-// it.
+// it. The planted sleep runs with every signal its thread can catch blocked, and the thread's mask
+// put back after it: Linux never restarts a nanosleep a signal handler interrupted, so a signal
+// that reached the thread in the sleep, such as the runtime's preemption signal, ended the sleep
+// with EINTR before the rig judged anything (envoy-go-alone job 142152832178). Blocked, the signal
+// stays pending until the sleep has slept its 8 ms; an EINTR still fails the row, since a sleep
+// resumed after one would pass a run the signal cut short.
 func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
 	// Not parallel: it measures with the xid window rig (XidTracer.Measure), which sets the whole
 	// process's GOMAXPROCS and collector for its operation and fails a test that called t.Parallel
@@ -378,9 +383,20 @@ func TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes(t *testing.T) {
 					return fmt.Errorf("lower this thread to niceness %d: %w", xidHandoffNice, err)
 				}
 				yieldBehindASpinner()
+				var all, old unix.Sigset_t
+				for i := range all.Val {
+					all.Val[i] = ^all.Val[i] // every bit, whatever the width of the set's words
+				}
+				if err := unix.PthreadSigmask(unix.SIG_BLOCK, &all, &old); err != nil {
+					return fmt.Errorf("block this thread's signals for the sleep: %w", err)
+				}
 				sleep := unix.NsecToTimespec(int64(xidPlantedSleep))
-				if err := unix.Nanosleep(&sleep, nil); err != nil {
-					return fmt.Errorf("sleep %s: %w", xidPlantedSleep, err)
+				slept := unix.Nanosleep(&sleep, nil)
+				if err := unix.PthreadSigmask(unix.SIG_SETMASK, &old, nil); err != nil {
+					return fmt.Errorf("restore this thread's signal mask: %w", err)
+				}
+				if slept != nil {
+					return fmt.Errorf("sleep %s: %w", xidPlantedSleep, slept)
 				}
 				return nil
 			})
