@@ -283,7 +283,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // lingers the tree its children then close under. A root whose tree still runs is left where it
 // stands by closeMerged, which owns that rule, and the sweep tells nobody of the wait: a restart
 // must not repeat the architect's notice, and a root can now wait for days across many boots.
-// The sweep skips merges into known non-default bases.
+// The sweep skips merges into the branches of other issues' pull requests.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -301,10 +301,13 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) || mergedIntoNonDefaultBase(*issue, pr) {
+		if err != nil || issue == nil || !awaitsMerge(*issue) {
 			if err != nil {
 				return err
 			}
+			continue
+		}
+		if pr.MergedIntoIssueBase {
 			continue
 		}
 		s, err := e.pullRequestScope(ctx, tx, *issue, *pr)

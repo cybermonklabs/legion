@@ -23,12 +23,11 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
 // kinds, and a branch row. The way back deletes the two branch-refused notices, which the release
 // before does not decode, keeps every other row of the outbox and every issue, drops the table and
-// deletes the migration's version row. The store is then exactly the store the release before
-// migrated, every embedded migration but this one, which stands above 20261202072600_task_copies,
-// and that is the store that release boots on. The rollback file says each statement runs again
-// with no error, so the block runs a second time and must leave the store as the first run left
-// it. The roll forward then applies the migration again: the table comes back, empty, and the
-// schema is the one this release migrated.
+// deletes the migration's version row. The only migration above it, 20261203030000_merged_into_issue_base,
+// is rolled back first, so the store for the release before holds every migration except those two.
+// The rollback file says each statement runs again with no error, so the branch refusals' block
+// runs a second time and must leave the store as the first run left it. The roll forward then
+// applies both migrations again: the table comes back, empty, and the schema matches the original.
 //
 // The negative controls are the block without `if exists` on its drop, whose second run fails on
 // the table the first run dropped, and the block without its delete, after which the outbox still
@@ -58,7 +57,7 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	issuesBefore := rowsAsText(t, store, issues)
 	migrated := schemaShape(t, store)
 	released := emptyStore(t)
-	migrateAllBut(t, released, branchRefusalsVersion)
+	migrateAllBut(t, released, branchRefusalsVersion, mergedIntoIssueBaseVersion)
 	releasedShape := schemaShape(t, released)
 
 	block := wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease)
@@ -67,6 +66,7 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 		t.Fatalf("the way back of %s is not one transaction:\n%s", branchRefusalsRelease, block)
 	}
 	conn := openWayBackConn(t, store)
+	runTheMergedIntoIssueBaseWayBack(t, conn)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {
 			t.Fatalf("run %d of the way back: %v", run, err)

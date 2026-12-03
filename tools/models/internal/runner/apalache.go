@@ -31,11 +31,11 @@ import (
 // Server is the run's Apalache server as the runner sees it.
 type Server interface {
 	Pid() int
-	Exited() bool                     // Whether the process has exited.
-	Exit() string                     // How it exited, once it has.
-	Tail() string                     // Its last line of output.
-	Accepts(ctx context.Context) bool // Whether a connection to its port succeeds now, within ctx.
-	Stop() *time.Duration             // Ends it and returns its CPU time, or nil where that is unknown.
+	Exited() bool
+	Exit() string
+	Tail() string
+	Accepts(ctx context.Context) bool
+	Stop() *time.Duration
 }
 
 // StartServer starts command, an Apalache server on localhost:port, and returns it once it
@@ -252,7 +252,7 @@ func (a *apalacheServer) gone(ctx context.Context, deadline time.Time, port int,
 		if proc.Accepts(waited) {
 			return "", nil
 		}
-		if err := waited.Err(); err != nil { // The probe ended with the bound, not with the server.
+		if err := waited.Err(); err != nil {
 			return "", err
 		}
 		logf(a.log, "models: %s no longer accepts a connection; stopping it\n", name)
@@ -284,7 +284,7 @@ func (a *apalacheServer) stop() {
 	if a == nil {
 		return
 	}
-	_ = a.lock(context.Background()) // No context ends this wait.
+	_ = a.lock(context.Background())
 	defer a.unlock()
 	if a.proc != nil {
 		a.discard()
