@@ -19,7 +19,7 @@ interface WordAlternative {
 
 interface Substitution {
   script: ShellScript;
-  receivesInput?: true;
+  process?: "input" | "output";
 }
 
 interface HereInput {
@@ -44,6 +44,7 @@ export interface ShellCommand {
 
 interface Pipeline {
   commands: ShellCommand[];
+  // Relative to this script; the caller decides which scripts can pair with pod rows.
   unconditional: boolean;
 }
 
@@ -200,11 +201,11 @@ class Scanner {
     let substitutions: Substitution[] | undefined;
     const parameterArm = end === "}" || end === "/";
     const readExpansions = script !== undefined && !delimiter;
-    const substitute = (close: ")" | "`", receivesInput: boolean) => {
+    const substitute = (close: ")" | "`", process?: Substitution["process"]) => {
       substitutions ??= [];
       substitutions.push({
         script: this.read(depth + 1, close),
-        ...(receivesInput && { receivesInput: true }),
+        ...(process !== undefined && { process }),
       });
       dynamic = true;
       value += UNKNOWN_WORD;
@@ -247,9 +248,9 @@ class Scanner {
         if (this.#at < source.length) this.#at++;
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         this.#at++;
-        substitute(")", process && char === ">");
+        substitute(")", process ? (char === ">" ? "output" : "input") : undefined);
       } else if (readExpansions && char === "`") {
-        substitute("`", false);
+        substitute("`");
       } else if (readExpansions && char === "$" && next === "{") {
         this.#at++;
         if (depth >= MAX_NESTING) {
@@ -329,8 +330,7 @@ class Scanner {
       if (commands.length > 0) {
         currentScript().pipelines.push({
           commands,
-          unconditional:
-            depth === 0 && blocks.length === 0 && !guarded && !compoundPrefix && !background,
+          unconditional: blocks.length === 0 && !guarded && !compoundPrefix && !background,
         });
       }
       commands = [];

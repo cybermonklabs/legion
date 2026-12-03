@@ -6,4 +6,7 @@ body: |-
   stores full run evidence for each label when `RT_STORE` is set.
   The scorer checks credential-tool words without running them, requires matching transcript
   evidence for identity reads, and fails closed on unreadable text.
+  The rig rejects relative and empty PATH entries and checks home and profile environment files
+  for broker settings before launch. The scorer reports a rig error if overlapping pod calls
+  exceed its matching limit.
 time: 2026-12-02T02:02:17Z
