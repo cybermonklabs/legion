@@ -210,6 +210,25 @@ export function PhoneReadingView({
     [closeMenu, openMenu]
   );
   usePanelDismiss({ onOpenChange: onMenuOpenChange, open: menuOpen, panelRef, triggerRef });
+  // Whether the More panel holds anything to open. The item's head portals its controls into it
+  // (`reading-view-slots.tsx`'s `PaneHead`), and a head with no controls - a question or a
+  // thread whose card's own frame head carries them all (the design's Part 2, 9.4; step 9's
+  // review, fix 5) - leaves it empty. An empty panel gets no More: a control that opens nothing
+  // is one the reader presses for nothing, and its 44 px press square stood over the card's own
+  // "⋯" below it. The panel is written by a portal, so it is watched rather than counted at
+  // render.
+  const [menuHolds, setMenuHolds] = useState(false);
+  useEffect(() => {
+    if (menu === null) {
+      setMenuHolds(false);
+      return;
+    }
+    const read = () => setMenuHolds(menu.childElementCount > 0);
+    read();
+    const watch = new MutationObserver(read);
+    watch.observe(menu, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, [menu]);
   // What a key asked of More, run in the commit that shows it, once its controls can take focus.
   const afterShown = useRef<(() => void) | null>(null);
   useImperativeHandle(
@@ -348,18 +367,23 @@ export function PhoneReadingView({
         >
           <PhoneShape shape="next" />
         </button>
-        <button
-          aria-controls={menuId}
-          aria-expanded={menuOpen}
-          aria-label="More"
-          className={phoneControl}
-          data-inbox-more=""
-          onClick={menuOpen ? closeMenu : openMenu}
-          ref={triggerRef}
-          type="button"
-        >
-          <PhoneShape shape="more" />
-        </button>
+        {/* More only where its panel holds something (`menuHolds`): a card whose own frame head
+            carries every control of the item leaves the panel empty, and a control that opens
+            nothing is one the reader presses for nothing (step 9's review, fix 5). */}
+        {menuHolds ? (
+          <button
+            aria-controls={menuId}
+            aria-expanded={menuOpen}
+            aria-label="More"
+            className={phoneControl}
+            data-inbox-more=""
+            onClick={menuOpen ? closeMenu : openMenu}
+            ref={triggerRef}
+            type="button"
+          >
+            <PhoneShape shape="more" />
+          </button>
+        ) : null}
       </div>
       <div
         className={`absolute inset-x-0 top-11 z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}

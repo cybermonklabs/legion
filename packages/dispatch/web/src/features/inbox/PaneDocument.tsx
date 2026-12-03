@@ -202,7 +202,7 @@ export function PaneFrame({
 
 /** What a column showing a document at one block holds: the refs it measures and scrolls, the
  *  document itself, where the section bar stands, and whether it could be placed at all. */
-interface DocumentAtBlock {
+export interface DocumentAtBlock {
   /** The document, once the read lands. */
   readonly artifact: Artifact | undefined;
   /** Whether the editor has drawn the block the column is opened at; undefined until the editor
@@ -509,15 +509,19 @@ export function DocumentPane({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   /** What the column draws around the document: the ask's card, whose question stands over it
    *  and whose thread and answer box under it (`ReadingPane.tsx`; the design's Part 2, 9.6 row
-   *  3). A host that passes none draws the document alone, as the thread column does. */
-  around?: (document: ReactNode) => ReactNode;
+   *  3). A host that passes none draws the document alone, as the thread column does. It is
+   *  handed what the column found in the document as well, so the card's own head can open the
+   *  page at the section the column is scrolled to and its document's head can offer the way
+   *  back to the block (`DocumentAtBlock`). */
+  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
   /** What the column draws in this frame instead of the document: the question's own card, or
    *  the thread alone with the text it is anchored to, marked as the host marks it. */
   fallback: ReactNode;
-  /** The head above the document, given what the column found in it. */
-  head: (document: DocumentAtBlock) => ReactNode;
+  /** The head above the document, given what the column found in it; none where the card's own
+   *  frame head carries every control of the item (the design's Part 2, 9.4). */
+  head?: ((document: DocumentAtBlock) => ReactNode) | null;
   /** The block whose own card the host draws around this document, so the block draws none of
    *  its own: the question and the answer would otherwise stand twice (`ProofDocument`). */
   hostedBlockId?: string;
@@ -565,14 +569,14 @@ export function DocumentPane({
       );
     // The card the host draws around the document stands whether the document has opened or
     // not: its question and its answer wait on no read of the document's.
-    const drawn = around === undefined ? opened : around(opened);
+    const drawn = around === undefined ? opened : around(opened, document);
     return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
   };
 
   return (
     <PaneFrame
       content={document.content}
-      head={head(document)}
+      head={head === undefined || head === null ? null : head(document)}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}

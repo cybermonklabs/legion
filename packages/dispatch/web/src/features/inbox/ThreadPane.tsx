@@ -16,13 +16,14 @@ import type { ReactNode } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { inlineWarningText } from "../../theme/classes";
+import { dsCardFrame, inlineWarningText } from "../../theme/classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
-import { DocumentPane, PaneFrame } from "./PaneDocument";
-import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
+import { DismissControl } from "./DismissControl";
+import { type DocumentAtBlock, DocumentPane, PaneFrame } from "./PaneDocument";
+import { type QuestionDocument, ThreadFrameHead, threadPagePath } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
 
 /** Which of the column's four thread bodies this is, as the pane marks it. */
@@ -69,11 +70,30 @@ function ThreadBodyContent({
 
 /** A thread that needs no document: a comment thread anchored to no text, an issue message
  *  conversation, an ask that is not a decision block, and a thread whose document the column
- *  could not open, which shows the quote the thread is anchored to in place of it. */
+ *  could not open, which shows the quote the thread is anchored to in place of it.
+ *
+ *  The thread stands in the card's own frame, under its head (the design's Part 2, 10.3 rows 1
+ *  and 2), and nothing stands above that card: the loose "Open page ⧉ Dismiss" line the column
+ *  drew was the pane's own head, which 9.4 takes away (step 9's review, fix 5). An ask's thread
+ *  is the ask's own card, which carries its frame already, so this draws the head over it and
+ *  no second frame around it. */
 function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
+  const body = <ThreadBodyContent {...pane} />;
+  // An ask's thread is the ask's own card, which carries the frame and its head already, with
+  // Dismiss in it (`ThreadBody.tsx`'s `AskThreadBody`): this draws no second head over it.
+  if (pane.body === "ask") {
+    return (
+      <PaneFrame head={null} label="Selected thread">
+        {body}
+      </PaneFrame>
+    );
+  }
   return (
-    <PaneFrame head={<ThreadPaneHead thread={pane.thread} />} label="Selected thread">
-      <ThreadBodyContent {...pane} />
+    <PaneFrame head={null} label="Selected thread">
+      <article className={`relative w-full rounded-lg border ${dsCardFrame}`}>
+        <ThreadFrameHead thread={pane.thread} />
+        <div className="px-4 pt-3 pb-4 max-md:px-3">{body}</div>
+      </article>
     </PaneFrame>
   );
 }
@@ -106,7 +126,7 @@ function ThreadDocumentBody({
   anchoredThread: ProofDocumentProps["anchoredThread"];
   /** What the column draws around the document: the ask's card for a decision block's ask,
    *  which holds its question and answers it (`PaneDocument`'s `around`). */
-  around?: (document: ReactNode) => ReactNode;
+  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
   body: Extract<ThreadPaneBody, "ask" | "document">;
@@ -124,24 +144,33 @@ function ThreadDocumentBody({
   return (
     <DocumentPane
       anchoredThread={anchoredThread}
-      around={around}
+      // The thread's frame head stands inside the column, over what it holds, and nothing
+      // stands above the card (the design's Part 2, 10.3 row 1; step 9's review, fix 5). The
+      // open-page link lands at the section only where the row's own page is the document's:
+      // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
+      around={(document, at) =>
+        around === undefined ? (
+          <>
+            <ThreadFrameHead
+              questionDocument={at.showsDocument ? questionDocument : undefined}
+              sectionBlockId={
+                thread.kind === "comment" && thread.document === undefined
+                  ? undefined
+                  : at.sectionBlockId
+              }
+              thread={thread}
+            />
+            {document}
+          </>
+        ) : (
+          around(document, at)
+        )
+      }
       artifactId={artifactId}
       blockId={blockId}
       fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
+      head={null}
       hostedBlockId={hostedBlockId}
-      // The open-page link lands at the section only where the row's own page is the document's:
-      // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
-      head={(document) => (
-        <ThreadPaneHead
-          questionDocument={document.showsDocument ? questionDocument : undefined}
-          sectionBlockId={
-            thread.kind === "comment" && thread.document === undefined
-              ? undefined
-              : document.sectionBlockId
-          }
-          thread={thread}
-        />
-      )}
       issueKey={issueKey}
       item={thread.thread_id}
       label="Selected thread"
@@ -164,11 +193,17 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
     return (
       <ThreadDocumentBody
         anchoredThread={undefined}
-        around={(document) => (
+        around={(document, at) => (
           <AskCard
             ask={ask}
             documentPanel={document}
-            head={{ issueLine: true }}
+            head={{
+              issueLine: true,
+              // The thread's own page, at the section the column is opened at, as the column's
+              // head opened it before the frame's "⋯" took it over (step 9's review, fix 5).
+              openPage: threadPagePath({ sectionBlockId: at.sectionBlockId, thread }),
+              trail: <DismissControl shown thread={thread} />,
+            }}
             key={ask.id}
             variant="full"
           />

@@ -1004,28 +1004,28 @@ const FAILED_COPY = '[data-copy-status="failed"]';
 
 /** Presses the copy control of a decision block's own header on a page whose copies fail
  *  (`failCopies`), and holds it at the narrowest and the widest width a sweep reads: the
- *  failure's words stand on a line of their own under the copy control's line, inside the
- *  header and over no part of it (`Drawn.alone`, and the reader's own checks); the label and
- *  the copy control stand where they stood before the press; and the reference in the words is
- *  the header's own, as text a reader selects. */
+ *  failure's words say the copy failed and hold the header's own reference as text a reader
+ *  selects, and the label and the header's one control stand where they stood before the press.
+ *
+ *  The control is the "⋯" menu, which holds Copy reference since the design's Part 2, 9.4 gave
+ *  it the copy icon's place (INFRA-6758's architect, 2026-12-03), so the press opens the menu
+ *  first and the failure's words print inside it, over the card, as the card's own head prints
+ *  them (`holdsFailedCardCopy`). They take no line of the header, so the header's parts are
+ *  read with no line of their own to hold (`Drawn.alone` is gone from this reading). */
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
+  await header.locator("[data-ask-more]").first().click();
   await header.locator("[data-copy-ref] button").first().click();
   const words = header.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
-  const after = await holdsAt(
-    header,
-    { ...drawn, alone: FAILED_COPY },
-    widths,
-    `${what}, its copy failed`
-  );
+  const after = await holdsAt(header, drawn, widths, `${what}, its copy failed`);
   // Where each stands in the header, from its top left corner: the press scrolls the header
   // into view, which moves the page under it.
   for (const [index, width] of widths.entries()) {
     const ahead = before[index];
     const behind = after[index];
-    for (const name of ["label", "copy"]) {
+    for (const name of ["label", "more"]) {
       const was = ahead?.fields[name]?.span;
       const is = behind?.fields[name]?.span;
       expect
@@ -1154,9 +1154,11 @@ const PERSON_CARD: Drawn = CARD_BYLINE;
 /** Presses `header`'s copy control on a page whose copies land, and holds the header to what it
  *  drew before the press while "Copied" shows: at the width its host draws it and at the
  *  narrowest and the widest width a sweep reads, the same lines and the same box, each field
- *  where it stood, and the reader's checks green, the copy control on the kind's line among
- *  them; the confirmation is the check mark in the control's own box, and "Copied" its status.
- *  The readings are taken in the 1.5 s the status shows, and the row says so if it had gone. */
+ *  where it stood, and the reader's checks green, the header's one control on the kind's line
+ *  among them; the confirmation is the check mark in the control's own box, and "Copied" its
+ *  status. The readings are taken in the 1.5 s the status shows, and the row says so if it had
+ *  gone. The copy stands in the header's "⋯" menu (the design's Part 2, 9.4), so the press
+ *  opens the menu first. */
 async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const read = async (when: string) => {
@@ -1165,6 +1167,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
   const before = await read("before its copy");
+  await header.locator("[data-ask-more]").first().click();
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
@@ -1397,9 +1400,13 @@ const XL_SIDES = [COMPACT_VIEWPORT_WIDTH - 1, XL * LARGE_FONT] as const;
 /** Checks that the touch-enabled rows draw the root at `LARGE_FONT` and the copy control
  *  at 44 px under `xl`, where the coarse pointer triggers the touch floor. At `xl` the copy
  *  control draws its own box. A row that read at the browser's own size, or on the other side
- *  of the touch floor, fails here rather than passing for this one. */
+ *  of the touch floor, fails here rather than passing for this one. The control stands in the
+ *  header's "⋯" menu, which the design's Part 2, 9.4 gives the copy icon's place, so the menu
+ *  opens first. */
 async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void> {
   await expectRootFont(header.page(), LARGE_FONT);
+  const more = header.locator("[data-ask-more]").first();
+  if ((await more.count()) > 0) await more.click();
   const copy = header.locator("[data-copy-ref] button").first();
   if (compact) await expect(copy).toHaveCSS("min-height", "44px");
   else await expect(copy).not.toHaveCSS("min-height", "44px");

@@ -12,7 +12,13 @@ import { AskCard } from "../inbox/AskCard";
 import { AskMoreMenu } from "../inbox/AskFrameHead";
 import { useControlName } from "../inbox/useControlName";
 import { blockFragment } from "../refs/block-reference";
-import { type DocumentOwner, parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import {
+  type DocumentOwner,
+  itemRoute,
+  parseNodeReference,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import {
@@ -106,7 +112,7 @@ export function AskBlockCard({
             block={{ malformed, state: facts.state, urgency: facts.urgency }}
             carded={carded}
             leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
-            more={ask === undefined ? undefined : <BlockAskMore ask={ask} />}
+            more={ask === undefined ? undefined : <BlockAskMore ask={ask} owner={owner} />}
             owner={owner}
             place="block"
             trailing={
@@ -187,25 +193,26 @@ export function AskBlockCard({
   );
 }
 
-/** The session's copy handles for a question asked in a decision block - its id, the title the
- * session gave itself and its tmux target - in the "⋯" menu every other drawing of the card
- * keeps in its frame head (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`; the design's Part 2, 9.3
+/** The block ask's "⋯" menu: Copy reference and the asking session's copy handles - its id, the
+ * title the session gave itself and its tmux target - as every other drawing of the card keeps
+ * them in its frame head (`inbox/AskFrameHead.tsx`'s `AskMoreMenu`; the design's Part 2, 9.3
  * row 12 and 9.4). A card inside a block draws no frame head, so the block's own header mounts
  * the menu: without it no press on the block reached those handles, since the chevron that held
  * them on the asker's name went with the rest of the old header (step 9's review, fix 26).
  *
- * The menu holds the handles alone: the header beside it already carries Copy reference, and
- * the block is the place the question stands in, so neither is drawn twice. It is named after
- * the question, as the card's own menu is, because one document can hold several decision
- * blocks and two controls called "More" would name the same thing twice. A question nobody's
- * session asked has no handles, and then the menu draws nothing.
+ * The menu takes the copy icon's place rather than standing beside it: 9.4 reads "The copy icon
+ * on a line of its own, and the chevron on the asker's name | The '⋯' menu holds the copy
+ * handles", so the block's header keeps one control and the one row it had (INFRA-6758's
+ * architect, 2026-12-03; `e2e/ask-header-at-width.e2e.ts`, `e2e/ask-header-sweep.e2e.ts`). The
+ * reference is the ask's own, read exactly as the header read it (`itemRoute`), so the words
+ * copied do not change with the place the control stands in.
+ *
+ * It is named after the question, as the card's own menu is, because one document can hold
+ * several decision blocks and two controls called "More" would name the same thing twice.
  */
-function BlockAskMore({ ask }: { ask: Ask }): ReactNode {
+function BlockAskMore({ ask, owner }: { ask: Ask; owner: DocumentOwner | undefined }): ReactNode {
   const { name, reads } = useControlName(ask, undefined);
   const author = ask.author.kind === "session" ? ask.author : undefined;
-  if (author === undefined) {
-    return null;
-  }
   return (
     <>
       {reads}
@@ -214,12 +221,16 @@ function BlockAskMore({ ask }: { ask: Ask }): ReactNode {
         label={name}
         namesQuestion
         openPage={undefined}
-        reference={undefined}
-        sessionAuthor={{
-          id: author.id,
-          title: author.origin?.session_title?.trim() || undefined,
-          tmux: author.origin?.tmux ?? undefined,
-        }}
+        reference={itemRoute("ask", ask, owner)}
+        sessionAuthor={
+          author === undefined
+            ? undefined
+            : {
+                id: author.id,
+                title: author.origin?.session_title?.trim() || undefined,
+                tmux: author.origin?.tmux ?? undefined,
+              }
+        }
       />
     </>
   );

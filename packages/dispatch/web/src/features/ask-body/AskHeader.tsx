@@ -426,7 +426,9 @@ function BlockAskHeader({
   trailing,
 }: PlaceProps): ReactNode {
   const author = ask?.author;
-  // A failed copy's words take the header's last row, under "Answered by" too.
+  // A failed copy's words take the header's last row, under "Answered by" too. They are the
+  // header's own copy control's; the menu's control prints a failed copy inside the menu, as
+  // the card's head does.
   const { copy, failureLine } = useCopyControl(
     facts,
     "@max-ask-block-line:self-start",
@@ -471,14 +473,13 @@ function BlockAskHeader({
             </span>
           )}
         </span>
-        {/* The session's copy handles, one press away, as every other card keeps them in its
-            frame head (the design's Part 2, 9.3 row 12 and 9.4; step 9's review, fix 26). It
-            stands before the copy control, which keeps the header's right end where
-            `e2e/ask-header-at-width.e2e.ts` and `e2e/ask-header-sweep.e2e.ts` read it. */}
-        {more === undefined ? null : (
-          <span className="flex shrink-0 @max-ask-block-line:self-start">{more}</span>
-        )}
-        {copy}
+        {/* The "⋯" menu, which holds Copy reference and the asking session's copy handles, in
+            the copy icon's own place: the design's Part 2, 9.4 takes away "the copy icon on a
+            line of its own" and gives the menu the handles, so the header keeps one control and
+            the rows it had (`doc/AskBlockCard.tsx`'s `BlockAskMore`; INFRA-6758's architect,
+            2026-12-03). A header with no menu - a block drawn from a version or copied from
+            another document, which has no ask row - keeps the copy control itself. */}
+        {more === undefined ? copy : <span className="flex shrink-0">{more}</span>}
       </span>
       {trailing}
       {failureLine}

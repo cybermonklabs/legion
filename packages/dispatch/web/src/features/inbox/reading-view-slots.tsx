@@ -35,15 +35,29 @@ export function StripMark({ children }: { children: ReactNode }): ReactNode {
  * approval's short state) into its strip (`StripMark`), so the item's own words start under the
  * strip. Everywhere else the head stands where the pane draws it, and `mark` is not drawn: the
  * controls carry the same state.
+ *
+ * A head with no controls draws no line at all, and no panel: the card's frame head carries
+ * them now (the design's Part 2, 9.4; step 9's review, fix 5), and a bar of its own over the
+ * card would be the loose head line that went. The view reads the empty panel and draws no
+ * More for it (`PhoneReadingView`).
  */
-export function PaneHead({ children, mark }: { children: ReactNode; mark?: ReactNode }): ReactNode {
+export function PaneHead({
+  children,
+  mark,
+}: {
+  children?: ReactNode;
+  mark?: ReactNode;
+}): ReactNode {
   const slots = useContext(ReadingViewSlotsContext);
+  const empty = children === undefined || children === null || children === false;
   if (slots === null) {
-    return <header className="flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>;
+    return empty ? null : (
+      <header className="flex flex-wrap items-center gap-x-2 gap-y-1">{children}</header>
+    );
   }
   return (
     <>
-      {slots.menu === null
+      {slots.menu === null || empty
         ? null
         : createPortal(
             <header className="flex flex-wrap items-center gap-x-3 gap-y-2">{children}</header>,

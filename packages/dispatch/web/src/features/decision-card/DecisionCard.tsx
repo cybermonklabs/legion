@@ -14,7 +14,6 @@ import {
   pageFailedText,
   pageHairBorder,
   pageKindBullet,
-  pageKindTag,
   pagePaperBg,
   pageWordsText,
   primaryButton,
@@ -33,10 +32,12 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
+import { AskMoreMenu } from "../inbox/AskFrameHead";
 import { useAgentText } from "../refs/AgentName";
 import { usePlainHeadline } from "../refs/plain-text";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { textBelowHeading } from "./adapters";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -351,10 +352,14 @@ export function DecisionCard({
         : decision.kept_by === undefined
           ? undefined
           : { name: agentText.author(decision.kept_by), words: DECISION_STATE_WORDS.kept_by };
+  // The decision's text below its own heading, which the head's line above draws: the server's
+  // text runs from that heading to the end of the section, so drawing both said the title twice
+  // (`textBelowHeading`; the design's Part 5, 21.2 rule 8; step 9's review, fix 27).
+  const body = textBelowHeading(decision);
   const text: DecisionText =
     decision.kind === "person" && decision.answer !== undefined
       ? { markdown: decision.answer }
-      : { markdown: decision.text, tree: decision.text_tree };
+      : { markdown: body.text, tree: body.text_tree };
   const acts = decision.waiting_review && !decision.replaced;
   // The dot between two parts of the line is the card's own mark, which `Dot` takes none of: a
   // host that hands `marks` gets it inside the mark of the card's words, in an element that
@@ -367,23 +372,62 @@ export function DecisionCard({
         <Dot />
       </span>
     );
-  // The heading's basis is 20rem and it grows, and the end (the kind, the author and the time)
-  // keeps its own width up to three quarters of the row, so the end stands beside the heading
-  // only where the heading keeps 20rem, and otherwise wraps to the next line at the heading's
-  // left edge. In a card narrower than 32rem by its own box
+  // The heading's basis is 20rem and it grows, and the end (the author and the time) keeps its
+  // own width up to three quarters of the row, so the end stands beside the heading only where
+  // the heading keeps 20rem, and otherwise wraps to the next line at the heading's left edge.
+  // In a card narrower than 32rem by its own box
   // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
   // the heading takes the whole line and each part of the end moves to a line of its own before
   // it gives up width, as the ask body's line does in a document's ask block (`firstLine` in
-  // `ask-body/AskBody.tsx`).
+  // `ask-body/AskBody.tsx`). The kind stands over them both, in the frame's head.
   // The root is drawn as a block as wide as the box each caller gives the card, so the
   // inline-size containment a container takes - its own content no longer widens it - takes no
   // width from the card.
   return (
-    // The bullet hangs left of the heading, and everything under it stands at the heading's left
+    // The bullet hangs left of the head, and everything under it stands at the head's left
     // edge: an 18 px column, its 7 px dot centred on the first line.
     <div className="@container/decision-card flex gap-x-2" data-decision-card="">
       <KindBullet colour={pageKindBullet.decision} mark="data-decision-bullet" />
       <div className="min-w-0 flex-1 space-y-2">
+        {/* The frame's head (the design's Part 2, 9.7 row 1): the kind with its outlined mark,
+            "◇ Agent's decision" or "◇ A person's decision", and the "⋯" menu at its right end.
+            The kind is said by the mark's shape and its word and never by colour, so the word
+            is the card's own quiet ink rather than the decisions' violet (Part 5, 21.2 rule 7;
+            step 9's review, fix 27). The head draws no issue line: every surface that draws a
+            decision - Dashboard, the Decisions view and the document margin - is that issue's
+            own page, and 9.7 row 1 leaves the line out there. */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1" data-decision-card-head="">
+          <span
+            className={`inline-flex h-7 shrink-0 items-center gap-2 text-sm font-semibold max-md:h-9 ${tones.ink}`}
+            data-decision-kind={decision.kind}
+            {...marks?.pageChrome}
+          >
+            <span
+              aria-hidden="true"
+              className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${tones.meta}`}
+              data-decision-glyph=""
+            >
+              ◇
+            </span>
+            {/* The word in a box of its own, beside the mark: a reader of the card - and a row
+                that reads the kind by its words - takes the word without the glyph. */}
+            <span data-decision-kind-word="">
+              {decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent}
+            </span>
+          </span>
+          {paths.decision === undefined ? null : (
+            <span className="ml-auto flex shrink-0 items-center">
+              <AskMoreMenu
+                assign={null}
+                label={heading.words}
+                namesQuestion
+                openPage={paths.decision}
+                reference={undefined}
+                sessionAuthor={undefined}
+              />
+            </span>
+          )}
+        </div>
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
             className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
@@ -398,31 +442,22 @@ export function DecisionCard({
             )}
           </h3>
           <p
-            className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
+            className={`flex min-w-0 max-w-[75%] shrink-0 items-center justify-end gap-x-1.5 text-xs leading-6 whitespace-nowrap empty:hidden @max-[32rem]/decision-card:max-w-full @max-[32rem]/decision-card:basis-full @max-[32rem]/decision-card:flex-wrap @max-[32rem]/decision-card:justify-start ${tones.meta}`}
           >
-            <span
-              className={`shrink-0 font-semibold ${pageKindTag.decision}`}
-              {...marks?.pageChrome}
-            >
-              {decision.kind === "person" ? DECISION_KIND_WORDS.person : DECISION_KIND_WORDS.agent}
-            </span>
             {author === undefined ? null : (
-              <>
-                {dot}
-                {/* In a narrow card the author's name wraps onto a second line before it is
-                    cut, as the ask body's asker does where it stands on a line of its own under
-                    the kind (`askerName` in `ask-body/AskHeader.tsx`). */}
-                <span
-                  className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
-                  {...authorMark}
-                >
-                  {author}
-                </span>
-              </>
+              // In a narrow card the author's name wraps onto a second line before it is cut,
+              // as the ask body's asker does where it stands on a line of its own under the
+              // kind (`askerName` in `ask-body/AskHeader.tsx`).
+              <span
+                className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
+                {...authorMark}
+              >
+                {author}
+              </span>
             )}
             {decision.changed_at === null ? null : (
               <>
-                {dot}
+                {author === undefined ? null : dot}
                 <Timestamp at={decision.changed_at} className="shrink-0" />
               </>
             )}

@@ -76,6 +76,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import { DismissControl } from "./DismissControl";
 import { threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
@@ -594,6 +595,10 @@ function AskThreadBody({
             priority_from: thread.priority_from ?? null,
             resolved_priority: thread.resolved_priority ?? null,
           },
+          // The Inbox's own control on a thread row, which the column drew on a loose line over
+          // the card before its frame head took it (the design's Part 2, 10.3 row 1; step 9's
+          // review, fix 5).
+          trail: <DismissControl shown thread={thread} />,
         }}
         initialThread={read.data}
         key={read.data.ask.id}

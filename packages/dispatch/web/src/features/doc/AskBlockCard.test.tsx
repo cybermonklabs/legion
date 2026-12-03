@@ -293,17 +293,15 @@ test.each([
       );
       // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      // The reference copy control lives in the block's header, once: a card inside a block
-      // draws no frame head, which is where a card keeps Copy reference.
-      expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
-      expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
-      // Every copy handle of the asking session is one press away, in the "⋯" menu the block's
-      // own header draws: the chevron that held them on the asker's name is gone, and a card
-      // inside a block has no frame head to keep them in (the design's Part 2, 9.3 row 12 and
-      // 9.4; step 9's review, fix 26). The menu is named after the question, since a document
-      // can hold several decision blocks.
+      // The reference copy control and every copy handle of the asking session are one press
+      // away, in the "⋯" menu the block's own header draws, and each stands once: a card inside
+      // a block draws no frame head to keep them in, and 9.4 gives the menu the copy icon's own
+      // place (the design's Part 2, 9.3 row 12 and 9.4; step 9's review, fix 26). The menu is
+      // named after the question, since a document can hold several decision blocks.
       const user = userEvent.setup();
       await user.click(card.header.getByRole("button", { name: /^More for / }));
+      expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
+      expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
       for (const handle of [
         "Copy session ID 01a086ad",
         "Copy session title Architect for CORE-1",
@@ -850,8 +848,10 @@ test("an answered decision hosts the shared record: who answered and when, the c
     expect(await card.footer.findByText("Ship where?")).toBeDefined();
     // The card inside a block draws no frame head of its own (the design's Part 2, 9.6: the
     // block's frame draws the kind and the question), so the block's header keeps the
-    // reference, and it stands once.
+    // reference, in its "⋯" menu and once (9.4: the menu holds the copy handles, in the copy
+    // icon's place).
     expect(within(record).queryByRole("button", { name: /^Copy reference/ })).toBeNull();
+    await userEvent.setup().click(card.header.getByRole("button", { name: /^More for / }));
     expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
   } finally {
     card.unmount();

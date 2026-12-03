@@ -54,92 +54,106 @@ test.beforeEach(resetToPlanner);
 
 /** Where a read-only decision block's header puts its parts at the width its host draws it, read
  *  as every sweep reads them: the lines they stand on, whether who asked shares the label's line
- *  or takes one under it, whether "Answered by" follows the copy control or takes a line under
- *  it, and the header's own height. And what is drawn rather than the boxes around it: a line too
- *  narrow for its parts drew the time past the end of who asked's own box, over the copy
- *  control, and pushed the control past the header's edge. */
+ *  or takes one under it, whether "Answered by" follows the header's one control or takes a line
+ *  under it, and the header's own height. And what is drawn rather than the boxes around it: a
+ *  line too narrow for its parts drew the time past the end of who asked's own box, over that
+ *  control, and pushed it past the header's edge.
+ *
+ *  The header's one control is its "⋯" menu, which holds Copy reference and the session's copy
+ *  handles: the design's Part 2, 9.4 gives the menu the copy icon's own place, so the icon no
+ *  longer stands beside it (INFRA-6758's architect, 2026-12-03). Each check below is the one it
+ *  was, read of that control. */
 async function blockLayout(header: Locator) {
   const reading = await readAtHostWidth(header, ANSWERED_BLOCK);
   const answered = drawnField(reading, "answered");
   const asked = drawnField(reading, "asked");
-  const copy = drawnField(reading, "copy");
+  const more = drawnField(reading, "more");
   const label = drawnField(reading, "label");
   const time = drawnField(reading, "time");
   const { head } = reading;
   return {
-    answeredAfterCopy: answered.lines.includes(firstLine(label))
-      ? answered.span.left >= copy.span.right
-      : firstLine(answered) > Math.max(lastLine(copy), lastLine(label)),
+    answeredAfterMore: answered.lines.includes(firstLine(label))
+      ? answered.span.left >= more.span.right
+      : firstLine(answered) > Math.max(lastLine(more), lastLine(label)),
     answeredUnderAsked: firstLine(answered) > lastLine(asked),
     askedOnLabelRow: asked.lines.includes(firstLine(label)),
-    copyAtRightEnd: Math.abs(head.right - copy.span.right) <= 1,
-    copyInsideHeader: copy.span.left >= head.left - 1 && copy.span.right <= head.right + 1,
-    copyOnLabelRow: copy.lines.includes(firstLine(label)),
     failures: reading.failures,
     height: Math.round(head.bottom - head.top),
+    moreAtRightEnd: Math.abs(head.right - more.span.right) <= 1,
+    moreInsideHeader: more.span.left >= head.left - 1 && more.span.right <= head.right + 1,
+    moreOnLabelRow: more.lines.includes(firstLine(label)),
     rows: reading.lines,
-    timeClearOfCopy:
-      !time.lines.some((line) => copy.lines.includes(line)) ||
-      time.span.right <= copy.span.left + 1,
+    timeClearOfMore:
+      !time.lines.some((line) => more.lines.includes(line)) ||
+      time.span.right <= more.span.left + 1,
     timeInsideHeader: time.span.right <= head.right + 1,
   };
 }
 
 /** What the block header's two layouts hold wherever they are drawn: none of the seven failures,
- *  the time clear of the copy control and both inside the header, the control on the label's
- *  line. */
+ *  the time clear of the header's control and both inside the header, the control on the
+ *  label's line. */
 const BLOCK_HEADER_DRAWN = {
-  copyInsideHeader: true,
-  copyOnLabelRow: true,
   failures: [],
-  timeClearOfCopy: true,
+  moreInsideHeader: true,
+  moreOnLabelRow: true,
+  timeClearOfMore: true,
   timeInsideHeader: true,
 } as const;
 
 /** From `ASK_BLOCK_LINE` of header: one line, who asked on the label's line, "Answered by" after
- *  the copy control or under the line. */
+ *  the header's control or under the line. */
 const BLOCK_HEADER_LINE = {
   ...BLOCK_HEADER_DRAWN,
-  answeredAfterCopy: true,
+  answeredAfterMore: true,
   askedOnLabelRow: true,
 } as const;
 
-/** Below `ASK_BLOCK_LINE` of header: rows, the copy control at the end of the label's, who asked
+/** Below `ASK_BLOCK_LINE` of header: rows, the control at the end of the label's, who asked
  *  under it and "Answered by" under that. */
 const BLOCK_HEADER_ROWS = {
   ...BLOCK_HEADER_DRAWN,
   answeredUnderAsked: true,
   askedOnLabelRow: false,
-  copyAtRightEnd: true,
+  moreAtRightEnd: true,
 } as const;
 
 /**
- * The read-only block's header at each width this row reads it at, for this seed. The heights
- * and rows at 1280, 1024 and 768 px are those of the header with no state label, measured on
- * `main`: this seed, its page clock pinned as this row pins it, counted as this row counts rows,
- * on a build of that tree served by its own harness. There it was 80 px in three rows in the
- * 491 px column 1280 px leaves beside the margin (the urgency and `Decision`; who asked, when
- * and the copy control; who answered), 44 px in one row in the 939 px column at 1024, and 68
- * px in two in the 683 px column at 768. The row runs with touch on so the 44 px touch floor
- * applies to every button below 1280 px, including the copy control (`web/src/styles.css`).
- * A label that makes the header taller there, or pushes "Answered by" to a row of its own at
- * 1024, fails it. A phone's 305 px header is held to its rows alone: `main` wrapped who asked
- * onto two lines there, 112 px to these rows' 92.
+ * The read-only block's header at each width this row reads it at, for this seed. The rows at
+ * 1280, 1024 and 768 px are those of the header with no state label, measured on `main`: this
+ * seed, its page clock pinned as this row pins it, counted as this row counts rows, on a build
+ * of that tree served by its own harness. There it was 80 px in three rows in the 491 px column
+ * 1280 px leaves beside the margin (the urgency and `Decision`; who asked, when and the copy
+ * control; who answered), 44 px in one row in the 939 px column at 1024, and 68 px in two in
+ * the 683 px column at 768.
+ *
+ * The heights below are this tree's, each under `main`'s at the same width (`MAIN_BLOCK_HEIGHT`
+ * holds it to that): the header's one control is the "⋯" menu now, at the design language's own
+ * 28 px rather than the copy control's 44 px touch box, so the rows are shorter while their
+ * count is unchanged (the design's Part 2, 9.4; Part 5, 21.2 rule 3; INFRA-6758's architect,
+ * 2026-12-03). The row runs with touch on, so the 44 px touch floor applies to every button
+ * below 1280 px that is not a design control (`web/src/styles.css`). A label that makes the
+ * header taller, or pushes "Answered by" to a row of its own at 1024, fails it. A phone's
+ * 305 px header is held to its rows alone: `main` wrapped who asked onto two lines there,
+ * 112 px to these rows' 92.
  *
  * The time is the one part of this seed whose width moves, so the row pins it: at 1024 the one
- * row leaves 70 px to spare on `main` and 7 px here, and a time as wide as "5 minutes ago"
+ * row leaves 70 px to spare on `main` and more here, and a time as wide as "5 minutes ago"
  * puts "Answered by" on a row of its own on both. The family the text is drawn in is pinned
  * too: the browser image the suite runs in answers `sans-serif` as DejaVu Sans, as the runner
  * did (`.github/docker/browser.Dockerfile`), and so do the machines these figures were read on.
  */
 const BLOCK_HEADER_AT: Readonly<Record<number, Record<string, unknown>>> = {
   390: { ...BLOCK_HEADER_ROWS, rows: 3 },
-  768: { ...BLOCK_HEADER_LINE, height: 68, rows: 2 },
-  1024: { ...BLOCK_HEADER_LINE, height: 44, rows: 1 },
-  1280: { ...BLOCK_HEADER_ROWS, height: 80, rows: 3 },
+  768: { ...BLOCK_HEADER_LINE, height: 52, rows: 2 },
+  1024: { ...BLOCK_HEADER_LINE, height: 28, rows: 1 },
+  1280: { ...BLOCK_HEADER_ROWS, height: 76, rows: 3 },
 };
 
-test("a read-only decision block's header is one wrapping row where its line fits and rows of their own where it does not, as tall as main's from 768 to 1280 px @phone", async ({
+/** What `main` drew at each of those widths, which this header is held under. */
+const MAIN_BLOCK_HEIGHT: Readonly<Record<number, number>> = { 768: 68, 1024: 44, 1280: 80 };
+
+test("a read-only decision block's header is one wrapping row where its line fits and rows of their own where it does not, no taller than main's from 768 to 1280 px @phone", async ({
   browser,
 }) => {
   const { answeredAt, issue } = await seedAnsweredBlock();
@@ -174,6 +188,13 @@ test("a read-only decision block's header is one wrapping row where its line fit
           message: `the block header's rows at ${width} px`,
         })
         .toMatchObject(expected);
+      // And no taller than `main` drew it at that width, which is what the row's name says.
+      const main = MAIN_BLOCK_HEIGHT[width];
+      if (main !== undefined) {
+        expect
+          .soft((await blockLayout(header)).height, `the block header at ${width} px against main`)
+          .toBeLessThanOrEqual(main);
+      }
     }
     // A name the row cuts is still there whole, in the tooltip of the part that truncates.
     await expect(header.locator("[data-dispatch-ask-asked] > [title]")).toHaveAttribute(

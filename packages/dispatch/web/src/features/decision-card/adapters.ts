@@ -1,7 +1,7 @@
-import type { Artifact, Decision } from "../../api/types";
+import type { Artifact, Decision, DisplayTree } from "../../api/types";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
-import { documentItemPath } from "../refs/routes";
+import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
 import type { CardDecision, CardLink, CardPaths } from "./DecisionCard";
 
 /** A statement's words, as the caller's batched read of the statements' names gives them: the
@@ -93,6 +93,50 @@ export function markdownBodyBlocks(text: string): string[] {
     .split(/\n\s*\n/)
     .map((block) => block.trim())
     .filter((block) => block !== "" && !block.startsWith("#"));
+}
+
+/**
+ * The decision's text below its own heading, which the card draws above it: the server's text
+ * runs from the heading block to the end of the section (`api/decisions.go`'s
+ * `decisionSections`), so drawing both said the title twice (the design's Part 5, 21.2 rule 8;
+ * step 9's review, fix 27).
+ *
+ * The reading the server sent loses its first heading node; the markdown, which a reader with
+ * no reading falls back to, loses its first heading line and the blank line under it. A text
+ * whose first block is no heading is handed on as it stands.
+ */
+export function textBelowHeading(
+  decision: Pick<CardDecision, "text" | "text_tree">
+): Pick<CardDecision, "text" | "text_tree"> {
+  const tree = decision.text_tree;
+  const content = tree?.content;
+  const nodes = Array.isArray(content) ? (content as DisplayTree[]) : undefined;
+  const heading = nodes?.findIndex((node) => node.type === "heading") ?? -1;
+  const lines = decision.text.split("\n");
+  const first = lines.findIndex((line) => line.trim() !== "");
+  const below =
+    first !== -1 && /^#{1,6}\s/.test(lines[first] ?? "")
+      ? lines
+          .slice(first + 1)
+          .join("\n")
+          .replace(/^\n+/, "")
+      : decision.text;
+  return {
+    text: below,
+    text_tree:
+      nodes === undefined || tree === undefined || heading === -1
+        ? tree
+        : { ...tree, content: nodes.filter((_, index) => index !== heading) },
+  };
+}
+
+/** The decision's own place, which its heading links and its frame head's "⋯" menu opens (the
+ *  design's Part 2, 9.7 row 1): the record it was made in, as the decision's own reference
+ *  names it. None where that reference names no page this app draws - a person's decision
+ *  (R5) - and the heading then stands as the caller's own words. */
+export function decisionPlace(decision: Pick<Decision, "ref">): string | undefined {
+  const route = parseDispatchReference(decision.ref);
+  return route === undefined ? undefined : referenceHref(route);
 }
 
 /** The path that opens the issue's spec at `blockId`: through the spec's own document route when

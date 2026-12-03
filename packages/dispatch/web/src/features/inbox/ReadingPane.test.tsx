@@ -1608,14 +1608,15 @@ test("a project document's head names the project and the document, and opens it
 // each kind of Reply thread.
 // ---------------------------------------------------------------------------------------------
 
-/** The head's **Open page**, in the column: the column's own head draws it over a document, and
- *  where the card's head is the column's head it stands in the card's "⋯" menu, which one menu
- *  now holds with the copy handles (the design's Part 2, 9.2). */
+/** The frame head's **Open page**, in the column: it stands in the card's "⋯" menu, which one
+ *  menu holds with the copy handles (the design's Part 2, 9.2 and 9.4). A question's menu is
+ *  named after its question, a thread's "More" alone: one thread stands in the column, so there
+ *  is no second one to tell it from. */
 function openPage(): HTMLElement {
   const pane = within(screen.getByTestId("inbox-pane"));
   const drawn = pane.queryByRole("link", { name: "Open page" });
   if (drawn !== null) return drawn;
-  act(() => pane.getByRole("button", { name: /^More for / }).click());
+  act(() => pane.getByRole("button", { name: /^More/ }).click());
   return pane.getByRole("link", { name: "Open page" });
 }
 

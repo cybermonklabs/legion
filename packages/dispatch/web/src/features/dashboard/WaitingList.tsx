@@ -9,7 +9,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { cardPaths, fromDecision, withStatementTexts } from "../decision-card/adapters";
+import {
+  cardPaths,
+  decisionPlace,
+  fromDecision,
+  withStatementTexts,
+} from "../decision-card/adapters";
 import {
   type CardPalette,
   DecisionCard,
@@ -178,7 +183,9 @@ function DecisionItem({
     },
     marks: textMarks,
     palette,
-    paths: cardPaths(issue.key, primarySpec(issue)),
+    // The decision's own place: the frame head's "⋯" opens it, and the heading links it (the
+    // design's Part 2, 9.7 row 1), as the comments margin's card already draws it.
+    paths: { ...cardPaths(issue.key, primarySpec(issue)), decision: decisionPlace(decision) },
     renderText: (text) => (
       <RowText markdown={text.markdown} source={source} tabStops tree={text.tree} />
     ),

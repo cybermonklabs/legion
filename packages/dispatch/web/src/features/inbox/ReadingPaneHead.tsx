@@ -1,29 +1,24 @@
-import { type ReactNode, useCallback, useContext, useState } from "react";
-import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+
+import { issueQuery } from "../../api/queries";
 
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
+import { dsCardHead, textMutedOnCanvas } from "../../theme/classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
+import { StatusIcon } from "../issue/StatusIcon";
 import { blockFragment } from "../refs/block-reference";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { buildDispatchReference, buildReferencePath, documentRoute } from "../refs/routes";
 import { awaitsReview, RequestAwaits, useRequestDocuments } from "./ApprovalRequestReview";
-import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
-import { AssignToMe } from "./AssignToMe";
+import { AskMoreMenu } from "./AskFrameHead";
+import { ThreadOwnerLine } from "./AskOwnerLink";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
 import { threadReferenceRoute } from "./list-row";
 import { ThreadKindLabel } from "./RowMarks";
-import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
-import { SnoozeControl } from "./SnoozeControl";
-import { isUnassigned } from "./sections";
-import { isSnoozed } from "./snooze";
-import { useControlName } from "./useControlName";
+import { PaneHead } from "./reading-view-slots";
 
 /** What names an issue document in an address: its slug, and whether it is the issue's primary
  *  document, which opens as its spec. Each document field of an ask row carries both. */
@@ -110,174 +105,105 @@ export function openPagePath(
 }
 
 export interface ReadingPaneHeadProps {
-  /** The card under the head draws the question's own head and its controls - its priority,
-   *  Assign to me and Snooze - and a phone's strip draws its title: this head then holds Open
-   *  page and the copy handles alone, and repeats neither (dispatch://INFRA-6758; the owner's
-   *  finding of 2026-11-30 01:39Z, item 4). */
-  actionsInCard?: boolean;
   /** The document the column shows, once it is read; undefined for a question in no document
    *  and while the read is out. It is what the phone's strip mark is drawn from
    *  (`RequestAwaits`, `ApprovalChip`). */
   artifact: Artifact | undefined;
   ask: InboxRow;
-  /** The reader's own Assign to me from this head started (`live`), or has stopped being in
-   *  flight or refused: the Inbox counts the row leaving its filter while the write is out, and
-   *  on the render after it ends, as the reader's own move, not as a row that left on its own. */
-  onAssignWrite: (askId: string, live: boolean) => void;
-  /** Moves the column to the decision block; undefined when the question is not one. */
-  onSkipToAnswer: (() => void) | undefined;
-  /** Registers the question while this head's Snooze write is in flight or failed, exactly as
-   *  a row's own control registers its own: the Inbox keeps a live row listed, so the control
-   *  holding `Snoozing…`, a refusal and its Retry is not unmounted by the fold the optimistic
-   *  snooze causes - the column follows that row, so the fold would take this head with it. */
-  onSnoozeLive: (askId: string, live: boolean) => void;
-  /** The heading of the section the column is opened at, once the block has drawn. */
-  sectionBlockId: string | undefined;
-  viewer: string | undefined;
 }
 
 /**
- * The reading column's head: what the selected question is and the controls that act on it.
+ * The reading column's head: nothing above the card, and on a phone the one mark its strip
+ * carries.
  *
- * An issue question carries the issue key and title, "Open page", the issue's priority, "Assign
- * to me" while nobody holds the issue, Snooze and Copy ref. A question in a project document
- * carries the project key and the document name, "Open page", Snooze and Copy ref — a project
- * document has no assignee and no priority, so neither control applies to it. "Open page" opens
- * the page `openPagePath` names. An approval request's state, its Approve and its request for
- * changes stand in the card under the document, never here (the design's Part 2, 9.4): this
- * head draws the request's strip mark alone, which a phone shows over the card.
+ * Everything this head drew is the card's frame head's now: the issue with its status mark and
+ * its priority, Assign to me, Snooze, and the "⋯" menu with Open page and Copy reference (the
+ * design's Part 2, 9.4, "The reading pane's own head line | The frame carries all of it"; step
+ * 9's review, fix 5). The way back to a decision block and the step to the next change stand in
+ * the document's own head inside the card (9.6 row 3), and an approval's state, its Approve and
+ * its request for changes under that document (9.6 row 4).
  *
  * With the column on, `h`, `o` and `y` look inside the column rather than inside the selected
- * row (`hand()` returns the column in `Inbox.tsx`), and the short row beside it draws no Snooze
- * and no copy-ref control at all. So this head draws the same three controls the card row draws
- * — `[data-inbox-snooze]`, `[data-inbox-owner]` and the copy-ref control — and the keys find
- * them here.
+ * row (`hand()` returns the column in `Inbox.tsx`): they find Snooze, Open page and the copy
+ * control in the card's head, which draws its "⋯" menu closed as `hidden` rather than unmounted
+ * so each is there to be found (`AskFrameHead`).
+ *
+ * What is left is the phone's strip mark, which the view draws over the card: while a document
+ * of an approval request waits on the reader, which one (`RequestAwaits`), never the first
+ * document's chip alone, which read "Approved v1" for a request whose Verification document
+ * waits, and never the whole chip, which the strip's one line cut (INFRA-5200). The chip itself
+ * stands under the question, in the card (`ReadingPane.tsx`'s `ApprovalState`), where it wraps.
  */
-export function ReadingPaneHead({
-  actionsInCard = false,
-  artifact,
-  ask,
-  onAssignWrite,
-  onSkipToAnswer,
-  onSnoozeLive,
-  sectionBlockId,
-  viewer,
-}: ReadingPaneHeadProps): ReactNode {
-  // The Inbox row keeps "Assign to me" mounted while its write is in flight or failed, so
-  // `Assigning…` and a refusal are shown by the instance that wrote rather than lost to the
-  // optimistic update that takes the issue out of `isUnassigned`. The head does the same.
-  const [assignLive, setAssignLive] = useState(false);
-  const onAssignLive = useCallback(
-    (askId: string, live: boolean) => {
-      onAssignWrite(askId, live);
-      setAssignLive(live);
-    },
-    [onAssignWrite]
-  );
-  const { name, reads } = useControlName(ask, undefined);
-  // On a phone the two controls that move the reader in the item close More, which lies over it.
-  const slots = useContext(ReadingViewSlotsContext);
-  const page = openPagePath(ask, sectionBlockId);
-  const reference = itemRoute("ask", ask, ask.document);
+export function ReadingPaneHead({ artifact, ask }: ReadingPaneHeadProps): ReactNode {
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // Each document the request covers, read once the column has read the first of them: the head
-  // draws them with their states, and Approve while any of them waits on the reader. Where none
-  // does, the head says which approval this request follows instead.
+  // Each document the request covers, read once the column has read the first of them: the
+  // strip says which of them waits on the reader, and the chip the request's own state where
+  // none does.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
-  const approveDrawn = awaitsReview(requestDocuments);
-
   return (
     <PaneHead
-      // A phone's strip: while a document of the request waits on the reader, which one
-      // (`RequestAwaits`), never the first document's chip alone, which read "Approved v1" for a
-      // request whose Verification document waits, and never the whole chip, which the strip's
-      // one line cut (INFRA-5200): the chip itself stands under the question, in the card
-      // (`ReadingPane.tsx`'s `ApprovalState`), where it wraps.
       mark={
-        artifact === undefined || approval === undefined ? undefined : approveDrawn ? (
+        artifact === undefined || approval === undefined ? undefined : awaitsReview(
+            requestDocuments
+          ) ? (
           <RequestAwaits documents={requestDocuments} />
         ) : (
           <ApprovalChip artifact={artifact} size="compact" />
         )
       }
-    >
-      {actionsInCard ? null : <InboxOwnerLink ask={ask} rowOwner />}
-      {page === undefined ? null : (
-        <Link
-          className={`text-sm ${linkText} ${linkHoverText}`}
-          // `o` follows the owner link the head draws, or Open page where it draws none.
-          data-inbox-owner={actionsInCard ? "" : undefined}
-          to={page}
-        >
-          Open page
-        </Link>
-      )}
-      {actionsInCard || ask.issue_key === null ? null : (
-        <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-      )}
-      {!actionsInCard &&
-      ask.issue_key !== null &&
-      viewer !== undefined &&
-      (isUnassigned({ ask, kind: "ask" }) || assignLive) ? (
-        <AssignToMe askId={ask.id} issueKey={ask.issue_key} onLive={onAssignLive} viewer={viewer} />
-      ) : null}
-      {reads}
-      {actionsInCard ? null : (
-        <SnoozeControl
-          askId={ask.id}
-          label={name}
-          onLive={onSnoozeLive}
-          snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
-        />
-      )}
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
-      {onSkipToAnswer === undefined ? null : (
-        <button
-          className={secondaryButtonCompact}
-          onClick={() => {
-            onSkipToAnswer();
-            slots?.closeMenu();
-          }}
-          type="button"
-        >
-          Skip to the answer
-        </button>
-      )}
-      {/* "Next change" is gone from this head: it stands in the document's own head, beside
-          the line that counts what is marked (`ReadingPane.tsx`'s `MarkingLine`; the design's
-          Part 2, 9.6 row 3; step 9's review, fix 5). */}
-      {/* The request's state, its Approve and its request for changes stand in the card, under
-          the document and beside the newest reply, never here (dispatch://INFRA-6758; the
-          design's Part 2, 9.4 and 9.6 row 4; INFRA-6758's architect,
-          dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). This head keeps
-          the request's strip mark alone, which a phone draws over the card. */}
-    </PaneHead>
+    />
   );
 }
 
+/** The page a thread row's **Open page** opens: the thread's own, which the server names in the
+ *  row's `ref`, at the section the column is opened at. The Reply thread of a decision block in
+ *  an issue document is the one exception, once the column shows that document: its `ref` is the
+ *  ask's page, which sends the reader to the document at the block and drops the section, so it
+ *  opens that document at the section instead (`questionDocument`). */
+export function threadPagePath({
+  questionDocument,
+  sectionBlockId,
+  thread,
+}: {
+  questionDocument?: QuestionDocument | undefined;
+  sectionBlockId?: string | undefined;
+  thread: Pick<MyReplyRow, "ref">;
+}): string {
+  return questionDocument === undefined
+    ? atBlock(thread.ref, sectionBlockId)
+    : atBlock(
+        issueDocumentPath(questionDocument.issueKey, questionDocument.document),
+        sectionBlockId ?? questionDocument.blockId
+      );
+}
+
 /**
- * The reading column's head for a Reply or an Agent row: who the thread belongs to, **Open
- * page** - the thread's own page, which the server names in the row's `ref`: the document with
- * the thread open, the issue's conversation, or `/agents/<id>/live` for an Agent row - **Copy
- * ref**, and the **Dismiss** that takes the row out of the Inbox, which in the Dismissed view
- * reads **Move to Inbox** (`DismissControl`).
+ * A Reply or an Agent row's card frame head (the design's Part 2, 10.3 row 1): the kind, the
+ * issue line with its status mark - or the project document, or an Agent row's session name -
+ * then **Dismiss**, which in the Dismissed view reads **Move to Inbox** (`DismissControl`), and
+ * the "⋯" menu with **Copy reference** and **Open page**.
  *
- * The Reply thread of a decision block in an issue document is the one exception, once the
+ * It is the card's own head, drawn with the card's head classes inside the column's scroller,
+ * and no line stands over the card any more: "Open page ⧉ Dismiss" on a loose line was the
+ * pane's own head, which 9.4 takes away ("The frame carries all of it"; step 9's review,
+ * fix 5).
+ *
+ * **Open page** is the thread's own page, which the server names in the row's `ref`: the
+ * document with the thread open, the issue's conversation, or `/agents/<id>/live` for an Agent
+ * row. The Reply thread of a decision block in an issue document is the one exception, once the
  * column shows that document: its `ref` is the ask's page, which sends the reader to the
- * document at the block and drops the section, so **Open page** is that document at the
- * section the column is opened at (`questionDocument`), as a question's own head opens it.
+ * document at the block and drops the section, so **Open page** is that document at the section
+ * the column is opened at (`questionDocument`). It is what `o` follows (`data-inbox-owner`),
+ * whichever page it is: the key opens the thread, never the issue it happens to sit on, and it
+ * opens an Agent row's live view. The menu is drawn closed as `hidden`, so `o` and `y` find
+ * both without opening it (`AskMoreMenu`).
  *
- * **Open page** is what `o` follows here (`data-inbox-owner`), whichever page it is, as the
- * card's **Open** is below this column's width: the key opens the thread, never the issue it
- * happens to sit on, and it opens an Agent row's live view, which has no owner link to fall back
- * to. The owner beside it is a link a reader can still follow by hand.
- *
- * An Agent row has no **Copy ref**: Dispatch's reference grammar has no form for an issue-less
- * message (`dispatch://KEY/message/<id>` needs an issue key, and `dispatch://agent/` covers only
- * artifacts), which is why `y` does nothing on such a row either. Priority, **Assign to me** and
- * **Snooze** are a question's controls and show for no thread row at all.
+ * An Agent row has no **Copy reference**: Dispatch's reference grammar has no form for an
+ * issue-less message (`dispatch://KEY/message/<id>` needs an issue key, and `dispatch://agent/`
+ * covers only artifacts), which is why `y` does nothing on such a row either. Priority,
+ * **Assign to me** and **Snooze** are a question's controls and show for no thread row at all.
  */
-export function ThreadPaneHead({
+export function ThreadFrameHead({
   questionDocument,
   sectionBlockId,
   thread,
@@ -291,30 +217,38 @@ export function ThreadPaneHead({
   thread: MyReplyRow;
 }): ReactNode {
   const reference = threadReferenceRoute(thread);
-  // The card's kind, which the head draws first and the phone's strip carries over the card,
-  // where the card's kind stands below the split width (Verification v25): the head itself is
-  // in the reading view's More there, so the strip is where the reader sees it (c-fixes row
-  // 19; the design's Part 2, 10.3 row 1).
-  const kind = <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />;
-  const page =
-    questionDocument === undefined
-      ? atBlock(thread.ref, sectionBlockId)
-      : atBlock(
-          issueDocumentPath(questionDocument.issueKey, questionDocument.document),
-          sectionBlockId ?? questionDocument.blockId
-        );
+  const page = threadPagePath({ questionDocument, sectionBlockId, thread });
+  // The issue's status as its one compact icon before the key, as a question's head draws it
+  // (R2). A thread row carries the issue's key and title alone, so the status comes from the
+  // issue's own read, which the column's other bodies already hold (`ThreadBody`).
+  const issueKey = thread.kind === "agent" ? undefined : thread.issue?.key;
+  const status = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined }).data
+    ?.status;
   return (
-    <PaneHead mark={kind}>
-      {kind}
-      <ThreadOwnerLine
-        className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
-        thread={thread}
-      />
-      <Link className={`text-sm ${linkText} ${linkHoverText}`} data-inbox-owner="" to={page}>
-        Open page
-      </Link>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
-      <DismissControl shown thread={thread} />
-    </PaneHead>
+    <div
+      className={`flex flex-wrap items-center gap-x-2 gap-y-1 rounded-t-lg px-4 py-2 max-md:gap-y-2 max-md:px-3 ${dsCardHead}`}
+      data-ask-card-head=""
+      data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
+    >
+      <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />
+      <span className="flex min-w-0 flex-1 basis-40 items-center gap-2">
+        {status === undefined ? null : <StatusIcon status={status} />}
+        <ThreadOwnerLine
+          className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+          thread={thread}
+        />
+      </span>
+      <span className="ml-auto flex items-center gap-2 max-md:gap-3">
+        <DismissControl shown thread={thread} />
+        <AskMoreMenu
+          assign={null}
+          label=""
+          namesQuestion={false}
+          openPage={page}
+          reference={reference}
+          sessionAuthor={undefined}
+        />
+      </span>
+    </div>
   );
 }

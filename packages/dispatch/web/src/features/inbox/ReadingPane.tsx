@@ -3,7 +3,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -51,7 +50,6 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { openPagePath, ReadingPaneHead } from "./ReadingPaneHead";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 
 /** What the selected question is, which is what the column shows. */
@@ -121,8 +119,8 @@ function QuestionCard({
 /** An anchored question, and a question in no document: the card, whose frame's head carries
  *  the issue and the Inbox's controls (dispatch://INFRA-6758), so the column draws no head line
  *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
- *  the title, the card its own actions under its question, and the view's More panel Open page
- *  and the copy handles alone (`ReadingPaneHead`'s `actionsInCard`). */
+ *  the title, and the card its own actions under its question; the view draws no More, since
+ *  the head's panel holds nothing (step 9's review, fix 5). */
 function CardBody({
   ask,
   onAnswered,
@@ -130,25 +128,8 @@ function CardBody({
   onSnoozeLive,
   viewer,
 }: PaneFlowProps): ReactNode {
-  const phone = useContext(ReadingViewSlotsContext) !== null;
   return (
-    <PaneFrame
-      head={
-        phone ? (
-          <ReadingPaneHead
-            actionsInCard
-            artifact={undefined}
-            ask={ask}
-            key={ask.id}
-            onAssignWrite={onAssignWrite}
-            onSkipToAnswer={undefined}
-            onSnoozeLive={onSnoozeLive}
-            sectionBlockId={undefined}
-            viewer={viewer}
-          />
-        ) : null
-      }
-    >
+    <PaneFrame head={null}>
       <QuestionCard
         ask={ask}
         head={{
@@ -787,19 +768,7 @@ function ApprovalBody({
   return (
     <PaneFrame
       content={content}
-      head={
-        <ReadingPaneHead
-          actionsInCard
-          artifact={artifact}
-          ask={ask}
-          key={ask.id}
-          onAssignWrite={onAssignWrite}
-          onSkipToAnswer={undefined}
-          onSnoozeLive={onSnoozeLive}
-          sectionBlockId={undefined}
-          viewer={viewer}
-        />
-      }
+      head={<ReadingPaneHead artifact={artifact} ask={ask} key={ask.id} />}
       scroller={scroller}
     >
       <AskCard
@@ -859,15 +828,32 @@ function DecisionBody({
   return (
     <DocumentPane
       anchoredThread={undefined}
-      around={(document) => (
+      around={(document, at) => (
         <AskCard
           ask={ask}
-          documentPanel={document}
+          documentPanel={
+            <>
+              {/* The way back to the block the question was written as, in the document's own
+                  head inside the card, beside the document it steps - never on a loose line
+                  over the card, where it drew a second head above the frame's own (the
+                  design's Part 2, 9.4 and 9.6 row 3; step 9's review, fix 5). */}
+              {at.showsDocument ? (
+                <p className="mb-2">
+                  <button className={dsGhostControl} onClick={at.skipToBlock} type="button">
+                    Skip to the answer
+                  </button>
+                </p>
+              ) : null}
+              {document}
+            </>
+          }
           head={{
             issueLine: true,
             onAssignWrite,
             onSnoozeLive,
-            openPage: openPagePath(ask, undefined),
+            // Open page opens the document at the section the column is scrolled to, as the
+            // column's own head opened it before the frame's "⋯" took it over (fix 5).
+            openPage: openPagePath(ask, at.sectionBlockId),
             viewer,
           }}
           initialThread={{ ask, ...ask.thread }}
@@ -879,19 +865,7 @@ function DecisionBody({
       artifactId={artifactId}
       blockId={blockId}
       fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          actionsInCard
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAssignWrite={onAssignWrite}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          onSnoozeLive={onSnoozeLive}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
+      head={(document) => <ReadingPaneHead artifact={document.artifact} ask={ask} key={ask.id} />}
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}

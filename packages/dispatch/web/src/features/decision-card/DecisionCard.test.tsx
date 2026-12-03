@@ -106,19 +106,25 @@ const CHANGE: CardChangeAct = {
   quote: "A table keeps them queryable.",
 };
 
-test("the first line is the bullet, the heading, and the kind and the time at its right end", () => {
+test("the frame's head is the kind, and the first line under it the bullet, the heading and the time", () => {
   const { card, view } = drawCard(WHOLE);
   try {
     const bullet = card.querySelector("[data-decision-bullet]");
     const heading = within(card).getByRole("heading", { name: WHOLE.heading });
+    // The kind stands in the frame's head, over the heading, with its outlined mark and no
+    // colour of its own (the design's Part 2, 9.7 row 1; Part 5, 21.2 rule 7; step 9's review,
+    // fix 27).
+    const head = card.querySelector("[data-decision-card-head]");
     const kind = within(card).getByText(DECISION_KIND_WORDS.agent);
     const time = card.querySelector("time");
     expect(bullet).not.toBeNull();
+    expect(head?.contains(kind)).toBe(true);
+    expect(head?.querySelector("[data-decision-glyph]")?.textContent).toBe("◇");
     expect(time?.getAttribute("datetime")).toBe("2026-11-01T00:00:00Z");
     for (const [first, second] of [
-      [bullet, heading],
-      [heading, kind],
-      [kind, time],
+      [bullet, kind],
+      [kind, heading],
+      [heading, time],
     ] as const) {
       expect(first !== null && second !== null && precedes(first, second)).toBe(true);
     }
@@ -127,10 +133,15 @@ test("the first line is the bullet, the heading, and the kind and the time at it
   }
 });
 
-test("the text is drawn whole by the caller's renderer", () => {
+test("the text is drawn below its own heading by the caller's renderer", () => {
   const { card, view } = drawCard(WHOLE);
   try {
-    expect(within(card).getByTestId("decision-words").textContent).toBe(WHOLE.text);
+    // The heading the card draws above it is the text's own first line, so the text below it is
+    // what the renderer is handed: the title stands once (the design's Part 5, 21.2 rule 8;
+    // step 9's review, fix 27).
+    expect(within(card).getByTestId("decision-words").textContent).toBe(
+      "A table keeps them queryable."
+    );
   } finally {
     view.unmount();
   }
