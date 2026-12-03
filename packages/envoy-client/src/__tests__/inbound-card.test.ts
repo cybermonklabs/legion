@@ -194,6 +194,32 @@ test("inline attachments require the addressed Dispatch session subject and fit 
   expect(renderInbound(large, reader, subject).attachmentBlocks).toBeUndefined();
 });
 
+// An expert's PDF of proof notes under the 192 KiB bound is neither a picture nor UTF-8 text.
+// Handed to the model as base64 text it is about 224,000 tokens: on the issue pod's stack a
+// Claude Code session given a 194,000-byte PDF answered "Prompt is too long" to every later
+// message, and an Oh My Pi session's turn failed with "prompt is too long: 233775 tokens >
+// 200000 maximum" and never answered the person (dispatch://LINUX-2467).
+test("a binary file inside the bound reaches the model by name, type and size, without its base64", () => {
+  const subject = `notifications.agent.${reader}`;
+  const bytes = Buffer.alloc(194_000);
+  bytes.write("%PDF-1.7\n");
+  for (let i = 9; i < bytes.length; i++) bytes[i] = (i * 151 + 7) % 256;
+  const data = bytes.toString("base64");
+  const dispatch_attachments = JSON.stringify([
+    { name: "notes.pdf", media_type: "application/pdf", size: bytes.length, data },
+  ]);
+  const raw = envelope({ ...dispatchMessageFields("See my proof notes."), dispatch_attachments });
+  const blocks = renderInbound(raw, reader, subject).attachmentBlocks;
+
+  expect(blocks).toBeDefined();
+  const text = (blocks ?? [])
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("\n");
+  expect(text).toContain('"notes.pdf" ("application/pdf", 194000 bytes)');
+  expect(text).not.toContain(data.slice(0, 64));
+  expect(text.length).toBeLessThan(4096);
+});
+
 /** The card's line `line`, so a row reads the words where the card holds them. */
 function lineOf(text: string, line: number | undefined): string | undefined {
   return line === undefined ? undefined : text.split("\n")[line];
