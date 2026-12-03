@@ -533,8 +533,11 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 	return c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(issue.Key), write, nil)
 }
 
-// PostMessage writes a durable notice through POST /api/v1/issues/{key}/messages. Dispatch's
-// issue-message route has no idempotency-key field, so this method deliberately sends none.
+// PostMessage writes a durable notice through POST /api/v1/issues/{key}/messages. It sends no
+// Idempotency-Key, which the route accepts: the outbox, which repeats a post after a failure,
+// first reads the issue's messages for the row's marker (the outbox's message), and the route
+// stores the message on the request's own context, so a post whose client gave up before the
+// commit stored nothing and is the only one the repeat makes again.
 func (c *HTTPClient) PostMessage(ctx context.Context, key, body string) error {
 	return c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/messages", daemonWrite{
 		Body:  body,
