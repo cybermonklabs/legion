@@ -38,7 +38,7 @@ const (
 // packages/dispatch/web/src/features/refs/page-routes.ts): /issues/, an issue key as that file's
 // issueKeyPattern writes one, and /conversation, with nothing after it, not even a slash. The web
 // app routes on the path the browser keeps, so a path that only cleans to this one, with an
-// encoded slash or dot segments, is another page and does not match.
+// encoded slash or dot segments behind one, is another page and does not match.
 var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
 
 // unscriptedPagePolicy is the report-only policy of a page that holds no script, the sign-in
