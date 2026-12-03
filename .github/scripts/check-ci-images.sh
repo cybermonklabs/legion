@@ -380,6 +380,11 @@ IMAGE_FROM = {
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
     ),
+    (".github/workflows/release-envoy-listener.yaml", "IMAGE"): (
+        "the local tag the loadtest_docker job's own build loaded (the job's env sets "
+        "LOADTEST_SMOKE_IMAGE to legion-loadtest-smoke:<sha> and the smoke step's IMAGE to it); no "
+        "registry holds it, so the run fetches nothing"
+    ),
 }
 
 NO_CI_JOB = "no CI job runs it"
