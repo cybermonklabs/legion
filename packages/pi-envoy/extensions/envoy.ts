@@ -3201,11 +3201,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     try {
+      const stream = agentStreamOf(session);
+      const previous = agentStreamBranchTip.get(stream);
+      if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) return;
       const branch = context.sessionManager.getBranch?.() ?? [];
       const tip = transcriptEntryId(branch.at(-1));
       if (tip === undefined) return;
-      const stream = agentStreamOf(session);
-      const previous = agentStreamBranchTip.get(stream);
       if (tip === previous) return;
       const from =
         previous === undefined
@@ -3487,6 +3488,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // from a client that never attached a viewer gets an empty history, not the ring. It is
           // this session's own ring, which holds this session's turns alone.
           const ring = agentStreamOf(session);
+          if (activeSessionContext !== undefined) {
+            recordStreamBranchEvents(session, activeSessionContext);
+          }
           const reply = message.reply;
           const answer =
             request.type === "replay" && reply !== undefined
@@ -3578,9 +3582,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const recordAgentStreamMessage = (
     message: unknown,
     streaming: boolean,
-    host: string
+    host: string,
+    context: SessionContext
   ): boolean => {
     if (sessionID === "" || host === "" || !ordinaryStreamMessage(message)) return false;
+    // The host can add context after the context hook and before its first response snapshot.
+    recordStreamBranchEvents(host, context);
     agentStreamOf(host).record(
       agentStreamFramesSubject(host),
       message,
@@ -3597,10 +3604,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // A tagged message starts in the live session's transcript, so its pictures join that set.
     const shown = typedPictures.started(event.message);
     if (shown !== undefined) markPicturesShown(shownPictures(sessionID), shown);
-    recordAgentStreamMessage(event.message, true, eventSessionID(context));
+    recordAgentStreamMessage(event.message, true, eventSessionID(context), context);
   });
   pi.on("message_update", async (event, context) => {
-    recordAgentStreamMessage(event.message, true, eventSessionID(context));
+    recordAgentStreamMessage(event.message, true, eventSessionID(context), context);
   });
 
   // The host writes a message to the transcript as it ends it: a card or a person's turn handed to
@@ -3614,7 +3621,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const { message } = event;
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
-    if (!recordAgentStreamMessage(message, false, host)) {
+    if (!recordAgentStreamMessage(message, false, host, context)) {
       // Let the host's queued synchronous writes settle, even for an idle batch with no next
       // request. The context hook also reads committed entries before the next response.
       await setImmediate();

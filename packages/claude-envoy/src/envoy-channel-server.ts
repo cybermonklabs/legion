@@ -1,5 +1,7 @@
 import { type Stats, unwatchFile, watchFile } from "node:fs"
 import { rm } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
@@ -3027,10 +3029,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // runs exactly as it does today, the mod finding nothing and staying silent.
   // Kept, so a start that fails still waits for the bind and closes what it bound (the `finally`
   // below): a link bound after the failure would otherwise hold its socket for a dead session.
+  // The Envoy override never names a Claude Code transcript or mod socket.
+  const claudeRuntimeId = claudeSessionId({
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+  })
   const linking = startModLink({
-    // The id Claude Code gave this process, which is what the mod reads as `$.session.id()`;
-    // the ENVOY_SESSION_ID override names an Envoy identity, never a Claude Code session.
-    sessionId: claudeSessionId({ CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"] }),
+    sessionId: claudeRuntimeId,
     env: process.env,
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   }).then(
@@ -3203,6 +3207,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
           isPane: inbox !== undefined,
           link,
           sessionId: identity.id,
+          transcript: {
+            configDir:
+              configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            sessionId: claudeRuntimeId,
+          },
           // The link's events have one consumer, and two things behind it need them: the
           // session's own turn tracking, which must not ride on a router this id may have none
           // of (`restoreTurns`), and the router itself, in that order.
@@ -3219,9 +3228,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
           //     they sent (`claude.runsCommandRow`);
           //   - the row of a prompt at the messages a turn never read, which quotes rows the
           //     view has already drawn (`claude.runsUnreadPrompt`);
-          //   - a row this session appended, which is the one `isMeta` row the view draws: a
-          //     card handed to a running turn is such a row and nothing else
-          //     (`claude.appendedRow`).
+          //   - a row this session appended, which keeps the ordinary delivery path and
+          //     Dispatch message match (`claude.appendedRow`).
           appendedRow: (row) => claude.appendedRow(row),
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),

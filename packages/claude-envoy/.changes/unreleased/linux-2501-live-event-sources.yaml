@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The Dispatch live view names the source of Claude Code background task notifications, plugin
+  notes, and tool context. It shows guarded attachment, hook, and compaction events without
+  sending private attachment data, and keeps that order on replay.

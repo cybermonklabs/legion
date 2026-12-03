@@ -18210,6 +18210,48 @@ console.log(JSON.stringify(args));
       expect(JSON.stringify(resumed)).not.toContain("private ");
     });
 
+    test("replays idle context in journal order, not command completion order", async () => {
+      const timestamp = (at: number) => new Date(at).toISOString();
+      const branch: unknown[] = [];
+      const { context, fixture } = await bootDirectSession("idle-conversation-events", {
+        branch,
+        entries: branch,
+      });
+      await attachViewer();
+      branch.push({
+        customType: "date-cwd-reminder",
+        data: { reminder: "private working directory" },
+        id: "reminder",
+        timestamp: timestamp(100),
+        type: "custom",
+      });
+      branch.push(
+        {
+          id: "included-shell",
+          message: { excludeFromContext: false, role: "bashExecution", timestamp: 10 },
+          timestamp: timestamp(101),
+          type: "message",
+        },
+        {
+          id: "excluded-shell",
+          message: { excludeFromContext: true, role: "bashExecution", timestamp: 102 },
+          timestamp: timestamp(102),
+          type: "message",
+        }
+      );
+      const replay = await replayedFrames("inbox-idle-conversation");
+      const conversation = replay.flatMap((frame) =>
+        frame.kind === "message"
+          ? frame.message.parts.flatMap((part) => ("text" in part ? [part.text] : []))
+          : []
+      );
+      expect(conversation).toEqual([
+        "Oh My Pi date and directory reminder:",
+        "Oh My Pi shell execution:",
+      ]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {
         contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),

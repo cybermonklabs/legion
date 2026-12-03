@@ -65,17 +65,18 @@ function customOrigin(type: unknown): { readonly origin: string; readonly public
 export function transcriptEvent(raw: unknown): AgentStreamEvent | undefined {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
-  let timestamp: unknown;
   let origin: string;
   let showContent = false;
   switch (entry.type) {
     case "message": {
       const message = fields(entry.message);
       if (message === undefined) return undefined;
-      timestamp = message.timestamp;
       switch (message.role) {
         case "developer":
           origin = "Oh My Pi developer context";
+          break;
+        case "hookMessage":
+          origin = "Oh My Pi hook context";
           break;
         case "user":
           if (ordinaryStreamMessage(message)) return undefined;
@@ -107,23 +108,23 @@ export function transcriptEvent(raw: unknown): AgentStreamEvent | undefined {
       const source = customOrigin(entry.customType);
       origin = source.origin;
       showContent = source.public === true && entry.display === true;
-      timestamp = entryTime(entry);
       break;
     }
     case "branch_summary":
       if (typeof entry.summary !== "string" || entry.summary === "") return undefined;
       origin = "Oh My Pi branch summary";
-      timestamp = entryTime(entry);
       break;
     case "compaction":
       origin = "Oh My Pi compaction summary";
-      timestamp = entryTime(entry);
       break;
     case "custom":
       switch (entry.customType) {
         case ANSWERS_SENT_ENTRY:
           if (!isAnswersSent(entry.data)) return undefined;
           origin = "Envoy Dispatch answers context";
+          break;
+        case "date-cwd-reminder":
+          origin = "Oh My Pi date and directory reminder";
           break;
         case "experimental_context_notes": {
           const data = fields(entry.data);
@@ -136,13 +137,14 @@ export function transcriptEvent(raw: unknown): AgentStreamEvent | undefined {
         default:
           return undefined;
       }
-      timestamp = entryTime(entry);
       break;
     default:
       return undefined;
   }
   const id = transcriptEntryId(entry);
-  if (id === undefined || typeof timestamp !== "number" || !Number.isFinite(timestamp)) {
+  // A queued execution can finish in one turn and enter the transcript in a later turn.
+  const timestamp = entryTime(entry);
+  if (id === undefined || !Number.isFinite(timestamp)) {
     return undefined;
   }
   const event = { id: `omp:${id}`, origin, role: "event", timestamp } as const;

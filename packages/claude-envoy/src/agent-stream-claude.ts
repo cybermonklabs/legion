@@ -16,14 +16,21 @@
  *
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
-import { type AgentStreamCommand, isTypableCommandName } from "@legion/contracts"
 import {
+  AGENT_STREAM_LIMITS,
+  type AgentStreamCommand,
+  capAgentStreamText,
+  isTypableCommandName,
+} from "@legion/contracts"
+import {
+  type AgentStreamEvent,
   type AgentStreamPublisher,
   type AgentStreamSettingsState,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
 import type {
   ModAppendMessage,
+  ModAppendOrigin,
   ModCommandInfo,
   ModConfigRow,
   ModContentBlock,
@@ -37,6 +44,7 @@ import {
   isCommandBookkeeping,
   isPictureAttachmentRow,
 } from "./claude-rows"
+import { isSupplementalAttachment } from "./claude-transcript-events"
 
 /** The provider every model of Claude Code's is named under, so a frame carries the same
  *  `provider/id` reference an Oh My Pi session's does (`anthropic/claude-sonnet-5`). */
@@ -146,12 +154,8 @@ export interface ClaudeAgentStreamDeps {
    */
   readonly runsUnreadPrompt?: (row: string) => boolean
   /**
-   * Whether a row is one this session appended into the conversation (`./mod-session`,
-   * `appendedRow`), asked by the row's own id: the card a running turn is handed, and a
-   * person's own message handed to one. Claude Code marks every appended row `isMeta`, which
-   * this view draws nothing of, so this is what says which `isMeta` row is a message of the
-   * conversation rather than the session talking to the model. Absent where this session
-   * appends nothing, and no `isMeta` row is drawn.
+   * Whether this session appended the row (`./mod-session`, `appendedRow`), by its UUID.
+   * A claimed card keeps the ordinary row path that matches it to a Dispatch message.
    */
   readonly appendedRow?: (row: string) => boolean
 }
@@ -227,6 +231,24 @@ function shows(part: ClaudeStreamPart): boolean {
 function roleOf(message: ModAppendMessage): "assistant" | "user" {
   if (message.role !== undefined) return message.role
   return message.type === "assistant" ? "assistant" : "user"
+}
+
+/** A source for model context, never inferred from the words in a message. */
+function contextOrigin(origin: ModAppendOrigin): string | undefined {
+  switch (origin.kind) {
+    case "engine":
+      return "Claude Code"
+    case "plugin":
+      return origin.name ? `Claude Code plugin ${origin.name}` : "Claude Code plugin"
+    case "tool":
+      return origin.tool ? `Claude Code tool ${origin.tool}` : "Claude Code tool"
+    case "hook":
+      return origin.event ? `Claude Code ${origin.event} hook` : "Claude Code hook"
+    case "channel":
+      return origin.server ? `Claude Code channel ${origin.server}` : "Claude Code channel"
+    default:
+      return undefined
+  }
 }
 
 /** The command the daemon's bridge seeds a fresh Legion pane with before anything else
@@ -390,44 +412,27 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // The step that produced the answer already carried it, and the publisher would key this row
     // into a slot of its own: publishing both shows the viewer the same answer twice.
     if (door === "response") return
-    // A row Claude Code marks `isMeta` is one the person does not see as typed
-    // (`ModAppendMessage.isMeta`), so drawing it attributes to a person something they never
-    // wrote - unless this session appended the row itself, which is the one `isMeta` row the
-    // page must show. Measured on live Claude Code 2.1.310 (INFRA-1026):
-    //
-    //   - a row `$.session.append` writes carries `isMeta: true` (the engine sets it,
-    //     `hooks/claude-mod.d.ts`, `SessionAppendArgs`): the card this server delivers into a
-    //     running turn is such a row, and it is all such a card ever becomes, so dropped it
-    //     leaves the viewer an answer to a message they never saw. It reaches this mapper
-    //     because the mod reports the rows it appends itself - Claude Code does not re-enter a
-    //     mod's own `session.append` hook for them (`hooks/mod.ts`) - and `appendedRow` names
-    //     it by the uuid the session claimed from the stamp the mod put on that report
-    //     (`ModEvent`'s `wrote`, `./mod-session`). A rule
-    //     keeping every `isMeta` row of a `plugin` origin cannot stand in for the claim: the
-    //     engine gives another installed mod's appended rows `{"kind":"plugin","name":"<that
-    //     mod>"}` (`/legion/scratch/tmp/infra-1026-spike/logs`, where `spike-mod2` and
-    //     `spike-mod3p` name themselves), so it drew that mod's model-facing context as the
-    //     person's own words (INFRA-1026 review, round ten);
-    //   - a `/rename` typed at a terminal left, behind its echo and its
-    //     `<local-command-stdout>` row, a `type: "user"` row carrying `isMeta: true` and
-    //     `origin.kind` `engine` whose whole text is `<system-reminder> The user named this
-    //     session "…". …</system-reminder>`, which the live view drew as the person's own
-    //     message - model-facing XML under their name;
-    //   - the `<local-command-caveat>` row of a command run carries `isMeta: true`, and no
-    //     session appended it: this rule is what the view draws nothing of it by, and the
-    //     bookkeeping rule of the `command` door below covers the same row where a build
-    //     leaves the mark off (`./claude-rows`, `isCommandBookkeeping`);
-    //   - a line the person types while a turn runs is not marked at all: it arrives
-    //     `origin composer`, `type: "attachment"`, `name: "queued_command"` and no `isMeta`,
-    //     so it reaches the reader this rule leaves untouched (`./claude-rows`,
-    //     `claudeMidTurnMessage`).
-    if (message.isMeta === true && deps.appendedRow?.(uuid) !== true) return
-    // Claude Code's own note of where it put a picture's bytes, which it writes beside the
-    // message that carried the picture (`./claude-rows`, `isPictureAttachmentRow`). Nobody wrote
-    // it, and published it draws a second user row for the one message the person sent: measured
-    // on 2.1.310 in a Legion pane, where a picture sent from the Agents page drew the person's
-    // row and this one beside it (INFRA-1026). Checked for every door, since the row is a
-    // companion of the prompt that carried the picture and no door of its own.
+    // Use the persisted task record, which carries the timestamp and task origin.
+    if (origin.kind === "task-notification") return
+    // A command's records and a picture's storage path add no message. Guard those before
+    // giving any foreign meta row a source label.
+    if (
+      message.name === "prompt_snapshot" ||
+      message.name === "system_prompt" ||
+      message.name === "task_notification" ||
+      message.name === "turn_duration" ||
+      message.name === "stop_hook_summary" ||
+      message.name === "hook_success" ||
+      message.name === "hook_non_blocking_error" ||
+      message.name === "deferred_tools_record" ||
+      message.name === "compact_boundary" ||
+      message.name === "microcompact_boundary" ||
+      isSupplementalAttachment(message.name)
+    ) {
+      return
+    }
+    const appended = message.isMeta === true && deps.appendedRow?.(uuid) === true
+    const foreignMeta = message.isMeta === true && !appended
     if (isPictureAttachmentRow(message.content)) return
     if (door === "prompt") {
       // The prompt at the rows a turn never read is drawn nowhere: it quotes rows this view has
@@ -440,21 +445,19 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       // review, round ten). Every other prompt row is drawn: a person's own, and the card an
       // idle session is handed, which is that card and reaches the conversation nowhere else.
       if (deps.runsUnreadPrompt?.(uuid) === true) return
+      if (foreignMeta && isCommandBookkeeping(message.content)) return
       // The command a pane is seeded with arrives by this door, written to the session's input
       // by the daemon's bridge before anything else happens in the pane: it names the pane, and
       // no person sent it.
       if (isPane && isPaneSeededRename(claudeRowText(message.content))) return
-      // Each block crosses as the part it is, as it does by every other door: the person's text
-      // stays a part of its own and a picture becomes the `[image]` part the publisher names it
-      // (`conversationParts` in `@legion/pi-shared/agent-stream`). Flattened into one
-      // "Look at this\n[image]" part the row says what no stored message says, and the Agents
-      // page shows the person's message twice (INFRA-1026).
-      const content = message.content.map(partOf)
-      if (!content.some(shows)) return
-      recordRow(subject, uuid, "user", content)
-      return
+      if (!foreignMeta) {
+        const content = message.content.map(partOf)
+        if (content.some(shows)) recordRow(subject, uuid, "user", content)
+        return
+      }
     }
     if (door === "tool-result") {
+      if (foreignMeta) return
       for (const block of message.content) {
         const toolCallId = block["tool_use_id"]
         // A tool result's slot is its call's id; a block naming none joins no call, and the
@@ -476,6 +479,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     if (door === "command") {
+      if (foreignMeta) return
       // A command a person ran writes three rows by this door and only one of them is a message
       // (`./claude-rows`, `COMMAND_BOOKKEEPING_TAGS`): the echo of what was typed, which the
       // view draws as the plain command line the person would have typed - `/clear`,
@@ -495,14 +499,43 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
       if (isCommandBookkeeping(message.content)) return
     }
+    if (
+      !appended &&
+      (foreignMeta || door === "tool-message" || door === "delivery" || door === "notice")
+    ) {
+      const source = contextOrigin(origin)
+      if (source !== undefined) {
+        // An unclaimed meta row is model input, not a visible message.
+        let content = ""
+        if (!foreignMeta) {
+          const { partChars } = AGENT_STREAM_LIMITS
+          for (const block of message.content) {
+            const text =
+              block.type === "text"
+                ? block["text"]
+                : block.type === "image"
+                  ? "[image]"
+                  : "[attachment]"
+            if (typeof text !== "string" || text === "") continue
+            if (content !== "") content += "\n"
+            content += capAgentStreamText(text, partChars - content.length)
+            if (content.length >= partChars) break
+          }
+          if (content === "") return
+        }
+        const event: AgentStreamEvent = {
+          ...(content !== "" && { content }),
+          id: uuid,
+          origin: source,
+          role: "event",
+          timestamp: now(),
+        }
+        publisher.record(subject, event, false)
+        return
+      }
+      if (foreignMeta) return
+    }
     const content = message.content.map(partOf)
-    // A row that shows a reader nothing is the session's bookkeeping, not its conversation, so
-    // nothing is recorded for it: the publisher would key it into a slot of its own and the view
-    // would draw an empty bubble. Claude Code's engine writes one such row per turn, by the
-    // `notice` door (`type: "system"`, `name: "turn_duration"`, no content blocks, measured on
-    // 2.1.310), which is one empty bubble per turn of the conversation. A tool result with no
-    // output is a result rather than a message and left alone: it went out above, by its call's
-    // id.
     if (!content.some(shows)) return
     recordRow(subject, uuid, roleOf(message), content)
   }

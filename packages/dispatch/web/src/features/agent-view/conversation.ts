@@ -31,8 +31,8 @@ export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context
  * Every frame is a whole snapshot of one message, so applying them is last-writer-wins by the
  * session's monotonic `seq`: a frame that lost a race is dropped rather than overwriting a newer
  * snapshot of the same message. Order in the thread is the host's timestamp, then the
- * publisher's insertion order. Older publishers have no tie-breaker; preserve their arrival
- * order for ties, including when a snapshot replaces an earlier one.
+ * publisher's insertion order. Preserve the existing ID tie-break for older frames that
+ * lack the insertion order, so late snapshots and replay agree.
  */
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
@@ -264,9 +264,10 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   const messages = [...state.messages];
   if (index === -1) messages.push(frame.message);
   else messages[index] = frame.message;
-  messages.sort((left, right) =>
-    left.at === right.at ? (left.order ?? 0) - (right.order ?? 0) : left.at - right.at
-  );
+  messages.sort((left, right) => {
+    if (left.at !== right.at) return left.at - right.at;
+    return (left.order ?? 0) - (right.order ?? 0) || left.id.localeCompare(right.id);
+  });
   return {
     ...state,
     applied: { ...state.applied, [key]: frame.seq },

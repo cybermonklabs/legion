@@ -15,6 +15,10 @@ import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
+import {
+  type ClaudeTranscriptFollower,
+  followClaudeTranscriptEvents,
+} from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
 import type { ModLink } from "./mod-link"
 
@@ -48,6 +52,8 @@ export interface AgentStreamOptions {
   readonly connection: ChannelConnection
   /** The session id the Agents page knows this session by, which both subjects name. */
   readonly sessionId: string
+  /** The configuration directory and Claude's own id, which may differ from the Envoy id. */
+  readonly transcript?: { readonly configDir: string; readonly sessionId: string }
   /**
    * Whether the stream follows the session's id through a `/clear`. Claude Code mints a new one on
    * `/clear` and the channel rebinds to it (`adoptHandoff`), so the two are the same id; the
@@ -96,15 +102,8 @@ export interface AgentStreamOptions {
    *  row's own id: the view draws nothing of it, since that prompt quotes rows it has already
    *  drawn. Answered for the row being recorded by the same order `runsCommandRow` relies on. */
   readonly runsUnreadPrompt?: (row: string) => boolean
-  /** Whether a row is the row one message this session was handed became (`./mod-session`,
-   *  `appendedRow`), asked by the row's own id: the one `isMeta` row the view draws, since a
-   *  card appended into the turn running is such a row and nothing else. Answered for the row
-   *  being recorded by the same order `runsCommandRow` relies on — the session takes the row's
-   *  event and claims it there, before the view records that event
-   *  (`./envoy-channel-server`). The claim rides on that event rather than on the answer of the
-   *  call that wrote the row, because the two cross: the mod holds an event behind a post
-   *  already in flight while a call's result goes out on a fetch of its own, so either can land
-   *  first (`../hooks/mod.ts`, `flush`). */
+  /** Whether this session appended a delivery. The claimed row keeps its ordinary Dispatch
+   *  message match. `observe` claims it before the view records the same mod event. */
   readonly appendedRow?: (row: string) => boolean
 }
 
@@ -153,6 +152,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const now = options.now ?? Date.now
   /** The id both subjects name now; it moves with the mod's own id after a `/clear`. */
   let session = options.sessionId
+  let runtimeSession = options.followsSessionId
+    ? session
+    : (link.sessionId() ?? options.transcript?.sessionId)
+  let transcript: ClaudeTranscriptFollower | undefined
+  let awaitsSessionEvent =
+    !options.followsSessionId &&
+    options.transcript !== undefined &&
+    runtimeSession !== options.transcript.sessionId
+  let lastStepTurn: string | undefined
+  let lastStepIndex: number | undefined
   /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
   const control = controlSubscription({
     connection: options.connection,
@@ -194,6 +203,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   /** The rows this stream has read, newest last and bounded by `AGENT_STREAM_SEEN_ROWS_MAX`:
    *  what the duplicate guard below answers from. */
   const seenRows = new Set<string>()
+  const seenTranscriptRows = new Set<string>()
 
   /** Whether this row has been read already, remembering it when it has not. Every event of the
    *  link passes here, which is the one place both readers below are behind. */
@@ -204,6 +214,26 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   }
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
+
+  const follow = (): void => {
+    if (
+      options.transcript === undefined ||
+      runtimeSession === undefined ||
+      options.liveView === false
+    ) {
+      return
+    }
+    transcript = followClaudeTranscriptEvents(
+      options.transcript.configDir,
+      runtimeSession,
+      (event) => {
+        if (seenTranscriptRows.has(event.id)) return
+        rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
+        publisher.record(framesSubject(), event, false)
+      },
+      warn,
+    )
+  }
 
   const publishSettings = (): void => {
     publisher.setSettings(framesSubject(), stream.settings(model, configRows))
@@ -286,11 +316,20 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   /** A `/clear` ends the conversation and the process goes on under `next`: the ring holds the
    *  previous one, and a viewer opening the new id must not be served it. */
   const moveTo = (next: string): void => {
-    if (control.stopped || !options.followsSessionId || next === session) return
-    session = next
+    if (control.stopped || next === runtimeSession) return
+    // A fixed Envoy id keeps its viewer, not its old conversation or transcript reader.
+    const keepViewer = !options.followsSessionId && publisher.watched
+    transcript?.stop()
+    transcript = undefined
+    runtimeSession = next
+    if (options.followsSessionId) session = next
+    seenTranscriptRows.clear()
+    lastStepTurn = undefined
+    lastStepIndex = undefined
     publisher.reset()
     stream.reset()
-    viewerAttached = false
+    if (keepViewer) publisher.noteViewer()
+    viewerAttached = keepViewer
     commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
     // `reset` dropped the two header frames with the conversation; what the mod already said
     // still holds, so they are put back under the new id rather than read again.
@@ -298,12 +337,18 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     publishCommands()
     // The old id's control subject goes at once, and the new id's is taken once the connection
     // may take it (`AgentStreamOptions.admitted`): a later `/clear` before then takes its own.
-    control.moved()
+    if (options.followsSessionId) control.moved()
+    follow()
   }
-  // The mod's report moves the stream between the conversation's own events. The id the link
-  // reported before this listener joined is not read: it can be older than `options.sessionId`,
-  // the id the server had adopted when the stream started.
-  link.onSessionId(moveTo)
+  // The link announces the id before the matching event reaches the iterator. Fence the old
+  // file immediately. Earlier mod events in that batch still reach the input router, but do not
+  // enter the new conversation.
+  link.onSessionId((next) => {
+    if (control.stopped || next === runtimeSession) return
+    awaitsSessionEvent = true
+    moveTo(next)
+  })
+  follow()
 
   const reading = (async (): Promise<void> => {
     for await (const event of link.events) {
@@ -319,6 +364,38 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       // Before the stream records it: an event can be the row a person's message turned out to
       // be, and that row is tagged with the message it is.
       options.observe?.(event)
+      if (control.stopped) continue
+      if (awaitsSessionEvent) {
+        if (
+          (event.kind === "hello" || event.kind === "session-id") &&
+          event.sessionId === runtimeSession
+        ) {
+          awaitsSessionEvent = false
+        }
+        continue
+      }
+      const firstStep =
+        event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
+      if (firstStep) {
+        lastStepTurn = event.turnId
+        lastStepIndex = event.index
+      }
+      const runtimeDelivery =
+        event.kind === "append" &&
+        event.door === "delivery" &&
+        event.origin.kind !== "composer" &&
+        event.origin.kind !== "peer"
+      if (firstStep || runtimeDelivery) {
+        // Read the rows already on disk before a new response or possible duplicate delivery.
+        // Do not wait for discovery or scan the file on each snapshot of the same step.
+        const owner = transcript
+        const pending = owner?.flush()
+        if (pending !== undefined) {
+          await pending
+          if (control.stopped || transcript !== owner) continue
+        }
+      }
+      if (event.kind === "append" && seenTranscriptRows.has(event.uuid)) continue
       stream.record(framesSubject(), event)
       // A step is the one event that can change the thinking level, and the model event is the
       // mod's own report of a model change: neither is worth a read of the mod to notice.
@@ -342,12 +419,17 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     },
     stop(): void {
       control.stop()
+      transcript?.stop()
     },
     useConnection(next: ChannelConnection): void {
+      // A NATS reconnection changes where a frame goes, not which Claude transcript owns it.
       control.useConnection(next)
     },
     sessionAdopted(previous: string, next: string): void {
-      if (session === previous) moveTo(next)
+      if (options.followsSessionId && session === previous) {
+        awaitsSessionEvent = false
+        moveTo(next)
+      }
     },
   }
 }

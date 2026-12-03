@@ -161,6 +161,8 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
 export interface TranscriptFollower {
   /** Stops reading; the callback is not called again. */
   stop(): void
+  /** Reads what is available now, sharing any read already in progress. */
+  flush(): Promise<void>
   /** Resolves once everything the file held when the follower started has been handed over. */
   readonly caughtUp: Promise<void>
 }
@@ -177,13 +179,17 @@ const TRANSCRIPT_POLL_MS = 500
 export function followTranscript(
   path: string,
   onLine: (line: string) => void,
-  options: { readonly pollMs?: number; readonly warn?: (text: string) => void } = {},
+  options: {
+    readonly pollMs?: number
+    readonly warn?: (text: string) => void
+    readonly name?: string
+  } = {},
 ): TranscriptFollower {
   const pollMs = options.pollMs ?? TRANSCRIPT_POLL_MS
   let offset = 0
   let partial = ""
   let stopped = false
-  let reading = false
+  let reading: Promise<void> | undefined
   let again = false
   let watcher: FSWatcher | undefined
   const caughtUp = Promise.withResolvers<void>()
@@ -191,11 +197,6 @@ export function followTranscript(
 
   const read = async (): Promise<void> => {
     if (stopped) return
-    if (reading) {
-      again = true
-      return
-    }
-    reading = true
     try {
       do {
         again = false
@@ -232,7 +233,7 @@ export function followTranscript(
         }
         if (watcher === undefined && !stopped) {
           try {
-            watcher = watch(path, () => void read())
+            watcher = watch(path, () => void flush())
             watcher.on("error", () => undefined)
           } catch {
             // No change notifications here: the poll below reads the file anyway.
@@ -240,17 +241,25 @@ export function followTranscript(
         }
       } while (again && !stopped)
     } catch (error) {
-      options.warn?.(`could not read the Codex transcript ${path}: ${String(error)}`)
+      options.warn?.(
+        `could not read the ${options.name ?? "Codex"} transcript ${path}: ${String(error)}`,
+      )
     } finally {
-      reading = false
+      reading = undefined
     }
   }
 
-  const timer = setInterval(() => void read(), pollMs)
+  const flush = (): Promise<void> => {
+    if (reading === undefined) reading = read()
+    else again = true
+    return reading
+  }
+  const timer = setInterval(() => void flush(), pollMs)
   timer.unref?.()
-  void read()
+  void flush()
   return {
     caughtUp: caughtUp.promise,
+    flush,
     stop: () => {
       stopped = true
       clearInterval(timer)

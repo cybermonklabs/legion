@@ -93,13 +93,14 @@ describe("the live conversation", () => {
     expect(state.messages.at(-1)?.streaming).toBe(false);
   });
 
-  test("equal timestamps in old version-1 frames keep arrival order across updates", () => {
-    const state = applyFrames(EMPTY_CONVERSATION, [
-      message(1, "z50", 50, "first draft", true),
-      message(2, "a50", 50, "second", false),
-      message(3, "z50", 50, "first", false),
-    ]);
-    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["z50", "a50"]);
+  test("equal timestamps in old version-1 frames keep the same order live and on replay", () => {
+    const draft = message(1, "z50", 50, "first draft", true);
+    const other = message(2, "a50", 50, "second", false);
+    const settled = message(3, "z50", 50, "first", false);
+    const live = applyFrames(EMPTY_CONVERSATION, [draft, other, settled]);
+    const replay = applyFrames(EMPTY_CONVERSATION, [other, settled]);
+    expect(toThreadMessages(live).map((entry) => entry.id)).toEqual(["a50", "z50"]);
+    expect(toThreadMessages(replay)).toEqual(toThreadMessages(live));
   });
 
   test("a tool result finds its call whichever order the two arrive in", () => {

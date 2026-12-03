@@ -7,21 +7,30 @@
  * things this exercises, and the real one is driven over a socket by `./mod-link.test.ts`.
  */
 import { expect, test } from "bun:test"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import {
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
+  type AgentStreamMessage,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
-import { type AgentStreamRunner, startAgentStream } from "../src/agent-stream-runner"
+import {
+  type AgentStreamOptions,
+  type AgentStreamRunner,
+  startAgentStream,
+} from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ModLink } from "../src/mod-link"
-import { FakeNats, waitFor } from "./channel-session-harness"
+import { FakeNats, useScratchState, waitFor } from "./channel-session-harness"
 
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
+const transcriptState = useScratchState()
 
 const MODEL_ROW = {
   isLocked: false,
@@ -110,6 +119,8 @@ function fakeLink(): LinkHarness {
     moveSession: (next) => {
       sessionId = next
       for (const listener of listeners) listener(next)
+      queued.push({ kind: "session-id", sessionId: next })
+      waiter?.resolve()
     },
     push: (...events_) => {
       queued.push(...events_)
@@ -132,7 +143,11 @@ interface Running {
   readonly frames: (session: string) => AgentStreamFrame[]
 }
 
-function running(admitted?: (session: string) => Promise<void>, sessionId = SESSION): Running {
+function running(
+  admitted?: (session: string) => Promise<void>,
+  sessionId = SESSION,
+  streamOptions: Partial<Pick<AgentStreamOptions, "followsSessionId" | "now" | "transcript">> = {},
+): Running {
   const nats = new FakeNats()
   const mod = fakeLink()
   const warnings: string[] = []
@@ -145,6 +160,7 @@ function running(admitted?: (session: string) => Promise<void>, sessionId = SESS
     sessionId,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
+    ...streamOptions,
   })
   return {
     answered: (reply) => {
@@ -181,6 +197,360 @@ function prompt(uuid: string, text: string): ModEvent {
     uuid,
   }
 }
+
+function transcriptPath(configDir: string, sessionId: string): string {
+  return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
+}
+
+function journalLine(
+  sessionId: string,
+  uuid: string,
+  at: number,
+  row: Record<string, unknown>,
+): string {
+  return `${JSON.stringify({
+    isSidechain: false,
+    sessionId,
+    timestamp: new Date(at).toISOString(),
+    uuid,
+    ...row,
+  })}\n`
+}
+
+function conversation(frames: readonly AgentStreamFrame[]): AgentStreamMessage[] {
+  return frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+}
+
+function answer(turnId: string, text: string): ModEvent {
+  return {
+    done: true,
+    index: 0,
+    kind: "step",
+    model: "claude-sonnet-5",
+    parts: [{ text, type: "text" }],
+    turnId,
+  }
+}
+
+test("Claude transcript rows follow host time and task UUIDs on live and replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(
+    path,
+    journalLine(SESSION, "ready", 9_000, { attachment: { type: "date" }, type: "attachment" }),
+  )
+  let clock = 10_000
+  const live = running(undefined, SESSION, {
+    now: () => clock,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const summary = "The sample job finished."
+  const text = [
+    "<task-notification>",
+    "<output-file>private-fixture-path</output-file>",
+    `<summary>${summary}</summary>`,
+    "</task-notification>",
+  ].join("\n")
+  const task = {
+    message: { content: text, role: "user" },
+    origin: { kind: "task-notification", producer: "session-task" },
+    promptSource: "system",
+    turnOrigin: "task_notification",
+    type: "user",
+  }
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).length === 1,
+      "the transcript follower to read the first row",
+    )
+    live.mod.push(prompt("typed", text))
+    await settle()
+    await appendFile(
+      path,
+      journalLine(SESSION, "task-first", clock, task) +
+        journalLine(SESSION, "task-duplicate-text", clock, task) +
+        journalLine(SESSION, "task-first", clock, task) +
+        journalLine(SESSION, "queue-copy", clock, { ...task, type: "queue-operation" }) +
+        journalLine(SESSION, "sdk-copy", clock, {
+          ...task,
+          subtype: "task_notification",
+          type: "system",
+        }) +
+        journalLine(SESSION, "typed", clock, {
+          message: task.message,
+          promptSource: "user",
+          type: "user",
+        }),
+    )
+    live.mod.push(
+      {
+        door: "delivery",
+        kind: "append",
+        message: { content: [{ text, type: "text" }], role: "user", type: "user" },
+        origin: { kind: "task-notification" },
+        uuid: "task-first",
+      },
+      {
+        door: "delivery",
+        kind: "append",
+        message: { content: [{ text, type: "text" }], role: "user", type: "user" },
+        origin: { kind: "engine" },
+        uuid: "task-duplicate-text",
+      },
+      answer("first", "I saw both task notifications."),
+    )
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.role === "assistant"),
+      "the response after the task notifications",
+    )
+    const ids = () => conversation(live.frames(SESSION)).map((message) => message.id)
+    expect(ids()).toEqual([
+      "e:ready",
+      "u10000:typed",
+      "e:task-first",
+      "e:task-duplicate-text",
+      "a10000",
+    ])
+
+    clock = 12_000
+    live.mod.push(answer("second", "The other sample job finished too."))
+    await waitFor(async () => ids().includes("a12000"), "the second live response")
+    await appendFile(path, journalLine(SESSION, "late-task", 11_500, task))
+    await waitFor(async () => ids().includes("e:late-task"), "the late transcript row")
+    const late = conversation(live.frames(SESSION)).find((message) => message.id === "e:late-task")
+    expect(late?.at).toBe(11_500)
+    expect(late?.parts).toEqual([
+      { text: "Claude Code task notification:", type: "text" },
+      { text: summary, type: "text" },
+    ])
+    expect(live.frames(SESSION).every((frame) => frame.v === 1)).toBe(true)
+    await live.control(SESSION, replayRequest, "_INBOX.transcript")
+    const replay = conversation(live.answered("_INBOX.transcript")?.frames ?? [])
+    expect(replay.map((message) => message.id)).toEqual([
+      "e:ready",
+      "u10000:typed",
+      "e:task-first",
+      "e:task-duplicate-text",
+      "a10000",
+      "e:late-task",
+      "a12000",
+    ])
+    // The late live frame and both same-time rows carry the same display keys as replay.
+    expect(
+      conversation(live.frames(SESSION)).sort(
+        (left, right) => left.at - right.at || (left.order ?? 0) - (right.order ?? 0),
+      ),
+    ).toEqual(replay)
+    expect(
+      live.observed.filter((event) => event.kind === "append").map((event) => event.uuid),
+    ).toEqual(["typed", "task-first", "task-duplicate-text"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude guarded context shows its source without private attachment payloads", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const attachment = (kind: string, payload: Record<string, unknown> = {}) =>
+    journalLine(SESSION, kind, 1_000, {
+      attachment: { type: kind, ...payload },
+      type: "attachment",
+    })
+  const privateFixture = "do-not-send-fixture"
+  await writeFile(
+    path,
+    attachment("model", { identity: privateFixture, text: "Sample model identity" }) +
+      attachment("total_tokens_reminder", { text: "Sample token count" }) +
+      attachment("date", { date: privateFixture }) +
+      attachment("environment", { snapshot: privateFixture }) +
+      attachment("remote_session_change", { url: privateFixture }) +
+      attachment("deferred_tools_delta", { addedLines: [privateFixture] }) +
+      attachment("agent_listing_delta", { addedTypes: [privateFixture] }) +
+      attachment("skill_listing", { content: privateFixture }) +
+      attachment("mcp_instructions_delta", { addedBlocks: [privateFixture] }) +
+      attachment("session_context", { context: { env: privateFixture } }) +
+      attachment("hook_additional_context", {
+        content: [privateFixture],
+        hookEvent: "SessionStart",
+        hookName: privateFixture,
+        toolUseID: privateFixture,
+      }) +
+      attachment("prompt_snapshot", { systemPrompt: privateFixture }) +
+      attachment("hook_success", { content: privateFixture }) +
+      attachment("hook_non_blocking_error", { stdout: privateFixture }) +
+      attachment("deferred_tools_record", { entries: [privateFixture] }) +
+      journalLine(SESSION, "stop-summary", 1_000, {
+        subtype: "stop_hook_summary",
+        text: privateFixture,
+        type: "system",
+      }) +
+      journalLine(SESSION, "compact", 1_000, {
+        compactMetadata: { summary: privateFixture },
+        subtype: "compact_boundary",
+        type: "system",
+      }) +
+      journalLine(SESSION, "compact-summary", 1_000, {
+        isCompactSummary: true,
+        message: { content: privateFixture, role: "user" },
+        type: "user",
+      }) +
+      journalLine(SESSION, "wrong-session", 1_000, {
+        attachment: { text: privateFixture, type: "model" },
+        sessionId: CLEARED,
+        type: "attachment",
+      }) +
+      journalLine(SESSION, "subagent", 1_000, {
+        attachment: { text: privateFixture, type: "model" },
+        isSidechain: true,
+        type: "attachment",
+      }),
+  )
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).some((message) => message.id === "e:compact"),
+      "the compaction marker",
+    )
+    live.mod.push(answer("next", "The next answer."))
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some((message) => message.role === "assistant"),
+      "the answer after context",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.context")
+    const replay = conversation(live.answered("_INBOX.context")?.frames ?? [])
+    expect(conversation(live.frames(SESSION))).toEqual(replay)
+    expect(replay.map((message) => message.parts)).toEqual(
+      [
+        ["Claude Code model identity:", "Sample model identity"],
+        ["Claude Code token count:", "Sample token count"],
+        ["Claude Code date context:"],
+        ["Claude Code environment context:"],
+        ["Claude Code remote session change:"],
+        ["Claude Code tool list change:"],
+        ["Claude Code agent list change:"],
+        ["Claude Code skill list change:"],
+        ["Claude Code MCP instructions change:"],
+        ["Claude Code session context:"],
+        ["Claude Code SessionStart hook context:"],
+        ["Claude Code compaction:"],
+        ["The next answer."],
+      ].map((parts) => parts.map((text) => ({ text, type: "text" }))),
+    )
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(privateFixture)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude transcript replay keeps only the latest events inside the history limit", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const count = AGENT_STREAM_LIMITS.historyMessages + 10
+  await writeFile(
+    path,
+    Array.from({ length: count }, (_, index) =>
+      journalLine(SESSION, `context-${index}`, index, {
+        attachment: { type: "date" },
+        type: "attachment",
+      }),
+    ).join(""),
+  )
+  const live = running(undefined, SESSION, { transcript: { configDir, sessionId: SESSION } })
+  try {
+    await live.control(SESSION, watchRequest)
+    await waitFor(
+      async () =>
+        conversation(live.frames(SESSION)).some(
+          (message) => message.id === `e:context-${count - 1}`,
+        ),
+      "the last event in the transcript",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.bounded")
+    const frames = live.answered("_INBOX.bounded")?.frames ?? []
+    const kept = conversation(frames)
+    expect(kept).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
+    expect(kept[0]?.id).toBe("e:context-10")
+    expect(kept.at(-1)?.id).toBe(`e:context-${count - 1}`)
+    expect(Buffer.byteLength(JSON.stringify(frames))).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes,
+    )
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a fixed Envoy id follows only the active Claude transcript across clear reconnect and stop", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  const nextPath = transcriptPath(configDir, CLEARED)
+  await mkdir(dirname(path), { recursive: true })
+  const notice = (session: string, id: string, text: string) =>
+    journalLine(session, id, 1_000, { attachment: { text, type: "model" }, type: "attachment" })
+  await writeFile(path, notice(SESSION, "same-row-id", "Old Claude source"))
+  await writeFile(nextPath, notice(CLEARED, "same-row-id", "New Claude source"))
+  const id = "fixed-envoy-id"
+  const live = running(undefined, id, {
+    followsSessionId: false,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  try {
+    await live.control(id, watchRequest)
+    await waitFor(
+      async () => conversation(live.frames(id)).length === 1,
+      "the old Claude transcript under the fixed Envoy id",
+    )
+    live.mod.push(prompt("old-mod", "Old queued mod frame"))
+    live.mod.moveSession(CLEARED)
+    await appendFile(path, notice(SESSION, "late-old", "Late old Claude source"))
+    await waitFor(
+      async () => conversation(live.frames(id)).length === 2,
+      "the adopted Claude transcript under the fixed Envoy id",
+    )
+    expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(id)])
+    await live.control(id, replayRequest, "_INBOX.fixed")
+    const replay = conversation(live.answered("_INBOX.fixed")?.frames ?? [])
+    expect(replay.map((row) => row.parts)).toEqual([
+      [
+        { text: "Claude Code model identity:", type: "text" },
+        { text: "New Claude source", type: "text" },
+      ],
+    ])
+    const swapped = new FakeNats()
+    live.runner.useConnection(swapped)
+    await appendFile(nextPath, notice(CLEARED, "after-reconnect", "Current Claude source"))
+    const swappedMessageIds = () =>
+      conversation(
+        swapped.published
+          .filter((frame) => frame.subject === agentStreamFramesSubject(id))
+          .map((frame) => JSON.parse(new TextDecoder().decode(frame.data)) as AgentStreamFrame),
+      ).map((message) => message.id)
+    await waitFor(
+      async () => swappedMessageIds().includes("e:after-reconnect"),
+      "the active Claude transcript on the replacement connection",
+    )
+    expect(swappedMessageIds()).toEqual(["e:after-reconnect"])
+    live.runner.stop()
+    await appendFile(nextPath, notice(CLEARED, "after-stop", "Stopped Claude source"))
+    expect(swappedMessageIds()).toEqual(["e:after-reconnect"])
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
 
 test("the session takes its control subject as it starts", () => {
   const live = running()

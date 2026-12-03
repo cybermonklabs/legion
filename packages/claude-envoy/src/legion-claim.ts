@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises"
+import { lstat, readdir, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
@@ -124,9 +124,13 @@ export async function waitForTranscript(
   const name = `${sessionID}.jsonl`
   for (;;) {
     signal.throwIfAborted()
-    for (const directory of await readdir(projects).catch(() => [] as string[])) {
-      const file = join(projects, directory, name)
-      if (await isFile(file)) return file
+    const directories = await readdir(projects, { withFileTypes: true }).catch(() => [])
+    for (const directory of directories) {
+      if (!directory.isDirectory()) continue
+      signal.throwIfAborted()
+      const file = join(projects, directory.name, name)
+      const info = await lstat(file).catch(() => undefined)
+      if (info?.isFile()) return file
     }
     await delay(pollMs, undefined, { signal })
   }

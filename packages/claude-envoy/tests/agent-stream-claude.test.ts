@@ -445,17 +445,9 @@ test("a card carrying the unread prompt's own words is drawn for the person", as
   expect(messages(live.replay()).map(textOf)).toEqual([framed])
 })
 
-// Another installed mod writes model-facing context of its own with `$.session.append`, and
-// that row reaches this plugin's hook marked `isMeta` under a `plugin` origin naming that mod:
-// `{"kind":"plugin","name":"spike-mod2"}` and `{"kind":"plugin","name":"spike-mod3p"}` in the
-// 2.1.310 recordings of the issue's spike (`/legion/scratch/tmp/infra-1026-spike/logs`). The
-// rule before this one kept every `isMeta` row whose origin was a plugin's, so that mod's
-// context was drawn as the person's own words (INFRA-1026 review, round ten). This session's
-// own appended row names this plugin instead: the mod reports it under
-// `{"kind":"plugin","name":"claude-envoy"}`, the origin Claude Code itself stamps on a row of
-// this plugin's (`../hooks/mod.ts`), and the session claims that row's uuid by that name,
-// which is what tells the two apart - nothing else on either row does.
-test("another plugin's meta row is not the person's, and this session's appended card is", async () => {
+// The foreign plugin is the sender of its model context. The session claims its own card by
+// UUID before the mapper records it, so that card keeps the Dispatch delivery path.
+test("a foreign plugin note names its source and a claimed Envoy card stays ordinary", async () => {
   const session = modSession({
     link: {
       connected: () => true,
@@ -506,7 +498,14 @@ test("another plugin's meta row is not the person's, and this session's appended
     }),
   )
 
-  expect(messages(live.replay()).map(textOf)).toEqual([card])
+  const kept = messages(live.replay())
+  expect(kept.map((message) => message.parts)).toEqual([
+    [{ text: card, type: "text" }],
+    [{ text: "Claude Code plugin spike-mod3p:", type: "text" }],
+  ])
+  expect(
+    live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
+  ).toEqual(kept)
 })
 
 // The order of the live stack, which the test above cannot show: the row's event and the result
@@ -763,7 +762,7 @@ test("a command typed at the terminal shows while a command this session ran is 
 // whose whole text is the `<system-reminder>` naming the session. Drawn, that reminder is
 // model-facing XML under the person's name: the live view showed it as a message of theirs
 // beside the command they typed.
-test("a terminal rename shows the command line alone", () => {
+test("a terminal rename keeps its command echo and names the separate engine note", () => {
   const live = harness()
   const reminder =
     '<system-reminder>\nThe user named this session "m1 rename probe". This may indicate the session\'s focus or intent.\n</system-reminder>'
@@ -782,8 +781,12 @@ test("a terminal rename shows the command line alone", () => {
     }),
   )
 
-  expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
-    ["user", "/rename m1 rename probe"],
+  expect(messages(live.replay()).map((message) => message.parts)).toEqual([
+    [{ text: "/rename m1 rename probe", type: "text" }],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: reminder, type: "text" },
+    ],
   ])
 })
 
@@ -1001,10 +1004,53 @@ test("a row with nothing to show records nothing, and the rows around it still p
   )
 
   const replayed = live.replay()
-  expect(messages(replayed).map(textOf)).toEqual(["is 391 prime?", "the Stop hook was skipped"])
+  expect(messages(replayed).map((message) => message.parts)).toEqual([
+    [{ text: "is 391 prime?", type: "text" }],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: "the Stop hook was skipped", type: "text" },
+    ],
+  ])
   expect(toolResults(replayed).map((result) => [result.toolCallId, result.output])).toEqual([
     ["toolu_1", ""],
   ])
+})
+
+test("Claude tool messages and engine deliveries name their source before the response", () => {
+  const live = harness()
+  const toolContext = [
+    { text: "Sample tool context", type: "text" },
+    { input: { opaque: "fixture-private-data" }, type: "tool_reference" },
+  ]
+  const engineContext = [{ text: "Sample runtime delivery", type: "text" }]
+  live.feed(
+    appendRow("tool-message", toolContext, {
+      message: { content: toolContext, isMeta: true, type: "user" },
+      origin: { kind: "tool", tool: "SampleTool" },
+      uuid: "tool-message",
+    }),
+    appendRow("delivery", engineContext, {
+      message: { content: engineContext, isMeta: true, type: "attachment" },
+      origin: { kind: "engine" },
+      uuid: "engine-delivery",
+    }),
+    step({ done: true, parts: [{ text: "I saw the contexts.", type: "text" }] }),
+  )
+  const kept = messages(live.replay())
+  expect(kept.map((message) => message.parts)).toEqual([
+    [
+      { text: "Claude Code tool SampleTool:", type: "text" },
+      { text: "Sample tool context\n[attachment]", type: "text" },
+    ],
+    [
+      { text: "Claude Code:", type: "text" },
+      { text: "Sample runtime delivery", type: "text" },
+    ],
+    [{ text: "I saw the contexts.", type: "text" }],
+  ])
+  expect(
+    live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
+  ).toEqual(kept)
 })
 
 test("a thinking block with no text publishes one fixed sentence, once per step", () => {
