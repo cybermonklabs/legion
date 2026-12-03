@@ -72,13 +72,14 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, err
 	}
 	if fact.Role == claim.RoleArchitect {
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, "", nil); err != nil {
 			return intake.Result{}, err
 		}
 	} else {
 		// The ready is of the claim of the worker on its role's step (record.WorkerClaim), read
-		// from one read of the issue's phases rows, which the conflict notice, the ask, the hold
-		// and the task each take from here, so a ready reads the rows once under the fact lock.
+		// from one read of the issue's phases rows, which the conflict notice, the ask and the hold,
+		// each for the task its agent holds (agentTask), and the phase's task (readyWorkerTask) each
+		// take from here, so a ready reads the rows once under the fact lock.
 		workers, err := e.workersOf(ctx, tx, *issue)
 		if err != nil {
 			return intake.Result{}, err
@@ -93,7 +94,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token); err != nil {
+		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
 			return intake.Result{}, err
 		}
 		if err := e.askAgainAtLaunch(ctx, tx, *issue, stored, fact, token, &workers); err != nil {
