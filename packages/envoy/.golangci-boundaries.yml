@@ -397,6 +397,11 @@ linters:
       - path: ^internal/dispatch/cireconcile/cireconcile\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      # main's 0983ec2c6 (#6695): the merge window's test harness fakes the CI records in cistore's
+      # types (dispatch://INFRA-7179), with Envoy's GitHub fake and test clock.
+      - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore|clock/clocktest|githubtest)'
       - path: ^internal/dispatch/cireconcile/heads\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
