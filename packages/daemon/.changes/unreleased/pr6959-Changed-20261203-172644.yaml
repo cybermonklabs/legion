@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-    The worker image applies a patch to `@bopstack/pi-codegraph` 0.1.1
+    The worker image applies a patch to the `@bopstack/pi-codegraph` plugin it installs
     (`packages/daemon/docker/omp-plugins/patches`), so no text that the `codegraph` tool gives a
     session, a task subagent's included, tells it to run `init`, `index`, `sync` or `unlock`, or to
     build, sync or repair the CodeGraph index. The block the tool adds to the system prompt, its
