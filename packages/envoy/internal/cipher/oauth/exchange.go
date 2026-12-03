@@ -1688,13 +1688,15 @@ const keyBindsReadTokenHint = "A live read token is bound to the key this proof 
 //
 // It runs in the transaction the token is written in, for the reason the machine's credential
 // does: a revoke that commits first refuses this trade, and one that commits after it ends the
-// token this trade minted, so no token outlives the sign-in it was minted under. The revoke
-// needs both of its halves for that. store.RevokePersonSignInTx ends every live access token
-// whose stored session names this person and this box key, but its one statement reads the
-// tokens as they stood when it began, so a token from a trade that commits while the revoke waits
-// on the sign-in row's lock is not among them; enroll.Service.RevokePersonSignIn's next
-// statement ends that one, through the credential the sign-in holds (endCredential, by
-// credential_id). That is why a person's trade may not decline the credential
+// token this trade minted, so no token outlives the sign-in it was minted under. The revoke has
+// two halves. store.RevokePersonSignInTx ends every live access token whose stored session names
+// this person and this box key, and reads them in a statement after the one that takes the
+// sign-in row's lock, so a token from a trade that commits while the revoke waits on that lock is
+// among them. enroll.Service.RevokePersonSignIn's next statement ends the credential the sign-in
+// holds and every token that names it (endCredential, by credential_id), and every token this
+// trade mints names it (personCredential and signInCredential write it on the session), so that
+// half ends such a token too. A read trade's token is bound to its holder's key, not the box key,
+// so only that half ends it. That is why a person's trade may not decline the credential
 // (personDeclinesNothing): a token with none would escape the second half.
 //
 // Every refusal is invalid_grant rather than a server error: the subject token is sound and it is

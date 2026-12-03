@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The people, box keys and machines these tests use. Every thumbprint is the 43 base64url
@@ -629,6 +631,100 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 	}
 	if live != 0 || all != 1 {
 		t.Fatalf("the pair holds %d live of %d rows, want the one revoked row and nothing live", live, all)
+	}
+}
+
+// TestARevokeEndsATokenATradeCommitsWhileItWaits: a trade holds the sign-in's row from its write
+// of it (RecordPersonSignIn) to its commit and mints an approve token in that time; a revoke of the
+// sign-in waits on the row, the trade commits, and the revoke still ends that token and counts it.
+// The revoke reads the tokens in a statement after the one that waited for the row's lock, so its
+// snapshot holds what the trade committed (RevokePersonSignInTx). The order is fixed here, where
+// TestADecisionRacingARevokeLeavesNoLiveApproveToken (internal/cipher/machine) leaves it to the
+// scheduler and meets it in about one run of 40.
+//
+// Control: the revoke that locks the row and ends the tokens in one statement (person_signin.go
+// at e778a6d6) leaves the trade's token live and counts none, on every run.
+func TestARevokeEndsATokenATradeCommitsWhileItWaits(t *testing.T) {
+	st := storetest.Open(t, "pool_max_conns=6")
+	ctx := context.Background()
+	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
+		t.Fatalf("the first trade: %v", err)
+	}
+	signIn := signInFor(t, st, signInPerson, signInBoxOne)
+
+	// The trade, held open: its write of the row holds the row's lock until it commits. Its token
+	// is an approve token as TestADecisionRacingARevokeLeavesNoLiveApproveToken's trade writes it:
+	// the person and the box key in its stored session and no credential_id, so this function is
+	// the only part of the revoke that can end it.
+	trading, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the trade: %v", err)
+	}
+	defer trading.Rollback(ctx)
+	if _, err := store.RecordPersonSignIn(ctx, trading, store.SignInTrade{
+		Person: signInPerson, Thumbprint: signInBoxOne, MachineAccount: signInMachine, Account: accountOf(signInPerson), EndUnrecorded: true,
+	}); err != nil {
+		t.Fatalf("the trade's RecordPersonSignIn: %v", err)
+	}
+	const token = "token-of-the-trade"
+	if _, err := trading.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+		values ($1, $1, jsonb_build_object('granted_scopes', array['person','approve'], 'session',
+		jsonb_build_object('jwk_thumbprint', $2::text, 'extra', jsonb_build_object('person', $3::text))),
+		now() + interval '15 minutes')`, token, signInBoxOne, signInPerson); err != nil {
+		t.Fatalf("the trade's approve token: %v", err)
+	}
+
+	// The revoke, on a connection of its own. Its goroutine owns its transaction once it starts,
+	// so a test that fails before the trade commits uses no connection from two goroutines: the
+	// trade's rollback releases the row, and the revoke ends by itself.
+	revoking, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the revoke: %v", err)
+	}
+	revoker := revoking.Conn().PgConn().PID()
+	type revoke struct {
+		thumbprint string
+		ended      int
+		err        error
+	}
+	revoked := make(chan revoke, 1)
+	go func() {
+		defer revoking.Rollback(ctx)
+		var r revoke
+		r.thumbprint, r.ended, r.err = store.RevokePersonSignInTx(ctx, revoking, signIn.ID, signInPerson)
+		if r.err == nil {
+			if err := revoking.Commit(ctx); err != nil {
+				r.err = fmt.Errorf("commit the revoke: %w", err)
+			}
+		}
+		revoked <- r
+	}()
+
+	// The revoke's backend waits on a lock the trade's backend holds: the sign-in's row.
+	if waiting := storetest.AwaitLockWaiters(t, st.Pool, trading, 1); !slices.Contains(waiting, revoker) {
+		t.Fatalf("the backends waiting behind the trade are %v, and the revoke's (%d) is not among them", waiting, revoker)
+	}
+	if err := trading.Commit(ctx); err != nil {
+		t.Fatalf("commit the trade: %v", err)
+	}
+	got := testwait.Receive(t, "the revoke to commit once the trade has", revoked)
+	if got.err != nil {
+		t.Fatalf("the revoke: %v", got.err)
+	}
+
+	var live int
+	if err := st.Pool.QueryRow(ctx, `select count(*) from oauth_access_tokens
+		where active and (request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`,
+		signInPerson, signInBoxOne).Scan(&live); err != nil {
+		t.Fatalf("count the sign-in's live access tokens: %v", err)
+	}
+	if active := tokenActive(t, st, token); live != 0 || active {
+		t.Fatalf("after the revoke the sign-in holds %d live access token(s), and %s, which the trade committed while the revoke waited on the sign-in's row, has active=%t; want no live token",
+			live, token, active)
+	}
+	if got.thumbprint != signInBoxOne || got.ended != 1 {
+		t.Fatalf("the revoke answered box key %q and %d token(s) ended, want %q and 1: %s, which the trade committed while it waited",
+			got.thumbprint, got.ended, signInBoxOne, token)
 	}
 }
 
