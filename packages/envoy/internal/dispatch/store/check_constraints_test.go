@@ -49,6 +49,8 @@ type checkClass struct {
 	internalTest     string
 	unmirroredClause string
 	clauseReason     string
+	listed           string
+	listedReason     string
 }
 
 var checkKinds = map[string]checkClass{
@@ -131,9 +133,9 @@ var checkKinds = map[string]checkClass{
 	},
 	"issue_role_holders.issue_role_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
 	"projects.projects_slack_channels_check": {
-		kind: predicate, reason: "access.slackChannel and MaxSlackChannels", internalTest: "access.TestTheCheckRowsAgreeWithSlackChannel",
-		unmirroredClause: "array_to_string(slack_channels, ',') ~ … admits one element that holds a comma",
-		clauseReason:     "the check matches the comma-joined list, and access.SetSlackChannels refuses such an element with slackChannel before any write, so no stored row holds one",
+		kind: predicate, reason: "access.slackChannel for each element and MaxSlackChannels for the count", internalTest: "access.TestTheCheckRowsAgreeWithSlackChannel",
+		listed:       "one element that holds a comma, such as C12345678,G87654321, which the comma-joined match admits and slackChannel refuses",
+		listedReason: "access.SetSlackChannels refuses such an element with slackChannel before any write, so no stored row holds one",
 	},
 
 	// Database invariants are grouped by the reason they have no Go mirror.
@@ -440,6 +442,9 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 		}
 		if class.unmirroredClause != "" && class.clauseReason == "" {
 			t.Errorf("%s has an unmirrored clause without a reason", id)
+		}
+		if class.listed != "" && class.listedReason == "" {
+			t.Errorf("%s lists a case without a reason", id)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {

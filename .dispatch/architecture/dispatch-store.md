@@ -13,6 +13,7 @@ The tests in `store/check_constraints_test.go` classify every `CHECK` in the mig
 Enumeration tests compare the database's set and nullability with Go's, accounting for any documented SQL-only values or clauses.
 Predicate tests compare Go's answers with PostgreSQL's actual insert results on boundary rows, including in the `api` and `access` packages for predicates private to those packages.
 `storetest.HoldCheckRows` copies the named constraint and its column types into a temporary table and rolls back each probe.
+A row that a clause with no Go mirror decides (`Clause`), or that the kind table lists as a case no Go code mirrors with its reason (`Listed`), is held to that answer and logs the Go answer beside it; every other row is held to the Go answer.
 The classification records why each rule with no Go mirror belongs to the database alone.
 
 Migration `20261202192055_check_results_role_grammar` restates `check_results_role_check` so a result can store the session's held issue role even when it contains a digit, as in `qa2`.

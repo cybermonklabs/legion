@@ -14,12 +14,15 @@ import (
 )
 
 // CheckRow compares a row with its Go mirror. Clause, when set, gives the expected answer for
-// a row decided by a clause that has no Go mirror. The Go answer is still logged in that case.
+// a row decided by a clause that has no Go mirror. Listed, when set, gives the expected answer for
+// a row that the kind table lists as a case no Go code mirrors, with its reason. The Go answer is
+// still logged in both cases; a row sets at most one of them.
 type CheckRow struct {
 	Name   string
 	Values map[string]any
 	Go     bool
 	Clause *bool
+	Listed *bool
 }
 
 // StringCheckRows makes one row of column for each value, its Go answer what accepts says.
@@ -107,11 +110,17 @@ func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []Chec
 			}
 		}
 		want := row.Go
-		if row.Clause == nil {
-			t.Logf("check %s %s: postgres=%s go=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(row.Go))
-		} else {
+		switch {
+		case row.Clause != nil && row.Listed != nil:
+			t.Fatalf("check %s %s: a row is decided by a clause or listed, not both", constraint, row.Name)
+		case row.Clause != nil:
 			want = *row.Clause
 			t.Logf("check %s %s: postgres=%s clause=%s go=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(want), checkAnswer(row.Go))
+		case row.Listed != nil:
+			want = *row.Listed
+			t.Logf("check %s %s: postgres=%s listed=%s go=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(want), checkAnswer(row.Go))
+		default:
+			t.Logf("check %s %s: postgres=%s go=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(row.Go))
 		}
 		if accepted != want {
 			t.Errorf("check %s %s disagrees: postgres=%s want=%s", constraint, row.Name, checkAnswer(accepted), checkAnswer(want))
