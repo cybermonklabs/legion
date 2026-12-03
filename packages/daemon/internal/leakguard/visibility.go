@@ -1001,23 +1001,15 @@ const githubOrigin = "https://github.com"
 // up to rateLimitWaitBound waiting before this read starts, so the two together can take about
 // twice rateLimitWaitBound where the caller's bound allows that long.
 func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, error) {
-	home, err := os.MkdirTemp("", "legion-ls-remote-")
+	url := origin + "/" + slug + ".git"
+	c, removeHome, err := anonymousGit(url, "ls-remote", url, "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("the empty home for git ls-remote could not be made: %w", err)
 	}
-	defer os.RemoveAll(home)
+	defer removeHome()
 	ctx, cancel := context.WithTimeout(ctx, programbound.Of(&lsRemoteBound))
 	defer cancel()
-	url := origin + "/" + slug + ".git"
-	status, printed, err := g.run(ctx, child{
-		argv: gitArgv("-c", "credential.helper=",
-			"-c", "http.extraHeader=", "-c", "http."+url+".extraHeader=", "-c", "http."+url+"//.extraHeader=",
-			"-c", "http.proactiveAuth=none", "-c", "http."+url+"//.proactiveAuth=none",
-			"ls-remote", url, "HEAD"),
-		dir:     "/",
-		inherit: func([]string) func(name, value string) bool { return lsRemoteInherits },
-		env:     slices.Concat([]string{"HOME=" + home}, readsNoConfigFile, []string{"LC_ALL=C"}),
-	})
+	status, printed, err := g.run(ctx, c)
 	if err != nil {
 		return "", procgroup.Said(err, printed)
 	}
@@ -1025,6 +1017,27 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 		return "", fmt.Errorf("git ls-remote of %s exited %d: %s", shownText(slug), status, strings.TrimSpace(printed))
 	}
 	return Public, nil
+}
+
+// anonymousGit prepares a Git command with no caller or clone configuration and an empty home.
+// Guard.lsRemote's doc comment explains each setting, including why the credential resets name
+// the exact URL. The caller removes the home after the command finishes.
+func anonymousGit(url string, args ...string) (child, func(), error) {
+	home, err := os.MkdirTemp("", "legion-anonymous-git-")
+	if err != nil {
+		return child{}, nil, err
+	}
+	resets := []string{
+		"-c", "credential.helper=",
+		"-c", "http.extraHeader=", "-c", "http." + url + ".extraHeader=", "-c", "http." + url + "//.extraHeader=",
+		"-c", "http.proactiveAuth=none", "-c", "http." + url + "//.proactiveAuth=none",
+	}
+	return child{
+		argv:    gitArgv(append(resets, args...)...),
+		dir:     "/",
+		inherit: func([]string) func(name, value string) bool { return lsRemoteInherits },
+		env:     slices.Concat([]string{"HOME=" + home}, readsNoConfigFile, []string{"LC_ALL=C"}),
+	}, func() { _ = os.RemoveAll(home) }, nil
 }
 
 // lsRemoteBound is the longest the read with no credential runs (Guard.lsRemote): as long as the
@@ -1038,14 +1051,14 @@ func init() {
 	programbound.Register(&lsRemoteBound)
 }
 
-// lsRemoteInherits is which entries of the caller's environment the read with no credential keeps
-// (Guard.lsRemote), by each entry's name. It keeps every name that is not git's own, and of git's
-// own the three that say which transports git may use and which certificates it trusts, none of
-// which can carry a credential. It drops the names libcurl finds a netrc file by: HOME, which the
-// read sets to an empty directory of its own, NETRC, which names the file outright from curl 8.16,
-// and USERPROFILE, libcurl's second home on Windows. The proxy variables libcurl reads (HTTPS_PROXY
-// and the rest) stay, the airlock's among them, so a pod that reaches GitHub through a proxy
-// reaches it the same way here: the read carries no credential for any proxy to read.
+// lsRemoteInherits selects entries of the caller's environment by name for the anonymous Git
+// reads for visibility and the fork parent (anonymousGit). It keeps every name that is not Git's
+// own, and of Git's own the three that say which transports Git may use and which certificates it
+// trusts. None of the three can carry a credential. It drops the names libcurl finds a netrc file
+// by: HOME, which the read sets to an empty directory of its own, NETRC, which names the file
+// outright from curl 8.16, and USERPROFILE, libcurl's second home on Windows. The proxy variables
+// libcurl reads (HTTPS_PROXY and the rest) stay, the airlock's among them. A pod that reaches
+// GitHub through a proxy still does so, but the read carries no credential for the proxy to read.
 func lsRemoteInherits(name, _ string) bool {
 	switch name {
 	case "GIT_ALLOW_PROTOCOL", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH":

@@ -699,7 +699,7 @@ func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	if err != nil {
 		t.Fatalf("the destination's refs: %v", err)
 	}
-	err = guard.pushRecords(ctx, req, not, func(record Record) error {
+	err = guard.pushRecords(ctx, req, not, parentHistory{}, func(record Record) error {
 		if commit, ok := strings.CutSuffix(record.Label, " author"); ok {
 			commits = append(commits, strings.TrimPrefix(commit, "commit "))
 		}

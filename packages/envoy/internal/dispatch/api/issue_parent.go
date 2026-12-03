@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // parseIssueParent decodes the tri-state `parent` field of an issue PATCH. Absent →
@@ -173,9 +174,7 @@ func normalizeIssueBlockers(targets []string) ([]string, error) {
 // lockProjectIssueDependencies takes one project lock of the earlier protocol. Its second
 // key is hashtext of the project key, so callers take projects in docs.ProjectsInLockOrder's order.
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`, project); err != nil {
+	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
 	}
 	return nil
@@ -191,9 +190,7 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 // The first key hashes a name of its own, not the name of the project-lock namespace.
 // A project key whose hash is 0 therefore cannot collide with the deployment lock.
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
+	if _, err := advisorystore.LockDeploymentIssueDependencies().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)
 	}
 	return nil

@@ -41,13 +41,15 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
 // populatedState, which reads state.json back. Every key the loader models is set but `roles` and
-// `role_types`, which settings_test.go appends to this file where it pins them, and every value
-// a credential, its source or its file could be is a planted fixture a test can look for in the
-// wire bytes (a PEM that is no key, a DSN password that opens nothing, `*_file` paths, the
-// kubeconfig, the session DSN secret's key, each provider key's store key, the pod's env values,
-// volume, Secret and ServiceAccount names, userinfo on `envoy_url` and the first `nats_urls` entry,
-// which the settings mask, and userinfo and a query on `plugins.pi_envoy`'s tarball URL, which the
-// settings mask and drop while `pi_legion` pins the version form). Every path the settings emit
+// `role_types`, which settings_test.go appends to this file where it pins them (the populated
+// seed adds its checker to `roles` after it loads this file, internal/daemon's
+// populatedDeployment), and every value a credential, its source or its file could be is a
+// planted fixture a test can look for in the wire bytes (a PEM that is no key, a DSN password that
+// opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
+// store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
+// and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
+// `plugins.pi_envoy`'s tarball URL, which the settings mask and drop while `pi_legion` pins the
+// version form). Every path the settings emit
 // (`state_dir`, `instructions`, `private_name_rules_file`, the hook's `prompt_file`) is a fixed
 // absolute literal, so the fixtures do not churn with the temporary directory the file is written
 // under.
@@ -58,7 +60,7 @@ bind: 0.0.0.0
 advertise_host: legion-daemon.internal.example
 postgres_dsn: postgres://legion:fixture-dsn-password@postgres.internal.example:5432/legion
 state_dir: /var/lib/legion
-admission_cap: 6
+admission_cap: 7
 admission_p0_bound: 4
 daemon_url: http://legion-daemon.internal.example:13370
 worker_stream_port: 13371
@@ -313,7 +315,9 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 // view's `lastDeathAt` or `lastStartFailureAt` (withoutCauseTimes, causeTimesContract's row) and
 // no `dispatchCredential` (withoutDispatchCredential, dispatchCredentialContract's row), and every
 // other key as a caller at shapedAnswersContract is served it, since no other row of
-// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract.
+// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract; the rows of
+// deploymentRolesContract and claimLeftContract, entries above them all, hold back only the roles
+// of the deployment and the issues' claimLeft, which this caller is served without too.
 // shapedAnswersContract's row stands at or below the contract it is served at, which is why the
 // golden carries `lowestPluginContract` and each claim view's `updateState`; the populated state
 // holds no pause, so it carries no `paused`. The mark's `daemon` names this daemon's own contract,

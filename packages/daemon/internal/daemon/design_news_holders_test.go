@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -20,7 +21,10 @@ import (
 // which phase.RoleFor answers the tree's architect for since #3711, has no phase holder, since a
 // member there has not started its work and its first phase's start carries its news; accepting,
 // which the owning architect holds, is named through newsClaims.holderOf and not here; a phase no
-// role works names none. A member in reviewing names its reviewer's claim.
+// role works names none. A member in reviewing names its reviewer's claim. Each member is read as
+// the store reads an issue whose run has no plan rows, with the one running step of the task
+// default at its phase (record.IssueStanding), which is how every member reaches phaseHolder
+// (newsClaims.member).
 func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -33,7 +37,8 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 		{phase.Reviewing, claim.RoleReviewer},
 		{phase.Merging, claim.RoleMerger},
 	} {
-		holder, held := phaseHolder("legion", record.Issue{Key: "LEGION-801", Phase: tc.phase})
+		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
+		holder, held := phaseHolder("legion", member, claim.Agent(tc.role))
 		if held != (tc.role != "") || held && holder.role != tc.role {
 			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
 		}
@@ -57,7 +62,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
 	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	child := toldKey{reconcileChild, record.AudienceHolder}
+	child := toldKey{reconcileChild, record.AudienceHolder, claim.Agent(claim.RoleTester)}
 
 	var holders map[toldKey]owedHolder
 	r.inTx(func(tx pgx.Tx) error {
@@ -77,7 +82,7 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	const unknown = "LEGION-699"
 	err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := readOwedHolders(ctx, tx, r.records, newNewsClaims(root, nil),
-			[]toldKey{{unknown, record.AudienceHolder}})
+			[]toldKey{{unknown, record.AudienceHolder, claim.Agent(claim.RoleTester)}})
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "the record holds no issue "+unknown) {
@@ -112,7 +117,7 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 				facts = &read
 			}
 			var err error
-			holder, held, err = newNewsClaims(root, facts).holderOf(r.ctx, tx, r.records, accepting)
+			holder, held, err = newNewsClaims(root, facts).holderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
 			return err
 		})
 		if !held || holder.token != own || holder.issue.Key != reconcileChild || holder.role != claim.RoleArchitect {

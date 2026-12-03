@@ -179,6 +179,43 @@ func TestRunRequiresModelsOrAll(t *testing.T) {
 	command(t, root, []string{"run", "--depth", "ci"}, 2, "", "run: name one or more models or use --all\n")
 }
 
+// Manifest validation refuses a Go test whose module is under a symbolic
+// link, so select and run exit 2, naming the module and the link, before
+// they select anything. The same module named where it lies selects.
+func TestSelectAndRunRefuseAGoTestModuleUnderALink(t *testing.T) {
+	catalog := strings.Replace(lockCatalog, `"properties":[{"name":"mutex","kind":"hold"}]`,
+		`"properties":[{"name":"mutex","kind":"hold"},{"name":"agrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"{module}","package":"checks","run":"^TestReplay$"}]`, 1)
+	for _, module := range []string{"pk/mod", "real/mod"} {
+		t.Run(module, func(t *testing.T) {
+			root := runRepo(t, strings.Replace(catalog, "{module}", module, 1))
+			for name, content := range map[string]string{"real/mod/go.mod": "module example.com/mod\ngo 1.23\n", "real/mod/checks/check_test.go": "package checks\n"} {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink("real", filepath.Join(root, "pk")); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"select", "--depth", "ci"}, {"run", "lock", "--depth", "ci", "--stage", "go-tests"}} {
+				var stdout, stderr bytes.Buffer
+				code := execute(root, args, &stdout, &stderr)
+				if module == "real/mod" {
+					if args[0] == "select" && (code != 0 || !strings.Contains(stdout.String(), `"id":"lock"`)) {
+						t.Errorf("%v under no link = (%d, %q, %q), want the matrix", args, code, stdout.String(), stderr.String())
+					}
+					continue
+				}
+				if want := "go_tests[0].module: Go module pk/mod is under the symbolic link pk"; code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), want) {
+					t.Errorf("%v = (%d, %q, %q), want exit 2 naming %q", args, code, stdout.String(), stderr.String(), want)
+				}
+			}
+		})
+	}
+}
+
 func TestRunAllOnEmptyManifest(t *testing.T) {
 	root := runRepo(t, `{"schema":1,"models":[]}`)
 	command(t, root, []string{"run", "--all", "--depth", "ci"}, 0, "## Formal models\n\nNo models selected.\n", "")
@@ -445,7 +482,7 @@ func TestChangedSinceSelectsFamilyInputs(t *testing.T) {
 		{"tests/models/other/x.qnt", 0},
 		{"unrelated.txt", 0},
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}
@@ -504,7 +541,7 @@ func TestChangedSinceSelectsTheTargetOfASymlinkedPath(t *testing.T) {
 		{"shared/v2/data.txt", 1},
 		{"shared/data.txt", 0}, // Where `..` would lead if it were applied before the link.
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}
@@ -547,7 +584,7 @@ func TestChangedSinceSelectsTheTargetOfASymlinkInsideANamedDirectory(t *testing.
 		{"deep/other.txt", 0},
 		{".git/linked/x", 0},
 	} {
-		if got := selection.Changed(t.Context(), models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
+		if got := selection.Changed(t.Context(), root, models, []string{tc.path}, nil, &bytes.Buffer{}); len(got) != tc.want {
 			t.Errorf("change to %s selected %v, want %d model(s)", tc.path, got, tc.want)
 		}
 	}

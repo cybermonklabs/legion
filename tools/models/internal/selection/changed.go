@@ -2,12 +2,16 @@ package selection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -15,7 +19,7 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
+	"go.work", "go.work.sum", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {
@@ -46,7 +50,7 @@ func ChangedPaths(ctx context.Context, root, rev string) ([]string, error) {
 
 type ListPackages func(context.Context, manifest.GoTest) (map[string][]string, error)
 
-func Changed(ctx context.Context, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
+func Changed(ctx context.Context, root string, models []Model, changed []string, list ListPackages, stderr io.Writer) []Model {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -104,7 +108,100 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 		}
 		if !matched {
 			matched = slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
-				if !slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(test.Module, p) }) {
+				workspace, err := manifest.Workspace(ctx, root, test.Module)
+				if err != nil {
+					noteUnknown(stderr, model.ID, err)
+					return true
+				}
+				// The go.mod and go.sum of every module of the workspace, the
+				// test's own, each one the root go.work uses and each one a
+				// local replacement in the root go.work or in one of those
+				// modules' go.mod files names, at any version, are read as
+				// part of the test's build list. Go decides which of those
+				// replacements apply, so a target Go never reads selects the
+				// model too: a selection too many, never one missed. Go reads
+				// no replacement in the go.mod of a module it reached through
+				// one, so a replacement there selects nothing. No member of
+				// the workspace is under a linked directory: validation refuses
+				// one, so select and run stop before selection, and the walk
+				// refuses one where selection runs without validation. The rule
+				// covers members only; a replacement target may be reached
+				// through links. A pin may be a link too, which Go reads at its
+				// target: that target selects the model too, with each link on
+				// the way, which Resolve adds to the inputs.
+				pins, err := workspacePins(&workspace)
+				if err != nil {
+					noteUnknown(stderr, model.ID, err)
+					return true
+				}
+				if slices.ContainsFunc(workspace.Inputs, func(input string) bool { return paths[input] }) {
+					return true
+				}
+				// A target the checkout does not hold as a module is left out
+				// of the build, so a change that makes it one, at or under
+				// the path the walk found missing, selects the model.
+				if slices.ContainsFunc(workspace.Missing, func(missing string) bool {
+					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(missing, p) })
+				}) {
+					return true
+				}
+				if slices.ContainsFunc(changed, func(p string) bool {
+					return slices.ContainsFunc(pins, func(key string) bool { return manifest.Within(key, p) || manifest.Within(p, key) })
+				}) {
+					return true
+				}
+				// A fault's patch may make the workspace reach modules this one
+				// does not, as the runner's fault tree reads it: the same walk
+				// over the patched workspace (FaultWorkspace). A change to one
+				// of those changes what the fault's test builds, so a change
+				// under one, under a target that walk found missing, or to a
+				// path it read on the way selects the model. The walk reads only
+				// the go.work, each module's go.mod where Resolve leads (the
+				// pins) and the paths on the way (Inputs), so a patch that
+				// changes none of those, and creates or deletes no go.mod or
+				// go.work, leaves the patched walk where this one is, and the
+				// listing below decides which of its modules' files the test
+				// compiles. A patch that changes one may make Go build a module
+				// this walk only copies, such as a target the root go.work
+				// stands over, which the listing does not name, so then a change
+				// under any module of the patched walk selects the model.
+				for _, fault := range model.Faults {
+					if !slices.ContainsFunc(model.Properties, func(p manifest.Property) bool { return p.Name == fault.Violates && p.GoTest == test.Name }) {
+						continue
+					}
+					patched, err := workspace.FaultWorkspace(ctx, fault.Patch)
+					if ctx.Err() != nil {
+						return false
+					}
+					var touched map[string]bool
+					if err == nil {
+						touched, err = manifest.PatchPaths(filepath.Join(root, fault.Patch))
+					}
+					if err != nil {
+						noteUnknown(stderr, model.ID, fmt.Errorf("the workspace of fault %s: %w", fault.Name, err))
+						return true
+					}
+					rewired := false
+					for name := range touched {
+						name = filepath.Clean(name)
+						base := filepath.Base(name)
+						rewired = rewired || base == "go.mod" || base == "go.work" || slices.Contains(pins, name) || slices.Contains(workspace.Inputs, name)
+					}
+					reached := append(slices.Clone(patched.Directories), patched.Missing...)
+					if !rewired {
+						reached = slices.DeleteFunc(reached, func(local string) bool {
+							return slices.Contains(workspace.Directories, local) || slices.Contains(workspace.Missing, local)
+						})
+					}
+					if slices.ContainsFunc(patched.Inputs, func(input string) bool { return paths[input] }) || slices.ContainsFunc(reached, func(local string) bool {
+						return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(local, p) })
+					}) {
+						return true
+					}
+				}
+				if !slices.ContainsFunc(workspace.Directories, func(directory string) bool {
+					return slices.ContainsFunc(changed, func(p string) bool { return manifest.Within(directory, p) })
+				}) {
 					return false
 				}
 				packages, err := list(ctx, test)
@@ -128,6 +225,27 @@ func Changed(ctx context.Context, models []Model, changed []string, list ListPac
 		}
 	}
 	return selected
+}
+
+// workspacePins lists the go.mod and go.sum of each module of w, and for a pin
+// that is a link the path Go reads it at, as Resolve finds it; Resolve adds
+// each link on the way to w's inputs.
+func workspacePins(w *manifest.GoWorkspace) ([]string, error) {
+	var pins []string
+	for _, directory := range w.Directories {
+		for _, name := range []string{"go.mod", "go.sum"} {
+			pin := filepath.Join(directory, name)
+			read, err := w.Resolve(pin)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+			pins = append(pins, pin)
+			if err == nil && read != pin {
+				pins = append(pins, read)
+			}
+		}
+	}
+	return pins, nil
 }
 
 func pathsOverlap(a, b string) bool {
@@ -175,6 +293,7 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 
 type Packages struct {
 	Root   string
+	mu     sync.Mutex
 	Run    checker.Run
 	listed map[string]map[string][]string
 }
@@ -194,8 +313,10 @@ func GoTags(tags []string) []string {
 	return []string{"-tags", strings.Join(tags, ",")}
 }
 
-// List returns same-module directories and their source, test, and external test embeds.
+// List returns repository-local dependencies and their source, test, and external test embeds.
 func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][]string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	pkg := GoPackage(test.Package)
 	key := filepath.Clean(test.Module) + "\x00" + pkg + "\x00" + strings.Join(test.Tags, ",")
 	if packages, ok := p.listed[key]; ok {
@@ -209,15 +330,31 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 	if err != nil {
 		return nil, err
 	}
-	module, err := filepath.EvalSymlinks(filepath.Join(root, test.Module))
+	workspace, err := manifest.Workspace(ctx, root, test.Module)
 	if err != nil {
+		return nil, err
+	}
+	module := filepath.Join(root, test.Module)
+	work, err := os.MkdirTemp("", "model-go-work-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(work)
+	if err := workspace.Write(work, root); err != nil {
+		return nil, err
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "go.work.sum")); err == nil {
+		if err := os.WriteFile(filepath.Join(work, "go.work.sum"), data, 0o600); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
 	const template = `{{if not .Standard}}{{.Dir}}{{range .EmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .TestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestEmbedFiles}}{{"\t"}}{{.}}{{end}}{{end}}`
 	args := append([]string{"go", "list"}, GoTags(test.Tags)...)
 	args = append(args, "-deps", "-test", "-f", template, pkg)
 	env := checker.Environment()
-	env["GOWORK"] = "off"
+	env["GOWORK"] = filepath.Join(work, "go.work")
 	out := p.Run(ctx, checker.Command{Args: args, Dir: module, Env: env, Timeout: 5 * time.Minute, SplitStderr: true})
 	if out.Incomplete() {
 		return nil, fmt.Errorf("go list: %s", out.Problem)
@@ -235,12 +372,21 @@ func (p *Packages) List(ctx context.Context, test manifest.GoTest) (map[string][
 		}
 		parts := strings.Split(line, "\t")
 		directory := parts[0]
-		if !filepath.IsAbs(directory) || !manifest.Within(module, directory) {
+		if !filepath.IsAbs(directory) || !manifest.Within(root, directory) {
 			continue
 		}
+		// Go names a replacement's packages under the path the replacement
+		// names, which may pass through links, so each is taken where the
+		// kernel reads it, as the walk resolves it.
 		local, err := filepath.Rel(root, directory)
+		if err == nil {
+			local, err = workspace.Resolve(local)
+		}
 		if err != nil {
 			return nil, err
+		}
+		if !slices.ContainsFunc(workspace.Directories, func(module string) bool { return manifest.Within(module, local) }) {
+			continue
 		}
 		packages[local] = append(packages[local], parts[1:]...)
 	}

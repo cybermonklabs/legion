@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
@@ -165,6 +166,107 @@ func TestInterruptDuringGoScratchTreeSetup(t *testing.T) {
 			}
 			if len(rows) != 2 || rows[0].Stage != "go-tests" || rows[0].Fault != "" || rows[0].Verdict.Status != verdict.Pass {
 				t.Fatalf("expected baseline PASS and only one interruption row: %v", rows)
+			}
+		})
+	}
+}
+
+// An interrupt during one Go test records no row for it and starts no later Go
+// test, although the tests run in parallel groups: the model's one row is its
+// interrupted selection row.
+func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
+	s, m, _ := fixture(t)
+	m.GoTests[0].Run = "^TestComparison$"
+	second := m.GoTests[0]
+	second.Name, second.Package = "second", "./library"
+	m.GoTests = append(m.GoTests, second)
+	m.Properties = append(m.Properties, manifest.Property{Name: "second", Kind: "hold", GoTest: "second"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var commands int
+	s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+		commands++
+		if ctx.Err() != nil {
+			t.Errorf("started a command after the interrupt: %v", c.Args)
+		}
+		cancel() // The first command, the import-path listing, is interrupted.
+		return checker.Output{Code: -1, Problem: "interrupted"}
+	}
+	s.model(ctx, selected(m, "go-tests"), nil)
+	rows := s.results.Rows
+	if commands != 1 || len(rows) != 1 || rows[0].Stage != "selection" || rows[0].Verdict.Detail != "interrupted" {
+		t.Fatalf("after %d commands, rows %+v, want only the interrupted selection row", commands, rows)
+	}
+}
+
+// A Go test that finished keeps its row although the interrupt cut short a
+// test before it in manifest order: the run leaves out only the unfinished
+// checks, and reports the interrupt after them.
+func TestInterruptKeepsRowsOfFinishedGoTests(t *testing.T) {
+	s, m, _ := fixture(t)
+	s.options.Jobs = 2
+	m.GoTests[0].Name, m.GoTests[0].Run = "first", "^TestFirst$"
+	second := m.GoTests[0]
+	second.Name, second.Run, second.Package = "second", "^TestSecond$", "./library"
+	m.GoTests = append(m.GoTests, second)
+	m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
+	// The bubble makes the order exact: the first test is interrupted only
+	// after the second test's worker has returned its row.
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		finished := make(chan struct{})
+		s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+			if c.Args[1] == "list" {
+				return checker.Output{Text: goPackage + "\n"}
+			}
+			if name := strings.Trim(c.Args[slices.Index(c.Args, "-run")+1], "^$"); name == "TestSecond" {
+				defer close(finished)
+				return checker.Output{Text: goEvents(name, "pass")}
+			}
+			<-finished // The second test, later in manifest order, finishes first.
+			synctest.Wait()
+			cancel()
+			return checker.Output{Code: -1, Problem: "interrupted"}
+		}
+		s.model(ctx, selected(m, "go-tests"), nil)
+	})
+	rows := s.results.Rows
+	if len(rows) != 2 || rows[0].Property != "secondAgrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != verdict.Pass ||
+		rows[1].Stage != "selection" || rows[1].Verdict.Detail != "interrupted" {
+		t.Fatalf("rows %+v, want the finished second test's row and then the interrupted selection row", rows)
+	}
+}
+
+// A go test that exited on its own keeps its outcome when the interrupt lands
+// after its exit and before the runner reads the outcome: the run decides from
+// the process, which the interrupt did not stop, not from the context.
+func TestInterruptAfterAGoTestExitsKeepsItsRow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		out    checker.Output
+		status string
+	}{
+		{"passed", checker.Output{Text: goEvents("TestComparison", "pass")}, verdict.Pass},
+		{"build failed", checker.Output{Code: 1, Stderr: "undefined: x\n"}, verdict.NoResult},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := fixture(t)
+			m.GoTests[0].Run = "^TestComparison$"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				if c.Args[1] == "list" {
+					return checker.Output{Text: goPackage + "\n"}
+				}
+				cancel() // The process has exited; the interrupt lands now.
+				return tc.out
+			}
+			s.model(ctx, selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if len(rows) != 2 || rows[0].Property != "agrees" || rows[0].Stage != "go-tests" || rows[0].Verdict.Status != tc.status ||
+				rows[1].Stage != "selection" || rows[1].Verdict.Detail != "interrupted" {
+				t.Fatalf("rows %+v, want the exited test's %s row and then the interrupted selection row", rows, tc.status)
 			}
 		})
 	}
@@ -416,7 +518,7 @@ func TestGoTagsReachListingAndTest(t *testing.T) {
 	packages := &selection.Packages{Root: s.Root, Run: s.Capture}
 	s.Packages = packages.List
 	model := selection.Model{Model: m, Stages: []string{"go-tests"}}
-	if got := selection.Changed(t.Context(), []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
+	if got := selection.Changed(t.Context(), s.Root, []selection.Model{model}, []string{"mod/library/dep.go"}, packages.List, io.Discard); len(got) != 1 {
 		t.Fatal(got)
 	}
 	s.model(t.Context(), model, nil)

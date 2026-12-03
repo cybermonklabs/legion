@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Change is one delivery_changes row (migration 0100): what changed, its run's kind when it is a
@@ -120,12 +121,13 @@ const ChangesChannel = "delivery_changes"
 // No Legion facts or filings write takes it: their changes wait in the outbox
 // (delivery_changes_pending, migration 20261117100001), and the drain moves them into the log in
 // a short transaction of its own after they commit.
-const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
+const lockChangesStatement = advisorystore.DeliveryChangeLogSQL
 
 // queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
 // statements queued after it run under it in the batch's one round trip.
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement)
+func queueLockChanges(batch *pgx.Batch, locks *advisorystore.Batch) {
+	take := advisorystore.LockDeliveryChangeLog()
+	locks.Track(store.QueueExec(batch, "take the delivery change log's lock", lockChangesStatement), take)
 }
 
 // drainBatch is the most pending rows one transaction of the drain moves. On the pod it was
@@ -185,9 +187,11 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 
 // drainOneBatch is the statement that moves up to drainBatch pending rows into delivery_changes,
 // and answers how many it moved (DrainPendingBatch).
+// The function takes the change log lock only when it finds pending rows; as with a trigger
+// take, the lock's wait and hold inside SQL are not timed.
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
 	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
+	if err := pool.QueryRow(ctx, advisorystore.DeliveryChangesDrainSQL, drainBatch).Scan(&moved); err != nil {
 		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
 	}
 	return moved, nil

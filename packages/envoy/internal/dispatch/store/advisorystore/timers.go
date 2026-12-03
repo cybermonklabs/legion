@@ -1,0 +1,503 @@
+package advisorystore
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+const (
+	waitMetric = "envoy_dispatch_advisory_lock_wait_seconds"
+	holdMetric = "envoy_dispatch_advisory_lock_hold_seconds"
+	stateKey   = "dispatch.advisory.holds"
+)
+
+var buckets = []float64{0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30, 60, 300, 1800, 3600}
+
+type histograms struct{ wait, hold *metrics.Histogram }
+
+var activeMetrics atomic.Pointer[histograms]
+
+// Instrument registers the lock timers. Call it with the server's registry before opening its
+// store so that startup takes (including migrations) are timed too.
+func Instrument(m *metrics.Registry) {
+	activeMetrics.Store(&histograms{
+		wait: m.NewHistogram(waitMetric, "Time to take a Dispatch advisory lock.", buckets),
+		hold: m.NewHistogram(holdMetric, "Time a Dispatch advisory lock was held.", buckets),
+	})
+}
+
+func observe(h *metrics.Histogram, row *Row, elapsed time.Duration) {
+	h.Observe(elapsed.Seconds(), [2]string{"lock", row.Name})
+}
+
+type attemptKey struct{}
+
+type attempt struct {
+	take        Take
+	metrics     *histograms
+	started     time.Time
+	pollStarted time.Time
+	traced      bool
+	done        bool
+	granted     bool
+	ownerGrant  string
+	ownerGrants map[string]struct{}
+}
+
+func newAttempt(t Take) *attempt {
+	return &attempt{take: t, metrics: activeMetrics.Load()}
+}
+
+func (a *attempt) context(ctx context.Context) context.Context {
+	if a.metrics != nil {
+		a.started = time.Now()
+	}
+	return context.WithValue(ctx, attemptKey{}, a)
+}
+
+func (a *attempt) untraced() {
+	if !a.traced && a.metrics != nil && !a.started.IsZero() {
+		a.finish(nil, nil, time.Now(), true, false)
+	}
+}
+
+func (a *attempt) rows(rows pgx.Rows) pgx.Rows {
+	if (!a.traced && a.metrics != nil) || (a.traced && a.take.owners && a.take.statement.Mode == Tried) {
+		return &watchedRows{Rows: rows, a: a}
+	}
+	return rows
+}
+
+// members yields the Go identities for the keys this statement names. We use the exact input
+// (not a client-computed PostgreSQL hash) to recognize re-takes; different inputs that collide
+// in the database remain different entities here. Owner rows share a statement but not a label.
+func (t *Take) members(yield func(int, lockID) bool) {
+	if t.keys == nil && !t.owners {
+		yield(0, lockID{row: t.row, key: t.key})
+		return
+	}
+	for _, key := range t.keys {
+		idx, row := 0, t.row
+		if t.owners {
+			row = ownerOf(key)
+			switch row {
+			case &OwnerArtifact:
+				idx = 1
+			case &OwnerProject:
+				idx = 2
+			}
+		}
+		if !yield(idx, lockID{row: row, key: key}) {
+			return
+		}
+	}
+}
+
+// finish runs at the take's own result, while the connection still belongs to this operation.
+// An order recorder can see the held rows here before any new grant enters the tracker, and
+// capture the corresponding call site in newAttempt (which runs at a direct take or at queue time).
+func (a *attempt) finish(conn *pgx.Conn, state *connection, at time.Time, ok, inBatch bool) {
+	if a.done {
+		return
+	}
+	a.done = true
+	t := &a.take
+	if !a.pollStarted.IsZero() && !a.granted {
+		return
+	}
+	mode := t.statement.Mode
+	if mode == Tried {
+		mode = Exclusive
+	}
+	var waits uint8
+	var holds [3]*hold
+	for idx, id := range t.members {
+		id.mode = mode
+		row, key := id.row, id.key
+		if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
+			continue
+		}
+		if a.metrics != nil && waits&(1<<idx) == 0 {
+			start := a.started
+			if !a.pollStarted.IsZero() {
+				start = a.pollStarted
+			}
+			observe(a.metrics.wait, row, at.Sub(start))
+			waits |= 1 << idx
+		}
+		if state == nil || !ok || !a.hasGrant(key) {
+			continue
+		}
+		if holds[idx] == nil {
+			h := &hold{row: row, started: at}
+			if a.metrics != nil {
+				h.metric = a.metrics.hold
+			}
+			holds[idx] = h
+		}
+		h := holds[idx]
+		switch {
+		case t.statement.Scope == Session:
+			state.addSession(conn, id, h)
+		case inBatch || conn.PgConn().TxStatus() != 'I':
+			if state.tx == nil {
+				state.tx = make(map[lockID]txHold)
+			}
+			state.tx[id] = txHold{h, len(state.savepoints)}
+		default:
+			// ReadyForQuery says the statement's implicit transaction has already ended.
+			h.end(at)
+		}
+	}
+}
+
+func (a *attempt) hasGrant(key string) bool {
+	if a.take.statement.Mode != Tried {
+		return true
+	}
+	if !a.take.owners {
+		return a.granted
+	}
+	if a.ownerGrants == nil {
+		return a.ownerGrant == key
+	}
+	_, ok := a.ownerGrants[key]
+	return ok
+}
+
+type lockID struct {
+	row  *Row
+	key  string
+	mode Mode
+}
+
+type hold struct {
+	row     *Row
+	started time.Time
+	metric  *metrics.Histogram
+	ended   atomic.Bool // the test-hook connection's cleanup can end it from another goroutine
+}
+
+func (h *hold) end(at time.Time) {
+	if h.metric != nil && h.ended.CompareAndSwap(false, true) {
+		observe(h.metric, h.row, at.Sub(h.started))
+	}
+}
+
+type txHold struct {
+	*hold
+	depth int
+}
+
+type sessionHold struct {
+	*hold
+	count int
+}
+
+type connection struct {
+	tx         map[lockID]txHold
+	session    map[lockID]sessionHold
+	savepoints []string
+	querySQL   string
+	batch      *pgx.Batch
+	batchIndex int
+}
+
+func (s *connection) holdsTransaction(id lockID) bool {
+	_, held := s.tx[id]
+	if !held && id.mode == Shared {
+		id.mode = Exclusive
+		_, held = s.tx[id]
+	}
+	return held
+}
+
+func (s *connection) addSession(conn *pgx.Conn, id lockID, h *hold) {
+	if s.session == nil {
+		s.session = make(map[lockID]sessionHold)
+	}
+	old := s.session[id]
+	if old.count == 0 {
+		old.hold = h
+		if id.row == &TestHook && h.metric != nil {
+			// pglisten owns the listener after dial. pgx closes CleanupDone even when the
+			// socket fails and no caller has a chance to report a close explicitly.
+			done := conn.PgConn().CleanupDone()
+			go func() { <-done; h.end(time.Now()) }()
+		}
+	}
+	old.count++
+	s.session[id] = old
+}
+
+func (s *connection) unlock(u Unlock, at time.Time) {
+	id := lockID{row: u.row, key: u.key, mode: Exclusive}
+	old, ok := s.session[id]
+	if !ok {
+		return
+	}
+	old.count--
+	if old.count == 0 {
+		old.end(at)
+		delete(s.session, id)
+	} else {
+		s.session[id] = old
+	}
+}
+
+func (s *connection) endTx(at time.Time) {
+	for _, h := range s.tx {
+		h.end(at)
+	}
+	clear(s.tx)
+	clear(s.savepoints)
+	s.savepoints = s.savepoints[:0]
+}
+
+func (s *connection) close(at time.Time) {
+	s.endTx(at)
+	for _, h := range s.session {
+		h.end(at)
+	}
+	clear(s.session)
+}
+
+// ReportClosed ends the holds of a connection the caller just closed, including one discarded
+// because its unlock failed. Call while still owning the connection, before returning it to any
+// pool. Calling it after pgx has already closed the connection is safe.
+func ReportClosed(conn *pgx.Conn) {
+	if s, _ := conn.PgConn().CustomData()[stateKey].(*connection); s != nil {
+		s.close(time.Now())
+	}
+}
+
+// The command tag identifies transaction control without parsing ordinary statements. A batch's
+// TxStatus is the last ReadyForQuery, which can predate the entire batch; use command tags in
+// result order and reconcile the status once the batch has drained.
+func (s *connection) command(sql, tag string) {
+	switch tag {
+	case "SAVEPOINT":
+		_, name := control(sql)
+		s.savepoints = append(s.savepoints, name)
+	case "COMMIT":
+		s.endTransaction()
+	case "ROLLBACK", "RELEASE":
+		to, name := control(sql)
+		if tag == "ROLLBACK" && !to {
+			s.endTransaction()
+			return
+		}
+		var at time.Time
+		if tag == "ROLLBACK" && len(s.tx) != 0 {
+			at = time.Now()
+		}
+		for i := len(s.savepoints) - 1; i >= 0; i-- {
+			if s.savepoints[i] != name {
+				continue
+			}
+			for key, h := range s.tx {
+				if h.depth <= i {
+					continue
+				}
+				if tag == "ROLLBACK" {
+					h.end(at)
+					delete(s.tx, key)
+				} else {
+					h.depth = i
+					s.tx[key] = h
+				}
+			}
+			if tag == "ROLLBACK" {
+				i++
+			} // the rolled-back savepoint remains available
+			clear(s.savepoints[i:])
+			s.savepoints = s.savepoints[:i]
+			break
+		}
+	}
+}
+
+func (s *connection) endTransaction() {
+	var at time.Time
+	if len(s.tx) != 0 {
+		at = time.Now()
+	}
+	s.endTx(at)
+}
+
+func control(sql string) (rollbackTo bool, name string) {
+	var word string
+	word, sql, _ = nextControlWord(sql)
+	switch word {
+	case "rollback":
+		word, sql, _ = nextControlWord(sql)
+		if word == "work" || word == "transaction" {
+			word, sql, _ = nextControlWord(sql)
+		}
+		if word != "to" {
+			return false, ""
+		}
+		rollbackTo = true
+		fallthrough
+	case "release":
+		word, rest, quoted := nextControlWord(sql)
+		if !quoted && word == "savepoint" {
+			word, _, _ = nextControlWord(rest)
+		}
+		return rollbackTo, word
+	case "savepoint":
+		word, _, _ := nextControlWord(sql)
+		return false, word
+	}
+	return false, ""
+}
+
+func nextControlWord(sql string) (word, rest string, quoted bool) {
+	for {
+		sql = strings.TrimLeft(sql, " \t\r\n\f\v")
+		switch {
+		case strings.HasPrefix(sql, "--"):
+			i := strings.IndexAny(sql, "\r\n")
+			if i < 0 {
+				return "", "", false
+			}
+			sql = sql[i:]
+		case strings.HasPrefix(sql, "/*"):
+			sql = afterBlockComment(sql)
+		default:
+			if strings.HasPrefix(sql, `"`) {
+				for i := 1; i < len(sql); i++ {
+					if sql[i] != '"' {
+						continue
+					}
+					if i+1 < len(sql) && sql[i+1] == '"' {
+						i++
+						continue
+					}
+					return strings.ReplaceAll(sql[1:i], `""`, `"`), sql[i+1:], true
+				}
+				return "", "", false
+			}
+			i := strings.IndexAny(sql, " \t\r\n\f\v;/*-")
+			if i < 0 {
+				return strings.ToLower(sql), "", false
+			}
+			return strings.ToLower(sql[:i]), sql[i:], false
+		}
+	}
+}
+
+func afterBlockComment(sql string) string {
+	for i, depth := 2, 1; i+1 < len(sql); i++ {
+		switch sql[i : i+2] {
+		case "/*":
+			depth++
+			i++
+		case "*/":
+			depth--
+			if depth == 0 {
+				return sql[i+2:]
+			}
+			i++
+		}
+	}
+	return ""
+}
+
+// Tracer marks a pgx connection as tracked and ends its transaction holds at transaction and
+// savepoint boundaries. Install it in the pgx tracer chain on every Dispatch pool configuration.
+func Tracer() interface {
+	pgx.QueryTracer
+	pgx.BatchTracer
+} {
+	return tracer{}
+}
+
+type tracer struct{}
+
+func tracked(conn *pgx.Conn) *connection {
+	data := conn.PgConn().CustomData()
+	s, _ := data[stateKey].(*connection)
+	if s == nil {
+		s = &connection{}
+		data[stateKey] = s
+	}
+	return s
+}
+
+func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	tracked(conn).querySQL = data.SQL
+	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.SQL == data.SQL {
+		a.traced = true
+		if a.metrics != nil {
+			a.started = time.Now()
+		}
+	}
+	return ctx
+}
+
+func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	s := tracked(conn)
+	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.SQL == s.querySQL {
+		a.finish(conn, s, time.Now(), data.Err == nil, false)
+	}
+	if data.Err == nil {
+		s.command(s.querySQL, data.CommandTag.String())
+		if len(s.session) != 0 {
+			if result, ok := ctx.Value(unlockKey{}).(unlockResult); ok && s.querySQL == result.unlock.row.UnlockSQL && *result.freed {
+				s.unlock(result.unlock, time.Now())
+			}
+		}
+	}
+	s.querySQL = ""
+	s.reconcile(conn)
+}
+
+func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	s := tracked(conn)
+	if b, _ := ctx.Value(batchKey{}).(*Batch); b != nil {
+		s.batch = data.Batch
+		s.batchIndex = 0
+		started := time.Now()
+		for _, q := range data.Batch.QueuedQueries {
+			if a := b.takes[q]; a != nil {
+				a.traced = true
+				a.started = started
+			}
+		}
+	}
+	return ctx
+}
+
+func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	s := tracked(conn)
+	if s.batch != nil && s.batchIndex < s.batch.Len() {
+		q := s.batch.QueuedQueries[s.batchIndex]
+		s.batchIndex++
+		if a := ctx.Value(batchKey{}).(*Batch).takes[q]; a != nil {
+			a.finish(conn, s, time.Now(), data.Err == nil, true)
+		}
+	}
+	if data.Err == nil {
+		s.command(data.SQL, data.CommandTag.String())
+	}
+}
+
+func (tracer) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	s := tracked(conn)
+	s.batch = nil
+	s.reconcile(conn)
+}
+
+func (s *connection) reconcile(conn *pgx.Conn) {
+	if conn.IsClosed() {
+		s.close(time.Now())
+	} else if conn.PgConn().TxStatus() == 'I' && (len(s.tx) != 0 || len(s.savepoints) != 0) {
+		s.endTransaction()
+	}
+}

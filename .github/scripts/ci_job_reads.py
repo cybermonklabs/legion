@@ -495,8 +495,9 @@ TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 # The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
 # test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
 # uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
-# scripts/e2e/lib/nats-image.test.ts, whose one run is lint's (no filter gates lint), so the
-# natsfloor build that file starts is no read of this job.
+# scripts/e2e/lib/nats-image.test.ts and scripts/e2e/lib/worker-tar.test.ts: lint runs both on
+# every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
+# read of this job.
 E2E_LIB_TESTS = "e2e-lib-tests"
 
 
@@ -2286,6 +2287,9 @@ def go_top_level_spans(code: str, path) -> list:
 # (race_impossible_tests). internal/bus's and internal/dispatch/docs' race-skipped tests are in
 # none of this: they stay in the plain step.
 TEXT_CHECK_TESTS = {
+    f"{ENVOY}/internal/dispatch/api/advisory_lock_guard_test.go": {
+        "TestNoAdvisoryLockOutsideTheRegistry",
+        "TestTheAdvisoryLockGuardSeesWhatItGuards"},
     f"{ENVOY}/internal/dispatch/api/copy_lock_order_test.go": {
         "TestCopyLockComesBeforeEveryPendingRowAndEvent",
         "TestCopyLockOrderGuardFollowsTheLockTakers"},
@@ -2868,6 +2872,7 @@ GUIDE_LAYOUT_READS = reads(
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )

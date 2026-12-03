@@ -30,7 +30,7 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 	for _, tc := range []struct {
 		name    string
 		report  laneReport
-		source  string // the envelope's source in place of the listener's own, when set
+		source  string
 		wantErr string
 		wantLog string
 	}{

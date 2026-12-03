@@ -44,6 +44,43 @@ func TestStartAtBranchAnswersTheDaemon(t *testing.T) {
 	}
 }
 
+// A start names only the issue's own branch, the one branch the issue's working copy takes: a start
+// at the branch of a task of the shim's own issue (legion/<KEY>.<slug>) or at another issue's branch
+// is refused with the reason an adoption of that branch gets, before any command runs. Each branch
+// is on origin at a commit the working copy could move to, and the working copy holds a file its
+// role has not snapshotted, so any jj command the shim ran there, a read included, would snapshot
+// it and record an operation.
+func TestStartAtBranchRefusesABranchThatIsNotTheIssuesOwn(t *testing.T) {
+	f := newWorkFixture(t)
+	mergedHead := f.jjRead("legion/" + workIssue)
+	seed := filepath.Join(f.root, "seed")
+	f.writeIn(seed, "task.txt")
+	f.git(seed, "add", "-A")
+	f.git(seed, "commit", "--quiet", "-m", "feat: a task's change")
+	task, other := "legion/"+workIssue+".d", "legion/OTHER-2"
+	f.git(seed, "push", "--quiet", "origin", "HEAD:refs/heads/"+task, "HEAD:refs/heads/"+other)
+	f.write("unsnapshotted.txt")
+	operation := func() string {
+		return f.jj(f.ws, "op", "log", "-R", f.ws, "--ignore-working-copy", "-n", "1", "--no-graph", "-T", "id")
+	}
+	before, parents := operation(), f.jjRead("parents(@)")
+
+	got := f.startAt(
+		shimwire.StartAtBranch{ID: "start-task", Bookmark: task, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000},
+		shimwire.StartAtBranch{ID: "start-other", Bookmark: other, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000})
+	for i, branch := range []string{task, other} {
+		if got[i].OK || !strings.Contains(got[i].Error, branch) || !strings.Contains(got[i].Error, "this shim adopts only its issue's own branch") {
+			t.Fatalf("the start at %s answered %#v, want a refusal naming it and saying the shim takes only its issue's own branch", branch, got[i])
+		}
+	}
+	if after := operation(); after != before {
+		t.Fatalf("the refused starts ran a jj command in the issue's working copy: its operation moved from %s to %s, want the refusal before any command runs", before, after)
+	}
+	if now := f.jjRead("parents(@)"); now != parents {
+		t.Fatalf("the working copy's parents are %s after the refused starts, want %s as before", now, parents)
+	}
+}
+
 // startAt is the real shim's answer to each request, asked in order over the daemon's end of the
 // worker stream, with the shim's environment naming the fixture's workspace. It also holds that Oh
 // My Pi read nothing of them.

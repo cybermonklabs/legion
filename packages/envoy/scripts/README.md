@@ -339,8 +339,8 @@ entry), a new grant whose first call meets an exchange that answers an `expires_
 `--secrets-json` built from the fake store's tags. Its two code controls are brokers
 built from a copy of this module with one defect put in, the kind's `allow` out of the
 decision and the minter's lifetime bound out, started beside the stack's with its
-fronts pointed at them. The `ANTHROPIC_ADMIN_TOKEN` variable is the variables slice's
-and prints as `DEFERRED:`. Every call names the stand's loopback address with curl's
+fronts pointed at them. It judges whether the command's environment holds the placeholder
+in `ANTHROPIC_ADMIN_TOKEN`. Every call names the stand's loopback address with curl's
 `--resolve`, so no call reaches Anthropic.
 
 No line it prints is a credential: a value is compared by its SHA-256 (the first 16

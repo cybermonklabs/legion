@@ -137,6 +137,7 @@ type GoTest struct {
 	Name, Module, Package, Run, Fuzz string
 	Tags                             []string
 	Postgres                         bool
+	Parallel                         int
 }
 
 // Timeout, when set, replaces the fault kind's TLC bound for this fault's run.
@@ -150,6 +151,7 @@ type Input struct {
 
 type Depth struct {
 	Simulate, Exhaustive *Search
+	Faults               *FaultModule
 	Seeds                []string // Go test seeds in decimal.
 	Cases                json.Number
 	Fuzz, Limit          string
@@ -179,6 +181,13 @@ type Search struct {
 	Timeouts map[string]string
 }
 
+// FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
+// decides each planted fault by its FaultWitness, with the depth's simulate seed.
+type FaultModule struct {
+	Main, Module   string
+	Samples, Steps json.Number // The depth's simulate bounds where the manifest omits them.
+}
+
 // Models returns the validated settings used by the runner, in manifest order.
 func (m Manifest) Models() []Model {
 	root, err := filepath.EvalSymlinks(m.root)
@@ -200,7 +209,8 @@ func (m Manifest) Models() []Model {
 					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Depths: texts(p, "depths")}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
-				return GoTest{t.text("name"), t.text("module"), t.text("package"), t.text("run"), t.text("fuzz"), texts(t, "tags"), t.get("postgres") == true}
+				parallel, _ := strconv.Atoi(number(t, "parallel").String())
+				return GoTest{Name: t.text("name"), Module: t.text("module"), Package: t.text("package"), Run: t.text("run"), Fuzz: t.text("fuzz"), Tags: texts(t, "tags"), Postgres: t.get("postgres") == true, Parallel: parallel}
 			}),
 			Inputs: array(o, "inputs", func(t object) Input {
 				shards, _ := strconv.Atoi(number(t, "shards").String())
@@ -242,11 +252,16 @@ func runnerDepth(o object) Depth {
 		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
+	var faults *FaultModule
+	if o.has("faults") {
+		f := effectiveFaults(o)
+		faults = &FaultModule{Main: f.text("main"), Module: f.text("module"), Samples: number(f, "samples"), Steps: number(f, "steps")}
+	}
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {
