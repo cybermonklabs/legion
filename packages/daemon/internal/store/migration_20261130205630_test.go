@@ -87,8 +87,12 @@ func fixBesideStepsStore(t *testing.T) *Store {
 	migrateThrough(t, store, fixBesideStepsVersion-1)
 	exec := func(what, statement string, args ...any) {
 		t.Helper()
-		if _, err := store.Pool().Exec(ctx, statement, args...); err != nil {
+		tag, err := store.Pool().Exec(ctx, statement, args...)
+		if err != nil {
 			t.Fatalf("%s: %v", what, err)
+		}
+		if tag.RowsAffected() == 0 {
+			t.Fatalf("%s: changed 0 rows", what)
 		}
 	}
 	// An issue with plan rows, at its review, with the reviewer's pending delivery and the count
