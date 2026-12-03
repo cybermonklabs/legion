@@ -20,8 +20,11 @@ If the call has no result, the live view shows question text, context and choice
 Like the terminal, the preview does not use `style`, `hidden` or `aria-hidden` attributes to decide which words to show.
 It shows plain text only: it does not render the form, apply its styles, create links, load media or show control values.
 Reply in the message box with Delivery mode set to **Send**.
-Send delivers a chat message to the same session and cancels the terminal form.
-It does not submit the form or approve a tool.
+Send delivers a chat message to the same session.
+If the message reaches the running turn as direct input, it closes the terminal form without submitting it.
+If the message arrives as a message card, the form stays open.
+The preview cannot tell which delivery route the host uses.
+Send does not approve a tool.
 The preview and its reply instructions disappear when the tool result arrives.
 
 The access log identifies successful writes. It does not show that the session used an uploaded file or received a message.

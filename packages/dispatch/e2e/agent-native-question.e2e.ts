@@ -94,7 +94,12 @@ test("native questions appear before disclosure and take a chat reply", async ({
       "Next morning",
     ]);
   await expect(
-    pending.getByText("Reply in the message box with Delivery mode set to Send.")
+    pending.getByText(
+      "Reply in the message box with Delivery mode set to Send. " +
+        "If your message reaches the running turn as direct input, it closes the terminal form " +
+        "without submitting it. If it arrives as a message card, the form stays open.",
+      { exact: true }
+    )
   ).toBeVisible();
   await expect(pending.locator("form, input, select, textarea, img")).toHaveCount(0);
   const tools = view.getByTestId("agent-tool-call");
@@ -123,7 +128,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
     .toEqual([{ message: reply, mode: "steer", session: sessionId }]);
   await expect(words).toBeVisible();
 
-  // The harness supplies the result that Oh My Pi emits when a Send interrupts its form.
+  // The harness supplies the result for a Send that reaches the turn as direct input.
   await publishAgentStreamFrame(sessionId, {
     kind: "tool-result",
     result: {

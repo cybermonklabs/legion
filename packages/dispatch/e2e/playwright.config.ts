@@ -442,21 +442,25 @@ const parallelProjects = [
   // Safari uses; only those rows, since the rest of each spec is engine-agnostic. So does an
   // empty box that grows with its text, which WebKit sizes without its placeholder and the touch
   // floor holds to one line: `ask-header-at-width`'s row on the empty reason box and answer box.
-  // This project keeps its file `testMatch` and its title `grep` rather than an engine tag: 19
-  // rows is already as narrow as a tag would make it, and Playwright reads an array of regexes
-  // as OR (`createTitleMatcher` answers on the first that matches), so a tag beside the titles
-  // below would widen the project rather than narrow it. That OR is what lets the `grep` below
-  // be an array: the titles this project owns, then the one constant below.
+  // The saved-file chooser row also runs in WebKit at phone width, in addition to both
+  // Chromium projects.
+  // This project selects rows by both file and title. Playwright reads `grep` patterns as OR
+  // (`createTitleMatcher` answers on the first that matches), so adding an engine tag to
+  // `grep` would select more rows rather than narrow the selection.
+  //
   // One of those rows, `delivery-live.e2e.ts`'s phone row, is this project's alone, and
   // `chromium` inverts it. Both name `webkitPhoneDeliveryRow`, the one place that title
   // fragment is written, and the comment above it says why the row is this project's.
   {
     name: "webkit-iphone",
-    testMatch:
+    testMatch: [
       /(agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width)\.e2e\.ts/,
+      /\/agent-attach-file\.e2e\.ts$/,
+    ],
     grep: [
       /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
       webkitPhoneDeliveryRow,
+      /Attach file adds a saved file to the live draft before Send delivers its reference @phone$/,
     ],
     use: { ...devices["iPhone 13"] },
   },

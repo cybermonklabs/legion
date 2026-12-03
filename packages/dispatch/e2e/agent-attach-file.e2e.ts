@@ -33,7 +33,7 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
 
   const attach = composer.getByRole("button", { exact: true, name: "Attach file" });
   await expect(attach).toBeVisible();
-  const phone = testInfo.project.name === "iphone";
+  const phone = testInfo.project.use.hasTouch === true;
   if (phone) {
     await expectUncovered(attach, input);
   } else {

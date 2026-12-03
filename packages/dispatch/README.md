@@ -1321,9 +1321,10 @@ as `_`, which that file's row of a name with spaces expects.
 phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
 `e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
-row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view, and
-`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, selected by title,
-in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone opens those pages in.
+row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
+`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, and the touch
+chooser row of `e2e/agent-attach-file.e2e.ts`.
+It selects these rows by title and runs them in WebKit with the iPhone 13 profile.
 `chromium-plain-http` runs `e2e/plain-http-origin.e2e.ts` and `e2e/plain-http-proxy.e2e.ts`, with
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
