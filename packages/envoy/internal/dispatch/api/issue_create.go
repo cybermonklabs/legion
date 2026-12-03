@@ -557,7 +557,31 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 
-	issueRank, err := s.newIssueRank(r.Context(), tx, heldRank, boardParent, parentKey)
+	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
+	// against it (createParentConflict). A create holds no owner lock of its parent, so the
+	// parent's row is read `for share`, in the rank read's round trip, after the rank lock and
+	// before the inserts. A close of the parent whose update ran first makes this read wait for
+	// its commit and read done. A close whose update comes after this read waits for this create
+	// to commit, and its second read sees the new child (openChildrenOfAClose). With the rule off
+	// the create reads nothing here.
+	var parentStatusRead func(*store.WriteBatch)
+	if parentKey != "" && s.deps.ParentStatusRule.On() {
+		parentStatusRead = func(b *store.WriteBatch) {
+			b.Queue("", `
+				select title, status from issues where key = $1 for share
+			`, parentKey).QueryRow(func(row pgx.Row) error {
+				var parentTitle, parentStatus string
+				if err := row.Scan(&parentTitle, &parentStatus); err != nil {
+					return err
+				}
+				if conflict := createParentConflict(parentKey, parentTitle, parentStatus); conflict != nil {
+					return conflict
+				}
+				return nil
+			})
+		}
+	}
+	issueRank, err := s.newIssueRank(r.Context(), tx, heldRank, boardParent, parentStatusRead)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

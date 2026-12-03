@@ -36,27 +36,10 @@ func refuseBoardRank(err error) error {
 	}
 }
 
-func (s *server) newIssueRank(ctx context.Context, tx pgx.Tx, held rankorder.Held, boardParent, parent string) (string, error) {
-	var queueReads func(*store.WriteBatch)
-	if parent != "" && s.deps.ParentStatusRule.On() {
-		// The FOR SHARE read orders the create against a close of its parent. If the close
-		// updated first, this read waits and sees done. If it updates after this read, it
-		// waits for the create, and its second read sees the new child (openChildrenOfAClose).
-		queueReads = func(b *store.WriteBatch) {
-			b.Queue("", `
-				select title, status from issues where key = $1 for share
-			`, parent).QueryRow(func(row pgx.Row) error {
-				var title, status string
-				if err := row.Scan(&title, &status); err != nil {
-					return err
-				}
-				if conflict := createParentConflict(parent, title, status); conflict != nil {
-					return conflict
-				}
-				return nil
-			})
-		}
-	} else if boardParent == "" {
+// newIssueRank allocates a new issue's board rank under held. queueReads, where it is not nil,
+// queues reads of the create's own that go to the server in the rank read's round trip.
+func (s *server) newIssueRank(ctx context.Context, tx pgx.Tx, held rankorder.Held, boardParent string, queueReads func(*store.WriteBatch)) (string, error) {
+	if queueReads == nil && boardParent == "" {
 		return rankorder.Allocate(ctx, tx, held, "", rankorder.Place{})
 	}
 	return rankorder.AllocateNewIssue(ctx, tx, held, boardParent, queueReads)
