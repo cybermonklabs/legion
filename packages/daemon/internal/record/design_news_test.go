@@ -280,7 +280,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), checking},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Members: []MemberNews{{Issue: child, Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}},
+			want: TreeNews{Members: []MemberNews{{Issue: child, Agent: "checker", Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}},
 				Untold: map[string]UntoldReason{newsRoot: UntoldTaken}},
 		},
 		{
