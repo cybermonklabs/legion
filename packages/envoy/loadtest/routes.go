@@ -55,11 +55,22 @@ func (e *routeMixError) Error() string {
 	return fmt.Sprintf("route mix %s line %d: %s", e.Source, e.Line, e.Reason)
 }
 
+// pollsPlaceholders are the K4 placeholders filled from polls-seed.json (loadgen seed-polls),
+// keeping names of their own so no meaning clashes with plain seed.json or loop-seed placeholders.
+var pollsPlaceholders = []string{
+	"qmap_doc_blocks", "qmap_doc_copies", "qmap_doc_plain",
+	"qmap_ask", "qmap_comment", "qmap_message",
+	"answers_session_empty", "answers_session_full",
+}
+
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
 // lists them.
 var routePlaceholders = []string{"key", "project", "artifact_id", "key_ref",
 	"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-	"search_term", "status_term"}
+	"search_term", "status_term",
+	"qmap_doc_blocks", "qmap_doc_copies", "qmap_doc_plain",
+	"qmap_ask", "qmap_comment", "qmap_message",
+	"answers_session_empty", "answers_session_full"}
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -205,9 +216,30 @@ func templateNeed(holes []string) (loopNeed, error) {
 // issue of seed.json - and with one a placeholder no proposal holds the record of would send the
 // read nowhere: each refusal names the placeholder and its route, rather than leaving a step to
 // read an empty id.
+func (r route) usesPolls() bool {
+	for _, name := range r.holes {
+		if slices.Contains(pollsPlaceholders, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m routeMix) usesPolls() bool {
+	for _, rt := range m.Routes {
+		if rt.usesPolls() {
+			return true
+		}
+	}
+	return false
+}
+
 func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	for _, rt := range m.Routes {
 		for _, name := range rt.holes {
+			if ls != nil && slices.Contains(pollsPlaceholders, name) {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which polls-seed.json fills and cannot be used with -loop-seed", m.Source, rt.Name, name)
+			}
 			need, drawn := loopPlaceholders[name]
 			if !drawn {
 				continue
@@ -226,6 +258,25 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
+// checkRouteMixPolls refuses a route mix that names a K4 polls placeholder when no polls-seed.json
+// was loaded, or when the seed holds no ids for that placeholder's class.
+func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
+	for _, rt := range m.Routes {
+		for _, name := range rt.holes {
+			if !slices.Contains(pollsPlaceholders, name) {
+				continue
+			}
+			if ps == nil {
+				return fmt.Errorf("route mix %s: %s uses {%s}, which only polls-seed.json fills: run `stack.sh seed --polls` or give -polls-seed", m.Source, rt.Name, name)
+			}
+			if len(ps.values(name)) == 0 {
+				return fmt.Errorf("route mix %s: %s uses {%s}, and polls-seed.json holds no ids for %s", m.Source, rt.Name, name, name)
+			}
+		}
+	}
+	return nil
+}
+
 // render fills the template for one issue and one project.
 func (r route) render(is seedIssue, project string) string {
 	return strings.NewReplacer(
@@ -234,6 +285,35 @@ func (r route) render(is seedIssue, project string) string {
 		"{artifact_id}", is.ArtifactID,
 		"{key_ref}", url.QueryEscape("dispatch://"+is.Key),
 	).Replace(r.Template)
+}
+
+// renderPolls fills the template using seed.json placeholders and K4 polls-seed.json placeholders,
+// drawing each polls placeholder uniformly from its class in ps.
+func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {
+	var b strings.Builder
+	b.Grow(len(r.Template) + 64)
+	for i, lit := range r.lits {
+		b.WriteString(lit)
+		if i >= len(r.holes) {
+			break
+		}
+		name := r.holes[i]
+		switch name {
+		case "key":
+			b.WriteString(is.Key)
+		case "project":
+			b.WriteString(project)
+		case "artifact_id":
+			b.WriteString(is.ArtifactID)
+		case "key_ref":
+			b.WriteString(url.QueryEscape("dispatch://" + is.Key))
+		default:
+			if vals := ps.values(name); len(vals) > 0 {
+				b.WriteString(vals[rng.IntN(len(vals))])
+			}
+		}
+	}
+	return b.String()
 }
 
 // renderLoop fills the template on proposal at of a loop seed: its issue key, the seed's project,

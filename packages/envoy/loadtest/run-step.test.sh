@@ -41,7 +41,10 @@
 # the list auto gives, the step's not-run record carries that refusal, and restart-step.sh refuses
 # it itself, before it starts its step; on the faked stack, (q) a step beside
 # LOADTEST_SERVER_CPUS under a CPU quota whose generator list is unset, and one whose list is auto,
-# run loadgen run on the list auto gives, while with no quota an unset list stays unset.
+# run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a
+# --before-window script that exits 1 stops the step after reset and before loadgen run (which it
+# never calls), stopping dispatch and failing naming the script, while one that exits 0 lets
+# loadgen run follow.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -291,6 +294,7 @@ cat >"${relay_dir}/stack.sh" <<'EOF'
 set -euo pipefail
 # shellcheck source=/dev/null
 source "$(dirname -- "$0")/common.sh"
+printf '%s\n' "$*" >>"${LOADTEST_ROOT}/stack-calls"
 case "$1" in
   setup)
     if [ "${LOADTEST_TEST_SETUP:-}" = refuse ]; then
@@ -568,3 +572,77 @@ generator_step gen-no-quota "$no_cgroup"
 ((rc == 0)) && [[ $gen == unset ]] ||
   generator_fail "a step beside LOADTEST_SERVER_CPUS=0 with no CPU quota pinned its generator"
 printf 'PASS: beside the server list under a CPU quota, an unset or auto generator list is the list auto gives, and loadgen run gets it; with no quota an unset list stays unset\n'
+
+# (r) --before-window runs after reset and before loadgen run: exiting 1 stops Dispatch and fails
+# the step naming the script without calling loadgen run; exiting 0 lets loadgen run follow.
+mkdir -p "${relay_root}/bin"
+printf '{"migration":1,"migrations":[1],"build_commit":"abc123"}\n' >"${relay_root}/seed.meta.json"
+printf '{"dispatch_commit":"abc123","migrations":[1]}\n' >"${relay_root}/bin/envoy-dispatch.json"
+
+readonly bw_log="${relay_root}/before-window.log"
+readonly bw_fail="${temporary_dir}/bw-fail.sh"
+cat >"$bw_fail" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'before-window %s\n' "$1" >>"${LOADTEST_ROOT}/stack-calls"
+printf '%s\n' "$1" >"${LOADTEST_ROOT}/before-window.log"
+echo "bw-fail: seeded count short" >&2
+exit 1
+EOF
+readonly bw_ok="${temporary_dir}/bw-ok.sh"
+cat >"$bw_ok" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'before-window %s\n' "$1" >>"${LOADTEST_ROOT}/stack-calls"
+printf '%s\n' "$1" >"${LOADTEST_ROOT}/before-window.log"
+exit 0
+EOF
+chmod +x "$bw_fail" "$bw_ok"
+
+: >"${relay_root}/stack-calls"
+rm -f "${relay_root}/loadgen-run-args" "$bw_log"
+: >"${relay_root}/end-window"
+rc=0
+env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
+  LOADTEST_ROOT="$relay_root" LOADTEST_TEST_LOADGEN=window \
+  bash "${relay_dir}/run-step.sh" bw-fail-step "${step_args[@]}" --before-window "$bw_fail" \
+  >"${temporary_dir}/bw-fail-output" 2>&1 || rc=$?
+bw_fail_out=$(<"${temporary_dir}/bw-fail-output")
+bw_fail_calls=$(<"${relay_root}/stack-calls")
+if ((rc == 0)) || [[ -e "${relay_root}/loadgen-run-args" ]] ||
+  [[ $bw_fail_out != *"$bw_fail"* ]] ||
+  ! grep -q '^reset ' <<<"$bw_fail_calls" ||
+  ! grep -q '^before-window ' <<<"$bw_fail_calls" ||
+  ! grep -q '^stop dispatch envoy_proxy$' <<<"$bw_fail_calls" ||
+  grep -q '^loadgen run ' <<<"$bw_fail_calls"; then
+  printf '%s\n--- stack-calls ---\n%s\n' "$bw_fail_out" "$bw_fail_calls" >&2
+  printf 'FAIL: --before-window exiting 1 did not stop after reset and before loadgen run naming %s (exit %d)\n' "$bw_fail" "$rc" >&2
+  exit 1
+fi
+expect_record "a step whose --before-window script exited 1" "${relay_root}/runs/bw-fail-step.not-run.json" 1 \
+  "$bw_fail" "bw-fail: seeded count short"
+printf 'PASS: a --before-window script exiting 1 stops after reset, never calls loadgen run, stops dispatch and fails naming the script\n'
+
+: >"${relay_root}/stack-calls"
+rm -f "${relay_root}/loadgen-run-args" "$bw_log"
+: >"${relay_root}/end-window"
+rc=0
+env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE -u LOADTEST_QUIET_WAIT \
+  LOADTEST_ROOT="$relay_root" LOADTEST_TEST_LOADGEN=window \
+  bash "${relay_dir}/run-step.sh" bw-ok-step "${step_args[@]}" --before-window "$bw_ok" \
+  >"${temporary_dir}/bw-ok-output" 2>&1 || rc=$?
+bw_ok_out=$(<"${temporary_dir}/bw-ok-output")
+bw_ok_calls=$(<"${relay_root}/stack-calls")
+reset_line=$(grep -n '^reset ' <<<"$bw_ok_calls" | head -n1 | cut -d: -f1)
+bw_line=$(grep -n '^before-window ' <<<"$bw_ok_calls" | head -n1 | cut -d: -f1)
+run_line=$(grep -n '^loadgen run ' <<<"$bw_ok_calls" | head -n1 | cut -d: -f1)
+if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${relay_root}/runs/bw-ok-step/summary.json" ]] ||
+  [[ -e "${relay_root}/runs/bw-ok-step.not-run.json" ]] ||
+  [[ -z $reset_line || -z $bw_line || -z $run_line ]] ||
+  ! ((reset_line < bw_line && bw_line < run_line)) ||
+  [[ "$(cat "$bw_log")" != "${relay_root}/runs/bw-ok-step" ]]; then
+  printf '%s\n--- stack-calls ---\n%s\n' "$bw_ok_out" "$bw_ok_calls" >&2
+  printf 'FAIL: --before-window exiting 0 did not run between reset and loadgen run and let loadgen run follow (exit %d)\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
