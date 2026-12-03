@@ -248,18 +248,10 @@ type bootConfig struct {
 	// timeouts, however slowly a loaded machine dials. resolveBootConfig refuses one that is not
 	// past the statement timeout, so no setting orders the client's deadline before Postgres's.
 	SearchFillReadTimeout time.Duration
-	// CoverageFillTimeout bounds the whole fill of the search coverage counts in place of
-	// embedqueue's own, zero for that; only DISPATCH_TEST_COVERAGE_FILL_TIMEOUT, under the test
-	// hooks, sets it, so a test sees a fill reach its timeout without waiting a deployment's out.
-	CoverageFillTimeout time.Duration
 	// CoverageStatementTimeout bounds the search coverage route's statement in place of
 	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, under the
 	// test hooks, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
 	CoverageStatementTimeout time.Duration
-	// CoverageFillFailures is how many fills of the search coverage counts fail before their first
-	// statement, zero for none; only DISPATCH_TEST_COVERAGE_FILL_FAILURES, under the test hooks,
-	// sets it, so a test sees a failed fill logged and tried again.
-	CoverageFillFailures int
 	// SearchFillLockTimeout is the lock timeout of each read the keyword fill's deferral line makes
 	// at boot (searchFillTableRows), zero for searchFillTableLockTimeout's five seconds; the
 	// statement timeout and the client's deadline keep their margins past it (searchFillBounds).
@@ -602,44 +594,9 @@ func main() {
 	renames := refs.NewRenames(renamePairs)
 	attributor := delivery.NewAttributor(renames)
 
-	// document_search (migration 20261101182447) holds each document's latest search vector,
-	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
-	// documents stored before that. It runs here, in committed batches, rather than as migration
-	// 20261101182501: one transaction over artifact_versions measured 35.5 s on a
-	// production-shaped database, and 20261101182454's trigger makes every concurrent version
-	// write to a document the pass has already written wait that whole transaction out
-	// (20261101182501's comment holds the measurement).
-	//
-	// A failure stops the boot, unlike the count below: this release's search reads
-	// document_search alone, so a process that served with the table unfilled would answer a
-	// search with documents missing. The rolling deploy keeps that correct - the release
-	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
-		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
-	}
-
-	// session_titles (migration 20261117100008) holds each session's newest stamped title,
-	// 20261117100015's trigger keeps it in step from the deploy on, and this fills it for the
-	// events stored before that, in committed batches, for document_search's reason above
-	// (20261117100016's comment). Production runs two replicas under `strategy: RollingUpdate`.
-	// This pod listens only after the fill, so the old pods serve while it migrates and fills.
-	// The old build reads titles from events, and the trigger stores the titles the old pods write.
-	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
-	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
-	if filled, err := database.FillSessionTitles(ctx); err != nil {
-		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
-	}
-
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
 	// release before wrote is stated on its ask's node and marked, in committed batches, before
-	// this process serves, as document_search is filled above. A reading's check of its ask takes
+	// this process serves. A reading's check of its ask takes
 	// the answer from the node, which reads an ask the backfill has not stated as open, so a
 	// failure stops the boot, and the release before keeps serving in a roll until this process
 	// can. The process waits here for the step's lock only while the first phase owes a row, so a
@@ -922,8 +879,8 @@ func main() {
 	// The keyword fill writes search_text_versions under a hold of its own as well
 	// (textversions.Run): one process fills at a time, and the others stand by for its hold.
 	//
-	// The search coverage counts loop (embedqueue.RunCounts) takes no lease either: its fill,
-	// each fold and each recount take one transaction-scoped advisory lock, so two processes'
+	// The search coverage counts loop (embedqueue.RunCounts) takes no lease either: each fold and
+	// each recount take one transaction-scoped advisory lock, so two processes'
 	// loops, as during a roll, run one of them at a time, and each is exact beside the other's.
 	//
 	// Deliberately NOT leased, in three classes:
@@ -1005,15 +962,10 @@ func main() {
 	// The registry's prune (processes.RunPrune), which the registration below starts: reserved
 	// here so that this process's count is the same whether or not the registry admits it.
 	registryPruneLeases := reserve("process registry prune")
-	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
-	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
-	// reserves a caller of its own here as the loops do.
-	embeddingProjectKeyFillLeases := reserve("embeddings project key fill")
-	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
-	// it holds its connection for the whole of its one pass over every searchable item and gives
-	// it back for good once its record reads done, so it reserves a caller of its own here. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// The search items fill (api.RunSearchItemsFill) holds its connection for one pass over
+	// every searchable item and gives it back once its record reads done. The worker beside it
+	// takes no lease: it writes through the shared pool, with batches serialised by their own
+	// transaction lock.
 	searchItemsFillLeases := reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
@@ -1255,31 +1207,6 @@ func main() {
 			documentService.CloseDocumentSockets()
 		},
 	}).Run(store.WithTransactionTracking(ctx))
-	// project_key (migration 20261109120000) is the project each embeddings row belongs to, the
-	// predicate every arm of a project-scoped meaning search reads (api/search.go). Both write
-	// functions set it from the deploy on, and this labels the rows stored before it, in
-	// committed batches of its own (20261109120100 holds the cursor it records its place in).
-	//
-	// In the background, where the document_search fill above blocks the boot: a label costs
-	// about 253 bytes of heap and 4.9 KiB of growth in the vector index, and the pass is one to
-	// two hours on a deployment of a million rows (INFRA-988, store.EmbeddingProjectKeyBatch), so
-	// a boot that waited for it would outlast any rollout. What waiting would buy is nothing a
-	// search needs: an unlabelled row is invisible to the column's own predicate, which is worse
-	// than the release before this one, so a project-scoped meaning search is answered by the
-	// owner each arm joins, as that release answered it, until this pass records itself done
-	// (api/search.go, meaningProjectScope), and every batch moves rows onto the faster predicate
-	// the pass exists for. A failure is logged and the process serves on, for the same reason.
-	//
-	// Here, among the loops, and not beside the document_search fill above, because it needs the
-	// lease pool, which is opened below that: one process of a roll fills and the other skips,
-	// since two of them would each pay the same hours for one result. The process that skipped
-	// tries again every five minutes until the labelling is over, so a holder killed mid-pass
-	// costs the fill that wait rather than lasting until something next boots (runLeasedFill in
-	// api/leased_fill.go, the loop this fill and the search items fill below both make their
-	// passes through, says why the retry is written there and not taken from duty's loops). It and
-	// the search items fill are the leased callers here that stop of their own accord, so each
-	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
 	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
@@ -1290,12 +1217,11 @@ func main() {
 	// its batches takes the one transaction lock the fill's batches take, so two processes'
 	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
 	go api.RunSearchItemsWorker(ctx, database)
-	// The fill writes the row of every item stored before the triggers, once, in the background
-	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
-	// over every item, and one process of a roll makes it under the lease search-items-fill while
-	// the other tries again every five minutes until the fill's record reads done. A database
-	// with no searchable item at 20261201082431 has that record done already, so there the fill
-	// costs one take of the lease and one read of the record.
+	// The fill writes the row of every item stored before the triggers, once. Boot does not wait
+	// for a pass over every item: one process of a roll makes it under the lease search-items-fill
+	// while the other tries again every five minutes until the fill's record reads done
+	// (api/leased_fill.go). A database with no searchable item at 20261201082431 has that record
+	// done already, so there the fill costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
@@ -1619,26 +1545,17 @@ func main() {
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { <-fillStopped }
 	// The search coverage counts loop (embedqueue.RunCounts) keeps the counts GET
-	// /api/v1/search/coverage reads: it fills them where no fill has ended, folds the delta rows the
-	// counting triggers write every 10 s, and recounts every kind, each recount starting 11 minutes
+	// /api/v1/search/coverage reads: it recounts at start, folds the delta rows the
+	// counting triggers write every 10 s, and recounts every kind periodically, each recount starting 11 minutes
 	// less the recount's bound (coverageRecountTimeout) after the one before started, or at a random
 	// time from 10 minutes up to that while the bound is under a minute, so a write the triggers
 	// missed is counted within 11 minutes. It starts at every start, with an embedder or with none,
 	// since the counts follow every write whatever embeds; its goroutine starts here, but like the
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
-	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
-	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
-	// returns at once, rolling back the fill, fold or recount in flight. The three
-	// DISPATCH_TEST_COVERAGE_* settings, read only under DISPATCH_TEST_HOOKS=1, shorten the fill's
-	// timeout and the route's bound and make fills fail, for a test of each.
-	if boot.CoverageFillTimeout > 0 {
-		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
-	}
+	// count. Every way out from here waits for it (waitCounts) before the pool closes: once ctx
+	// is cancelled it returns at once, rolling back the fold or recount in flight.
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
-	}
-	if boot.CoverageFillFailures > 0 {
-		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
 	go func() {
@@ -2077,7 +1994,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
-		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
@@ -2086,9 +2002,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
-	}
-	if err := testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures); err != nil {
-		return bootConfig{}, err
 	}
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
@@ -3325,24 +3238,6 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
 	*target = raw == "1"
-	return nil
-}
-
-// testHookCount reads the test-only count setting name into target, leaving target as it is when
-// the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
-// value positiveSetting refuses.
-func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
-	if strings.TrimSpace(env.get(name)) == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	value, err := positiveSetting(env, name)
-	if err != nil {
-		return err
-	}
-	*target = value
 	return nil
 }
 

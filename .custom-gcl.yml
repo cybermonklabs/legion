@@ -1,0 +1,6 @@
+version: v2.15.0
+name: custom-gcl
+plugins:
+  - module: github.com/sjawhar/envoy
+    import: github.com/sjawhar/envoy/sqlcheck
+    path: packages/envoy

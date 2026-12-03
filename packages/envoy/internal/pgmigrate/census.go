@@ -97,6 +97,9 @@ const (
 type CensusOptions struct {
 	TableLimit      int64
 	LongTransaction time.Duration
+	// TableBytes gives the size of each named table in place of pg_total_relation_size.
+	// The census measures tables not in the map.
+	TableBytes map[string]int64
 	// TableReadTimeout is the statement timeout of the two reads of a touched table, its size and
 	// its row count (censusTable), past which the census refuses the table. It bounds those two
 	// reads and, after reads that answered, the rollback that ends their savepoint, which fails
@@ -127,8 +130,8 @@ type TableCensus struct {
 	// connects, or, for a dropped table's key, only for the catalog change.
 	Through string
 	Exists  bool
-	// Bytes is its pg_total_relation_size; Rows is its exact row count, read only when Bytes is
-	// within the limit.
+	// Bytes is its pg_total_relation_size or the size set in CensusOptions.TableBytes; Rows is
+	// its exact row count, read only when Bytes is within the limit and Through is empty.
 	Bytes int64
 	Rows  int64
 	// Unread says why the census gave up reading the table (a lock every read waits behind, or a
@@ -804,7 +807,11 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 			return fmt.Errorf("census: set the statement timeout of the reads of %s: %w", name, err)
 		}
 	}
-	err = nested.QueryRow(ctx, "select pg_total_relation_size($1::oid)", oid).Scan(&table.Bytes)
+	if size, ok := options.TableBytes[name]; ok {
+		table.Bytes = size
+	} else {
+		err = nested.QueryRow(ctx, "select pg_total_relation_size($1::oid)", oid).Scan(&table.Bytes)
+	}
 	if err == nil && touched.Through == "" && table.Bytes <= options.TableLimit {
 		err = nested.QueryRow(ctx, "select count(*) from "+relation).Scan(&table.Rows)
 	}

@@ -4,14 +4,15 @@ class: projection
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: message_block_refs_refs_forms_owed_delete
-      function: refs_forms_owe_deleted_message_block_refs
-      owner: graph
-      writes:
-        - refs_forms_owed
+  - name: message_block_refs_refs_forms_owed_delete
+    function: refs_forms_owe_deleted_message_block_refs
+    owner: graph
+    writes:
+      - refs_forms_owed
 functions:
-    - refs_forms_owe_deleted_message_block_refs
+  - refs_forms_owe_deleted_message_block_refs
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
       Count link assertions and retractions from message blocks for graph sizing.
+written_by: []

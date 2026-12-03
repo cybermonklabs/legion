@@ -12,10 +12,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Derived contains the two table record fields computed from the catalog.
+// Derived contains the table record fields computed from the catalog.
 type Derived struct {
 	Triggers  []Trigger `yaml:"triggers"`
 	Functions []string  `yaml:"functions"`
+	WrittenBy []string  `yaml:"written_by"`
 }
 
 // WriteDerived creates an incomplete record for table, or replaces just the generated
@@ -33,7 +34,7 @@ func WriteDerived(dir, table string, derived Derived, create bool) error {
 
 func writeDerived(name, table string, derived Derived, create bool) error {
 	if create {
-		data, err := yaml.Marshal(struct {
+		data, err := marshalRecordYAML(struct {
 			Table   string `yaml:"table"`
 			Owner   string `yaml:"owner"`
 			Derived `yaml:",inline"`
@@ -91,8 +92,8 @@ func rewriteDerived(before []byte, table string, derived Derived) ([]byte, error
 			break
 		}
 	}
-	fields := []string{"triggers", "functions"}
-	values := []any{derived.Triggers, derived.Functions}
+	fields := []string{"triggers", "functions", "written_by"}
+	values := []any{derived.Triggers, derived.Functions, derived.WrittenBy}
 	seen := map[string]bool{}
 	var out bytes.Buffer
 	out.Grow(len(before))
@@ -156,7 +157,7 @@ func isYAMLGap(line string, indent int) bool {
 }
 
 func emitDerivedField(out *bytes.Buffer, field string, value any, indent, eol string) error {
-	encoded, err := yaml.Marshal(map[string]any{field: value})
+	encoded, err := marshalRecordYAML(map[string]any{field: value})
 	if err != nil {
 		return err
 	}
@@ -166,4 +167,17 @@ func emitDerivedField(out *bytes.Buffer, field string, value any, indent, eol st
 		out.WriteString(eol)
 	}
 	return nil
+}
+
+func marshalRecordYAML(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := yaml.NewEncoder(&buf)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	if err := encoder.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

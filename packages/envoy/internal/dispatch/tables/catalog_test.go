@@ -2,6 +2,7 @@ package tables_test
 
 //ci:reads .dispatch/architecture/** The catalog checks load the table records and the architecture notes through tables.Load.
 //ci:reads packages/envoy/internal/dispatch/tables/baseline/functions.txt The function write check reads the function ownership baseline.
+//ci:reads packages/envoy/internal/dispatch/tables/sqltree/builtins.txt The catalog function inventory test compares this file with PostgreSQL.
 
 import (
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -33,12 +35,7 @@ func TestEveryTableHasOneRecord(t *testing.T) {
 		})
 	}
 	t.Run("migrated schema", func(t *testing.T) {
-		db := storetest.Open(t)
-		live, err := catalogstore.ReadTables(testwait.Context(t), db.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := checkTableRecords(live, loadRecords(t).Records); err != nil {
+		if err := checkTableRecords(readMigratedSchema(t).Tables, loadRecords(t).Records); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -74,12 +71,7 @@ func TestEveryFunctionHasOneOwner(t *testing.T) {
 		wantError(t, err, `owners/beta.yaml: function "record_entry" is already named in owners/alpha.yaml`)
 	})
 	t.Run("migrated schema", func(t *testing.T) {
-		db := storetest.Open(t)
-		live, err := catalogstore.ReadFunctions(testwait.Context(t), db.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := checkFunctionOwners(live, loadRecords(t).FunctionOwners); err != nil {
+		if err := checkFunctionOwners(readMigratedSchema(t).Functions, loadRecords(t).FunctionOwners); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -121,9 +113,6 @@ func inventoryErrors(missingLabel string, missing []string, extraLabel string, e
 func TestEveryTriggerAndNotifyIsRecorded(t *testing.T) {
 	schema := readMigratedSchema(t)
 	set := loadRecords(t)
-	if err := checkTableRecords(schema.Tables, set.Records); err != nil {
-		t.Fatal(err)
-	}
 	for _, table := range schema.Tables {
 		want, err := schema.Derived(table.Name, set.FunctionOwners, false)
 		if err != nil {
@@ -131,9 +120,34 @@ func TestEveryTriggerAndNotifyIsRecorded(t *testing.T) {
 			continue
 		}
 		got := set.Records[table.Name]
-		if !slices.EqualFunc(got.Triggers, want.Triggers, sameTrigger) || !slices.Equal(got.Functions, want.Functions) {
-			t.Errorf("records/%s.yaml has stale generated fields; run tables -update\n got: triggers=%+v functions=%v\nwant: triggers=%+v functions=%v", table.Name, got.Triggers, got.Functions, want.Triggers, want.Functions)
+		if !slices.EqualFunc(got.Triggers, want.Triggers, sameTrigger) ||
+			!slices.Equal(got.Functions, want.Functions) || !slices.Equal(got.WrittenBy, want.WrittenBy) {
+			t.Errorf("records/%s.yaml has stale generated fields; run tables -update\n got: triggers=%+v functions=%v written_by=%v\nwant: triggers=%+v functions=%v written_by=%v",
+				table.Name, got.Triggers, got.Functions, got.WrittenBy, want.Triggers, want.Functions, want.WrittenBy)
 		}
+	}
+}
+
+func TestTheBuiltinFunctionsMatchTheMigratedSchema(t *testing.T) {
+	functions := readMigratedSchema(t).Builtins
+	if len(functions) == 0 {
+		t.Fatal("the migrated catalog returned no built-in functions")
+	}
+	const file = "sqltree/builtins.txt"
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := catalogstore.FormatBuiltinFunctions(functions)
+	if string(got) != want {
+		have, live := strings.Split(string(got), "\n"), strings.Split(want, "\n")
+		for i := range min(len(have), len(live)) {
+			if have[i] != live[i] {
+				t.Errorf("%s:%d: file has %q, catalog expects %q", file, i+1, have[i], live[i])
+				break
+			}
+		}
+		t.Fatalf("%s does not match the %d catalog functions; regenerate it with the command on line 1", file, len(functions))
 	}
 }
 
@@ -180,11 +194,6 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 	t.Run("migrated schema", func(t *testing.T) {
 		schema := readMigratedSchema(t)
 		set := loadRecords(t)
-		var errs []error
-		errs = append(errs, checkTableRecords(schema.Tables, set.Records), checkFunctionOwners(schema.Functions, set.FunctionOwners))
-		if err := errors.Join(errs...); err != nil {
-			t.Fatal(err)
-		}
 		if err := checkFunctionWrites(schema, set, loadFunctionBaseline(t)); err != nil {
 			t.Fatal(err)
 		}
@@ -221,19 +230,25 @@ func checkFunctionWrites(schema catalogstore.Schema, set *tables.Set, baseline t
 	return errors.Join(errs...)
 }
 
+var migratedSchema struct {
+	sync.Mutex
+	value *catalogstore.Schema
+}
+
 func readMigratedSchema(t *testing.T) catalogstore.Schema {
 	t.Helper()
-	db := storetest.Open(t)
-	schema, err := catalogstore.ReadSchema(testwait.Context(t), db.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, fn := range schema.Functions {
-		if err := schema.Effects[fn.OID].Err; err != nil {
-			t.Error(err)
+	migratedSchema.Lock()
+	defer migratedSchema.Unlock()
+	if migratedSchema.value == nil {
+		// Open can skip the test; only remember a schema we actually read.
+		db := storetest.Open(t)
+		schema, err := catalogstore.ReadSchema(testwait.Context(t), db.Pool)
+		if err != nil {
+			t.Fatal(err)
 		}
+		migratedSchema.value = &schema
 	}
-	return schema
+	return *migratedSchema.value
 }
 
 func loadRecords(t *testing.T) *tables.Set {
@@ -247,7 +262,7 @@ func loadRecords(t *testing.T) *tables.Set {
 
 func loadFunctionBaseline(t *testing.T) tables.FunctionBaseline {
 	t.Helper()
-	file, err := os.Open("baseline/functions.txt")
+	file, err := os.Open("baseline/" + tables.FunctionBaselineFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

@@ -7,8 +7,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 // Schema is the inventory and body analysis of Dispatch's public schema.
@@ -16,6 +16,7 @@ type Schema struct {
 	Tables    []Table
 	Triggers  []Trigger
 	Functions []Function
+	Builtins  []BuiltinFunction
 	Effects   map[uint32]Effects
 }
 
@@ -51,44 +52,31 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 	if schema.Functions, err = ReadFunctions(ctx, db); err != nil {
 		return Schema{}, err
 	}
-	builtin, err := readBuiltins(ctx, db)
+	if schema.Builtins, err = ReadBuiltinFunctions(ctx, db); err != nil {
+		return Schema{}, err
+	}
+	bodies, err := ReadFunctionDefinitions(ctx, db)
 	if err != nil {
 		return Schema{}, err
 	}
+	var builtin []string
+	for _, fn := range schema.Builtins {
+		if fn.Schema == "pg_catalog" {
+			builtin = append(builtin, fn.Name)
+		}
+	}
 	definitions := make([]Definition, len(schema.Functions))
 	for i, fn := range schema.Functions {
-		definitions[i].Function = fn
-		if fn.HasSQLBody() {
-			definitions[i].SQL, err = ReadFunctionDefinition(ctx, db, fn.OID)
-			if err != nil {
-				return Schema{}, err
-			}
-		}
+		definitions[i] = Definition{Function: fn, SQL: bodies[fn.OID]}
 	}
 	schema.Effects = AnalyzeFunctions(definitions, builtin)
 	return schema, nil
 }
 
-func readBuiltins(ctx context.Context, db DB) ([]string, error) {
-	rows, err := db.Query(ctx, `
-		select distinct p.proname
-		from pg_catalog.pg_proc p
-		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-		where n.nspname = 'pg_catalog'`)
-	if err == nil {
-		var names []string
-		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		if err == nil {
-			return names, nil
-		}
-	}
-	return nil, fmt.Errorf("read catalog built-in functions: %w", err)
-}
-
 type parsedFunction struct {
 	Function
 	body
-	calls []callName
+	calls []sqltree.FunctionName
 	err   error
 }
 
@@ -107,8 +95,8 @@ func AnalyzeFunctions(definitions []Definition, builtinNames []string) map[uint3
 		fn.Function = definition.Function
 		if fn.HasSQLBody() {
 			fn.body, fn.err = readBody(fn.Language, definition.SQL)
-			fn.calls = slices.SortedFunc(maps.Keys(fn.body.calls), func(a, b callName) int {
-				return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.schema, b.schema))
+			fn.calls = slices.SortedFunc(maps.Keys(fn.body.calls), func(a, b sqltree.FunctionName) int {
+				return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Schema, b.Schema))
 			})
 		}
 		public[fn.Name] = append(public[fn.Name], fn)
@@ -143,9 +131,9 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		maps.Copy(notifies, fn.notifies)
 		for _, call := range fn.calls {
 			switch {
-			case (call.schema == "" || call.schema == "public") && len(public[call.name]) > 0:
-				queue = append(queue, public[call.name]...)
-			case (call.schema == "" || call.schema == "pg_catalog") && builtins[call.name]:
+			case call.MayBePublic() && len(public[call.Name]) > 0:
+				queue = append(queue, public[call.Name]...)
+			case (call.Schema == "" || call.Schema == "pg_catalog") && builtins[call.Name]:
 			default:
 				return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: unresolved function %s", root.Name, fn.Name, call)}
 			}
@@ -159,7 +147,7 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 	return Effects{Calls: calls, Reachable: slices.Sorted(maps.Keys(reachable)), Writes: slices.Sorted(maps.Keys(writes)), Notifies: slices.Sorted(maps.Keys(notifies))}
 }
 
-// Derived builds the generated fields of a table record from its triggers.
+// Derived builds a table record's generated fields from the catalog.
 // A new record may precede its function-owner assignments; an update may not.
 func (s Schema) Derived(table string, owners map[string]string, allowUnowned bool) (tables.Derived, error) {
 	var derived tables.Derived
@@ -191,5 +179,22 @@ func (s Schema) Derived(table string, owners map[string]string, allowUnowned boo
 	}
 	slices.SortFunc(derived.Triggers, func(a, b tables.Trigger) int { return cmp.Compare(a.Name, b.Name) })
 	derived.Functions = slices.Sorted(maps.Keys(functions))
+	writers := map[string]struct{}{}
+	for _, fn := range s.Functions {
+		if !fn.HasSQLBody() {
+			continue
+		}
+		effects, ok := s.Effects[fn.OID]
+		if !ok {
+			return tables.Derived{}, fmt.Errorf("function %s has no recorded effects", fn.Name)
+		}
+		if effects.Err != nil {
+			return tables.Derived{}, effects.Err
+		}
+		if slices.Contains(effects.Writes, table) {
+			writers[fn.Name] = struct{}{}
+		}
+	}
+	derived.WrittenBy = slices.Sorted(maps.Keys(writers))
 	return derived, nil
 }

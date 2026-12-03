@@ -1974,9 +1974,9 @@ DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$
 
 Each run is `explain (analyze, buffers, verbose, format json) execute` of a statement prepared once,
 in a read-only transaction that is rolled back, under `plan_cache_mode = force_custom_plan` and the
-meaning scan's settings without the server's 15 s bound. The meaning statement is the one the
-server picks for the form, from whether the embeddings `project_key` fill is done (`filled` in
-`subjects.json`). Each side takes 5 runs of each statement unless `DISPATCH_SEARCH_SPLIT_RUNS`
+meaning scan's settings without the server's 15 s bound.
+The meaning statement is unscoped for every project and uses `embeddings.project_key` for one project.
+Each side takes 5 runs of each statement unless `DISPATCH_SEARCH_SPLIT_RUNS`
 says otherwise, alternating `main`'s side and the head's, and each run is followed by its run with
 the constant rank. The 240 plans of 5 runs at `--scale 0.01` took one minute in the pod.
 
@@ -2025,12 +2025,11 @@ same `$OUT`:
   keeping the server's exact SQL text intact. Each plan goes to
   the file `split.sql` writes for the same run, so step 5 reads either form alike.
 - After the split's runs, the plans of the joined meaning statement in the one-project form, on
-  both sides, which the report prints apart from the split and judges by no rule. A search runs
-  that statement for a request that names a filter, and for a project while the fill is not done,
-  and its plan can change to the generic plan after a connection's fifth run of it. Where the fill
-  is done, so that the one-project form runs the scoped statement, these are runs of the joined
-  statement, as many a side as the split's, alternating the sides; where it is not done, the
-  split's own runs of it serve. Then, for each word and side, the same custom plan explained
+  both sides, which the report prints apart from the split and judges by no rule.
+  A search uses that statement when the request names a filter.
+  Its plan can change to the generic plan after a connection's fifth run.
+  The joined statement gets as many runs a side as the split's, alternating the sides.
+  Then, for each word and side, the script explains the same custom plan
   without `ANALYZE`, which runs nothing, and for each side `explain (generic_plan, verbose, format
   json)` of the text with its parameters. Their plan files are under `joined/`, and `split.sql`
   runs none of them.
@@ -2109,22 +2108,20 @@ written or recorded as cut, so the same loop, run again, goes on from the file t
 
 ## coverage-scale.sh
 
-Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.recount`, the statements of the counts that read every row they count) at production's size and a larger scale,
-the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
-and judges them against the bounds the counts loop holds them to:
-four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.
+Times the coverage recount (`CountsDeps.recount`) at production's size and a larger scale, in six states of `embeddings`: four of its visibility map and statistics and two after an embedder change.
+Four times the longest whole recount at the largest scale must stay within `coverageRecountTimeout`.
 The route reads the kept counts and never `main`'s coverage statement, so the test no longer times that statement as the route's.
 It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
 (11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
 with texts cut from this repository's `docs/` and `skills/` and each issue's spec of a size sampled from real specs.
-The load runs with its tables' triggers off, so no count holds anything of the corpus, as at the first deploy of the counts.
+The load runs with its tables' triggers off, so the counts start empty.
 Autovacuum is off on `embeddings`, so nothing but the test sets its visibility map or its statistics.
 Once the corpus is loaded and the record step has run, it drops the two window indexes, `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, and builds each again with its migration's own statement, read from its file under `internal/dispatch/store/migrations` and run outside a transaction as the migration runner runs it,
 timing each build and reading each index's size:
 the downtime a deploy of those migrations takes, since Dispatch migrates before it serves.
-It then times the fill once, before any count, so its refresh computes every issue's state row.
-On each corpus it then times the whole recount in six states in turn:
+One recount initializes the counts.
+The test then times the whole recount in six states on each corpus:
 `fresh`, every table vacuumed and analyzed;
 `third`, one row of every third heap page of `embeddings` updated and the table analyzed, so about a third of its pages are not all-visible;
 `all`, one row of every page updated and the table analyzed, so no page is all-visible;
@@ -2134,7 +2131,7 @@ so no page is all-visible while the statistics still record about half of them a
 and `embedder-analyzed`, the same table analyzed.
 The test fails the `stale` state unless its statistics record at least 0.3 of the pages all-visible (`laggingVisibleShare`), the share from which an earlier version of `main`'s coverage statement read the windows by index-only scans, which fetched every window row from the heap one at a time in such a state,
 and the `embedder` state unless the identity step dropped a vector; it logs how many it dropped.
-The fill and each recount run under a bound of 3 hours rather than their own, so each is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
+Each recount runs under a bound of 3 hours on a pool whose tracer times each group statement:
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
 After each recount it checks that the kept counts and `main`'s two statements answer the same rows in one snapshot, for the state's configured identity (the new one from `embedder` on).
 It drops the database before the next scale.
@@ -2145,8 +2142,7 @@ and a corpus of production's size is more disk than an issue pod may use;
 the script refuses to start where a server already answers on that port.
 It needs the worker image, which carries Go, the PostgreSQL 18 server with pgvector and `legion-testpg`,
 and a scratch disk of about 10 GB for scales 1 and 2:
-one scale's database at a time, the write-ahead log, the Go caches and the clone;
-under `COVERAGE_SCALE_SERVE=1`, room for a second database at the largest scale, the copy below.
+one scale's database at a time, the write-ahead log, the Go caches and the clone.
 The Job runs it from `packages/envoy` of a clone:
 
 ```bash
@@ -2154,7 +2150,7 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch scripts/coverage-scale.sh
 ```
 
 `COVERAGE_SCALE_SCRATCH` (default `/scratch`) names the scratch disk.
-The server's data directory (`LEGION_TESTPG_DIR`), `GOCACHE`, `GOTMPDIR`, `GOMODCACHE` and the tests' logs, `coverage-scale.log` and `coverage-fill.log`, go under it.
+The server's data directory (`LEGION_TESTPG_DIR`), `GOCACHE`, `GOTMPDIR`, `GOMODCACHE` and `coverage-scale.log` go under it.
 `DISPATCH_COVERAGE_SCALES` (default `1 2`) lists the scales, space-separated, and reaches the test as it is.
 The fit needs two scales, so a run names at least two.
 The script sets `LEGION_TEST_PG_DSN` and `DISPATCH_COVERAGE_SCALE_URL` itself,
@@ -2162,13 +2158,12 @@ both to `postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable`.
 
 It prints the server's version and the settings the times depend on
 (`shared_buffers`, `work_mem`, `maintenance_work_mem`, `jit`, `max_parallel_workers_per_gather`, `effective_cache_size`),
-then the test's output: for each scale the corpus's counts, each window index's build time and size, the fill's time, the report kind by kind and the items;
+then the test's output: for each scale the corpus's counts, each window index's build time and size, the report by kind and the item count;
 and for each state how many vectors its embedder change dropped, how many pages of `embeddings` the statistics record as all-visible and that share, the database's size,
 and the whole recount's time with each of its statements'.
-Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the fill's time and each state's whole recount, each with its statements' times.
+Each scale ends with a line that starts `coverage-scale: scale`, which gives its item count and each state's whole recount, with its statements' times.
 Read the result from the last line that starts `coverage-scale:`, which the script prints again, after every scale's line, as its last line.
 It names the scales and S, the largest of them, with its items;
-the fill at S and four times it against `coverageFillTimeout`;
 the longest whole recount at S, its state, and four times it against `coverageRecountTimeout`;
 each window index's build time and size at every scale;
 then, for each state, the vectors dropped where the state changes the embedder, the share of pages the statistics record as all-visible and the whole recount, at the two smallest scales,
@@ -2176,77 +2171,9 @@ and the item count at which the whole recount would reach `coverageRecountTimeou
 with the smaller of the two as a multiple of the 1 × corpus's items.
 It ends with the slowest state, the one with the smallest multiple, with the corpus size in items at which its whole recount would reach `coverageRecountTimeout` and that size's multiple,
 or the states where the recount did not grow between the two scales and no fit is defined.
-`pass` means four times the fill at S is within `coverageFillTimeout` and four times the longest whole recount at S within `coverageRecountTimeout`;
-`FAIL` means one of them is not.
+`pass` means four times the longest whole recount at S is within `coverageRecountTimeout`; `FAIL` means it is not.
 The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
 CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
-
-### A server's start at the largest scale (`COVERAGE_SCALE_SERVE=1`)
-
-`COVERAGE_SCALE_SERVE=1`, which reaches the test as it is, adds the fill-length check's start of the head's server on the corpus at S, the largest scale (`TestTheServerFillsTheCoverageCountsAtScale`):
-
-```bash
-cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISPATCH_COVERAGE_SCALES="1 $S" scripts/coverage-scale.sh
-```
-
-At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
-the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
-The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
-`done_at` is unset, as the first deploy of the counts finds production.
-On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
-autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,
-the boot's `document_search` pass (`store.FillDocumentSearch`) recorded as done, as on every database a server has booted on since that table's release
-(the load writes the document versions with their triggers off, so none holds the search vector the pass copies, and the pass would end the boot),
-and the corpus's tables vacuumed and analyzed, so the server's fill reads pages whose hint bits and visibility map are set, as the scale test's own fill does.
-It prints the copy's name on a line that starts `coverage-scale-database:` and leaves the copy.
-
-The script then runs `TestTheServerFillsTheCoverageCountsAtScale` (`cmd/dispatch/coverage_fill_scale_test.go`) with `DISPATCH_COVERAGE_FILL_URL` naming the copy, whatever the scale test's verdict,
-and drops the copy after it.
-The test starts the head's binary on the copy, reads from the server's own lines `since_start_ms` of `dispatch: listening`,
-the timeout the fill's start line names (`coverageFillTimeout` in force), the fill's `elapsed_ms`, and the fill's end against the listening line's time,
-and stops the server once the fill line is logged.
-It starts it again, now with `done_at` set, and reads whether it logged a fill, `since_start_ms`, the timeout the recount's start line names (`coverageRecountTimeout` in force), the recount's `elapsed_ms`, and the recount's end against the listening line's time.
-It prints one line that starts `fill-length:` for each of these, and last a line that starts `fill-length: pass` or `fill-length: FAIL` naming every one.
-A missing line fails it at once.
-The first start fails it when the server listened after its fill ended, when the fill failed or reached its timeout, or when `coverageFillTimeout` is less than four times the fill's time;
-the second when it logged a fill, when the server listened after its recount ended, when the recount failed or reached its bound, or when `coverageRecountTimeout` is less than four times the recount's time.
-The test hands `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, when its own environment sets it, to both starts: the negative control's way to run the server with a fill timeout below four times the fill.
-
-The script prints the `coverage-scale:` lines again and then the `fill-length:` lines, each test's verdict last.
-It exits with the scale test's status when that is not 0, and otherwise with the server test's;
-and with 1 also when the test printed no `coverage-scale-database:` line, when the server test printed no `fill-length:` line, or when the copy was not dropped.
-
-## session-titles-scale.sh
-
-Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (dispatch://INFRA-5573, R4):
-migrations `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`, applied by `store.Migrate` as the boot applies them, and `store.FillSessionTitles`, timed together as one span.
-It runs `TestSessionTitlesBootScale` (`internal/dispatch/store`), one run for each session count, each on a database of its own, which it creates and drops.
-A run migrates its database with every shipped migration but those four, writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
-and writes the floor of events: the larger of 1,500,000 and 1.25 times production's newest event id, every one a `comment.created` event by a session actor that stamps a title, spread evenly over the run's sessions.
-Each event's payload is about 1.7 KB of JSON that does not compress, so each heap row stays as wide as a row Postgres keeps whole, under its 2 KB TOAST threshold; production's mean payload is about 2 KB.
-It then vacuums and analyzes `events` and `issues`, checkpoints, and times `Migrate` and the fill.
-A run fails when its store holds fewer events than the floor, when `Migrate` applied anything but the four, when the fill left a session without its title, or when the span took more than 60 s,
-the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
-
-It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
-The Job runs it from `packages/envoy` of a clone of the commit under test:
-
-```bash
-cd packages/envoy && DISPATCH_SESSION_TITLES_SCALE_URL=postgres://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable \
-  DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID=<production's newest event id> scripts/session-titles-scale.sh
-```
-
-`DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID` is production's newest event id on the day of the run, read through `GET /api/v1/events/log?after=<id>&limit=1` (the highest `after` that still answers an event).
-`DISPATCH_SESSION_TITLES_SCALE_SESSIONS` (default `110000 11000`) lists the session counts, space-separated.
-`DISPATCH_SESSION_TITLES_SCALE_LOAD` is the negative control's alone: each run loads that many events instead of the floor, and must fail its count check.
-`SESSION_TITLES_SCALE_SCRATCH` (default `/scratch`) holds `GOCACHE`, `GOTMPDIR` and the test's log, `session-titles-scale.log`.
-A run needs about 3.5 GB of the server's disk for its database and write-ahead log.
-
-It prints the server's version and the settings the times depend on, then the test's output, then each run's line that starts `session-titles-scale:` again, last.
-That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,
-and the time of the migrations, the time of the fill, the span and its margin under 60 s.
-The script exits with the test's own status, and with 1 when the test printed fewer such lines than the runs it was given.
-CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
 
 ## going-smoke.sh
 

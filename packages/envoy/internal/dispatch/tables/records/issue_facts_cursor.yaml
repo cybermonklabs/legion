@@ -1,0 +1,11 @@
+table: issue_facts_cursor
+owner: legion
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  Each feed keeps its last processed position so the Legion facts consumer can resume after a
+  restart without replaying the feed from its start.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

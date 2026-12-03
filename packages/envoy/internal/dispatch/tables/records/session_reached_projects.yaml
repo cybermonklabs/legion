@@ -5,3 +5,6 @@ lifecycle: lasting
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+  - record_project_made_private
+  - sync_route_roster_session_projects

@@ -108,7 +108,6 @@
   - TestSearchIndexesAPathologicalBodyInBoundedTime  # 7.4 s
   - TestSearchMigrationsLockOneTableAtATime  # 32.5 s
   - TestSearchTextKeepsEveryLexeme  # 5.8 s
-  - TestSessionTitlesBootScale  # 0.0 s
   - TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented  # 14.9 s
   - TestTextVersionsAtRefusesACutPastTheReach  # 10.7 s
   - TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension  # 0.0 s
@@ -125,7 +124,6 @@
   - TestTheDeploysCensusAdmitsBothMigrationsOverIssuesWithEvents  # 7.2 s
   - TestTheDocumentsStateTheCountsThisPackageHolds  # 0.5 s
   - TestTheEmbeddedMigrationsPassEveryCheckLoadMakes  # 0.4 s
-  - TestTheFillStoresTheTitleTheEventsReadAnswered  # 0.6 s
   - TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead  # 13.9 s
   - TestTheGitHubReadAttemptsTableRefusesARowHealthCannotAnswer  # 18.0 s
   - TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues  # 4.0 s
@@ -271,9 +269,6 @@
   - TestTheCensusPairCheckNamesACensusReadingWhatANewMigrationCreates  # 0.5 s
   - TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow  # 17.1 s
   - TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName  # 15.0 s
-  - TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheCursor  # 16.5 s
-  - TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan  # 12.6 s
-  - TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish  # 4.5 s
   - TestTheFleetReadPauseRoleLeavesNoRoleWhenItsGrantsCannotBeDroppedFirst  # 12.7 s
   - TestTheIssuesSearchSpecMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt  # 0.4 s

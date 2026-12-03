@@ -1,0 +1,10 @@
+place decl selectEarlierLegionIntake sites=1 writes=
+place decl selectLive sites=1 writes=
+place func EarlierLegionIntake sites=1 writes=
+place func Live sites=1 writes=
+place func Registration.Deregister sites=1 writes=server_processes
+place func Registration.RefreshSchema sites=1 writes=server_processes
+place func Registration.renew sites=3 writes=server_processes
+place func admit sites=1 writes=server_processes
+place func prune sites=1 writes=server_processes
+place func tryRegister sites=1 writes=

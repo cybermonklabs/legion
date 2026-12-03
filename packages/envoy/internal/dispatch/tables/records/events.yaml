@@ -4,19 +4,19 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: events_notify
-      function: events_notify
-      owner: platform
-      notifies:
-        - dispatch_events
-    - name: events_session_title
-      function: events_session_title
-      owner: agents
-      writes:
-        - session_titles
+  - name: events_notify
+    function: events_notify
+    owner: platform
+    notifies:
+      - dispatch_events
+  - name: events_session_title
+    function: events_session_title
+    owner: agents
+    writes:
+      - session_titles
 functions:
-    - events_notify
-    - events_session_title
+  - events_notify
+  - events_session_title
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-
@@ -29,3 +29,4 @@ over_census_limit: true
 measured:
   date: "2026-12-02T20:11:30Z"
   source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8
+written_by: []

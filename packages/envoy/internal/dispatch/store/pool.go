@@ -522,21 +522,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // after a pass whose safe horizon held an event back), one per durable for its intake's take-over
 // (delivery.consumerLease, a name each for delivery-events, delivery-jobs and the Legion state
 // intake's legion-state-events) and the server process registry's prune (processes.RunPrune), the
-// embeddings project_key fill (api.RunEmbeddingProjectKeyFill), the search items fill
-// (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
+// search items fill (api.RunSearchItemsFill, lease search-items-fill), the display tree fill
 // (texttreefill.fillLease), the merge window reconcile (delivery.WindowReconcile, lease
 // merge-window-reconcile) and R25's one-time fix of parents' statuses at boot
 // (api.RunParentStatusFixAtBoot, lease parent-status-fix) - one caller each, since each intake
 // takes its own durable's name from its own goroutine, so each of them can be inside Exclusive
-// at once. The two fills are the ones that are no loop of a cadence: the embeddings fill labels
-// in a single pass of one to two hours and the search items fill writes the row of every
-// searchable item in a single pass, each holds its connection for the whole of its pass, tries
-// for its lease again every five minutes while another process makes that pass, and gives the
-// connection back for good once its record reads done, so each is counted here like any other
-// caller. The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the fill's batches takes
-// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
-// cursor row each of its pages holds for update serialises two processes by itself
+// at once. The search items fill holds its connection for a single pass over every searchable
+// item, tries again every five minutes while another process makes that pass, and gives the
+// connection back for good once its record reads done. The search items worker
+// (api.RunSearchItemsWorker) takes no lease: the transaction lock each worker and fill batch
+// takes serialises them. Nor does the suggestion outcome sweep take a lease: the cursor row
+// each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
@@ -566,9 +562,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more and the
 // search items fill one more, and that is what they cost the instance: a serving process opens at
-// most 123 (ConnectionsPerProcess), where it opened 112 without them, and the default tier's 500
+// most 122 (ConnectionsPerProcess), where it opened 112 without them, and the default tier's 500
 // connections less PostgreSQL's 3 reserved slots still admit four app pods holding connections at
-// once (492 of 497) and still refuse five (615), exactly as they did at 112 (448 and 560), so none
+// once (488 of 497) and still refuse five (610), exactly as they did at 112 (448 and 560), so none
 // of them moves a replica boundary. A deployment on another tier reads SHOW max_connections
 // against its own roll, as sharedPoolSize's note says.
 //
@@ -584,7 +580,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 32
+const LeasePoolSize = 31
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

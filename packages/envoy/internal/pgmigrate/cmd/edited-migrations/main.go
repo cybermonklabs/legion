@@ -6,6 +6,11 @@
 // each line the same file name and checksum: its first line is then the base's first identity
 // (the base file itself, where the base declares none), and it accepts every identity and text
 // the base's file is or names. A base file whose version the head has no file for is refused.
+// For added Dispatch migrations it also checks the owner, SQL write targets and Squawk contract
+// comments. Put the contract line immediately before the comment that ignores its rule.
+// --added writes repository-relative paths for Squawk, excluding any migration admitted by
+// --admit-pr and --admit-files. --contract-tags writes only distinct release tags to stdout, one
+// per line, and moves the check report to stderr.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //
@@ -22,12 +27,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"strings"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -47,12 +54,32 @@ func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("edited-migrations", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	base := flags.String("base", "", "the commit the change is merged onto")
+	addedFile := flags.String("added", "", "write the added Dispatch migration paths to this file")
+	contractTags := flags.Bool("contract-tags", false, "print the distinct contract release tags")
+	admitPR := flags.Uint("admit-pr", 0, "number of a pull request CI found opened before the lint")
+	admitFiles := flags.String("admit-files", "", "file listing the migrations added by the qualifying pull request")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if strings.TrimSpace(*base) == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>")
+		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit> [--added <file>] [--contract-tags] [--admit-pr <number> --admit-files <file>]")
 		return 2
+	}
+	if (*admitPR != 0) != (*admitFiles != "") {
+		fmt.Fprintln(stderr, "edited-migrations: --admit-pr and --admit-files must be used together")
+		return 2
+	}
+	var admitted map[string]bool
+	if *admitFiles != "" {
+		data, err := os.ReadFile(*admitFiles)
+		if err != nil {
+			fmt.Fprintf(stderr, "edited-migrations: read PR #%d files: %v\n", *admitPR, err)
+			return 2
+		}
+		admitted = make(map[string]bool)
+		for file := range strings.SplitSeq(string(data), "\n") {
+			admitted[file] = true
+		}
 	}
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
@@ -60,31 +87,92 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	repository := strings.TrimSpace(string(root))
+	report := stdout
+	if *contractTags {
+		report = stderr
+	}
+	var added addedMigrations
 	failed := false
 	for _, store := range stores {
-		check, err := checkStore(repository, *base, store.name, store.dir, store.former)
+		baseSet, head, err := loadStore(repository, *base, store.dir, store.former)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
 		}
-		check.Write(stdout)
+		check := pgmigrate.CheckEdits(store.name, baseSet, head)
+		check.Write(report)
 		if check.Compared == 0 || len(check.Refusals) > 0 {
 			failed = true
 		}
+		if store.name == "dispatch" {
+			newFiles := migrationsAddedTo(baseSet, head)
+			if len(newFiles) == 0 {
+				continue
+			}
+			records, err := tables.Load(os.DirFS(repository))
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners: %v\n", err)
+				return 2
+			}
+			baseRecords, err := loadBaseRecords(repository, *base)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
+				return 2
+			}
+			added = checkAddedMigrations(store.dir, newFiles, baseRecords, records, admitted)
+			added.report(report, *admitPR)
+			failed = failed || len(added.refusals) != 0
+		}
 	}
 	if failed {
-		fmt.Fprintln(stdout, "edited-migrations: NOT OK")
+		fmt.Fprintln(report, "edited-migrations: NOT OK")
 		return 1
 	}
-	fmt.Fprintln(stdout, "edited-migrations: ok")
+	if err := added.write(*addedFile, *contractTags, stdout); err != nil {
+		fmt.Fprintf(stderr, "edited-migrations: %v\n", err)
+		return 2
+	}
+	fmt.Fprintln(report, "edited-migrations: ok")
 	return 0
 }
 
-// checkStore loads the base's set of dir, every file of dir as the base commit holds it, and this
-// tree's, both with pgmigrate.Load, and compares them. A base that has no dir but has former, the
-// store's directory before it moved, holds the set there. The base's set was merged, so Load
-// accepts it; a refusal of it is reported, as a check that could not be taken.
-func checkStore(repository, base, store, dir, former string) (*pgmigrate.EditCheck, error) {
+// loadBaseRecords reads the base's YAML, not the embedded records from this tree.
+func loadBaseRecords(repository, base string) (map[string]tables.Record, error) {
+	const dir = "packages/envoy/internal/dispatch/tables"
+	listing, err := git("-C", repository, "ls-tree", "-rz", "--full-tree", "--name-only", base, "--", dir+"/records", dir+"/owners")
+	if err != nil || len(listing) == 0 {
+		return nil, err // A revision before the records were introduced has no base owners.
+	}
+	files := fstest.MapFS{}
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
+		if !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		text, err := git("-C", repository, "cat-file", "blob", base+":"+name)
+		if err != nil {
+			return nil, err
+		}
+		files[strings.TrimPrefix(name, dir+"/")] = &fstest.MapFile{Data: text}
+	}
+	records, err := fs.Sub(files, "records")
+	if err != nil {
+		return nil, err
+	}
+	owners, err := fs.Sub(files, "owners")
+	if err != nil {
+		return nil, err
+	}
+	set, err := tables.LoadRecords(records, owners)
+	if err != nil {
+		return nil, err
+	}
+	return set.Records, nil
+}
+
+// loadStore loads the base's set of dir, every file of dir as the base commit holds it, and this
+// tree's, both with pgmigrate.Load. A base that has no dir but has former holds the set there
+// under the store's former directory.
+func loadStore(repository, base, dir, former string) (baseSet, head []pgmigrate.Migration, err error) {
 	baseDir := dir
 	if former != "" {
 		if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", base+":"+dir); err != nil {
@@ -93,25 +181,25 @@ func checkStore(repository, base, store, dir, former string) (*pgmigrate.EditChe
 	}
 	listing, err := git("-C", repository, "ls-tree", "-z", "--name-only", base+":"+baseDir)
 	if err != nil {
-		return nil, fmt.Errorf("list %s at %s: %w", baseDir, base, err)
+		return nil, nil, fmt.Errorf("list %s at %s: %w", baseDir, base, err)
 	}
 	files := fstest.MapFS{}
 	for _, name := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
 		text, err := git("-C", repository, "cat-file", "blob", base+":"+path.Join(baseDir, name))
 		if err != nil {
-			return nil, fmt.Errorf("read %s at %s: %w", name, base, err)
+			return nil, nil, fmt.Errorf("read %s at %s: %w", name, base, err)
 		}
 		files[path.Join(dir, name)] = &fstest.MapFile{Data: text}
 	}
-	baseSet, err := pgmigrate.Load(files, dir)
+	baseSet, err = pgmigrate.Load(files, dir)
 	if err != nil {
-		return nil, fmt.Errorf("load the base's %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("load the base's %s: %w", dir, err)
 	}
-	head, err := pgmigrate.Load(os.DirFS(repository), dir)
+	head, err = pgmigrate.Load(os.DirFS(repository), dir)
 	if err != nil {
-		return nil, fmt.Errorf("load this tree's %s: %w", dir, err)
+		return nil, nil, fmt.Errorf("load this tree's %s: %w", dir, err)
 	}
-	return pgmigrate.CheckEdits(store, baseSet, head), nil
+	return baseSet, head, nil
 }
 
 // git runs git with args and answers its standard output, or an error carrying its standard error.

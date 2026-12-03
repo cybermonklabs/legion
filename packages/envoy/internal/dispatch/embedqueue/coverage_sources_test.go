@@ -136,7 +136,7 @@ func TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount(t *testing.T) {
 	seedIssue(t, database, "REDT", "REDT-1", "A title")
 	spec := seedSpec(t, database.Pool, "REDT", "REDT-1", "## Summary\n\nThe first version.\n")
 	embedRowAs(t, database.Pool, "issue", "REDT-1", configuredIdentity)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	if recorded := recordOnce(t, database); recorded != 1 {
 		t.Fatalf("the first run recorded %d sources, want REDT-1's", recorded)
 	}
@@ -278,7 +278,6 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedIssue(t, database, "BNDP", "BNDP-1", "An issue the pass records")
-	fillCounts(t, database)
 	deps := Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)}
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)

@@ -4,15 +4,16 @@ class: settings
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: delivery_settings_changed
-      function: delivery_settings_changed
-      owner: deploys
-      writes:
-        - delivery_changes
-      notifies:
-        - delivery_changes
-        - delivery_freshness
-        - dispatch_delivery_settings
+  - name: delivery_settings_changed
+    function: delivery_settings_changed
+    owner: deploys
+    writes:
+      - delivery_changes
+    notifies:
+      - delivery_changes
+      - delivery_freshness
+      - dispatch_delivery_settings
 functions:
-    - delivery_change_log
-    - delivery_settings_changed
+  - delivery_change_log
+  - delivery_settings_changed
+written_by: []

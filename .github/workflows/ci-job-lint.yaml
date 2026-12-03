@@ -22,17 +22,24 @@ on:
         required: true
       changes-result:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.result`: the two notices steps, the
-          release-path check and the boundary step below run when `changes` did not succeed, as
-          they do in ci.yaml.
+          `.github/workflows/ci.yaml#needs.changes.result`: the Go notices, release paths,
+          Dispatch lint and baseline steps below run when `changes` did not succeed, as they do
+          in ci.yaml.
         type: string
         required: true
       go_notices:
         description: >-
-          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the two notices steps, the
-          release-path check and the boundary step below run when that filter matched.
+          `.github/workflows/ci.yaml#needs.changes.outputs.go_notices`: the Go notices,
+          release paths, Dispatch lint and baseline steps below run when that filter matched.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On workflow_dispatch, the commit to compare the SQL baseline with, from ci.yaml's
+          input of the same name. A dispatch on main must name it.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -328,21 +335,46 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: .github/scripts/go-release-notices.sh "$RUNNER_TEMP/notices"
 
-      # Dispatch's server reaches Envoy only through the module's public packages: golangci-lint, at
-      # the version `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
-      # packages/envoy/.golangci-boundaries.yml, refuses a new import of a package under
-      # packages/envoy/internal and a new use of the bus client's raw NATS handles there, and this
-      # step blocks. It runs where the notices step runs, after the go-notices restore, since its go
-      # commands write the module cache that restore names.
+      # Dispatch's import and SQL boundaries: custom-gcl, golangci-lint at the version
+      # `tools/quality/internal/tools/golangci.go#GolangciVersion` pins built with the sqlowner
+      # plugin, with packages/envoy/.golangci-boundaries.yml, over the packages of
+      # packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
+      # under packages/envoy/internal, a new use of the bus client's raw NATS handles, a pgx import
+      # outside the store packages and SQL outside its owner's store packages, and this step blocks.
+      # It runs where the notices step runs, after the go-notices restore, since its go commands
+      # write the module cache that restore names.
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Prepare the custom Dispatch linter
+        id: custom-gcl
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        uses: ./.github/actions/custom-gcl
+        with:
+          go-version: ${{ steps.setup-go.outputs.go-version }}
+
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
-        working-directory: packages/envoy
         run: |
-          version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
-          [ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-          GOBIN="$RUNNER_TEMP/quality-cache/golangci-lint-$version" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
-          "$RUNNER_TEMP/quality-cache/golangci-lint-$version/golangci-lint" run -c .golangci-boundaries.yml ./internal/dispatch/... ./cmd/dispatch/...
+          cd packages/envoy
+          # shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
+          "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+
+      # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
+      - name: Check the Dispatch SQL and pgx baselines only shrink
+        if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh)
+          files="$RUNNER_TEMP/dispatch-lint-changed-files"
+          pr=$(.github/scripts/dispatch-lint-admission.sh changed "$files")
+          admission=()
+          if [[ -n "$pr" ]]; then
+            admission=(-admit-pr "$pr" -admit-files "$files")
+          fi
+          cd packages/envoy
+          go run ./sqlcheck/cmd/sqlbaseline -check -base "$base" "${admission[@]}"
 
       # why: .github/ci-notes/ci.md#the-census-of-file-classes-and-the-shellcheck-error-gate
       - name: Check every tracked path has a quality class

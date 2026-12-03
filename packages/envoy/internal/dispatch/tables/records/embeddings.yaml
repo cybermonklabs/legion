@@ -4,44 +4,49 @@ class: queue
 lifecycle: lasting
 as_of: cut-read
 triggers:
-    - name: embeddings_project_key_label
-      function: embeddings_label_project_key
-      owner: search
-    - name: search_coverage_embeddings_delete
-      function: search_coverage_count_embeddings
-      owner: search
-      writes:
-        - search_coverage_deltas
-        - search_coverage_issues
-    - name: search_coverage_embeddings_insert
-      function: search_coverage_count_embeddings
-      owner: search
-      writes:
-        - search_coverage_deltas
-        - search_coverage_issues
-    - name: search_coverage_embeddings_truncate
-      function: search_coverage_truncated
-      owner: search
-      writes:
-        - search_coverage_counts
-        - search_coverage_deltas
-        - search_coverage_issues
-    - name: search_coverage_embeddings_update
-      function: search_coverage_count_embeddings
-      owner: search
-      writes:
-        - search_coverage_deltas
-        - search_coverage_issues
+  - name: embeddings_project_key_label
+    function: embeddings_label_project_key
+    owner: search
+  - name: search_coverage_embeddings_delete
+    function: search_coverage_count_embeddings
+    owner: search
+    writes:
+      - search_coverage_deltas
+      - search_coverage_issues
+  - name: search_coverage_embeddings_insert
+    function: search_coverage_count_embeddings
+    owner: search
+    writes:
+      - search_coverage_deltas
+      - search_coverage_issues
+  - name: search_coverage_embeddings_truncate
+    function: search_coverage_truncated
+    owner: search
+    writes:
+      - search_coverage_counts
+      - search_coverage_deltas
+      - search_coverage_issues
+  - name: search_coverage_embeddings_update
+    function: search_coverage_count_embeddings
+    owner: search
+    writes:
+      - search_coverage_deltas
+      - search_coverage_issues
 functions:
-    - embeddings_label_project_key
-    - embeddings_owner_project_key
-    - issue_embedding_spec
-    - issue_embedding_text
-    - search_coverage_count_embeddings
-    - search_coverage_issue_inputs
-    - search_coverage_issue_refresh
-    - search_coverage_truncated
+  - embeddings_label_project_key
+  - embeddings_owner_project_key
+  - issue_embedding_spec
+  - issue_embedding_text
+  - search_coverage_count_embeddings
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_truncated
 over_census_limit: true
 measured:
   date: "2026-12-02T20:11:30Z"
   source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8
+written_by:
+  - embeddings_enqueue
+  - embeddings_enqueue_issue
+  - embeddings_enqueue_issue_spec
+  - embeddings_enqueue_window

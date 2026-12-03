@@ -37,8 +37,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     pinned_step("envoy-go-build", EDITED_MIGRATIONS_STEP, ENVOY, EDITED_MIGRATIONS_SCRIPT, [
         (ENVOY, ["./internal/pgmigrate/cmd/edited-migrations"],
          "go build of ./internal/pgmigrate/cmd/edited-migrations, whose binary the step then runs to "
-         "compare each store's migrations with the base's", {"mode": "build"}),
+         "compare each store's migrations with the base's and check new Dispatch migrations", {"mode": "build"}),
     ]),
+    pinned_step("envoy-go-build", SQUAWK_STEP, ENVOY, SQUAWK_SCRIPT, []),
     # One linux build of the listener per architecture the loop reads from the target list.
     pinned_step("envoy-go-build", PACK_STEP, ENVOY, PACK_SCRIPT, [
         (ENVOY, ["./cmd/listener"], f"GOOS=linux GOARCH={arch} go build ./cmd/listener",
@@ -113,6 +114,11 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} runs it for the base it compares with"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: edited-migrations-base.sh fetches the base through it"),
+    (DISPATCH_LINT_ADMISSION, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} reads admission for older pull requests"),
+    (f"{ENVOY}/internal/dispatch/store/.squawk.toml",
+     f"{at('envoy-go-build', SQUAWK_STEP)} passes this configuration to Squawk"),
+    (".github/actions/install-squawk/action.yml", f"{at('envoy-go-build', 'Install Squawk')} installs the linter"),
+    (".github/ci-tools.yaml", f"{at('envoy-go-build', 'Install Squawk')} reads the Squawk pin"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;
     # the read names .dispatch whole because a read that matches no file is refused, and the
     # envoy_go_build filter names .dispatch whole too.

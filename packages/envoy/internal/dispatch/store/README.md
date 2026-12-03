@@ -12,6 +12,37 @@ So a migration must not depend on its order relative to one written in a concurr
 one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
+In each new `.up.sql` file, put `-- owner: <owner ID>` on line 1, or on line 2 if line 1 is `-- pgmigrate:non-transactional`.
+Use an ID from `internal/dispatch/tables/owners/`; an existing table's owner is in `internal/dispatch/tables/records/`.
+One migration may write or alter only tables of its owner, or new tables it creates.
+For each new table, run `go run ./internal/dispatch/tables/cmd/tables -migrate -new -dsn <test database URL>` from `packages/envoy` against an empty test database.
+Commit the generated file in `internal/dispatch/tables/records/`; it takes its table name, triggers and functions from the migrated schema.
+Replace `owner: TODO` with the owner that writes the table, and set its `class`, `lifecycle` and `as_of` treatment.
+Use the lists in `internal/dispatch/asof/shadows.go` to choose the past-time treatment.
+For a `backfill` or `cursor` class, set `lifecycle_reason` to explain why the table is one-time or lasting.
+For a `one-time` lifecycle, set `retire` to the condition that must hold before a later migration can drop the table.
+`TestEveryTableHasOneRecord` compares the records with a freshly migrated schema.
+
+CI runs Squawk v2.74.0 on each added `.up.sql` with `internal/dispatch/store/.squawk.toml`, treating the migration as transactional unless it has the first-line marker.
+Put each `-- squawk-ignore` at the affected statement, not at file scope; CI rejects `-- squawk-ignore-file`.
+For `ban-drop-column`, `ban-drop-table`, `renaming-column`, `renaming-table` or `changing-column-type`, put `-- contract: legion-envoy-v<major>.<minor>.<patch>` on the line immediately before the `-- squawk-ignore`.
+Choose a release that no longer needs the old schema: `origin` must list its tag, and the tag must be `legion-envoy-v30.11.0` or a later release descended from it.
+The tag must also be an ancestor of CI's comparison base, which is the branch's merge base with `main` by default on a manually started branch run.
+The `dispatch-two-builds` job runs a separate Go two-build test leg pairing this change with each distinct contract release and requires every leg to pass.
+
+**Pull requests opened before the SQL lint.**
+CI reads the cutoff from the first commit on `main`'s first-parent history that adds `packages/envoy/sqlcheck/rules.go`, and reads the pull request's creation time and changed files from GitHub.
+For a pull request opened before that cutoff, CI allows new `place`, `dynamic` and `owner` baseline lines for holders in files its own diff adds or changes.
+It also allows exact pgx baseline globs for those files when they import pgx.
+Each allowance is logged with the pull request number; missing history or pull request data grants no allowance.
+An up migration that such a pull request adds needs no owner line or Squawk run, and CI logs each one.
+Table records, the census, and the tests for any named contract release still apply.
+
+When you merge `main` forward into one of these pull requests, save the repository-relative paths that the pull request itself adds or changes to a file, one path per line.
+For example, from the repository root, run `git diff --name-only --diff-filter=AMRC origin/main...HEAD > /path/to/pr-files.txt`.
+From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline-add-files /path/to/pr-files.txt` and include the changed SQL baseline files and `.golangci-boundaries.yml` in the pull request.
+The command adds new lines and globs only for the named files; it does not increase an existing SQL count.
+
 An unmarked migration and its version record commit in one transaction.
 A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
@@ -28,12 +59,22 @@ Any other row refuses the boot, and nothing applies:
 a database that ran another branch's or an earlier commit's migration, or an edit of one, is reset (dropped, created empty and migrated by the server), and a file edited or renamed on purpose gets the replaces line the refusal names, after the ones it has.
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
 
-**A table past the census limit still takes a new index.**
-`pgmigrate.CensusTableLimit` is 1 GiB of `pg_total_relation_size`, and the census refuses an ordinary migration that touches a table above it, unless every statement of it that touches the table is a bounded write: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key (`../../../cmd/dispatch/README.md`, "Pre-deploy census"), which is how a later migration seeds rows into `graph_tuples` or `graph_nodes`.
-The concurrent mode above is the way through: `pgmigrate/census.go`'s `ConcurrentIndex` flag exempts a marked migration from the size limit by name, so a log that has grown past the limit is indexed by a migration whose whole body is one statement, in the shape `20261102233630_embeddings_window_owner.up.sql` uses:
-a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named.
-`graph_tuples` and `graph_nodes` are unpartitioned for that reason, and a later index on either is one such migration.
-An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
+**The census admits three classes of change on a table above 1 GiB.**
+The limit (`pgmigrate.CensusTableLimit`) uses `pg_total_relation_size`, which includes the table, its indexes and its TOAST data.
+
+- A migration made only of statements that change the catalog or session settings or take locks, without reading any existing row, such as a column rename or a `CREATE TRIGGER`.
+
+- One non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` with a named index and `-- pgmigrate:non-transactional` on the first line, as in `20261102233630_embeddings_window_owner.up.sql`.
+
+- Bounded writes: an insert of at most `pgmigrate.BoundedWriteRows` (1,000) literal rows, or an update of at most that many rows by their primary key, when every enabled trigger on the table is on the census's list of reviewed triggers.
+
+An enabled DDL event trigger voids the catalog-only and concurrent index exemptions.
+`graph_tuples` and `graph_nodes` are unpartitioned so either can take a concurrent index.
+See `../../../cmd/dispatch/README.md` ("Pre-deploy census") for the full rules.
+
+For a change the census refuses on size, the migration creates a replacement table, and the release that ships it writes to both tables.
+A background loop fills the replacement table.
+After the fill finishes, move readers to the replacement in a later release, and retire the original only after no running build uses it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
@@ -139,6 +180,7 @@ To keep deleted posts out of that ranking without fetching the matched posts' ro
 Two concurrent partial indexes serve those anti-joins, each with a `select 0` census:
 
 - `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
+
 - `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.

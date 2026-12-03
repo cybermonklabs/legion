@@ -377,6 +377,8 @@ packages/envoy:
       - internal/dispatch/pmdoc/schemanodes/schemanodestest
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
+      - sqlcheck
+      - sqlcheck/cmd/sqlbaseline
     # Everything else: the NATS rig, the migrations both stores apply, the Postgres helpers, the
     # load test and the small packages.
     5:

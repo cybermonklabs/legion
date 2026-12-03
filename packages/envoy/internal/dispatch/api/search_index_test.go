@@ -212,17 +212,7 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // is the test above, which reads embeddings_cosine for all five arms; one "$2 is empty, or it
 // matches" predicate would have to be planned once for all of them and can lose any.
 //
-// It is also the switch's other side. The statement explained is the one the read path itself
-// picks for this project (meaningStatementFor) over the flag it itself reads
-// (embeddingProjectKeysFilled), so what the plan says is what a scoped search runs: with the
-// fill's row recorded done that is the column's own predicate and this index, and with the
-// same row not done it is the joined statement, whose comment candidates cut by the project of
-// the comment's own issue or document inside the same limit - the arm the release before this
-// change ran, joins and all (searchMeaningCommentArmJoined). A search before the fill finishes
-// is answered by the owner each arm joins
-// (TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling); this exact read is
-// what finishing the pass buys, and what the joined shape pays for it is the comments row read
-// under the limit here.
+// Explain what the live read path picks for an unfiltered search of this project.
 //
 // The fixture is the shape the measurement was taken on: one small project beside a crowd of
 // another project's windows, analyzed so the planner's statistics hold the difference.
@@ -245,8 +235,8 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 
-	recordEmbeddingProjectKeyFill(t, database, true)
-	root, planJSON := meaningPlanOf(t, database, embedder, meaningStatementAsSearchPicksIt(t, database, "SARM"),
+	scoped, _ := meaningStatementFor(searchKinds(0).statements(), "SARM", false)
+	root, planJSON := meaningPlanOf(t, database, embedder, scoped,
 		"SARM", "set local enable_seqscan = off")
 	leg := root.find(func(node planNode) bool { return node.Alias == "meaning_comment_candidates" })
 	if leg == nil {
@@ -268,14 +258,8 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 			planString(t, planJSON))
 	}
 
-	// The other side, on the same fixture: with the row back as a running fill leaves it, the
-	// statement the read path picks is the arm the release before this change ran, which cuts
-	// its candidates by the project of the comment's own issue or document inside that same
-	// limit. It pays for that in the joins it takes below the limit, and what it buys is the
-	// rows: `e.project_key = $2` loses every row the fill has not labelled yet
-	// (searchMeaningCommentArmJoined).
-	recordEmbeddingProjectKeyFill(t, database, false)
-	joined := meaningStatementAsSearchPicksIt(t, database, "SARM")
+	// A filtered search still joins the comment's owner inside its candidate limit.
+	joined, _ := meaningStatementFor(searchKinds(0).statements(), "SARM", true)
 	root, planJSON = meaningPlanOf(t, database, embedder, joined, "SARM", "set local enable_seqscan = off")
 	leg = root.find(func(node planNode) bool { return node.Alias == "meaning_comment_candidates" })
 	if leg == nil {
@@ -288,37 +272,13 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	if cut := limit.find(func(node planNode) bool {
 		return strings.Contains(strings.Join(node.conditions(), " "), "project_key")
 	}); cut == nil {
-		t.Errorf("while the fill runs the joined comment arm cuts its %d candidates by no project at all, so another project's crowd takes them:\n%s",
+		t.Errorf("the joined comment arm cuts its %d candidates by no project at all, so another project's crowd takes them:\n%s",
 			searchWindowCandidates, planString(t, planJSON))
 	}
 	if owner := limit.find(func(node planNode) bool { return node.Relation == "comments" }); owner == nil {
 		t.Errorf("the joined comment arm reads no comments row inside its limit, so the project it cuts its candidates by is not the owner's:\n%s",
 			planString(t, planJSON))
 	}
-}
-
-// meaningStatementAsSearchPicksIt is the meaning statement a scoped search of project runs on
-// this database right now: the read path's own choice (meaningStatementFor) over the read
-// path's own reading of the fill's progress row (embeddingProjectKeysFilled), in a transaction
-// of its own as a search reads it. A plan test explains what a search sends rather than a
-// statement named by hand, so the switch between the two scoped shapes is under test with
-// them.
-//
-// Unfiltered, as the search these plans are measured for is: a search narrowing by status,
-// author or updated_since takes the joined statement whatever the fill's row says, and its plan
-// is the joined one this test explains on the other side of the switch (meaningStatementFor,
-// TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep).
-func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, project string) string {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin a transaction to read the fill's progress in: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, embeddingProjectKeysFilled(ctx, tx), false)
-	return statement
 }
 
 // TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins holds INFRA-988's measurement as a
@@ -756,11 +716,8 @@ func (f documentSearchFixture) meaningStatementPairs() []meaningStatementPair {
 	return append(pairs, []meaningStatementPair{
 		{"relatedMeaningQuery", relatedMeaningQuery, mainAt4975RelatedMeaningQuery, related("", false), false},
 		{"relatedMeaningScopedQuery", relatedMeaningScopedQuery, mainAt4975RelatedMeaningScopedQuery, related(f.project, false), false},
-		{"relatedMeaningJoinedQuery", relatedMeaningJoinedQuery, mainAt4975RelatedMeaningJoinedQuery, related(f.project, false), false},
 		{"relatedMeaningExcludingQuery", relatedMeaningExcludingQuery, mainAt4975RelatedMeaningExcludingQuery, related("", true), false},
 		{"relatedMeaningScopedExcludingQuery", relatedMeaningScopedExcludingQuery, mainAt4975RelatedMeaningScopedExcludingQuery,
-			related(f.project, true), false},
-		{"relatedMeaningJoinedExcludingQuery", relatedMeaningJoinedExcludingQuery, mainAt4975RelatedMeaningJoinedExcludingQuery,
 			related(f.project, true), false},
 	}...)
 }

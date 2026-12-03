@@ -13,9 +13,9 @@ sessions they were owed to (sjawhar/legion#2366):
   error.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
-write, and `-q` keeps psql's `SET` line out of the CSV. The package's test
-(`deliveryaudit_test.go`) runs the same embedded bytes through pgx, binding each psql variable as a
-parameter (`bind`), over records the real API handlers and outbox wrote.
+write, and `-q` keeps psql's `SET` line out of the CSV.
+The test runs the same embedded bytes through pgx, binding each psql variable as a parameter (`bind`).
+It restores rows captured from the API into a freshly migrated database and runs the real outbox before adding the rows captured after publication.
 
 ## Running
 

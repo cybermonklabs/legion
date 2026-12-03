@@ -360,11 +360,9 @@ var searchAsOfAskProject = `coalesce(i.project_key, (
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
 // insert began at or before the cut (the shadow). document_search holds each document's present
-// newest version with markdown, and its created_at is that version's: trigger 20261101182454 and
-// store.FillDocumentSearch both copy it from the version, and the boot's fill gives every document
-// with markdown its row before the server serves. So a document's newest version at the cut is its
-// present newest one exactly when that row's created_at is at or before the cut, and the two arms
-// split the documents on it:
+// newest version with markdown, and trigger 20261101182454 copies created_at from that version.
+// A document's newest version at the cut is its present newest one exactly when that row's
+// created_at is at or before the cut. The two arms split the documents on it:
 //
 //   - At or before the cut: the row's own version, matched through document_search's GIN index.
 //   - After the cut: the newest version at the cut, read through
@@ -487,8 +485,7 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 // searchAsOfMeaningQuery is searchQueryMeaning at the cut of versions: the same seventeen
 // parameters, over searchAsOfMeaningBody. It has one shape: each meaning arm joins its owner and
 // narrows by the project and the three filters inside its candidate limit, as the joined shape
-// does (meaningOneProjectJoined), which answers for every row whether or not the fill of
-// embeddings.project_key labelled it. ranksFirst chooses its keyword legs' reading of the posts, as
+// does (meaningOneProjectJoined). ranksFirst chooses its keyword legs' reading of the posts, as
 // it does searchAsOfQuery's.
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
 	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +

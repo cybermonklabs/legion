@@ -8,8 +8,10 @@ retire: >-
   dispatch://INFRA-7378's move that empties store then drops document_search_backfill under a contract
   line naming that release.
 lifecycle_reason: >-
-  `store.FillDocumentSearch` (`D/store/document_search_fill.go:92`, reads `done` at :94), called at
-  boot (`main.go:575`)
+  `store.FillDocumentSearch` ran at boot until dispatch://INFRA-7373 removed it after
+  confirming its cursor was done in production
+  (dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8).
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by: []

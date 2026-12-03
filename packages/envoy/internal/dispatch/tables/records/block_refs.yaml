@@ -4,13 +4,13 @@ class: projection
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: block_refs_refs_forms_owed_delete
-      function: refs_forms_owe_deleted_block_refs
-      owner: graph
-      writes:
-        - refs_forms_owed
+  - name: block_refs_refs_forms_owed_delete
+    function: refs_forms_owe_deleted_block_refs
+    owner: graph
+    writes:
+      - refs_forms_owed
 functions:
-    - refs_forms_owe_deleted_block_refs
+  - refs_forms_owe_deleted_block_refs
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
@@ -20,3 +20,4 @@ over_census_limit: true
 measured:
   date: "2026-12-02T20:11:30Z"
   source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8
+written_by: []

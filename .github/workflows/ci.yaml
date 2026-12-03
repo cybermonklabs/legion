@@ -271,6 +271,7 @@ jobs:
     # why: .github/ci-notes/ci.md#why-the-lint-job-holds-each-of-its-scopes
     permissions:
       contents: read
+      pull-requests: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-lint.yaml
@@ -278,6 +279,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       changes-result: ${{ needs.changes.result }}
       go_notices: ${{ needs.changes.outputs.go_notices }}
+      migration-base: ${{ inputs.migration-base }}
 
   # Runs on every non-draft run, also when `changes` failed, as lint does.
   # why: .github/ci-notes/ci.md#why-a-change-that-conflicts-with-a-priority-pull-request-fails
@@ -657,6 +659,7 @@ jobs:
     if: needs.changes.outputs.envoy_go_build == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
+      pull-requests: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-envoy-go-build.yaml
@@ -807,6 +810,7 @@ jobs:
     if: needs.changes.outputs.dispatch_two_builds == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
+      pull-requests: read
       actions: read
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-two-builds.yaml
@@ -814,6 +818,7 @@ jobs:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
       dispatch_two_builds_go: ${{ needs.changes.outputs.dispatch_two_builds_go }}
       previous: ${{ inputs.two-builds-previous }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-server-change-soak
   listener-server-change:

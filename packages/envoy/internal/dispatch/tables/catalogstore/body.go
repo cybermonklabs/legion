@@ -4,27 +4,19 @@ import (
 	"fmt"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-type callName struct{ schema, name string }
-
-func (n callName) String() string {
-	if n.schema == "" {
-		return n.name
-	}
-	return n.schema + "." + n.name
-}
-
 type body struct {
 	writes   map[string]struct{}
-	calls    map[callName]struct{}
+	calls    map[sqltree.FunctionName]struct{}
 	notifies map[string]struct{}
 }
 
 func readBody(language, definition string) (body, error) {
-	b := body{map[string]struct{}{}, map[callName]struct{}{}, map[string]struct{}{}}
+	b := body{map[string]struct{}{}, map[sqltree.FunctionName]struct{}{}, map[string]struct{}{}}
 	switch language {
 	case "sql":
 		return b, b.readSQLFunction(definition)
@@ -46,12 +38,8 @@ func (b body) readSQLFunction(definition string) error {
 			if fn.SqlBody != nil {
 				return b.walkSQL(fn.SqlBody.ProtoReflect())
 			}
-			for _, option := range fn.Options {
-				if elem := option.GetDefElem(); elem.GetDefname() == "as" {
-					if items := elem.Arg.GetList().GetItems(); len(items) == 1 && items[0].GetString_() != nil {
-						return b.readSQL(items[0].GetString_().Sval)
-					}
-				}
+			if _, sql, ok := sqltree.FunctionBody(fn); ok {
+				return b.readSQL(sql)
 			}
 		}
 	}
@@ -69,76 +57,39 @@ func (b body) readSQL(sql string) error {
 // Walk protobuf message fields, not a hand-maintained list of expression positions.
 // This visits nested queries, writable CTEs, defaults, subexpressions and CALL arguments.
 func (b body) walkSQL(tree protoreflect.Message) error {
-	switch n := tree.Interface().(type) {
-	case *pg.InsertStmt:
-		b.write(n.Relation)
-	case *pg.UpdateStmt:
-		b.write(n.Relation)
-	case *pg.DeleteStmt:
-		b.write(n.Relation)
-	case *pg.MergeStmt:
-		b.write(n.Relation)
-	case *pg.CopyStmt:
-		if n.IsFrom {
-			b.write(n.Relation)
+	return sqltree.Walk(tree, b.readSQLNode)
+}
+
+func (b body) readSQLNode(tree protoreflect.Message) error {
+	node := tree.Interface()
+	targets, readable := sqltree.WriteTargets(node)
+	if !readable {
+		return fmt.Errorf("%s", sqltree.TruncateCascade)
+	}
+	for _, rel := range targets {
+		if rel == nil {
+			return fmt.Errorf("cannot read SQL statement %T", node)
 		}
-	case *pg.TruncateStmt:
-		for _, rel := range n.Relations {
-			b.write(rel.GetRangeVar())
-		}
+		b.writes[sqltree.RelationName(rel)] = struct{}{}
+	}
+	switch n := node.(type) {
 	case *pg.NotifyStmt:
 		b.notifies[n.Conditionname] = struct{}{}
 	case *pg.FuncCall:
-		if err := b.call(n); err != nil {
-			return err
-		}
+		return b.call(n)
 	case *pg.ExecuteStmt, *pg.DoStmt:
 		return fmt.Errorf("cannot read SQL statement %T", n)
 	}
-	var err error
-	tree.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		if field.Message() == nil {
-			return true
-		}
-		if field.IsList() {
-			list := value.List()
-			for i := range list.Len() {
-				if err = b.walkSQL(list.Get(i).Message()); err != nil {
-					return false
-				}
-			}
-		} else {
-			err = b.walkSQL(value.Message())
-		}
-		return err == nil
-	})
-	return err
-}
-
-func (b body) write(rel *pg.RangeVar) {
-	name := rel.Relname
-	if rel.Schemaname != "" && rel.Schemaname != "public" {
-		name = rel.Schemaname + "." + name
-	}
-	if rel.Catalogname != "" {
-		name = rel.Catalogname + "." + rel.Schemaname + "." + rel.Relname
-	}
-	b.writes[name] = struct{}{}
+	return nil
 }
 
 func (b body) call(fn *pg.FuncCall) error {
-	var call callName
-	switch len(fn.Funcname) {
-	case 1:
-		call.name = fn.Funcname[0].GetString_().GetSval()
-	case 2:
-		call.schema = fn.Funcname[0].GetString_().GetSval()
-		call.name = fn.Funcname[1].GetString_().GetSval()
-	default:
+	call, ok := sqltree.CallName(fn)
+	if !ok {
 		return fmt.Errorf("cannot resolve function at SQL offset %d", fn.Location)
 	}
 	b.calls[call] = struct{}{}
-	if call.name == "pg_notify" && (call.schema == "" || call.schema == "pg_catalog") {
+	if call.Name == "pg_notify" && (call.Schema == "" || call.Schema == "pg_catalog") {
 		for i, arg := range fn.Args {
 			if named := arg.GetNamedArgExpr(); named != nil {
 				if named.Name != "channel" {

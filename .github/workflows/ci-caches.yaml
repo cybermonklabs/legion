@@ -181,6 +181,37 @@ jobs:
           KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # why: .github/ci-notes/ci-caches.md#the-custom-dispatch-linter
+  custom-gcl:
+    if: github.ref == 'refs/heads/main' && inputs.only != 'dispatch-builds'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - id: custom-gcl
+        name: Prepare the custom Dispatch linter
+        uses: ./.github/actions/custom-gcl
+        with:
+          go-version: ${{ steps.setup-go.outputs.go-version }}
+          lookup-only: 'true'
+
+      - if: steps.custom-gcl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/custom-gcl
+          key: ${{ steps.custom-gcl.outputs.cache-primary-key }}
+
   # go-envoy: the listener and natsd, one leg per runner its readers use.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:

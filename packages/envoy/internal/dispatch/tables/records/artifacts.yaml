@@ -4,29 +4,35 @@ class: entity
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: artifacts_ref_key
-      function: artifacts_ref_key
-      owner: documents
-    - name: search_coverage_artifacts_rows
-      function: search_coverage_artifacts_refresh
-      owner: search
-      writes:
-        - search_coverage_issues
-    - name: search_coverage_artifacts_truncate
-      function: search_coverage_truncated
-      owner: search
-      writes:
-        - search_coverage_counts
-        - search_coverage_deltas
-        - search_coverage_issues
+  - name: artifacts_ref_key
+    function: artifacts_ref_key
+    owner: documents
+  - name: artifacts_search_items_queue
+    function: search_items_queue_by_id
+    owner: search
+    writes:
+      - search_items_queue
+  - name: search_coverage_artifacts_rows
+    function: search_coverage_artifacts_refresh
+    owner: search
+    writes:
+      - search_coverage_issues
+  - name: search_coverage_artifacts_truncate
+    function: search_coverage_truncated
+    owner: search
+    writes:
+      - search_coverage_counts
+      - search_coverage_deltas
+      - search_coverage_issues
 functions:
-    - artifacts_ref_key
-    - issue_embedding_spec
-    - issue_embedding_text
-    - search_coverage_artifacts_refresh
-    - search_coverage_issue_inputs
-    - search_coverage_issue_refresh
-    - search_coverage_truncated
+  - artifacts_ref_key
+  - issue_embedding_spec
+  - issue_embedding_text
+  - search_coverage_artifacts_refresh
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_truncated
+  - search_items_queue_by_id
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-
@@ -35,3 +41,4 @@ readers:
     reason: >-
       Compare document nodes and their ownership with the source rows, match anchors and owners, and
       count document graph writes.
+written_by: []

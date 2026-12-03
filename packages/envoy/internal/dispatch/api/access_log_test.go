@@ -358,7 +358,6 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
-	recordEmbeddingProjectKeyFill(t, database, true)
 	logged := captureLog(t)
 
 	for _, shape := range []struct {

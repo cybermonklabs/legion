@@ -705,7 +705,6 @@
   - TestProjectArtifactSlugRoutesMirrorIssueRoutes  # 1.0 s
   - TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded  # 0.6 s
   - TestProjectScopedSearchFindsItsCommentPastOtherProjectsNearerComments  # 4.6 s
-  - TestProjectScopedSearchFindsItsCommentsPastThatCrowdWhileTheFillIsStillLabelling  # 1.7 s
   - TestPutProjectDefaultAssigneeAppendsAQuietEvent  # 0.2 s
   - TestPutProjectDefaultAssigneeNamesTheMovedLogins  # 0.5 s
   - TestQuoteAnchorCommentSpansParagraphs  # 0.7 s
@@ -866,7 +865,6 @@
   - TestTheEventFeedSaysWhenItsReplayCoversTheGap  # 0.7 s
   - TestTheEventsRouteIsGone  # 0.1 s
   - TestTheFactsOfAnEdgesOtherEndAreTheNodesOwn  # 1.6 s
-  - TestTheFillCoversEveryDocumentOverMoreThanOneBatch  # 1.0 s
   - TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent  # 0.6 s
   - TestTheFixWritesEventsTheDaemonReads  # 0.4 s
   - TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks  # 1.0 s
@@ -1091,8 +1089,6 @@
   - TestAPriorityDescriptionTreeSaysWhetherItIsExact  # 0.4 s
   - TestAProjectDocumentNamedPlanIsAPlainDocument  # 1.3 s
   - TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson  # 0.3 s
-  - TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned  # 0.9 s
-  - TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing  # 0.7 s
   - TestAProjectScopedTokenCreatesIssuesOnlyInItsOwnProject  # 1.5 s
   - TestAProjectScopedTokenWritesOnlyItsOwnProject  # 1.7 s
   - TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero  # 0.8 s
@@ -1186,7 +1182,6 @@
   - TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch  # 0.6 s
   - TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch  # 2.3 s
   - TestAThreadMarkWaitsForTheProjectLockHoldingNoTransactionID  # 0.6 s
-  - TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead  # 0.9 s
   - TestAVersionIndexesItsBlocksAndTheMentionsInThem  # 1.1 s
   - TestAVersionMoveKeepsTheCarriedApproval  # 1.1 s
   - TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound  # 1.3 s
@@ -1767,7 +1762,7 @@
   - TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID  # 0.8 s
   - TestTheAnswersReadIsTimedAsTheAccessLogTimesIt  # 0.1 s
   - TestTheBackfillLeavesEveryIndexedKindComplete  # 1.1 s
-  - TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes  # 1.8 s
+  - TestDocumentSearchAnswersWhatMainsStatementDoesAfterWrites
   - TestTheBackgroundWaitHoldsForAnOpenLiveSocket  # 0.4 s
   - TestTheBackgroundWaitWaitsForARunningKeyedHandler  # 0.7 s
   - TestTheBackgroundWaitWaitsForWorkStartedWhileItWaits  # 0.1 s
@@ -1796,7 +1791,6 @@
   - TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader  # 0.6 s
   - TestTheEventFeedSendsNoReplayPastItsBounds  # 1.3 s
   - TestTheEventFeedServesAPersonAndABearer  # 1.2 s
-  - TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn  # 1.7 s
   - TestTheFirstColdSubscriptionIsSentAnEventThatDrewItsIdBeforeIt  # 1.1 s
   - TestTheFirstColdSubscriptionSkipsAnIdThatRolledBack  # 0.6 s
   - TestTheFixClosesNothingAndChangesNoChildsStatus  # 0.4 s
@@ -1954,7 +1948,6 @@
   - TestAFastBrowserClockNeitherHidesNorUncountsTheNextReply  # 0.8 s
   - TestAFileVersionIsCachedForeverAndADocumentVersionIsNot  # 2.0 s
   - TestAFileVersionStoredWithNoHashCarriesNoToken  # 8.7 s
-  - TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing  # 0.6 s
   - TestAFilteredMeaningSearchFindsTheCommentItsFiltersKeep  # 2.3 s
   - TestAFirstIndexingMarksNothingOutOfDate  # 1.8 s
   - TestAFirstRequestCarriesNoEarlierApproval  # 0.9 s
@@ -2042,8 +2035,6 @@
   - TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText  # 0.9 s
   - TestAPriorityListAnswersAsTheMergeBaseAnswers  # 111.6 s
   - TestAProductionJobFlipsTheWaitingPullRequestsItShips  # 1.0 s
-  - TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling  # 1.6 s
-  - TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow  # 0.5 s
   - TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds  # 1.1 s
   - TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight  # 0.8 s
   - TestARatingBelongsToARetroRecordAlone  # 0.7 s
@@ -2822,9 +2813,6 @@
   - TestTheDocumentCutMemoKeepsTheMostRecentlyUsedCutsWithinItsBound  # 0.0 s
   - TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb  # 0.0 s
   - TestTheEarlyStopPrintsWhatWholeTextJudgingPrints  # 161.6 s
-  - TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies  # 1.4 s
-  - TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone  # 0.6 s
-  - TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone  # 0.6 s
   - TestTheExperimentRouteWritesTheVariantOfARun  # 0.8 s
   - TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBootHoldsTheStart  # 1.0 s
   - TestTheFirstColdSubscriptionOfAFreshProcessIsSentAnEventCommittedWhileTheRelayStarts  # 0.9 s

@@ -4,10 +4,11 @@ class: log
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: legion_observations_current
-      function: legion_observations_current
-      owner: legion
-      writes:
-        - legion_current
+  - name: legion_observations_current
+    function: legion_observations_current
+    owner: legion
+    writes:
+      - legion_current
 functions:
-    - legion_observations_current
+  - legion_observations_current
+written_by: []

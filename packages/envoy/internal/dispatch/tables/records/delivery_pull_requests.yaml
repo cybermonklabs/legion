@@ -4,13 +4,14 @@ class: entity
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: delivery_pull_requests_changed
-      function: delivery_pull_requests_changed
-      owner: deploys
-      writes:
-        - delivery_changes
-      notifies:
-        - delivery_changes
+  - name: delivery_pull_requests_changed
+    function: delivery_pull_requests_changed
+    owner: deploys
+    writes:
+      - delivery_changes
+    notifies:
+      - delivery_changes
 functions:
-    - delivery_change_log
-    - delivery_pull_requests_changed
+  - delivery_change_log
+  - delivery_pull_requests_changed
+written_by: []

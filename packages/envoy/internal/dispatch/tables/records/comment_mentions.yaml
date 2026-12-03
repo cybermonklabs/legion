@@ -4,14 +4,14 @@ class: projection
 lifecycle: lasting
 as_of: cut-read
 triggers:
-    - name: comment_mentions_watermark
-      function: comment_side_table_watermark
-      owner: posts
-      writes:
-        - comment_watermarks
+  - name: comment_mentions_watermark
+    function: comment_side_table_watermark
+    owner: posts
+    writes:
+      - comment_watermarks
 functions:
-    - comment_side_table_watermark
-    - comment_watermark_bump
+  - comment_side_table_watermark
+  - comment_watermark_bump
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-
@@ -19,3 +19,4 @@ readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
       Count mention tuples and the additional tuples for roles that resolved to a session.
+written_by: []

@@ -9,3 +9,4 @@ readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
       Count kept decisions that would write who kept them and the text hash.
+written_by: []

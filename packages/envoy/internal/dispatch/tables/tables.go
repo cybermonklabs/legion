@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -26,6 +27,7 @@ type Record struct {
 	AsOf            string    `yaml:"as_of"`
 	Triggers        []Trigger `yaml:"triggers,omitempty"`
 	Functions       []string  `yaml:"functions,omitempty"`
+	WrittenBy       []string  `yaml:"written_by,omitempty"`
 	Readers         []Reader  `yaml:"readers,omitempty"`
 	OverCensusLimit bool      `yaml:"over_census_limit,omitempty"`
 	Measured        *Measured `yaml:"measured,omitempty"`
@@ -68,6 +70,24 @@ type Set struct {
 	stores func() map[string][]string
 }
 
+// FunctionWrites lists the tables each owned function can write, in table-name
+// order. Owned functions with no writes are present with a nil slice.
+func (s *Set) FunctionWrites() map[string][]string {
+	functions := make(map[string][]string, len(s.FunctionOwners))
+	for name := range s.FunctionOwners {
+		functions[name] = nil
+	}
+	for table, record := range s.Records {
+		for _, name := range record.WrittenBy {
+			functions[name] = append(functions[name], table)
+		}
+	}
+	for _, writes := range functions {
+		slices.Sort(writes)
+	}
+	return functions
+}
+
 // Load reads the embedded records and owner files and the architecture notes in repo.
 func Load(repo fs.FS) (*Set, error) {
 	records, err := fs.Sub(embedded, "records")
@@ -83,6 +103,18 @@ func Load(repo fs.FS) (*Set, error) {
 
 // LoadFS reads the notes from repo and the YAML files directly under records and owners.
 func LoadFS(repo, records, owners fs.FS) (*Set, error) {
+	set, err := LoadRecords(records, owners)
+	if err != nil {
+		return nil, err
+	}
+	if err := set.readModules(repo); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
+// LoadRecords reads table records and function owners without loading module notes.
+func LoadRecords(records, owners fs.FS) (*Set, error) {
 	set, err := loadOwners(owners)
 	if err != nil {
 		return nil, err
@@ -95,12 +127,14 @@ func LoadFS(repo, records, owners fs.FS) (*Set, error) {
 		if err := record.validate(set.Owners); err != nil {
 			return err
 		}
+		for _, name := range record.WrittenBy {
+			if _, ok := set.FunctionOwners[name]; !ok {
+				return fmt.Errorf("written_by function %q has no owner", name)
+			}
+		}
 		set.Records[record.Table] = record
 		return nil
 	}); err != nil {
-		return nil, err
-	}
-	if err := set.readModules(repo); err != nil {
 		return nil, err
 	}
 	return set, nil

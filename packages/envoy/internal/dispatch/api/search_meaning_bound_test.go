@@ -95,11 +95,9 @@ func splitSearchStatementsAtACut(t *testing.T, meaning, keyword time.Duration) {
 // statement the server ended without betting that the bound is shorter than the statement
 // (endSearchStatementsAt says why that bet loses).
 //
-// Nothing else on these tests' paths reads embeddings: search's own key and numnode reads, the
-// related-item check's keyword stage and the fill's progress read (embeddingProjectKeysFilled)
-// read other tables, so only the meaning statement waits. The lock is taken after the test has
-// written its embeddings (processAllPending) and released before the server's cleanups, so
-// neither those writes nor the server's own shutdown queue behind it.
+// Search's key and numnode reads and the related-item check's keyword stage read other tables,
+// so only the meaning statement waits. The test takes the lock after writing its embeddings
+// (processAllPending) and releases it before the server's cleanups.
 func holdMeaningStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table embeddings in access exclusive mode")
@@ -739,7 +737,6 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
-	recordEmbeddingProjectKeyFill(t, database, true)
 
 	// texts names every text of every set. A text two statements shared would be named for one
 	// of them alone, so the count of distinct texts is held.

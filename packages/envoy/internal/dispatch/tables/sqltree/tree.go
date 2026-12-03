@@ -1,0 +1,137 @@
+// Package sqltree contains the PostgreSQL parse tree operations used by the SQL checks.
+package sqltree
+
+import (
+	_ "embed"
+	"strings"
+	"sync"
+
+	pg "github.com/pganalyze/pg_query_go/v6"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// RelationName omits the public schema unless the name also specifies a catalog.
+func RelationName(rel *pg.RangeVar) string {
+	if rel.Catalogname != "" {
+		return rel.Catalogname + "." + rel.Schemaname + "." + rel.Relname
+	}
+	if rel.Schemaname != "" && rel.Schemaname != "public" {
+		return rel.Schemaname + "." + rel.Relname
+	}
+	return rel.Relname
+}
+
+const TruncateCascade = "TRUNCATE CASCADE has no statically readable write targets"
+
+// WriteTargets returns the explicit targets of DML, COPY FROM and TRUNCATE, in
+// statement order. A nil element is a missing target; other statement types
+// have none. The second result is false if TRUNCATE CASCADE can write more tables.
+func WriteTargets(node proto.Message) ([]*pg.RangeVar, bool) {
+	switch n := node.(type) {
+	case *pg.InsertStmt:
+		return []*pg.RangeVar{n.Relation}, true
+	case *pg.UpdateStmt:
+		return []*pg.RangeVar{n.Relation}, true
+	case *pg.DeleteStmt:
+		return []*pg.RangeVar{n.Relation}, true
+	case *pg.MergeStmt:
+		return []*pg.RangeVar{n.Relation}, true
+	case *pg.CopyStmt:
+		if n.IsFrom {
+			return []*pg.RangeVar{n.Relation}, true
+		}
+	case *pg.TruncateStmt:
+		targets := make([]*pg.RangeVar, len(n.Relations))
+		for i, target := range n.Relations {
+			targets[i] = target.GetRangeVar()
+		}
+		return targets, n.Behavior != pg.DropBehavior_DROP_CASCADE
+	}
+	return nil, true
+}
+
+// Walk visits each populated message, including nested statements and expressions.
+func Walk(tree protoreflect.Message, visit func(protoreflect.Message) error) error {
+	if err := visit(tree); err != nil {
+		return err
+	}
+	return WalkChildren(tree, "", func(child protoreflect.Message) error { return Walk(child, visit) })
+}
+
+// WalkChildren visits only the immediate populated messages. skip is an optional
+// field name whose traversal the caller handles separately (such as a WITH clause).
+func WalkChildren(tree protoreflect.Message, skip protoreflect.Name, visit func(protoreflect.Message) error) error {
+	var err error
+	tree.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+		if field.Message() == nil || field.Name() == skip {
+			return true
+		}
+		if field.IsList() {
+			list := value.List()
+			for i := range list.Len() {
+				if err = visit(list.Get(i).Message()); err != nil {
+					return false
+				}
+			}
+		} else {
+			err = visit(value.Message())
+		}
+		return err == nil
+	})
+	return err
+}
+
+// FunctionName is a caller's unqualified or schema-qualified SQL name.
+type FunctionName struct{ Schema, Name string }
+
+// CallName splits the function's name without resolving overloads or search path.
+func CallName(fn *pg.FuncCall) (FunctionName, bool) {
+	var name FunctionName
+	switch len(fn.Funcname) {
+	case 1:
+		name.Name = fn.Funcname[0].GetString_().GetSval()
+		return name, name.Name != ""
+	case 2:
+		name.Schema = fn.Funcname[0].GetString_().GetSval()
+		name.Name = fn.Funcname[1].GetString_().GetSval()
+		return name, name.Schema != "" && name.Name != ""
+	}
+	return name, false
+}
+
+func (n FunctionName) String() string {
+	if n.Schema == "" {
+		return n.Name
+	}
+	return n.Schema + "." + n.Name
+}
+
+// MayBePublic reports whether Dispatch's public functions can resolve this name.
+func (n FunctionName) MayBePublic() bool { return n.Schema == "" || n.Schema == "public" }
+
+// The generated inventory holds schema/name pairs for PostgreSQL and extension functions.
+//
+//go:embed builtins.txt
+var builtinNames string
+
+var builtins = sync.OnceValue(func() map[FunctionName]bool { return readBuiltinNames(builtinNames) })
+
+// IsBuiltin also accepts an unqualified built-in through the connection's search path.
+func (n FunctionName) IsBuiltin() bool { return builtins()[n] }
+
+func readBuiltinNames(text string) map[FunctionName]bool {
+	m := make(map[FunctionName]bool)
+	for line := range strings.Lines(text) {
+		line = strings.TrimSuffix(line, "\n")
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		schema, name, ok := strings.Cut(line, "\t")
+		if ok && schema != "" && name != "" {
+			m[FunctionName{schema, name}] = true
+			m[FunctionName{Name: name}] = true
+		}
+	}
+	return m
+}

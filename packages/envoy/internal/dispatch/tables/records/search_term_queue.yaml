@@ -7,3 +7,9 @@ lifecycle_reason: >-
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+  - asks_search_term_queue
+  - comments_search_term_queue
+  - document_search_term_queue
+  - issues_search_term_queue
+  - messages_search_term_queue

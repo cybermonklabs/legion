@@ -24,23 +24,6 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	return func() { coverageStatementTimeout = healthy }
 }
 
-// ShortenCoverageFillTimeoutForTest points the bound of the whole fill of the coverage counts
-// (coverageFillTimeout) at timeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1
-// with DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches
-// its timeout without waiting a deployment's out; the server sets it before the counts loop
-// starts.
-func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
-	coverageFillTimeout = timeout
-}
-
-// FailCoverageFillsForTest makes the next failures fills of the coverage counts fail before their
-// first statement (errFillMadeToFail), as a fill that fails does. cmd/dispatch calls it, and only
-// under DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_COVERAGE_FILL_FAILURES set, before the counts
-// loop starts; a test of this package sets the count itself.
-func FailCoverageFillsForTest(failures int) {
-	coverageFillFailures.Store(int64(failures))
-}
-
 // PaceIntervalForTest is the interval of d's pace (Deps.pace, which Paced sets), and 0 for a d with
 // no pace. Tests in package api read it to see the background drain back off from a throttled call
 // past the floor it starts at; they cannot reach the unexported field.

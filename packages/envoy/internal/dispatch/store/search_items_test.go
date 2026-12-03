@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -530,6 +531,41 @@ func TestSearchTableFillResumesFromItsKey(t *testing.T) {
 	if _, _, done, completed := searchItemsFillRecord(t, store); !done || !completed {
 		t.Errorf("after the fill its record reads done %v, completed_at set %v; want both", done, completed)
 	}
+}
+
+// oneLine reads the single log record for message, not a rendering of its attributes.
+func oneLine(t *testing.T, records *logtest.Recorder, message string) slog.Record {
+	t.Helper()
+	var found slog.Record
+	var count int
+	for _, record := range records.Records() {
+		if record.Message == message {
+			found = record
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the fill logged %d lines reading %q, want exactly one", count, message)
+	}
+	return found
+}
+
+// loggedAttr reads an attribute as logged and fails if it is missing.
+func loggedAttr(t *testing.T, record slog.Record, key string) slog.Value {
+	t.Helper()
+	var found slog.Value
+	var ok bool
+	record.Attrs(func(attr slog.Attr) bool {
+		if attr.Key == key {
+			found, ok = attr.Value, true
+			return false
+		}
+		return true
+	})
+	if !ok {
+		t.Fatalf("the line %q carries no %s attribute", record.Message, key)
+	}
+	return found
 }
 
 // A write made while the fill runs is in the table once, holding its newest text, wherever it

@@ -3,6 +3,7 @@ package tables_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,19 +17,25 @@ func TestTheGeneratorWritesOnlyDerivedFields(t *testing.T) {
 		definition(2, "helper", "sql", `create function helper() returns void language sql as $$ update entry_log set seen = true; notify entered; $$`),
 	}
 	schema := catalogstore.Schema{
-		Triggers: []catalogstore.Trigger{{Table: "entries", Name: "entries_changed", Function: "entry_trigger", FunctionOID: 1}},
-		Effects:  catalogstore.AnalyzeFunctions(definitions, nil),
+		Functions: []catalogstore.Function{definitions[0].Function, definitions[1].Function},
+		Triggers:  []catalogstore.Trigger{{Table: "entries", Name: "entries_changed", Function: "entry_trigger", FunctionOID: 1}},
+		Effects:   catalogstore.AnalyzeFunctions(definitions, nil),
 	}
 	owners := map[string]string{"entry_trigger": "platform"}
 	derived, err := schema.Derived("entries", owners, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	log, err := schema.Derived("entry_log", owners, false)
+	if err != nil || !slices.Equal(log.WrittenBy, []string{"entry_trigger", "helper"}) {
+		t.Fatalf("entry_log written_by: got %v, %v", log.WrittenBy, err)
+	}
 	const before = `---
 # Keep the hand-written style and the order of all fields.
 table: "entries"
 owner: 'platform' # deliberate quote and comment
 functions: [old_function]
+written_by: [old_function]
 class: backfill
 lifecycle: one-time
 lifecycle_reason: >-
@@ -51,13 +58,13 @@ measured: {date: '2026-12-01', source: "Initial reading"}
 `
 	const oldTrigger = "triggers:\n  - name: old_trigger\n    function: old_function\n    owner: platform\n"
 	const newTrigger = `triggers:
-    - name: entries_changed
-      function: entry_trigger
-      owner: platform
-      writes:
-        - entry_log
-      notifies:
-        - entered
+  - name: entries_changed
+    function: entry_trigger
+    owner: platform
+    writes:
+      - entry_log
+    notifies:
+      - entered
 `
 	t.Run("update", func(t *testing.T) {
 		dir := t.TempDir()
@@ -68,8 +75,9 @@ measured: {date: '2026-12-01', source: "Initial reading"}
 		if err := tables.WriteDerived(dir, "entries", derived, false); err != nil {
 			t.Fatal(err)
 		}
-		want := strings.Replace(before, "functions: [old_function]\n", "functions:\n    - entry_trigger\n    - helper\n", 1)
+		want := strings.Replace(before, "functions: [old_function]\n", "functions:\n  - entry_trigger\n  - helper\n", 1)
 		want = strings.Replace(want, oldTrigger, newTrigger, 1)
+		want = strings.Replace(want, "written_by: [old_function]\n", "written_by: []\n", 1)
 		checkWrittenRecord(t, file, want)
 		if err := tables.WriteDerived(dir, "entries", derived, false); err != nil {
 			t.Fatal(err)
@@ -87,15 +95,15 @@ measured: {date: '2026-12-01', source: "Initial reading"}
 		if err := tables.WriteDerived(dir, "entries", tables.Derived{}, false); err != nil {
 			t.Fatal(err)
 		}
-		checkWrittenRecord(t, file, hand+"triggers: []\r\nfunctions: []\r\n"+suffix)
+		checkWrittenRecord(t, file, hand+"triggers: []\r\nfunctions: []\r\nwritten_by: []\r\n"+suffix)
 	})
 	t.Run("new record", func(t *testing.T) {
 		dir := t.TempDir()
-		file := filepath.Join(dir, "entries.yaml")
-		if err := tables.WriteDerived(dir, "entries", derived, true); err != nil {
+		file := filepath.Join(dir, "entry_log.yaml")
+		if err := tables.WriteDerived(dir, "entry_log", log, true); err != nil {
 			t.Fatal(err)
 		}
-		checkWrittenRecord(t, file, "table: entries\nowner: TODO\n"+newTrigger+"functions:\n    - entry_trigger\n    - helper\n")
+		checkWrittenRecord(t, file, "table: entry_log\nowner: TODO\ntriggers: []\nfunctions: []\nwritten_by:\n  - entry_trigger\n  - helper\n")
 	})
 }
 

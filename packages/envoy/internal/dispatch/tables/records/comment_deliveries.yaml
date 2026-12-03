@@ -4,14 +4,14 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: comment_deliveries_watermark
-      function: comment_side_table_watermark
-      owner: posts
-      writes:
-        - comment_watermarks
+  - name: comment_deliveries_watermark
+    function: comment_side_table_watermark
+    owner: posts
+    writes:
+      - comment_watermarks
 functions:
-    - comment_side_table_watermark
-    - comment_watermark_bump
+  - comment_side_table_watermark
+  - comment_watermark_bump
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-
@@ -20,3 +20,4 @@ readers:
     reason: >-
       Find recipients and addressed roles for the graph census, and count delivery attempts for
       sizing.
+written_by: []

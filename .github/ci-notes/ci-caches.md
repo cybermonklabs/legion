@@ -564,13 +564,19 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the airlock-lean job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
-earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
-(.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with the
-jobs that read them.
+Four entries ci-caches.yaml fills are not Go module or build caches: the elan home the airlock-lean job restores, the two earlier Dispatch builds that dispatch-two-builds restores, and the custom Dispatch linter.
+The elan key is the content of the model's Lean toolchain file; each earlier Dispatch build's key names a release commit and the hash of the script that builds it.
+The changes job's two entries are ci-caches-changes.yaml's, which runs once per commit rather than one run at a time (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores).
+Two more went with the jobs that read them.
+
+## The custom Dispatch linter
+
+The `custom-gcl` job builds the binary on main, on the lint job's `ubuntu-24.04-arm` runner.
+The local `custom-gcl` action defines the key and build for both the cache fill and lint.
+The key includes the runner platform, Go version, `.custom-gcl.yml`, Envoy's module files, and the plugin's compiled Go source and embedded files.
+Test files, baseline files, module notes and `lint-packages.txt` do not enter the key.
+An exact hit skips the build, but never the version-pin check or the lint run.
+The `ci-caches.yaml` job saves the binary; pull requests and merge groups only restore it.
 
 ## The two entries that went with the jobs that read them
 

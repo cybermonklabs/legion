@@ -30,10 +30,8 @@ const eventsSessionTitlesQuery = `
 // titlesIssue is the issue the titles fixture writes its events on.
 const titlesIssue = "TITLES-1"
 
-// titlesBulkSessions is how many generated sessions the fixture adds beside its named cases: more
-// than two of FillSessionTitles' batches, so a fill of them commits several batches and ends on
-// an empty one.
-const titlesBulkSessions = 2*SessionTitlesFillBatch + 500
+// titlesBulkSessions is the number of generated sessions beside the named cases.
+const titlesBulkSessions = 2500
 
 // migratedTitlesStore is a store carrying every migration, with titlesIssue in it.
 func migratedTitlesStore(t *testing.T) *Store {
@@ -216,66 +214,4 @@ func TestTheTriggerStoresTheTitleTheEventsReadAnswered(t *testing.T) {
 		}
 	}
 	requireSameTitles(t, "session_titles, as the trigger wrote it,", storedTitles(t, store), old)
-}
-
-// The boot's fill (FillSessionTitles) stores, for the events stored before the trigger existed,
-// the titles the read of events it replaces answered, over more sessions than two of its batches
-// take, and writes no row where the trigger already stored the title of the session's newest
-// event: it writes one row fewer than the titled sessions. Once it has finished it owes nothing:
-// the progress row is gone, and a second fill reads one empty table. A fill run again over the
-// filled table writes no row.
-func TestTheFillStoresTheTitleTheEventsReadAnswered(t *testing.T) {
-	t.Parallel()
-	store := migratedTitlesStore(t)
-	ctx := context.Background()
-	// The events below are stored as a database holds them before 20261117100015 applied.
-	if _, err := store.Pool.Exec(ctx, `alter table events disable trigger events_session_title`); err != nil {
-		t.Fatalf("disable the trigger: %v", err)
-	}
-	titled := writeTitlesFixture(t, store)
-	if _, err := store.Pool.Exec(ctx, `alter table events enable trigger events_session_title`); err != nil {
-		t.Fatalf("enable the trigger: %v", err)
-	}
-	if stored := storedTitles(t, store); len(stored) != 0 {
-		t.Fatalf("session_titles holds %v before the fill; want nothing, the events having been stored before the trigger", stored)
-	}
-	// A retitle once the trigger is live: the trigger stores its title, which is the newest event's
-	// and so the one the fill reads too, and the fill finds that row naming its event already.
-	if _, err := store.Pool.Exec(ctx, `
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		values ($1, 100000, 'comment.created', $2::jsonb, '{}', false, '2026-09-02T09:00:00Z')
-	`, titlesIssue, sessionActor("ses_retitled", "Newest name")); err != nil {
-		t.Fatalf("write the retitle: %v", err)
-	}
-
-	written, err := store.FillSessionTitles(ctx)
-	if err != nil {
-		t.Fatalf("FillSessionTitles: %v", err)
-	}
-	if written != int64(titled-1) {
-		t.Fatalf("the fill wrote %d rows; want %d, every titled session but the one the trigger titled", written, titled-1)
-	}
-	old := eventsReadTitles(t, store)
-	if old["ses_retitled"] != "Newest name" {
-		t.Fatalf("the old read names ses_retitled %q; want the retitle's %q", old["ses_retitled"], "Newest name")
-	}
-	requireSameTitles(t, "session_titles, as the fill wrote it,", storedTitles(t, store), old)
-
-	var owed int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from session_titles_backfill`).Scan(&owed); err != nil {
-		t.Fatalf("read the fill's progress: %v", err)
-	}
-	if owed != 0 {
-		t.Fatalf("session_titles_backfill holds %d rows after the fill; want none, the fill owed no more", owed)
-	}
-	if again, err := store.FillSessionTitles(ctx); err != nil || again != 0 {
-		t.Fatalf("a second fill wrote %d rows (%v); want none, reading only the empty progress table", again, err)
-	}
-	if _, err := store.Pool.Exec(ctx, `insert into session_titles_backfill default values`); err != nil {
-		t.Fatalf("owe the fill again: %v", err)
-	}
-	if again, err := store.FillSessionTitles(ctx); err != nil || again != 0 {
-		t.Fatalf("a fill over the filled table wrote %d rows (%v); want none, every row already naming its event", again, err)
-	}
-	requireSameTitles(t, "session_titles, after the fill ran again,", storedTitles(t, store), old)
 }

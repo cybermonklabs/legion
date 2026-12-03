@@ -231,13 +231,49 @@ jobs:
       # base is a line of its own, so under bash -e the script's exit, 2 included, is the step's.
       # The command is built and then run, not run through `go run`, which turns its exit 2, a
       # check that could not be taken, into an exit 1.
-      - name: Check that no migration a database may have run is edited without its replaces line
+      # why: .github/ci-notes/ci.md#dispatch-ownership-and-squawk-for-added-migrations
+      - name: "Check the migrations a change edits and adds: replaces, owner and contract lines"
+        id: edited-migrations
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           base=$(../../.github/scripts/edited-migrations-base.sh)
+          files="$RUNNER_TEMP/dispatch-lint-added-files"
+          pr=$(../../.github/scripts/dispatch-lint-admission.sh added "$files")
+          admission=()
+          if [[ -n "$pr" ]]; then
+            admission=(--admit-pr "$pr" --admit-files "$files")
+          fi
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-          "$RUNNER_TEMP/edited-migrations" --base "$base"
+          added="$RUNNER_TEMP/added-dispatch-migrations"
+          "$RUNNER_TEMP/edited-migrations" --base "$base" --added "$added" "${admission[@]}"
+          if [[ -s "$added" ]]; then
+            echo "squawk=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No added Dispatch migration to lint."
+          fi
+        working-directory: packages/envoy
+      - name: Install Squawk
+        if: steps.edited-migrations.outputs.squawk == 'true'
+        uses: ./.github/actions/install-squawk
+      # why: .github/ci-notes/ci.md#dispatch-ownership-and-squawk-for-added-migrations
+      - name: Run Squawk on added Dispatch migrations
+        if: steps.edited-migrations.outputs.squawk == 'true'
+        run: |
+          config=internal/dispatch/store/.squawk.toml
+          status=0
+          while IFS= read -r migration; do
+            file="$GITHUB_WORKSPACE/$migration"
+            IFS= read -r first < "$file" || [[ -n "$first" ]]
+            flags=()
+            if [[ "${first%$'\r'}" == "-- pgmigrate:non-transactional" ]]; then
+              flags+=(--no-assume-in-transaction)
+            fi
+            echo "Squawk: $migration"
+            squawk --config "$config" "${flags[@]}" "$file" || status=1
+          done < "$RUNNER_TEMP/added-dispatch-migrations"
+          exit "$status"
         working-directory: packages/envoy
       # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
       # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no

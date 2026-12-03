@@ -4,11 +4,14 @@ package tables_test
 
 import (
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 func TestEveryAsOfTreatmentMatchesTheAsofLists(t *testing.T) {
@@ -44,6 +47,14 @@ func TestEveryAsOfTreatmentMatchesTheAsofLists(t *testing.T) {
 }
 
 func TestEveryOneTimeTableNamesItsRetireCondition(t *testing.T) {
+	t.Run("missing retire", func(t *testing.T) {
+		records := fstest.MapFS{
+			"entries.yaml": {Data: []byte("table: entries\nowner: issues\nclass: entity\nlifecycle: one-time\nas_of: refused-under-cut\n")},
+		}
+		owners := fstest.MapFS{"issues.yaml": {Data: []byte("owner: issues\nfunctions: []\n")}}
+		_, err := tables.LoadFS(os.DirFS("../../../../.."), records, owners)
+		wantError(t, err, "records/entries.yaml: one-time lifecycle needs a retire condition")
+	})
 	records := loadRecords(t).Records
 	for _, table := range slices.Sorted(maps.Keys(records)) {
 		record := records[table]

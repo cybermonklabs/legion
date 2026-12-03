@@ -5,3 +5,5 @@ lifecycle: lasting
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+  - events_session_title

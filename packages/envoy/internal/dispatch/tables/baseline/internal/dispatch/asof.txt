@@ -1,0 +1,11 @@
+place decl CommentAnchorsOrphanedNotGivenStatement sites=1 writes=
+place decl CommentBodiesNotGivenStatement sites=1 writes=
+place decl NewestEventIDStatement sites=1 writes=
+place decl postHistoryBegan sites=1 writes=
+place decl projectDefaultRepoBegan sites=1 writes=
+place func commentCreatedEvent sites=1 writes=
+place func graphTuplesShadow sites=1 writes=
+place func historyEventsCount sites=1 writes=
+place func postBodyAtCut sites=1 writes=
+place func projectsShadow sites=3 writes=
+place func statementHead.reads sites=1 writes=

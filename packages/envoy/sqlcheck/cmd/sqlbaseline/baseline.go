@@ -1,0 +1,374 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/sqlcheck"
+)
+
+const (
+	registryPath   = "packages/envoy/sqlcheck/rules.go"
+	boundariesPath = "packages/envoy/.golangci-boundaries.yml"
+)
+
+type baselineFiles map[string]tables.Baseline
+
+func readFiles(dir string, known func(string) bool) (baselineFiles, error) {
+	files := make(baselineFiles)
+	err := filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
+		if file == dir && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("baseline path %s is a symbolic link", file)
+		}
+		if entry.IsDir() || !strings.HasSuffix(file, ".txt") {
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return fmt.Errorf("baseline %s is not a regular file", file)
+		}
+		rel, err := filepath.Rel(dir, file)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		b, err := tables.ParseBaselineFile(name, bytes.NewReader(data), known)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		files[name] = b
+		return nil
+	})
+	return files, err
+}
+
+func refuseExistingRule(existing baselineFiles, rule string) error {
+	for _, file := range slices.Sorted(maps.Keys(existing)) {
+		for key := range existing[file] {
+			if key.Rule == rule {
+				return fmt.Errorf("rule %q already has a baseline in %s", rule, file)
+			}
+		}
+	}
+	return nil
+}
+
+func updateFiles(dir string, existing, current baselineFiles, init string, all, add bool, out io.Writer) error {
+	if all && init == "" && !add {
+		for name := range existing {
+			if _, scanned := current[name]; !scanned {
+				current[name] = nil // A package that left the lint scope has no sites.
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(current)) {
+		before := tables.FormatBaseline(existing[name])
+		after := maps.Clone(existing[name])
+		if after == nil {
+			after = make(tables.Baseline)
+		}
+		if add {
+			maps.Copy(after, current[name])
+		} else if init != "" {
+			for key, allowance := range current[name] {
+				if key.Rule == init {
+					after[key] = allowance
+				}
+			}
+		} else {
+			for key, allowance := range after {
+				actual, needed := current[name][key]
+				if !needed {
+					delete(after, key)
+				} else {
+					allowance.Sites = min(allowance.Sites, actual.Sites)
+					after[key] = allowance
+				}
+			}
+		}
+		text := tables.FormatBaseline(after)
+		if before == text {
+			continue
+		}
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if text == "" {
+			if err := os.Remove(file); err != nil {
+				return err
+			}
+		} else {
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintf(out, "%s: %d baseline lines\n", name, len(after)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdmission) error {
+	git := func(args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = root
+		data, err := cmd.Output()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return data, err
+	}
+	commit, err := git("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return err
+	}
+	base := strings.TrimSpace(string(commit))
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || !filepath.IsLocal(rel) || rel == "." {
+		return errors.New("-check requires a baseline directory inside the repository")
+	}
+	baselinePath := filepath.ToSlash(rel)
+	files, err := git("ls-tree", "-rz", "--full-tree", "--name-only", base, "--", baselinePath, registryPath, boundariesPath)
+	if err != nil {
+		return err
+	}
+	baseFiles := strings.Split(strings.TrimSuffix(string(files), "\x00"), "\x00")
+	var baseRules map[string]bool
+	if slices.Contains(baseFiles, registryPath) {
+		data, err := git("show", base+":"+registryPath)
+		if err != nil {
+			return err
+		}
+		baseRules, err = readRegistry(data)
+		if err != nil {
+			return fmt.Errorf("%s:%s: %w", rev, registryPath, err)
+		}
+	}
+	before := make(baselineFiles)
+	for _, name := range baseFiles {
+		if !strings.HasPrefix(name, baselinePath+"/") || !strings.HasSuffix(name, ".txt") {
+			continue
+		}
+		data, err := git("show", base+":"+name)
+		if err != nil {
+			return err
+		}
+		rel := strings.TrimPrefix(name, baselinePath+"/")
+		b, err := tables.ParseBaselineFile(rel, bytes.NewReader(data), func(rule string) bool { return baseRules[rule] })
+		if err != nil {
+			return fmt.Errorf("%s:%s: %w", rev, name, err)
+		}
+		before[rel] = b
+	}
+	after, err := readFiles(dir, sqlcheck.IsRule)
+	if err != nil {
+		return err
+	}
+	repo := os.DirFS(root)
+	if err := compareFiles(before, after, baseRules, repo, admission); err != nil {
+		return err
+	}
+	var oldConfig []byte
+	if slices.Contains(baseFiles, boundariesPath) {
+		oldConfig, err = git("show", base+":"+boundariesPath)
+		if err != nil {
+			return err
+		}
+	}
+	return checkPGXExceptions(repo, rev, oldConfig, admission)
+}
+
+func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission) error {
+	old, err := pgxExceptions(oldConfig)
+	if err != nil {
+		return fmt.Errorf("%s:%s: %w", rev, boundariesPath, err)
+	}
+	newConfig, err := fs.ReadFile(repo, boundariesPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // No exception was added.
+	}
+	if err != nil {
+		return err
+	}
+	new, err := pgxExceptions(newConfig)
+	if err != nil {
+		return fmt.Errorf("%s: %w", boundariesPath, err)
+	}
+	if err := new.checkShared(repo); err != nil {
+		return fmt.Errorf("%s: %w", boundariesPath, err)
+	}
+	if old != nil { // The change that installs the rule can record its first exemptions.
+		for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline} {
+			for _, glob := range slices.Sorted(maps.Keys(new[section])) {
+				if new[section][glob] > old[section][glob] {
+					name, exact := anchoredPGXPath(glob)
+					if section == pgxBaseline && exact && isNonTestGo(name) && admission.files[name] && old[section][glob] == 0 && new[section][glob] == 1 {
+						imports, err := importsPGX(repo, name)
+						if err != nil {
+							return err
+						}
+						if imports {
+							if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: PR #%d admits %s\n", admission.pr, glob); err != nil {
+								return err
+							}
+							continue
+						}
+					}
+					return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q in %s", boundariesPath, glob, section)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func readRegistry(data []byte) (map[string]bool, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), registryPath, data, 0)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool)
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			values := spec.(*ast.ValueSpec)
+			if len(values.Names) != len(values.Values) {
+				return nil, errors.New("registry constants must each have a string value")
+			}
+			for _, value := range values.Values {
+				literal, ok := value.(*ast.BasicLit)
+				if !ok || literal.Kind != token.STRING {
+					return nil, errors.New("registry constants must be literal strings")
+				}
+				name, err := strconv.Unquote(literal.Value)
+				if err != nil || name == "" || names[name] {
+					return nil, fmt.Errorf("invalid or repeated rule %s", literal.Value)
+				}
+				names[name] = true
+			}
+		}
+	}
+	return names, nil
+}
+
+func compareFiles(before, after baselineFiles, baseRules map[string]bool, repo fs.FS, admission fileAdmission) error {
+	type key struct {
+		tables.BaselineKey
+		writes string
+	}
+	type entry struct {
+		file  string
+		sites int
+	}
+	group := func(files baselineFiles) map[key][]entry {
+		counts := make(map[key][]entry)
+		for file, b := range files {
+			for k, a := range b {
+				id := key{k, strings.Join(a.Writes, ",")}
+				counts[id] = append(counts[id], entry{file, a.Sites})
+			}
+		}
+		for _, entries := range counts {
+			slices.SortFunc(entries, func(a, b entry) int {
+				if a.sites != b.sites {
+					return b.sites - a.sites
+				}
+				return strings.Compare(a.file, b.file)
+			})
+		}
+		return counts
+	}
+	old, new := group(before), group(after)
+	holders := changedHolders{repo: repo, files: admission.files}
+	var findings, admitted []string
+	for k, head := range new {
+		if !baseRules[k.Rule] {
+			continue // A rule can add its first lines only on the change that registers it.
+		}
+		base := old[k]
+		// Use existing allowances for entries that cannot use the PR exception first.
+		// Only a net new line can be admitted, never a higher count on an existing line.
+		extras := len(head) - len(base)
+		var candidates []entry
+		used := 0
+		check := func(line entry, canAdd bool) {
+			if used < len(base) && line.sites <= base[used].sites {
+				used++
+				return
+			}
+			if canAdd && extras > 0 {
+				extras--
+				admitted = append(admitted, fmt.Sprintf("%s: %s %s %s sites=%d writes=%s", line.file, k.Rule, k.Kind, k.Name, line.sites, k.writes))
+				return
+			}
+			location := fmt.Sprintf("%s: %s %s %s writes=%s", line.file, k.Rule, k.Kind, k.Name, k.writes)
+			if used >= len(base) {
+				findings = append(findings, location+": new baseline line")
+			} else {
+				findings = append(findings, fmt.Sprintf("%s: site count rose from %d to %d", location, base[used].sites, line.sites))
+				used++
+			}
+		}
+		for _, line := range head {
+			if extras > 0 && !slices.ContainsFunc(base, func(b entry) bool { return b.file == line.file }) {
+				ok, err := holders.contains(line.file, k.BaselineKey)
+				if err != nil {
+					return err
+				}
+				if ok {
+					candidates = append(candidates, line)
+					continue
+				}
+			}
+			check(line, false)
+		}
+		for _, line := range candidates {
+			check(line, true)
+		}
+	}
+	slices.Sort(findings)
+	if len(findings) != 0 {
+		return errors.New(strings.Join(findings, "\n"))
+	}
+	slices.Sort(admitted)
+	for _, line := range admitted {
+		if _, err := fmt.Fprintf(admission.out, "Dispatch SQL baseline: PR #%d admits %s\n", admission.pr, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -350,7 +350,7 @@ func (n Node) String() string {
 // nodes that name a relation; a caller reads the whole of it when the node it must judge reads
 // no relation at all, as a "CTE Scan" does: a CTE scanned more than once is a side the
 // statement pays for per row of whatever drives it, and its loops are the only place the plan
-// says so (store.TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan).
+// says so.
 func Nodes(t testing.TB, planJSON json.RawMessage) []Node {
 	t.Helper()
 	var nodes []Node

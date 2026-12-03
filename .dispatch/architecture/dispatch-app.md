@@ -10,3 +10,5 @@ paths:
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
 ---
 The app module assembles the Dispatch server and owns the seed commands and tests that need the whole API.
+The server boots without the former document search, session title and embeddings project-key backfills.
+It starts the search coverage recount after the process has joined the registry and started listening, without delaying readiness for the count.

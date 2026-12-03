@@ -8,8 +8,10 @@ retire: >-
   dispatch://INFRA-7378's move that empties store then drops search_coverage_filled under a contract
   line naming that release.
 lifecycle_reason: >-
-  `embedqueue.FillCoverage` (`D/embedqueue/counts.go:387`), run once by `RunCounts` through
-  `fillUnlessFilled` (:504), which writes its row (`markFilled`, :213)
+  `embedqueue.RunCounts` ran a one-time fill until dispatch://INFRA-7373 removed it after
+  confirming its completion row in production
+  (dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8).
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by: []

@@ -430,7 +430,7 @@ func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	states := seedEveryCoverageState(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	requireIssuesCurrent := func(stage string, mains, heads map[string]coverageRow, want int64) {
 		t.Helper()
 		for name, rows := range map[string]map[string]coverageRow{"main's statement": mains, "Coverage's read": heads} {

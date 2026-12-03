@@ -4,61 +4,68 @@ class: entity
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: messages_block_grammar_owed
-      function: block_grammar_owe
-      owner: graph
-      writes:
-        - block_grammar_owed
-    - name: messages_item_blocks_owed
-      function: item_blocks_owe
-      owner: graph
-      writes:
-        - ask_block_state
-        - comment_block_state
-        - message_block_state
-    - name: messages_refs_forms_owed
-      function: refs_forms_owe
-      owner: graph
-      writes:
-        - refs_forms_owed
-    - name: messages_refs_grammar_owed
-      function: refs_grammar_owe
-      owner: graph
-      writes:
-        - refs_grammar_owed
-    - name: messages_search
-      function: messages_search
-      owner: posts
-    - name: messages_search_term_queue
-      function: messages_search_term_queue
-      owner: search
-      writes:
-        - search_term_queue
-    - name: user_agent_thread_dismissed_clear
-      function: user_agent_thread_dismissed_clear
-      owner: asks
-      writes:
-        - user_agent_thread_dismissed
-    - name: user_threads_message
-      function: user_threads_message
-      owner: asks
-      writes:
-        - user_threads
+  - name: messages_block_grammar_owed
+    function: block_grammar_owe
+    owner: graph
+    writes:
+      - block_grammar_owed
+  - name: messages_item_blocks_owed
+    function: item_blocks_owe
+    owner: graph
+    writes:
+      - ask_block_state
+      - comment_block_state
+      - message_block_state
+  - name: messages_refs_forms_owed
+    function: refs_forms_owe
+    owner: graph
+    writes:
+      - refs_forms_owed
+  - name: messages_refs_grammar_owed
+    function: refs_grammar_owe
+    owner: graph
+    writes:
+      - refs_grammar_owed
+  - name: messages_search
+    function: messages_search
+    owner: posts
+  - name: messages_search_items_queue
+    function: messages_search_items_queue
+    owner: search
+    writes:
+      - search_items_queue
+  - name: messages_search_term_queue
+    function: messages_search_term_queue
+    owner: search
+    writes:
+      - search_term_queue
+  - name: user_agent_thread_dismissed_clear
+    function: user_agent_thread_dismissed_clear
+    owner: asks
+    writes:
+      - user_agent_thread_dismissed
+  - name: user_threads_message
+    function: user_threads_message
+    owner: asks
+    writes:
+      - user_threads
 functions:
-    - block_grammar_owe
-    - item_blocks_owe
-    - messages_search
-    - messages_search_term_queue
-    - refs_forms_owe
-    - refs_grammar_owe
-    - search_text
-    - search_vector
-    - user_agent_thread_dismissed_clear
-    - user_threads_login
-    - user_threads_message
-    - user_threads_record
+  - block_grammar_owe
+  - item_blocks_owe
+  - messages_search
+  - messages_search_items_queue
+  - messages_search_term_queue
+  - refs_forms_owe
+  - refs_grammar_owe
+  - search_text
+  - search_vector
+  - user_agent_thread_dismissed_clear
+  - user_threads_login
+  - user_threads_message
+  - user_threads_record
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
       Compare message nodes and scope with their source rows, find addressed roles, and count message
       graph writes.
+written_by: []

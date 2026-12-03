@@ -4,20 +4,22 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: artifact_reviews_content_sha256_insert
-      function: artifact_review_content_sha256_insert
-      owner: documents
-    - name: artifact_reviews_content_sha256_update
-      function: artifact_review_content_sha256_update
-      owner: documents
-    - name: artifact_reviews_event_seq
-      function: artifact_reviews_event_seq
-      owner: documents
-      writes:
-        - artifact_reviews
+  - name: artifact_reviews_content_sha256_insert
+    function: artifact_review_content_sha256_insert
+    owner: documents
+  - name: artifact_reviews_content_sha256_update
+    function: artifact_review_content_sha256_update
+    owner: documents
+  - name: artifact_reviews_event_seq
+    function: artifact_reviews_event_seq
+    owner: documents
+    writes:
+      - artifact_reviews
 functions:
-    - artifact_review_content_sha256_insert
-    - artifact_review_content_sha256_update
-    - artifact_reviews_event_seq
-    - artifact_reviews_own_row
-    - artifact_version_text_sha256
+  - artifact_review_content_sha256_insert
+  - artifact_review_content_sha256_update
+  - artifact_reviews_event_seq
+  - artifact_reviews_own_row
+  - artifact_version_text_sha256
+written_by:
+  - artifact_reviews_event_seq

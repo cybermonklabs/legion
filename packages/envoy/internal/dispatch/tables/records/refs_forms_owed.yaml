@@ -8,3 +8,11 @@ lifecycle_reason: >-
 as_of: refused-under-cut
 triggers: []
 functions: []
+written_by:
+  - refs_forms_owe
+  - refs_forms_owe_deleted
+  - refs_forms_owe_deleted_ask_block_refs
+  - refs_forms_owe_deleted_block_refs
+  - refs_forms_owe_deleted_comment_block_refs
+  - refs_forms_owe_deleted_message_block_refs
+  - refs_forms_owe_version

@@ -31,7 +31,6 @@ func TestEveryRecordLoads(t *testing.T) {
 		{"unknown field", "", "writers: []\n", "field writers not found"},
 		{"unknown class", "class: entity", "class: unknown", "invalid class"},
 		{"unknown lifecycle", "lifecycle: lasting", "lifecycle: unknown", "invalid lifecycle"},
-		{"no retire condition", "lifecycle: lasting", "lifecycle: one-time", "needs a retire condition"},
 		{"backfill with no reason", "class: entity", "class: backfill", "needs a lifecycle_reason"},
 		{"cursor with no reason", "class: entity", "class: cursor", "needs a lifecycle_reason"},
 		{"unknown as_of", "as_of: refused-under-cut", "as_of: unknown", "invalid as_of"},

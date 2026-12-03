@@ -64,6 +64,11 @@ func TestTheCatalogReaderReadsEachCapturedShape(t *testing.T) {
 		result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "all_writes", "sql", sql)}, nil)[1]
 		checkEffects(t, result, nil, []string{"also_truncated", "cte", "deleted", "imported", "inserted", "merged", "truncated", "updated"}, []string{"Channel"})
 	})
+	t.Run("truncate cascade is unreadable", func(t *testing.T) {
+		const sql = `create function truncate_entries() returns void language sql as $$ truncate entries cascade; $$`
+		result := catalogstore.AnalyzeFunctions([]catalogstore.Definition{definition(1, "truncate_entries", "sql", sql)}, nil)[1]
+		wantError(t, result.Err, "unreadable body of truncate_entries: TRUNCATE CASCADE")
+	})
 	t.Run("embedded expressions and constant execute", func(t *testing.T) {
 		const sql = `create function embedded() returns void language plpgsql as $$
 		declare x int[] := array[default_value()];

@@ -601,23 +601,29 @@ func checksumOf(t *testing.T, database *store.Store, table, query string) string
 	return sum
 }
 
-// assertNoOwedWork holds the seeded database to the six counts settle.go's owedWorkCounts
-// leaves at zero, the stale-excerpt count and the document_search fill record included, and to
-// its count of the items owed a search table row (searchItemsOwed), since the test's database
-// carries the search table's queue. A Dispatch server started on a database that answered
-// anything else would rewrite every document's document_search row (queuing each document for
-// the search table again), reindex the documents, rebuild the item blocks, count the tasks
-// again, rewrite the excerpts and write the search table's rows, and a measurement taken across
-// that churn would read two different data sets.
+// assertNoOwedWork checks the settled queues and the trigger-maintained document search rows.
+// A boot that changes those rows would make a before-and-after measurement read different data.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale, docSearchFill, search int
+	var blocks, grammar, items, excerpts, stale, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	var staleSearchDocuments int
+	if err := database.Pool.QueryRow(t.Context(), `
+		with latest as (
+			select distinct on (artifact_id) artifact_id, number, created_at, search
+			from artifact_versions where markdown is not null
+			order by artifact_id, number desc
+		)
+		select count(*) from latest v left join document_search d using (artifact_id)
+		where (d.number, d.created_at, d.search) is distinct from (v.number, v.created_at, v.search)
+	`).Scan(&staleSearchDocuments); err != nil {
+		t.Fatalf("compare document search rows with the latest markdown versions: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -628,7 +634,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
 		{"mentions whose excerpt is older than their document's latest version", stale},
-		{"document_search fills not finished", docSearchFill},
+		{"latest markdown versions missing their document search row or its current vector", staleSearchDocuments},
 		{"items owed a search table row", search},
 	} {
 		if count.value != 0 {

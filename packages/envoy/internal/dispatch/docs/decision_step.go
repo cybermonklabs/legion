@@ -35,7 +35,7 @@ import (
 //     and never from the row.
 //
 // It runs at boot, before the server serves, where only phase 1 runs and a failure stops the boot
-// (Boot), as FillDocumentSearch does: the reader of this release that takes an ask's answer from
+// (Boot): the reader of this release that takes an ask's answer from
 // its node alone - the approval carry's agreement of each ask block with its ask's node
 // (asksAgreeWithTheirNodes, onItsNode) - reads an ask phase 1 has not stated yet as holding no
 // answer, and the release before keeps serving through a roll until this process serves. The boot

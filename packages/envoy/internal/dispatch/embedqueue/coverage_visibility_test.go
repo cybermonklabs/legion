@@ -55,7 +55,7 @@ func TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible(t *tes
 	database := openSmallCoverageCorpus(t)
 	ctx := context.Background()
 	recordOnce(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 
 	url := database.Pool.Config().ConnString()
 	config, err := store.PoolConfig(url)

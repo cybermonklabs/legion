@@ -1,0 +1,14 @@
+table: search_items_fill
+owner: search
+class: backfill
+lifecycle: one-time
+retire: >-
+  Drop under a contract migration after production records the fill complete and no live or
+  rollback release reads or writes this cursor.
+lifecycle_reason: >-
+  The leased initial pass records which searchable item it last processed and whether it finished.
+  The queue worker does not use this row.
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []
