@@ -37,11 +37,10 @@
 # plants the whole list in one world: each right on a ServiceAccount of its own (plant_rights), or
 # each permission through a role of its own on one member (plant_permissions), and holds one run a
 # world to each right's line (want_planted); row bf is two worlds. The rows are in 28 files of
-# operator-token-minters/, by concern, each listing its rows in its header; when the files were cut,
-# a concern over 26 CPU-seconds was split into numbered files of at most that each, a row over it
-# alone in its file. The worlds fence_world, uid_world and uid_follow_world are built once a file's
-# process and copied for each row and item that uses them (world_once). After the world and its
-# helpers, each file's rows run in a process of their own, beside the other files' (run_row_file):
+# operator-token-minters/, by concern, each listing its rows in its header. The worlds fence_world,
+# uid_world and uid_follow_world are built once a file's process and copied for each row and item
+# that uses them (world_once). After the world and its helpers, each file's rows run in a process of
+# their own, beside the other files' (run_row_file):
 #
 #   - test-rows-run-1.sh: the run as a whole: a clean world, each step's witness, the report;
 #   - test-rows-run-2.sh: the run as a whole: pasted text, broken parts, the test's own readings;
@@ -108,8 +107,7 @@ readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 ia
 # The same files longest first, the order their processes start in, so a file started last is not
 # the one the run waits for, and the order --parts prints them in. The figures are the CPU-seconds
 # each row file's rows took under OPERATOR_MINTERS_TEST_SLOTS=1, one process at a time on one node,
-# in Job infra7277-profile-2k5s7's profile of the harness at c202b4d6, where the whole test took
-# 238.5: fence-2 14.7, admission-4 13.4, admission-2 11.2, run-2
+# where the whole test took 238.5: fence-2 14.7, admission-4 13.4, admission-2 11.2, run-2
 # 10.8, iam-1 10.2, pool-2 9.6, run-1 9.4, pool-1 9.2, iam-5 9.2, iam-3 9.1, iam-6 8.8, fence-1 8.8,
 # pool-3 8.6, rbac-2 8.5, rbac-3 8.1, iam-2 8.1, iam-7 7.8, code 7.8, fence-3 7.6, rbac-4 7.5,
 # iam-4 7.5, admission-3 7.4, rbac-1 7.3, admission-5 7.3, rbac-5 6.9, admission-1 4.6, fence-4
@@ -1025,7 +1023,7 @@ fail() {
 # that is empty or holds a character special in a basic regular expression. The grep reads the
 # output whole from a here-string, never a pipe into grep -q: under pipefail grep stops at its first
 # match, and a long output's next write then fails the pipeline with SIGPIPE, reading a line that is
-# there as one that is not (a row failed so under load on 2026-11-21).
+# there as one that is not.
 has_line() {
   if [[ $1 == *$'\n'* || $1 == *[![:ascii:]]* ]]; then
     grep -qxF -- "$1" <<<"$output"
