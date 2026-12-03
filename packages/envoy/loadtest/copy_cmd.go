@@ -29,6 +29,7 @@ type copyOptions struct {
 	Candidates       int
 	ScrubSeed        uint64
 	CheckTargetOnly  bool
+	CheckComplete    bool
 	ProbeProjects    bool
 	ProbeNonce       string
 	Rank             bool
@@ -55,7 +56,9 @@ var copyAfterScrubHook func(ctx context.Context, database *store.Store, rec *cop
 
 // copyDatabase is the copy's one core (Part B step 1). It ALWAYS runs target.guard before any
 // write, migration, or mutation. Under opts.CheckTargetOnly (-check-target) it returns right
-// after the guard passes without writing anything.
+// after the guard passes without writing anything, and under opts.CheckComplete (-check-complete)
+// it returns the completeness check of opts.CopyID's public.loadtest_copy_progress rows, writing
+// nothing either.
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
 	if target == nil {
 		return nil, errors.New("copyDatabase requires a non-nil target")
@@ -99,6 +102,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	if database == nil {
 		return nil, errors.New("copyDatabase cannot run past the guard without a database connection")
+	}
+	if opts.CheckComplete {
+		return nil, checkCopyComplete(ctx, database, opts.CopyID, logger)
 	}
 	if opts.ProbeProjects {
 		return runCopyProbeProjects(ctx, database, opts, logger)
@@ -385,6 +391,7 @@ type copyCLIConfig struct {
 	dsnFile          string
 	target           string
 	checkTarget      bool
+	checkComplete    bool
 	instance         string
 	prodAddress      string
 	instancePrefix   string
@@ -415,6 +422,7 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs.StringVar(&cfg.dsnFile, "dsn-file", "", "file holding the target Postgres DSN (required)")
 	fs.StringVar(&cfg.target, "target", "cloudsql", "target kind: cloudsql or incluster")
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
+	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.StringVar(&cfg.instance, "instance", "", "Cloud SQL clone instance name (required for -target cloudsql)")
 	fs.StringVar(&cfg.prodAddress, "prod-address", "", "production Cloud SQL IP address the guard must refuse as the DSN host (required for -target cloudsql)")
 	fs.StringVar(&cfg.instancePrefix, "instance-prefix", "", "required Cloud SQL clone instance name prefix (required for -target cloudsql)")
@@ -473,6 +481,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		Candidates:      cfg.candidates,
 		ScrubSeed:       cfg.scrubSeed,
 		CheckTargetOnly: cfg.checkTarget,
+		CheckComplete:   cfg.checkComplete,
 		ProbeProjects:   cfg.probeProjects,
 		ProbeNonce:      strings.TrimSpace(cfg.probeNonce),
 		Rank:            cfg.rank,
@@ -486,6 +495,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	if cfg.checkTarget {
 		modeCount++
 	}
+	if cfg.checkComplete {
+		modeCount++
+	}
 	if cfg.probeProjects {
 		modeCount++
 	}
@@ -493,10 +505,16 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		modeCount++
 	}
 	if modeCount > 1 {
-		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -probe-projects, or -rank")
+		return nil, copyOptions{}, errors.New("pass at most one of -check-target, -check-complete, -probe-projects, or -rank")
 	}
 
 	if cfg.checkTarget {
+		return target, opts, nil
+	}
+	if cfg.checkComplete {
+		if opts.CopyID == "" {
+			return nil, copyOptions{}, errors.New("-copy-id is required for -check-complete")
+		}
 		return target, opts, nil
 	}
 	if cfg.probeProjects || cfg.rank {

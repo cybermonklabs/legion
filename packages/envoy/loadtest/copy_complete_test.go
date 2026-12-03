@@ -1,0 +1,106 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// TestCheckCompletePassesAFinishedCopy runs a whole small copy, then `loadgen copy -check-complete`
+// on its copy id (through copyDatabase, so the target guard runs first) and finds it complete.
+func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "DONE", 3)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID: "done-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CheckComplete: true, CopyID: "done-copy",
+	}); err != nil {
+		t.Fatalf("copy -check-complete on a finished copy = %v, want nil", err)
+	}
+}
+
+// TestCheckCompleteRefusesACopyStoppedPartWay stops a copy after a few replicate steps (the resume
+// test's StopAfterSteps) and finds -check-complete refuse it, naming the first table and replica
+// the copy did not reach -- a table and replica that genuinely has no replicate row.
+func TestCheckCompleteRefusesACopyStoppedPartWay(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeResumeCopySource(t, database)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID: "stopped-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40,
+	}); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the stopped copy ended with %v, want errCopyStopped", err)
+	}
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CheckComplete: true, CopyID: "stopped-copy",
+	})
+	if err == nil {
+		t.Fatal("copy -check-complete on a copy stopped part way = nil, want refusal")
+	}
+	m := regexp.MustCompile(`table "(.+?)" replica (\d+) is not copied`).FindStringSubmatch(err.Error())
+	if m == nil {
+		t.Fatalf("stopped-copy refusal = %v, want it to name the first undone table and replica", err)
+	}
+	namedTable := m[1]
+	namedReplica, convErr := strconv.Atoi(m[2])
+	if convErr != nil {
+		t.Fatal(convErr)
+	}
+	var copied bool
+	if e := database.Pool.QueryRow(ctx, `select exists (select 1 from public.loadtest_copy_progress
+		where copy_id = 'stopped-copy' and step = 'replicate' and table_name = $1 and replica = $2)`,
+		namedTable, namedReplica).Scan(&copied); e != nil {
+		t.Fatal(e)
+	}
+	if copied {
+		t.Errorf("the refusal named table %q replica %d, but the stopped copy did copy it", namedTable, namedReplica)
+	}
+}
+
+// TestCheckCompleteRefusesAForeignCopyID makes one finished copy, then -check-complete on another
+// copy id is refused for holding no rows of public.loadtest_copy_progress.
+func TestCheckCompleteRefusesAForeignCopyID(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "OWNED", 3)
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CopyID: "owned-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CheckComplete: true, CopyID: "someone-elses-copy",
+	})
+	if err == nil {
+		t.Fatal("copy -check-complete on a foreign copy id = nil, want refusal")
+	}
+	if !strings.Contains(err.Error(), "holds no row") {
+		t.Errorf("foreign copy id refusal = %v, want it to name that the copy id holds no rows", err)
+	}
+}
+
+// TestCheckCompleteRefusesADatabaseWithNoProgressTable finds -check-complete refuse a clone that was
+// never copied: it holds no public.loadtest_copy_progress table at all.
+func TestCheckCompleteRefusesADatabaseWithNoProgressTable(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		CheckComplete: true, CopyID: "any-copy",
+	})
+	if err == nil {
+		t.Fatal("copy -check-complete on a database with no progress table = nil, want refusal")
+	}
+	if !strings.Contains(err.Error(), "no public.loadtest_copy_progress table") {
+		t.Errorf("no-progress-table refusal = %v, want it to name the missing table", err)
+	}
+}
