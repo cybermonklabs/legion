@@ -76,8 +76,7 @@ export const realStackReasons: Record<string, string> = {
   "artifact-dry-run.e2e.ts":
     "runs the real `dispatch artifact` with `--dry-run` and without against the server over every text an upload refuses for the text alone, and compares the two answers with what the server stored",
   "artifacts.e2e.ts": "uploads, version compare, document sockets and a 503 refetch",
-  "ask-blocks.e2e.ts":
-    "decision answers the server records, and pastes in the live document editor",
+  "ask-blocks.e2e.ts": "decision answers the server records",
   "ask-concurrent-edit.e2e.ts": "two editors crossing in one `/ws/doc` room",
   "ask-part-references.e2e.ts": "the reference and backlink index the server builds from the write",
   "asked-of-cli.e2e.ts":
@@ -95,6 +94,8 @@ export const realStackReasons: Record<string, string> = {
   "broker-approval.e2e.ts":
     "decisions made on the real broker, with sign-in and cross-origin refusals",
   "btw.e2e.ts": "delivery modes and sends asserted against the fake Envoy",
+  "build-typing.e2e.ts":
+    "its row types into the live document editor and reads back the markdown the server stored",
   "claim-refilling.e2e.ts": "the claim's lapse is the server's judgement against the agent list",
   "claim-unresponsive.e2e.ts":
     "unresponsive, takeable and a second agent's refusal are server decisions",
@@ -177,11 +178,15 @@ export const realStackReasons: Record<string, string> = {
   "inbox-mark-all.e2e.ts": "mark-all is a server write, including its refusal",
   "inbox-pane-scroll.e2e.ts":
     "every row draws the document in its live room; another session's edit, a reply and an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh the reads it holds; an approval row reads the version the server names latest against the approval it is marked against",
+  "inbox-quoted-range.e2e.ts":
+    "the pane draws each document from its live room with the comment's mark lit in it, and the anchor the server orphans when another session deletes the quoted words is what the pane falls back to",
   "inbox-read-state.e2e.ts": "reading writes the read mark and the row is re-read",
   "inbox-reading-pane.e2e.ts":
     "the answer is a write; approval is the server's computation; the withdrawal is the server's",
   "inbox-stability.e2e.ts":
     "rows move because writes land elsewhere and arrive live under the reader's hand",
+  "inbox-thread-order.e2e.ts":
+    "the test seeds comment, message and ask replies and read marks on the server, then drives the Inbox over its live thread list and reply reads, which no committed recording holds",
   "inbox-thread-pane.e2e.ts":
     "opens the document's live room; the reply is delivered and re-read; the session's turn comes from the relay",
   "inbox-threads.e2e.ts":
@@ -338,7 +343,7 @@ export const realStackReasons: Record<string, string> = {
   "task-items.e2e.ts": "asserts inside the live document editor",
   "text-typed-blocks.e2e.ts": "the live document editor, including typing a new option",
   "threads-order.e2e.ts":
-    "two live documents, each with its own room; the margin sits on the live document",
+    "two live documents, each with its own room; the margin sits on the live document; the reading pane draws the anchored comment thread inside its document's live room, which the stub layer does not serve",
   "threads.e2e.ts":
     "replies, resolve and reopen, edits, retractions and suggestion accepts, all server writes",
   "typed-block-content-rule.e2e.ts": "pastes into the live document editor",
@@ -354,7 +359,7 @@ export const realStackReasons: Record<string, string> = {
   "writes.e2e.ts":
     "a failed pin's retry, one comment from a double Submit, and a pin removed from Pinned",
   "writing-surfaces.e2e.ts":
-    "it walks every covered writing box, the document's live editor and the agent live conversation among them, and each delivering box's row is read back from the write the server stored and the frame the fake Envoy listener took",
+    "it walks every covered writing box, the document's live editor and the agent live conversation among them, but the ones whose answer goes by the bus (`BUS_BOXES`), which answer-parties.bus.e2e.ts walks, and each delivering box's row is read back from the write the server stored and the frame the fake Envoy listener took",
 };
 
 /** The directories under `e2e/` that hold no spec file: `node_modules`, as Playwright's own

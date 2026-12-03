@@ -267,10 +267,11 @@ func (r *Registry) planInterest(ctx context.Context, sessionID string, requested
 		return InterestPlan{}, err
 	}
 	return InterestPlan{
-		Roles:    roles,
-		Topics:   MergedTopics(sessionID, roles, cur.Topics, requested),
-		Revision: revision,
-		read:     read,
+		Roles:      roles,
+		Topics:     MergedTopics(sessionID, roles, cur.Topics, requested),
+		Revision:   revision,
+		WasStopped: cur.Stopped,
+		read:       read,
 	}, nil
 }
 
@@ -479,6 +480,10 @@ func createInterest(ctx context.Context, kv bus.KeyValue, sessionID string, valu
 // session runs, so for it the stored value stands: a role claim carries the claiming listener's
 // machine id and no directory (SetRoleWithPrevious), and claiming a role must not clear the
 // row's Cwd.
+//
+// A stopped row (Interest.Stopped) is merged into as any other, so a session that resumes gets
+// its subscriptions back without naming them. The row names the listener the write came
+// through again and clears the mark, since a session that registers or claims is no longer stopped.
 func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan InterestPlan) (Interest, error) {
 	if getErr != nil && !errors.Is(getErr, nats.ErrKeyNotFound) && !errors.Is(getErr, ErrMalformedInterest) {
 		return Interest{}, getErr
@@ -490,6 +495,7 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 	item.MachineID = first(requested.MachineID, cur.MachineID)
 	item.Dir = first(requested.Dir, cur.Dir)
 	item.UpdatedAt = now
+	item.Stopped = false
 	item.SessionID = requested.SessionID
 	stored := item.Topics
 	if len(plan.Withheld) > 0 {
@@ -881,7 +887,10 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 			}
 			continue
 		}
-		item.UpdatedAt = r.now().UnixMilli()
+		// A partial unsubscribe does not extend the life of a stopped row.
+		if !item.Stopped {
+			item.UpdatedAt = r.now().UnixMilli()
+		}
 		buf, err := json.Marshal(item)
 		if err != nil {
 			return err

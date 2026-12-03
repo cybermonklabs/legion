@@ -19,6 +19,14 @@ body: |-
     Dispatch's intakes, taking over from a process that died, could lose one answer the same way
     and take the work over past the 17 s they promise; a take-over's request lost with its
     connection now ends at the reconnect and is sent again at once, within the take-over's bounds.
+    The client writes the lines of its connection's events on a
+    goroutine of their own, so a lost request's failure waits for no log write of a disconnect or
+    a reconnect. A line that an event's own work writes can come before that event's line: the
+    reconnect's work before `envoy nats reconnected`, the disconnect hooks before `envoy nats
+    disconnected`, and the recovery a close starts before `envoy nats connection closed`. Each
+    connection's writer holds at most 1,024 lines; it drops the lines past that bound and, once it
+    has written the lines it held, writes one WARN, `envoy nats connection lines dropped at the
+    writer's bound`, that names the connection and counts the lines it dropped.
 time: 2026-11-14T23:49:48.000000000Z
 custom:
     Issue: pr2404

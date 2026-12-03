@@ -1171,7 +1171,7 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 	t.Run("by the next decision's repair", func(t *testing.T) {
 		h, stops := failedStop(t)
 
-		h.must(pauseStop(h.token, 7)) // the row's retry, which finds the claim suspended already
+		h.must(pauseStop(h.token, 7))
 
 		calls := stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}}, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 		if calls[1].claim.State != StateSuspended {
@@ -1352,7 +1352,7 @@ func TestAResumeWhileAPauseStopsRuntimeCallRunsStillWritesTheStop(t *testing.T) 
 			flag.set(7)
 			if tc.task {
 				h.must(RequestDeliver{Claim: h.token, Task: "address the review"})
-				h.wantPrompts(1) // the reach's own task alone; this one waits for the resume
+				h.wantPrompts(1)
 			}
 
 			stopped := make(chan error, 1)

@@ -50,6 +50,7 @@ func TestAnUpdateOfAConsumerTheStreamDoesNotHoldIsRefusedAndCreatesNothing(t *te
 // as soon as it reads ErrPublishDenied (retryHeld), so the durable's consumer lease is released
 // then, rather than held while each try waits out its bound.
 func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	const stream, durable, filter = "ENVOY_DENIED_UPDATES", "denied", "denied.updates.>"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>")

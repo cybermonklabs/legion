@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -118,8 +117,9 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 // applies an intake.PullRequestMergeability fact: GitHub's lazily computed mergeability, its own
 // merge state for the head, the base it names - this read is the one that records the base, both
 // for a pull request whose record has none and as the answer to a push onto its base, which
-// GitHub recomputed the mergeability for and sent no event about - and the moment the answer was
-// in hand (intake.PullRequestMergeability.ReadAt).
+// GitHub recomputed the mergeability for and sent no event about - the base commit it names, which
+// the workflow logs with the read and records nowhere (intake.PullRequestMergeability.BaseSHA),
+// and the moment the answer was in hand (intake.PullRequestMergeability.ReadAt).
 //
 // A read GitHub answered `mergeable: false` (record.MergeabilityConflicting) also reads the base's
 // rules for its required status checks (readBaseRules), with github, the implement App's client
@@ -192,7 +192,7 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 		}
 	}
 	base, mergeable, state := pull.Base.Ref, pull.mergeability(), pull.mergeState()
-	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, HeadSHA: pull.Head.SHA,
+	fact := intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, Base: base, BaseSHA: pull.Base.SHA, HeadSHA: pull.Head.SHA,
 		Mergeable: mergeable, MergeState: state, ReviewsRequested: pull.reviewsRequested(), ReadAt: readAt}
 	if pull.batch != nil {
 		fact.HeadChecks = pull.batch.checks
@@ -208,8 +208,9 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 	return fact, err
 }
 
-// A confirmation can find a reviewer already done. Check the reviewer row before using
-// the whole GraphQL answer, so an active testing or review round needs no extra GitHub call.
+// A confirmation can find a reviewer already done. Check the reviewer's row now (record.PhaseRowOf)
+// before using the whole GraphQL answer, so an active testing or review round needs no extra GitHub
+// call. An issue with no reviewer's row reads the zero row, which reviewed no head.
 func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var needed bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -222,12 +223,8 @@ func (w *workflowRuntime) conflictingReviewNeedsRollup(ctx context.Context, pr r
 			return err
 		}
 		pr.ConflictingHead = pr.HeadSHA
-		for _, row := range rows {
-			if row.Role == claim.RoleReviewer {
-				needed = classify.ReviewedConflictingHead(&row, &pr)
-				break
-			}
-		}
+		reviewer := record.PhaseRowOf(rows, claim.RoleReviewer)
+		needed = classify.ReviewedConflictingHead(&reviewer, &pr)
 		return nil
 	})
 	return needed, err
@@ -438,37 +435,24 @@ func (w *workflowRuntime) heardSpelling(repo string) string {
 	return repo
 }
 
-// openPullRequestOn is the open pull request of repo on branch (GET
-// /pulls?head=<owner>:<branch>&state=open), and whether there is one. The list's filter is not
-// taken on trust: a listed pull request counts only when its head.ref is branch, the same identity
-// the webhook path reads (intake's decodePullRequest takes head_ref alone), whichever repository
-// the head lives in. The workflow keeps one pull request per branch and assumes one is open at a
-// time, so of two it takes the first GitHub lists.
+// openPullRequestOn is the open pull request of repo on branch, and whether there is one, as
+// githubrest.Client.OpenPullRequestOn reads it: a listed pull request counts only when its head is
+// the issue's branch in the pull request's own base repository.
 //
 // The repository GitHub serves the recorded one under is what this reads, addresses and filters
 // on (repositories.serving): after a transfer the record keeps the old name, and the head filter
 // names an owner, so a listing made under the recorded name would ask the wrong installation for
 // heads of an owner that holds none and find no pull request at all — which the caller reports as
 // a pull request that has gone missing.
-func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repo, branch string) (githubPullRequest, bool, error) {
+func (w *workflowRuntime) openPullRequestOn(ctx context.Context, repo, branch string) (githubrest.PullRequest, bool, error) {
 	recorded, err := ghrepo.Parse("the issue's repository", repo)
 	if err != nil {
-		return githubPullRequest{}, false, err
+		return githubrest.PullRequest{}, false, err
 	}
 	repository := w.repositories.serving(recorded)
 	github, err := implementClient(ctx, w.tokens, w.githubAPI, repository)
 	if err != nil {
-		return githubPullRequest{}, false, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+		return githubrest.PullRequest{}, false, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 	}
-	var pulls []githubPullRequest
-	query := url.Values{"head": {repository.Owner() + ":" + branch}, "state": {"open"}}
-	if err := github.Get(ctx, "/pulls?"+query.Encode(), &pulls); err != nil {
-		return githubPullRequest{}, false, err
-	}
-	for _, pull := range pulls {
-		if pull.Head.Ref == branch {
-			return pull, true, nil
-		}
-	}
-	return githubPullRequest{}, false, nil
+	return github.OpenPullRequestOn(ctx, repository.Owner(), branch)
 }

@@ -201,17 +201,19 @@ var stepRecordsSeven = []stepWant{
 // count of starts of each step that ran. With the daemon stopped, the operator's way back runs as
 // the roll forward's header carries it (internal/textcheck holds it to docs/kubernetes.md), and
 // every outbox row and every count stands after it as it stood before. The earlier release came
-// before the owner's plan too, so the rollback also takes the way back of the plan's migration
-// (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its task would stand
-// at implementing while the earlier release moves the issue to testing. The earlier release's move
-// is then written as the rows this release reads of it: the issue in testing, and the tester's
-// entry raised again with its last handoff cleared; none of that release's deliveries stands in
-// the store. The newer image boots, its Migrate applying the roll forward and the plan's migration
-// again, which leaves the issue with no plan rows, so it walks today's line. The walk ends at done,
-// and the read holds the implementer's run that the earlier release ended stopped at the moment
-// the way back kept, under the id its start wrote, the tester's run that release started as a
-// record of its own at the next count, started when its entry was raised, and the tester's run
-// this release counted under its own id.
+// before the owner's plan and the outbox kinds too, so the rollback also takes the outbox kinds'
+// way back first, which writes the outbox's kind check again in place of its foreign key, and then
+// the way back of the plan's migration and of the later migrations of its tables, the task copies'
+// first of those (rollBackOwnersPlans), which drops the issue's plan rows: kept, the place of its
+// task would stand at implementing while the earlier release moves the issue to testing. The
+// earlier release's move is then written as the rows this release reads of it: the issue in
+// testing, and the tester's entry raised again with its last handoff cleared; none of that
+// release's deliveries stands in the store. The newer image boots, its Migrate applying the roll
+// forward and those migrations again, which leaves the issue with no plan rows, so it walks today's
+// line. The walk ends at done, and the read holds the implementer's run that the earlier release
+// ended stopped at the moment the way back kept, under the id its start wrote, the tester's run
+// that release started as a record of its own at the next count, started when its entry was
+// raised, and the tester's run this release counted under its own id.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -390,17 +392,29 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // ends its header (migrations.WayBack), with <PROJECT> the run's project. A rollback of the
 // release whose owner's plan picks the steps to any release before it takes that way back too
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
-// the plan's tables and columns, so the roll forward creates them again empty. The way back of the
-// givers of a plan version, in the header of the migration whose name ends
-// _plan_earlier_givers.up.sql, runs too, here before it (the guide allows either order), so the
-// roll forward adds its column again to the table it creates.
+// the plan's tables and columns, so the roll forward creates them again empty. The ways back of
+// the later migrations of those tables run too, newest first as their migrations' headers give
+// them, before it, and before them all runs the way back of the outbox kinds, in the header of the
+// migration whose name ends _outbox_kinds.up.sql, which drops the outbox's foreign key to
+// outbox_kinds, writes outbox_kind_check again from the table's rows, and drops the table and
+// deletes its version row: that migration stands above the task copies', whose way back writes the
+// check again, and run while the outbox kinds' version stayed recorded, that way back would leave
+// the check and the foreign key together. Then the task copies', in the header of the one whose
+// name ends _task_copies.up.sql, which drops plan_tasks.branch, plan_tasks.join_conflicts and
+// plan_branches and deletes its version row; then the name of each step's agent, in the header of
+// the one whose name ends _plan_step_agent.up.sql, which drops plan_steps.agent and deletes its
+// version row; and then the givers of a plan version's, in the header of the one whose name ends
+// _plan_earlier_givers.up.sql. So the roll forward adds their columns and table again to the
+// tables it creates, which this release reads, and puts the outbox kinds' table and foreign key
+// back: left standing, a version row would keep its migration from running again, and every read
+// of the plan rows would fail.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
 	r.t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		r.t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			r.t.Fatalf("no embedded migration ends %s", suffix)
@@ -413,21 +427,23 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 	}
 }
 
-// The record of a member of a tree: a child's acceptance is the work of the architect that owns
-// the child when its step starts, so the record of its step 5 names that architect, with the
-// session its claim holds and the model that answered it last. The child stands in reviewing under
-// the walk's root, on a pull request of its own; a person's approval moves it to accepting.
+// The record of a member of a tree: a child's acceptance is the work of the child's own architect,
+// the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
+// its step 5 names that architect, with the session its claim holds and the model that answered it
+// last. The child stands in reviewing under the walk's root, on a pull request of its own; a
+// person's approval moves it to accepting.
 //   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
 //     relaunches. It signs the child off through its own route while its last answer waits on its
 //     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
 //     request: the request waited for the child architect's stream, which the record names.
-//   - The control: the child's own architect was never started, so it holds no role, the tree's
-//     architect owns the child, and it signs the child off.
-func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
+//   - The child's own architect was never started, so it holds no role. The record still names it,
+//     with no session and no model, since it has no claim to read them from, and the tree's
+//     architect, which keeps its sign_off, signs the child off.
+func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	acceptance := func(r *stepRecordsRig, child string, agent claim.Token, session, model string) {
 		r.t.Helper()
-		r.waitStepsOf(child, "the child's acceptance as its owning architect's", func(read stepRecordsRead) error {
+		r.waitStepsOf(child, "the child's acceptance as its own architect's", func(read stepRecordsRead) error {
 			got := read.find("step", 5, 1)
 			switch {
 			case got.ID == "":
@@ -467,12 +483,11 @@ func TestAChildsAcceptanceRecordNamesItsOwningArchitect(t *testing.T) {
 		r.waitPhaseOf(child, phase.Retro)
 		acceptance(r, child, own, architect.session, "stand-in/child-architect-second")
 	})
-	t.Run("control: the child's own architect was never started", func(t *testing.T) {
+	t.Run("the child's own architect was never started", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		child := r.childInAccepting()
 		r.signOff(child)
-		architect := r.worker(claim.RoleArchitect)
-		acceptance(r, child, r.token(claim.RoleArchitect), architect.session, stepRecordsModel)
+		acceptance(r, child, r.tokenOf(child, claim.RoleArchitect), "", "")
 	})
 }
 
@@ -519,17 +534,28 @@ func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 }
 
 // The record of the architect's own step: a move back out of accepting ends the acceptance, the
-// step of the architect that owns the child (the tree's: the child's own was never started), as
-// its sign-off does, so its record names the model whose answer the
-// architect's stream read ahead of the request, though the claim's machine has not decided that
-// answer yet when the request arrives (heldRequest). The architect answers with one model and then
-// with another, and the child's acceptance ends failed, back at implementing, with the architect's
-// session and the second model.
+// step of the child's own architect, the owner of its acceptance (record.OwnerClaim), as its
+// sign-off does, so its record names the model whose answer the owner's stream read ahead of the
+// request, though the claim's machine has not decided that answer yet when the request arrives
+// (heldRequest). The child's own architect holds its role: a launch an earlier daemon began, which
+// the boot relaunches. It answers with one model and then with another, and the child's
+// acceptance ends failed, back at implementing, with its session and the second model.
 func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
-	child := r.childInAccepting()
-	architect := r.worker(claim.RoleArchitect)
+	child, number := r.seedChildInReviewing()
+	own := r.tokenOf(child, claim.RoleArchitect)
+	if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
+		Token: own, Project: r.project, Tree: r.key, Issue: child, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+	}); err != nil {
+		t.Fatalf("record the unfinished launch of %s's own architect: %v", child, err)
+	}
+	writePrompt(t, r.cfg, own)
+	r.restart()
+	architect := r.workerOf(child, claim.RoleArchitect)
+	r.publishReview(number, "APPROVED")
+	r.waitPhaseOf(child, phase.Accepting)
 	architect.model = "stand-in/architect-first"
 	architect.answer()
 	architect.send(shimwire.AgentStart{})
@@ -538,17 +564,16 @@ func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *test
 	if status, body := r.heldRequest(architect, "stand-in/architect-second", "/legion/v1/phase/backward", map[string]any{
 		"grantId": grant, "issue": child, "to": "implementing", "reason": "the acceptance found a gap",
 	}); status != http.StatusOK {
-		t.Fatalf("the tree architect's move back of %s = %d %s, want 200", child, status, body)
+		t.Fatalf("the move back of %s by its own architect = %d %s, want 200", child, status, body)
 	}
 	r.waitPhaseOf(child, phase.Implementing)
-	tree := r.token(claim.RoleArchitect)
 	r.waitStepsOf(child, "the acceptance the architect moved back", func(read stepRecordsRead) error {
 		switch got := read.find("step", 5, 1); {
 		case got.ID == "" || got.EndedAt == nil || got.Result != "failed" || got.ReturnedTo == nil || *got.ReturnedTo != 2:
 			return fmt.Errorf("the acceptance of %s is %+v, want it ended failed, returned to step 2", child, got)
-		case got.Agent != string(tree) || got.Session != architect.session || got.Model != "stand-in/architect-second":
+		case got.Agent != string(own) || got.Session != architect.session || got.Model != "stand-in/architect-second":
 			return fmt.Errorf("the acceptance of %s names agent %q, session %q and model %q; want %s, %s and the model that answered last, stand-in/architect-second",
-				child, got.Agent, got.Session, got.Model, tree, architect.session)
+				child, got.Agent, got.Session, got.Model, own, architect.session)
 		}
 		return nil
 	})

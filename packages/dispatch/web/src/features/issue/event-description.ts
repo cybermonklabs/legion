@@ -1,10 +1,10 @@
-import {
-  type BlockInvalidEventPayload,
-  type CommentDeliveryEventPayload,
-  DELETED_POST_DELIVERY_ERROR,
-  type IssueEventPayload,
-  type MessageDeliveryEventPayload,
+import type {
+  BlockInvalidEventPayload,
+  CommentDeliveryEventPayload,
+  IssueEventPayload,
+  MessageDeliveryEventPayload,
 } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
@@ -118,6 +118,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Default assignee updated: ${event.payload.project} → ${event.payload.assignee}`;
     case "settings.architecture_source.updated":
       return `${event.payload.deleted ? "Architecture source removed" : "Architecture source updated"}: ${event.payload.source.repo}`;
+    case "settings.spec_source.updated":
+      return `${event.payload.deleted ? "Spec source removed" : "Spec source updated"}: ${event.payload.source.repo}`;
     // An event retained from before a project had several sources names no repository and
     // keeps its original wording.
     case "architecture.synced": {
@@ -142,6 +144,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "project.controller_changed":
+      return event.payload.session === null ? "Controller cleared" : "Controller registered";
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":

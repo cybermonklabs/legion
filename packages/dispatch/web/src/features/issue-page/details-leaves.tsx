@@ -1,7 +1,8 @@
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { pageInkText, pageMutedText, pageQuietText, pageRowBorder } from "../../theme/classes";
+import { pageRowBorder } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { statusGlyph } from "./issue-status";
@@ -158,8 +159,8 @@ function ShowMore({
 
 /** The words of Show more, the list's and the history's: "Show more" and `count`, the node drawn
  *  for how many entries are left, " (25 left)". They are one child of the control, so the space
- *  before the count holds where every button is a flex box (`styles.css`, below 1280 px), which
- *  drops a space between two of its children. */
+ *  before the count holds below 1280 px where a pointer of the device is coarse. There
+ *  `styles.css` makes the button a flex box, which drops a space between two of its children. */
 export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
   return (
     <span>

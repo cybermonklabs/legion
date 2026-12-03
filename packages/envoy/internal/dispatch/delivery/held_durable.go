@@ -56,8 +56,6 @@ const (
 	intakeHoldMargin = 2 * time.Second
 )
 
-// intakeHoldName names the hold a process delivers from durable under. Its token records what the
-// next holder needs (intakeHoldToken).
 func intakeHoldName(durable string) string { return "delivery-intake-" + durable }
 
 // intakeHoldToken is what an intake's hold records as its token:
@@ -79,7 +77,6 @@ type intakeHoldToken struct {
 	start   uint64
 }
 
-// intakeHoldTokenStart separates an intake hold token's subject from its start.
 const intakeHoldTokenStart = " start="
 
 func (t intakeHoldToken) String() string {
@@ -89,7 +86,6 @@ func (t intakeHoldToken) String() string {
 	return t.subject + intakeHoldTokenStart + strconv.FormatUint(t.start, 10)
 }
 
-// parseIntakeHoldToken reads the token a hold's row records (intakeHoldToken).
 func parseIntakeHoldToken(token string) intakeHoldToken {
 	subject, start, found := strings.Cut(token, intakeHoldTokenStart)
 	if !found {
@@ -234,6 +230,13 @@ type heldDurable struct {
 	// floor of the durable a take-over kept, and then the sequence after the ack floor each check
 	// reads of it (bus.AckFloor). It is 0 until this intake first binds the durable.
 	resumeAt uint64
+	// subscribing, when not nil, is the owner's callback for each subscription subscribe makes: it
+	// runs before the subscription is sent, so before the server can deliver it a message, and the
+	// owner starts again there what it keeps for one subscription. The subscription before it was
+	// stopped by then, and handed back or dropped what still waited on its keys (StopDelivering).
+	// The two intakes of this package set none; a held durable outside it names one
+	// (NewHeldDurable).
+	subscribing func()
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
 	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The

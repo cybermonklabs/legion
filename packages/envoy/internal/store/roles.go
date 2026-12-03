@@ -209,6 +209,12 @@ type roleScanSeams struct {
 	// noticed is called on the scan's goroutine when the scan first takes run n, while it is in
 	// progress, for one the connection left its server or reconnected during.
 	noticed func(run int)
+	// deadline replaces roleClaimScanDeadline, for this package's own tests alone: the rows that
+	// hold what the deadline does wait it out on the real clock, so at 70 s the eight rows of
+	// TestARoleClaimScanThatNeverCompletesFailsTheStart took 145 s of an envoy-go-race leg. They
+	// set a fifth of it (scanDeadline, role_claim_scan_test.go) and prove the same bound: what the
+	// scan ends at is the deadline it was built with. The zero value keeps the production one.
+	deadline time.Duration
 }
 
 // The role claim scan's bounds (scanRoleClaims). roleClaimScanRuns is the most runs it makes.
@@ -287,15 +293,19 @@ func scanRoleClaims(conn *nats.Conn, kv bus.KeyValue, idle time.Duration, log *s
 	if seams.watch != nil {
 		kv = seams.watch(kv)
 	}
+	deadline := roleClaimScanDeadline
+	if seams.deadline > 0 {
+		deadline = seams.deadline
+	}
 	// The notices are followed before the first reading, so no change between the two is missed.
 	changes, unfollow := followConn(conn)
 	defer unfollow()
 	stop := make(chan struct{})
 	defer close(stop)
-	scan := &roleClaimScan{kv: kv, idle: idle, log: log, seams: seams, readings: readConn(conn, stop), changes: changes}
+	scan := &roleClaimScan{kv: kv, idle: idle, log: log, seams: seams, bound: deadline, readings: readConn(conn, stop), changes: changes}
 	before := <-scan.readings
 	scan.started = time.Now()
-	scan.deadline = scan.started.Add(roleClaimScanDeadline)
+	scan.deadline = scan.started.Add(deadline)
 	for n := 1; ; n++ {
 		run, err := scan.run(n, before)
 		if err != nil {
@@ -350,9 +360,13 @@ type roleClaimScan struct {
 	readings <-chan connReading
 	// changes is what the connection's own notices of its status have said (followConn).
 	changes *connChanges
-	// started is the first run's start: the scan's one clock read for its bounds.
+	// started is the first run's start: the scan's one clock read for its bounds. bound is how
+	// long after it the deadline lies, roleClaimScanDeadline unless this package's tests replaced
+	// it (roleScanSeams.deadline), and what every error of the deadline names, so the error says
+	// the bound the scan held rather than one it did not.
 	started time.Time
-	// deadline is roleClaimScanDeadline after started.
+	bound   time.Duration
+	// deadline is bound after started.
 	deadline time.Time
 }
 
@@ -490,7 +504,7 @@ func (s *roleClaimScan) after(n int, before connReading, run roleClaimRun) (role
 // that shows it connected again, which the next run starts from, until the deadline. A notice that
 // the connection closed ends the wait at once.
 func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
-	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
+	notConnected := fmt.Errorf("role claim scan: run %d ended while the NATS connection was not connected, and it was not connected again %s after the first run started: %w", n, s.bound, errRoleClaimScanDeadline)
 	deadline := time.NewTimer(time.Until(s.deadline))
 	defer deadline.Stop()
 	for {
@@ -517,14 +531,14 @@ func (s *roleClaimScan) awaitConnected(n int) (connReading, error) {
 // spannedPastDeadline is the error of a start whose run n the connection left its server or
 // reconnected during, and whose deadline came before any run read the whole bucket.
 func (s *roleClaimScan) spannedPastDeadline(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, roleClaimScanDeadline, errRoleClaimScanDeadline)
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, and no run had read the whole bucket %s after the first run started: %w", n, s.bound, errRoleClaimScanDeadline)
 }
 
 // lateReconnect is the error of a start whose connection left its server or reconnected during run
 // n after the deadline: the scan ends that run at once if it is still in progress, and makes no run
 // after it.
 func (s *roleClaimScan) lateReconnect(n int) error {
-	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, roleClaimScanDeadline, errRoleClaimScanLateReconnect)
+	return fmt.Errorf("role claim scan: the NATS connection left its server or reconnected during run %d, more than %s after the first run started, and no run may follow a reconnect past the deadline: %w", n, s.bound, errRoleClaimScanLateReconnect)
 }
 
 // roleClaimScanClosed is the error of a start whose connection closed during run n. runErr is the
@@ -723,9 +737,11 @@ func DecodeRoleClaim(value []byte) (RoleClaim, error) {
 
 // newRoleHolderCopy is an empty copy of the role claim bucket, which keeps the session each claim
 // it can read names. A claim this build cannot read (ErrMalformedRoleClaim) gives its role to
-// nobody, so the copy keeps no entry for it, as a delete marker leaves none. Each entry it removes
-// is handed to r's repair (roleClaimRepair.swept), which counts the ones a repairing read's sweep
-// took out.
+// nobody, so the copy keeps no entry for it, as a delete marker leaves none. Each role whose entry
+// the copy stores or removes for the bucket's sake (kvwatch.Rows) is handed to r's
+// roleHolderChangedLocked, which collects them for OnRoleHolderChange's functions; each entry it
+// removes is handed to r's repair as well (roleClaimRepair.swept), which counts the ones a
+// repairing read's sweep took out.
 func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	return kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
 		claim, err := DecodeRoleClaim(entry.Value)
@@ -733,7 +749,73 @@ func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 			return "", false, err
 		}
 		return claim.HolderSessionID, true, nil
-	}, Removed: r.roleRepair.swept})
+	}, Stored: func(role, _ string) {
+		r.roleHolderChangedLocked(role)
+	}, Removed: func(role, holder string) {
+		r.roleRepair.swept(role, holder)
+		r.roleHolderChangedLocked(role)
+	}})
+}
+
+// OnRoleHolderChange registers changed to be called with a role after each change the role claim
+// copy (RolesHeldBy) makes to that role's entry: a claim this registry wrote or read through, the
+// role claim watcher delivering a claim of this or another listener, a delete, and the sweep of a
+// read that no longer found the claim. The copy's repair is among them: a whole read that puts
+// back a claim the copy lost, or whose sweep takes out one the bucket no longer holds
+// (roleClaimRepair), changes that role's entry and calls changed for it. Every claim stored
+// counts, whether or not its holder moved - a renewal writes the same holder again at a new
+// revision - so the caller reads the role's claim record itself (RoleClaim) rather than trusting
+// the copy, or the order or the count of its calls.
+//
+// changed runs outside the registry's locks, on the goroutine that made the change: the role claim
+// watcher's, or a caller's of a claim, renewal, hand-back or release. Calls can therefore run
+// concurrently and out of revision order, and changed must not block. The Envoy listener's task
+// relay hears a role's new holder this way. stop unregisters it.
+func (r *Registry) OnRoleHolderChange(changed func(role string)) (stop func()) {
+	r.roleChangeMu.Lock()
+	defer r.roleChangeMu.Unlock()
+	if r.onRoleChange == nil {
+		r.onRoleChange = map[uint64]func(string){}
+	}
+	r.nextRoleChange++
+	id := r.nextRoleChange
+	r.onRoleChange[id] = changed
+	return func() {
+		r.roleChangeMu.Lock()
+		delete(r.onRoleChange, id)
+		r.roleChangeMu.Unlock()
+	}
+}
+
+// roleHolderChangedLocked records role as one whose entry the work under holdersMu stored or
+// removed, for unlockHoldersAndNotify to report once that lock is released. Callers hold holdersMu
+// for writing.
+func (r *Registry) roleHolderChangedLocked(role string) {
+	r.changedRoles = append(r.changedRoles, role)
+}
+
+// unlockHoldersAndNotify releases holdersMu and calls OnRoleHolderChange's functions for each role
+// the work under that lock changed (roleHolderChangedLocked). Every site that changes the role
+// claim view releases the lock through it, so no change goes unreported. Callers hold holdersMu
+// for writing.
+func (r *Registry) unlockHoldersAndNotify() {
+	changed := r.changedRoles
+	r.changedRoles = nil
+	r.holdersMu.Unlock()
+	if len(changed) == 0 {
+		return
+	}
+	r.roleChangeMu.Lock()
+	callbacks := make([]func(string), 0, len(r.onRoleChange))
+	for _, callback := range r.onRoleChange {
+		callbacks = append(callbacks, callback)
+	}
+	r.roleChangeMu.Unlock()
+	for _, role := range changed {
+		for _, callback := range callbacks {
+			callback(role)
+		}
+	}
 }
 
 // roleCache is the registry as the role claim cache its watcher feeds (kvwatch.Cache). The hooks
@@ -770,7 +852,7 @@ func (c roleCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	} else {
 		malformed = r.roleHolders.Delivered(entry)
 	}
-	r.holdersMu.Unlock()
+	r.unlockHoldersAndNotify()
 	if malformed != nil {
 		r.logger().Warn("role claim watcher found a claim it cannot read; it names no holder",
 			slog.String("role", entry.Key),
@@ -792,7 +874,7 @@ func (c roleCache) CompleteRead(read kvwatch.Read) {
 	r.holdersMu.Lock()
 	r.roleRepair.sweep(&r.roleHolders)
 	found := r.roleRepair.complete(read, r.now())
-	r.holdersMu.Unlock()
+	r.unlockHoldersAndNotify()
 	if found.putBack > 0 || found.tookOut > 0 {
 		r.logger().Info(fmt.Sprintf("role claim repair put back %d claims and took out %d", found.putBack, found.tookOut),
 			slog.Int("put_back", found.putBack),
@@ -812,7 +894,7 @@ func (r *Registry) setOwnRoleHolder(role, holder string, revision, epoch uint64)
 		return
 	}
 	r.holdersMu.Lock()
-	defer r.holdersMu.Unlock()
+	defer r.unlockHoldersAndNotify()
 	r.roleHolders.Put(r.roleWatcher, epoch, role, holder, revision)
 }
 
@@ -825,7 +907,7 @@ func (r *Registry) forgetRoleHolder(role string, revision, epoch uint64) {
 		return
 	}
 	r.holdersMu.Lock()
-	defer r.holdersMu.Unlock()
+	defer r.unlockHoldersAndNotify()
 	r.roleHolders.Evict(r.roleWatcher, epoch, role, revision+1)
 }
 

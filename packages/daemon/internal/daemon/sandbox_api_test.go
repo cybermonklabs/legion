@@ -453,6 +453,32 @@ func (a *issueSandboxAPI) sandbox(name string) map[string]any {
 	return a.objects["sandboxes"][name]
 }
 
+// editTemplateMetadata applies edit to the metadata of the pod template the Sandbox name stores and
+// stores the Sandbox again, as a daemon of another release wrote that template; the Sandbox keeps
+// its operatingMode. runSandboxAgain edits the template's spec.
+func (a *issueSandboxAPI) editTemplateMetadata(t *testing.T, name string, edit func(metadata map[string]any)) {
+	t.Helper()
+	held := a.sandbox(name)
+	if held == nil {
+		t.Fatalf("the API holds no Sandbox %s whose template to edit", name)
+	}
+	object := kubeClone(held)
+	spec, _ := object["spec"].(map[string]any)
+	template, _ := spec["podTemplate"].(map[string]any)
+	if template == nil {
+		t.Fatalf("the Sandbox %s holds no pod template, so no launch wrote one", name)
+	}
+	metadata, _ := template["metadata"].(map[string]any)
+	if metadata == nil {
+		metadata = map[string]any{}
+		template["metadata"] = metadata
+	}
+	edit(metadata)
+	a.mu.Lock()
+	a.putLocked("sandboxes", name, object)
+	a.mu.Unlock()
+}
+
 // pod is whether a pod of name exists.
 func (a *issueSandboxAPI) pod(name string) bool {
 	a.mu.Lock()
