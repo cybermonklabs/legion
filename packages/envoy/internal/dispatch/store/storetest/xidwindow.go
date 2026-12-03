@@ -153,7 +153,7 @@ const XidFaultGap = 20 * time.Millisecond
 // plain (shape and gaps), on a runner nothing else loads; refs' runs plain in a unit leg of
 // envoy-go. envoy-go is among the slow suites the changes job holds back on
 // a pull request: it runs on a merge group (its first attempt only), on a manual dispatch, and on
-// a pull request only while it carries the `full-ci` or `lane:envoy_go` label, and only when its
+// a pull request only while it carries the `lane:envoy_go` label, and only when its
 // filter (envoy_go) selects the change. So the gap bound is judged in the merge queue before
 // every merge, not on every pull-request push. XidTracer.Record judges no gap, so it runs in either
 // build.

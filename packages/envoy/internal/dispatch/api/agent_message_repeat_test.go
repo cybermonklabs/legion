@@ -471,10 +471,10 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 // number, and so its own delivery key, as a same-mode retry from the agent card does - an attempt
 // stranded before anything was resolved included, which takes the message's session.
 //
-// The server's lapse of a message's delivery claim is what is left of the run
-// (messageClaimLapse = runLeft), so the claim, written at the database's now(), is live whenever
-// the first retry reads it however late in the run that comes, and it has lapsed once the test
-// back-dates it by more than that lapse.
+// The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
+// the claim, written at the database's now(), is live whenever the first retry reads it however
+// late in the run that comes, and it has lapsed once the test back-dates it by more than that
+// lease.
 func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	t.Parallel()
 	created := http.StatusCreated
@@ -484,9 +484,8 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			listener, sends := newBroadcastListener(t, agentSessions)
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-			lapse := runLeft(t)
-			served.messageClaimLapse = lapse
+			lapsed, lapse := lapsedStore(t)
+			handler, database, _ := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
 			id := commitKeyedMessage(t, database, "stranded", "Status?", "steer", 0, &created)
 			strandAttempt(t, database, id, "steer", pinned, 0)
 			retry := func() model.Message {
