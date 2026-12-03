@@ -35,16 +35,20 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		retired   bool
 		// versionOffset is microseconds from the latest retirement, or nil for no version.
 		versionOffset *int
-		updateVersion int
-		contentChange bool
-		checkpoint    int
-		want          bool
+		// versionsThrough is the retirement's version mark: 1 where the version is the
+		// retirement's own, written in its transaction, and 0 where the version followed it.
+		versionsThrough int
+		updateVersion   int
+		contentChange   bool
+		checkpoint      int
+		want            bool
 	}{
 		{name: "a document of the role decisions", project: "ROLE", kind: "doc", slug: "choices", role: &decisionsRole, want: true},
 		{name: "a roleless document under the decisions document's slug", project: "SLUG", kind: "doc", slug: RetiredDecisionsSlug, want: true},
 		{name: "a retired document under the decisions document's slug", project: "RETIRED", kind: "doc", slug: RetiredDecisionsSlug, retired: true},
-		{name: "a retired document with a version written at retirement", project: "SAME", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(0)},
+		{name: "a retired document with a version written at retirement", project: "SAME", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(0), versionsThrough: 1},
 		{name: "a retired document with a version written after retirement", project: "LATER", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(1), want: true},
+		{name: "a retired document with a version numbered after retirement and dated before it", project: "EARLIER", kind: "doc", slug: RetiredDecisionsSlug, retired: true, versionOffset: new(-1_000_000), want: true},
 		{name: "a content-changing update past the mark", project: "UPDATES", kind: "doc", slug: RetiredDecisionsSlug, retired: true, updateVersion: 2, contentChange: true, want: true},
 		{name: "a content-changing update covered by the mark", project: "COVERED", kind: "doc", slug: RetiredDecisionsSlug, retired: true, updateVersion: 1, contentChange: true},
 		{name: "an update that did not change content", project: "NOCHANGE", kind: "doc", slug: RetiredDecisionsSlug, retired: true, updateVersion: 2},
@@ -71,9 +75,9 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		}
 		if c.retired {
 			if _, err := tx.Exec(ctx, `
-				insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through)
-				values ($1::uuid, now() - interval '1 second', now(), $2)
-			`, id, updatesThrough); err != nil {
+				insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
+				values ($1::uuid, now() - interval '1 second', now(), $2, $3)
+			`, id, updatesThrough, c.versionsThrough); err != nil {
 				t.Fatalf("%s: retire the document: %v", c.name, err)
 			}
 		}

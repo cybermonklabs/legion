@@ -1105,7 +1105,8 @@ func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
 	`, key, refs.RetiredDecisionsSlug, w.encode(alice), made).Scan(&id); err != nil {
 		t.Fatalf("insert the decisions document: %v", err)
 	}
-	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $3)`, id, first, latest)
+	// The latest retirement follows the rollback version below, so its version mark is that version.
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
 	for _, at := range []time.Time{first, second, latest} {
 		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
 			ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",

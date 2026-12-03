@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -220,177 +218,6 @@ func TestATickWithNothingOwedReadsNoTableWhole(t *testing.T) {
 	}
 	if owed := step.Owed(); owed == nil || owed.GatedStepsLists != 1 || owed.Total != 1 {
 		t.Errorf("the step's count reads %+v after a project stored a list of gated steps holding decisions, want gated_steps_lists 1 and total 1", owed)
-	}
-}
-
-// The retirement probe (retiredDecisionsOwed) runs on each tick that keeps a count of zero, every
-// 30 s on every process, so with nothing owed it reads one version of each retired decisions
-// document, its newest, through (artifact_id, number), and never the document's history: a test
-// of each version's created_at reads every version of every retired document, which the reviewer
-// measured at 10 million rows and 0.93 s for 100 retirements of 1,000 versions each.
-//
-// Ten retired decisions documents hold 100 versions each, the last written by the transaction that
-// retired the document, and owe nothing. The probe answers false, and in its analyzed plan each
-// scan of artifact_versions sits under a Limit, filters no created_at and reads at most one version
-// each time it runs.
-func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	const documents, versions = 10, 100
-	seedRetiredDecisionsHistory(t, database, "HIST", documents, versions)
-	var owed bool
-	if err := database.Pool.QueryRow(ctx, retiredDecisionsOwed).Scan(&owed); err != nil {
-		t.Fatalf("run the retirement probe: %v", err)
-	}
-	if owed {
-		t.Fatal("the retirement probe answers a retired decisions document owed again, want none: every version precedes or shares its retirement's time")
-	}
-	plan, text := explaintest.AnalyzedPlan(t, ctx, database.Pool, retiredDecisionsOwed)
-	nodes := explaintest.Nodes(t, plan)
-	scanned := false
-	for _, node := range nodes {
-		if node.Relation != "artifact_versions" {
-			continue
-		}
-		scanned = true
-		limited := node.Parent >= 0 && nodes[node.Parent].Type == "Limit"
-		if read := node.Rows + node.RowsRemovedByFilter; !limited || strings.Contains(node.Filter, "created_at") || read > 1 {
-			t.Errorf("the retirement probe reads %s %v times, %v versions each (under a Limit: %t, filter %q), want the newest version of each retired document alone:\n%s",
-				node, node.Loops, read, limited, node.Filter, text)
-		}
-	}
-	if !scanned {
-		t.Errorf("the retirement probe reads no artifact_versions over %d retired decisions documents of %d versions each:\n%s", documents, versions, text)
-	}
-}
-
-// seedRetiredDecisionsHistory stores project and its issues <project>-1 to <project>-<documents>
-// as rows alone, each with a decisions document that the step retired after versions versions of
-// it: the document, its versions 1 to versions a minute apart, and its artifact_retirements row,
-// dated at its last version, as the step's own version and retirement share their transaction's
-// time. Its update mark (updates_through 0) has no update or checkpoint above it, so no document
-// is owed again. The tables are analyzed, so the planner reads these counts.
-func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project string, documents, versions int) {
-	t.Helper()
-	ctx := context.Background()
-	for _, statement := range []struct {
-		what, sql string
-		args      []any
-	}{
-		{"the project", `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, []any{project}},
-		{"the issues", `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			select $1::text || '-' || n, $1, n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 4, '0')
-			from generate_series(1, $2::int) n`, []any{project, documents}},
-		{"the decisions documents", `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
-			select $1::text || '-' || n, $1, $3, 'decisions.md', 'doc', '{"kind":"user","id":"alice"}', timestamptz '2026-11-01T00:00:00Z'
-			from generate_series(1, $2::int) n`, []any{project, documents, refs.RetiredDecisionsSlug}},
-		{"the versions", `
-			insert into artifact_versions (artifact_id, number, markdown, created_at)
-			select a.id, v, '# Decisions, version ' || v, a.created_at + make_interval(mins => v)
-			from artifacts a, generate_series(1, $2::int) v where a.project_key = $1`, []any{project, versions}},
-		{"the retirements", `
-			insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
-			select a.id, a.created_at + make_interval(mins => $2::int), a.created_at + make_interval(mins => $2::int)
-			from artifacts a where a.project_key = $1`, []any{project, versions}},
-		{"the statistics", `analyze artifacts, artifact_versions, artifact_retirements`, nil},
-	} {
-		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("seed %s of %s: %v", statement.what, project, err)
-		}
-	}
-}
-
-// The retirement probe (retiredDecisionsOwed) spells decisions_documents()' rule for a retired
-// decisions document a second time, so a tick that keeps a count of zero reads it without counting
-// every document. The two agree on each way a retired decisions document is owed again, and on
-// the ways it is not. Each case retires one decisions document, with the version the step writes
-// in the retiring transaction, in a transaction of its own that it rolls back, and the probe
-// answers owed exactly where decisions_documents() lists the document. The test names each
-// expected answer, so agreement on nothing owed is not enough.
-func TestTheRetirementProbeAnswersAsDecisionsDocumentsDoes(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	const updatesThrough = 1
-	retired := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	for _, c := range []struct {
-		name string
-		// version is whether a version follows the retirement's, a microsecond after it.
-		version bool
-		// update is the version of a stored update, 0 for none, and content whether it changed
-		// the document's content.
-		update  int64
-		content bool
-		// checkpoint is the ceiling of a prune checkpoint, 0 for none.
-		checkpoint int64
-		want       bool
-	}{
-		{name: "a version after the last retirement", version: true, want: true},
-		{name: "a content-changing update above the mark", update: updatesThrough + 1, content: true, want: true},
-		{name: "an update above the mark that changes no content", update: updatesThrough + 1},
-		{name: "a checkpoint above the mark", checkpoint: updatesThrough + 1, want: true},
-		{name: "none of these"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the case's transaction: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			exec := func(what, sql string, args ...any) {
-				t.Helper()
-				if _, err := tx.Exec(ctx, sql, args...); err != nil {
-					t.Fatalf("%s: %v", what, err)
-				}
-			}
-			exec("store the project", `insert into projects (key, name, default_assignee) values ('OWED', 'OWED', 'alice')`)
-			exec("store the issue", `
-				insert into issues (key, project_key, number, title, created_by, rank)
-				values ('OWED-1', 'OWED', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`)
-			var id string
-			if err := tx.QueryRow(ctx, `
-				insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-				values ('OWED-1', 'OWED', $1, 'decisions.md', 'doc', '{"kind":"user","id":"alice"}')
-				returning id::text
-			`, refs.RetiredDecisionsSlug).Scan(&id); err != nil {
-				t.Fatalf("store the decisions document: %v", err)
-			}
-			exec("write the retiring transaction's version", `
-				insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, '# Decisions', $2)`, id, retired)
-			exec("retire the document", `
-				insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through) values ($1, $2, $2, $3)`,
-				id, retired, updatesThrough)
-			if c.version {
-				exec("write a version after the retirement", `
-					insert into artifact_versions (artifact_id, number, markdown, created_at)
-					values ($1, 2, 'A rollback edit.', $2::timestamptz + interval '1 microsecond')`, id, retired)
-			}
-			if c.update != 0 {
-				exec("store the update", `
-					insert into doc_updates (artifact_id, version, update, content_changed, created_at)
-					values ($1, $2, $3, $4, $5::timestamptz + interval '1 second')`,
-					id, c.update, crdt.EncodeStateAsUpdateV1(crdt.New(), nil), c.content, retired)
-			}
-			if c.checkpoint != 0 {
-				exec("store the checkpoint", `insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)`, id, c.checkpoint)
-			}
-			var owed, listed bool
-			if err := tx.QueryRow(ctx, retiredDecisionsOwed).Scan(&owed); err != nil {
-				t.Fatalf("run the retirement probe: %v", err)
-			}
-			if err := tx.QueryRow(ctx, `select exists (select 1 from decisions_documents() d where d.id = $1::uuid)`, id).Scan(&listed); err != nil {
-				t.Fatalf("read decisions_documents(): %v", err)
-			}
-			switch {
-			case owed != listed:
-				t.Errorf("the retirement probe answers owed %t and decisions_documents() lists the document %t: the two copies of the rule differ", owed, listed)
-			case owed != c.want:
-				t.Errorf("both answer %t, want %t: the case holds no document of its shape", owed, c.want)
-			}
-		})
 	}
 }
 

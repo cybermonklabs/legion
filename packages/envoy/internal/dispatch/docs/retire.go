@@ -27,8 +27,8 @@ type Retirement struct {
 
 // documentRetirement is the record the decisions pass restores if it leaves work.
 type documentRetirement struct {
-	first, latest  time.Time
-	updatesThrough int64
+	first, latest                   time.Time
+	updatesThrough, versionsThrough int64
 }
 
 // ErrDocumentRetired refuses another retirement, a live write, a version or a rebuild while the
@@ -185,10 +185,14 @@ func retirementUpdateHead(artifact string) string {
 	)`
 }
 
-// The decisions pass uses joinAtOnce, so its writes and room flushes have already run.
+// The decisions pass uses joinAtOnce, so its writes and room flushes have already run. The
+// version mark (versions_through) is the document's newest version number, read after this
+// transaction's own versions; the transaction holds the owner's lock to its commit, so every
+// version written after the retirement numbers above it (refs.RetiredVersionAboveMark).
 var insertArtifactRetirement = `
-	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through)
-	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `)`
+	insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through)
+	values ($1, coalesce($2::timestamptz, now()), now(), ` + retirementUpdateHead("$1") + `,
+		coalesce((select max(number) from artifact_versions where artifact_id = $1), 0))`
 
 // documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.

@@ -325,9 +325,12 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	}
 
 	// The document retired, as docs.RetireDocument retires it - its artifact_retirements row
-	// written and its role cleared - in the transaction that emptied it: the citations of its
-	// address still dangle.
-	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, fixture.decisions.id); err != nil {
+	// written, with its newest version as its version mark, and its role cleared - in the
+	// transaction that emptied it: the citations of its address still dangle.
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_retirements (artifact_id, versions_through)
+		values ($1::uuid, coalesce((select max(number) from artifact_versions where artifact_id = $1::uuid), 0))
+	`, fixture.decisions.id); err != nil {
 		t.Fatalf("record the decisions document's retirement: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, fixture.decisions.id); err != nil {

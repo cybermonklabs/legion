@@ -64,7 +64,9 @@ func artifactsShadow(cut string) string {
 // artifactRetirementsShadow includes each document first retired at or before the cut.
 // If the latest retirement follows the cut, read the last retirement event at the cut.
 // Only the decisions step retires a document again, so those events belong to the issue.
-// No past-time reader uses updates_through: old retirement events hold no update mark.
+// No past-time reader uses updates_through or versions_through: old retirement events hold
+// neither mark, so each is the row's where the latest retirement is at or before the cut, else
+// null.
 func artifactRetirementsShadow(cut string) string {
 	return `select r.artifact_id, r.retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce((
@@ -73,6 +75,7 @@ func artifactRetirementsShadow(cut string) string {
 			where a.id = r.artifact_id and e.type = 'document.retired'
 				and e.payload->>'artifact_id' = a.id::text and e.created_at <= ` + cut + `
 		), r.retired_at) end as last_retired_at,
-		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through
+		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
+		case when r.last_retired_at <= ` + cut + ` then r.versions_through end as versions_through
 	from public.artifact_retirements r where r.retired_at <= ` + cut
 }

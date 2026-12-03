@@ -7,9 +7,12 @@
 --
 -- retired_at is the first retirement's time, which keeps the document retired in reads at a
 -- past cut. last_retired_at is the latest retirement's time. updates_through is the highest
--- stored update or checkpoint ceiling at that retirement, or zero for neither. RetireDocument
--- records it after the retiring transaction's document writes. A retired decisions document is
--- owed again when rollback writes a later version or leaves content above the update mark.
+-- stored update or checkpoint ceiling at that retirement, or zero for neither. versions_through
+-- is the document's newest version number at that retirement, or zero for none. RetireDocument
+-- records both marks after the retiring transaction's document writes, under the owner's lock
+-- it holds to its commit, so a version written after the retirement numbers above
+-- versions_through whenever its transaction began. A retired decisions document is owed again
+-- when rollback writes a version above the version mark or leaves content above the update mark.
 --
 -- docs.RetireDocument inserts the row, clears the role, states the document's node gone and
 -- appends document.retired in one transaction. The decisions step temporarily clears the row
@@ -27,5 +30,6 @@ create table artifact_retirements (
     artifact_id uuid primary key references artifacts (id) on delete cascade,
     retired_at timestamptz not null default now(),
     last_retired_at timestamptz not null default now(),
-    updates_through bigint not null default 0
+    updates_through bigint not null default 0,
+    versions_through bigint not null default 0
 );

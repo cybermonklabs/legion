@@ -31,6 +31,16 @@ func (issue *restoreIssue) retirementUpdateMark(document string) int64 {
 	return mark
 }
 
+func (issue *restoreIssue) retirementVersionMark(document string) int64 {
+	issue.t.Helper()
+	var mark int64
+	if err := issue.database.Pool.QueryRow(context.Background(),
+		`select versions_through from artifact_retirements where artifact_id = $1`, document).Scan(&mark); err != nil {
+		issue.t.Fatalf("read the retirement's version mark: %v", err)
+	}
+	return mark
+}
+
 func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
 	issue.t.Helper()
 	ctx := context.Background()
@@ -108,29 +118,13 @@ func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 	}
 }
 
-// writeRollbackVersionAlone stores a version of the retired document decisions newer than its
-// retirement, as a writer of the release before stores one, and appends the artifact.version that
-// write appends; it stores no update. The version is a copy of the newest one's text a microsecond
-// after the latest retirement, as api's TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound
-// writes one. Its insert owes the document's block index (document_block_versions_owe), which would
-// make the count read again whatever the retirement probe answers, so the index is marked at the
-// copy, which holds its source's blocks.
+// writeRollbackVersionAlone stores a version of the retired document decisions numbered after its
+// retirement and dated a microsecond after it (insertVersionAfterTheRetirement), as a writer of the
+// release before stores one, and appends the artifact.version that write appends; it stores no
+// update.
 func writeRollbackVersionAlone(t *testing.T, issue *restoreIssue, decisions string) {
 	t.Helper()
-	ctx := context.Background()
-	var number int
-	if err := issue.database.Pool.QueryRow(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
-		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + interval '1 microsecond'
-		from artifact_versions v join artifact_retirements r on r.artifact_id = v.artifact_id
-		where v.artifact_id = $1 order by v.number desc limit 1
-		returning number
-	`, decisions).Scan(&number); err != nil {
-		t.Fatalf("write the rollback version: %v", err)
-	}
-	if _, err := issue.database.Pool.Exec(ctx, `update document_block_versions set version = $2 where artifact_id = $1`, decisions, number); err != nil {
-		t.Fatalf("mark the block index at the rollback version: %v", err)
-	}
+	insertVersionAfterTheRetirement(t, issue, decisions, "1 microsecond")
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)
 		_, err := issue.service.events.Append(ctx, tx, model.Event{
@@ -143,6 +137,50 @@ func writeRollbackVersionAlone(t *testing.T, issue *restoreIssue, decisions stri
 	}
 }
 
+// insertVersionAfterTheRetirement stores a version of the retired document decisions numbered one
+// past its newest, a copy of the newest one's text, dated the interval dated from the latest
+// retirement, and answers its number. Its insert owes the document's block index
+// (document_block_versions_owe), which would make the count read again whatever the retirement
+// probe answers, so the index is marked at the copy, which holds its source's blocks.
+func insertVersionAfterTheRetirement(t *testing.T, issue *restoreIssue, decisions, dated string) int {
+	t.Helper()
+	ctx := context.Background()
+	var number int
+	if err := issue.database.Pool.QueryRow(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
+		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + $2::interval
+		from artifact_versions v join artifact_retirements r on r.artifact_id = v.artifact_id
+		where v.artifact_id = $1 order by v.number desc limit 1
+		returning number
+	`, decisions, dated).Scan(&number); err != nil {
+		t.Fatalf("write the rollback version: %v", err)
+	}
+	if _, err := issue.database.Pool.Exec(ctx, `update document_block_versions set version = $2 where artifact_id = $1`, decisions, number); err != nil {
+		t.Fatalf("mark the block index at the rollback version: %v", err)
+	}
+	return number
+}
+
+// A writer of the release before begins its transaction, and so dates its version (created_at is
+// its transaction's start), before the retiring transaction, but takes the owner's lock and numbers
+// the version after the retirement committed. The version is numbered above the retirement's
+// version mark though dated before last_retired_at, and the document is owed again: the census
+// and the count (decisions_step_owed) owe it, and the retirement probe answers it owed.
+func TestAVersionNumberedAfterTheRetirementButDatedBeforeItIsOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	issue, decisions := newRetiredDecisionsDocument(t)
+	mark := issue.retirementVersionMark(decisions)
+	if number := insertVersionAfterTheRetirement(t, issue, decisions, "-1 second"); int64(number) != mark+1 {
+		t.Fatalf("the late writer's version is number %d, want %d, one past the retirement's version mark", number, mark+1)
+	}
+	issue.requireOneDecisionsDocumentOwed()
+	var owed bool
+	if err := issue.database.Pool.QueryRow(ctx, retiredDecisionsOwed).Scan(&owed); err != nil || !owed {
+		t.Errorf("the retirement probe answers owed %t (%v), want true: a version numbered above the mark", owed, err)
+	}
+}
+
 // A rollback edit stores updates but shuts down before writing a version. The next pass writes
 // the settled version, then converts that section and includes its own updates in the retirement.
 func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
@@ -152,6 +190,9 @@ func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	before, _, _ := latestDocumentVersion(t, issue.database, decisions)
 	const words = "We check the replica before moving traffic."
 	prior := issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica\n\n"+words+"\n", false)
+	if prior.versionsThrough != int64(before) {
+		t.Fatalf("the first retirement marks versions through %d, want its newest version %d", prior.versionsThrough, before)
+	}
 	if latest, _, _ := latestDocumentVersion(t, issue.database, decisions); latest != before {
 		t.Fatalf("the rollback edit wrote version %d, want the latest still at %d", latest, before)
 	}
@@ -187,6 +228,9 @@ func TestTheDecisionsStepSettlesStoredRollbackUpdates(t *testing.T) {
 	}
 	if mark := issue.retirementUpdateMark(decisions); mark != head || mark <= rollbackHead {
 		t.Errorf("the new retirement marks updates through %d, want the committed head %d above the rollback head %d", mark, head, rollbackHead)
+	}
+	if mark := issue.retirementVersionMark(decisions); mark != int64(before+2) {
+		t.Errorf("the new retirement marks versions through %d, want its newest version %d, past the old mark %d", mark, before+2, prior.versionsThrough)
 	}
 }
 

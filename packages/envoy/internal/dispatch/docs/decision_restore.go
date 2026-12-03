@@ -440,13 +440,13 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		if retired {
 			// A rollback edit made this retired document owed again. Clear the row under the
 			// owner lock so the pass can write the document. Before this transaction commits,
-			// the pass either retires it again, keeping the first time and advancing the
-			// update mark, or restores the old row unchanged if it leaves work.
+			// the pass either retires it again, keeping the first time and advancing both
+			// marks, or restores the old row unchanged if it leaves work.
 			prior = new(documentRetirement)
 			if err := tx.QueryRow(ctx, `
 				delete from artifact_retirements where artifact_id = $1
-				returning retired_at, last_retired_at, updates_through
-			`, decisions.id).Scan(&prior.first, &prior.latest, &prior.updatesThrough); err != nil {
+				returning retired_at, last_retired_at, updates_through, versions_through
+			`, decisions.id).Scan(&prior.first, &prior.latest, &prior.updatesThrough, &prior.versionsThrough); err != nil {
 				return result, fmt.Errorf("clear the retirement of the decisions document of %s: %w", issue, err)
 			}
 		}
@@ -528,8 +528,8 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		result.Retired = true
 	} else if prior != nil {
 		if _, err := tx.Exec(ctx, `
-			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through) values ($1, $2, $3, $4)
-		`, r.decisions.id, prior.first, prior.latest, prior.updatesThrough); err != nil {
+			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, updates_through, versions_through) values ($1, $2, $3, $4, $5)
+		`, r.decisions.id, prior.first, prior.latest, prior.updatesThrough, prior.versionsThrough); err != nil {
 			return result, fmt.Errorf("put back the retirement of the decisions document of %s: %w", issue, err)
 		}
 	}

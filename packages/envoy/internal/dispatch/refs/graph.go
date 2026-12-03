@@ -911,37 +911,64 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 // document that would take it.
 const RetiredDecisionsSlug = "decisions-md"
 
+// RetiredVersionAboveMark, RetiredUpdateAboveMark and RetiredCheckpointAboveMark are the three
+// ways a retired decisions document is owed again, each a condition over its artifact_retirements
+// row aliased `r`. decisions_documents() (migration 20261117093337) spells the same three terms,
+// since a migration's SQL cannot splice a Go constant: a change to one is a change to both. The
+// retirement probe (docs' retiredDecisionsOwed) and the present form of DecisionsDocumentOf
+// splice them.
+//
+// RetiredVersionAboveMark is a version numbered above the retirement's version mark
+// (versions_through), read as the newest version alone, one probe of (artifact_id, number). The
+// retirement reads that mark after its own transaction's versions (docs' insertArtifactRetirement),
+// and its transaction holds the document owner's lock until it commits, the lock every writer of
+// a version takes before it numbers one: so a version written after the retirement numbers above
+// the mark whenever its transaction began. A version's created_at, its transaction's start, cannot
+// tell: a writer of the release before begins its transaction before it takes the lock (its
+// NamedVersion), so its version can number after the retirement and date before it.
+// kept for one release: decisions-documents-fn
+const RetiredVersionAboveMark = `(select v.number from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.versions_through`
+
+// RetiredUpdateAboveMark is a stored update above the retirement's update mark (updates_through)
+// that changed the document's content.
+// kept for one release: decisions-documents-fn
+const RetiredUpdateAboveMark = `exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)`
+
+// RetiredCheckpointAboveMark is a prune checkpoint whose ceiling is above the retirement's update
+// mark, which can outlive the update rows it pruned.
+// kept for one release: decisions-documents-fn
+const RetiredCheckpointAboveMark = `exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)`
+
+// retiredVersionAfterAtTheCut is RetiredVersionAboveMark at a past cut: the newest version at
+// the cut written after the latest retirement at the cut, by their times. The version mark of a
+// retirement that a later retirement replaced is not recorded, as its update mark is not, so the
+// shadow of artifact_retirements answers neither mark for it (asof's artifactRetirementsShadow).
+// kept for one release: decisions-documents-fn
+const retiredVersionAfterAtTheCut = `(select v.created_at from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.last_retired_at`
+
 // DecisionsDocumentOf is the FROM and WHERE of a read of the issue's decisions document while it
 // stands, issue the SQL that names the issue's key (a parameter, or a column of an outer query),
 // with the document's artifacts row aliased `a`: of the documents decisions_documents() answers
 // for the issue, the oldest, by created_at and then id. The present lookup spells the function's
-// rule (migration 20261117093337) over bare table names, its version test reading the newest
-// version alone. At a past cut (atCut), the store binds artifacts, retirements and versions to
-// their shadows, so that version is the newest at the cut. Leave out the update and checkpoint
-// tests there: doc_updates and doc_checkpoints keep no history that a past cut can read.
+// rule (migration 20261117093337) over bare table names, with the three owed-again terms above.
+// At a past cut (atCut), the store binds artifacts, retirements and versions to their shadows,
+// and the lookup reads the version term by times (retiredVersionAfterAtTheCut), so that version
+// is the newest at the cut. Leave out the update and checkpoint terms there: doc_updates and
+// doc_checkpoints keep no history that a past cut can read.
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string, atCut bool) string {
-	var updates string
-	if !atCut {
-		updates = `
-			  and not exists (
-				select 1 from doc_updates u
-				where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed
-			  )
-			  and not exists (
-				select 1 from doc_checkpoints c
-				where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through
-			  )`
+	owed := `(` + RetiredVersionAboveMark + `) is not true
+			  and not ` + RetiredUpdateAboveMark + `
+			  and not ` + RetiredCheckpointAboveMark
+	if atCut {
+		owed = `(` + retiredVersionAfterAtTheCut + `) is not true`
 	}
 	return `from artifacts a
 		where a.issue_key = ` + issue + ` and a.kind = 'doc'
 		  and (a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))
 		  and not exists (
 			select 1 from artifact_retirements r where r.artifact_id = a.id
-			  and (
-				(select v.created_at from artifact_versions v
-				 where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.last_retired_at
-			  ) is not true` + updates + `
+			  and ` + owed + `
 		  )
 		order by a.created_at, a.id limit 1`
 }

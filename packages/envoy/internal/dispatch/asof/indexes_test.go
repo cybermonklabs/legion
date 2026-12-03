@@ -39,14 +39,14 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	for _, read := range []struct {
 		name, statement string
 		arguments       []any
-		index           string
+		// index is the index the read must search. explaintest.AnyIndex names none: it holds each
+		// index scan of the read to its own index's first key, so a scan of events_pkey under no
+		// index condition, which walks the event log from its first event, fails, and the read
+		// fails on a sequential scan of events as well.
+		index string
 		// whole allows a read to scan its index without an index condition. The project settings
 		// index holds only three event types, none among the seeded events.
 		whole bool
-		// eventsByIndex fails a sequential scan of events. With index AnyIndex, each index scan
-		// of the read is held to its own index's first key, so a scan of events_pkey under no
-		// index condition, which walks the event log from its first event, fails too.
-		eventsByIndex bool
 	}{
 		{
 			// The listing's own filters and order (api/issue_queries.go, issueListFilters and
@@ -145,18 +145,16 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			// its owner holds for it. An issue's document's is read through an index of the issue's
 			// events the planner costs lowest (events_issue_key_seq_key, or events_issue_activity,
 			// whose predicate the type implies), so the case names none.
-			name:          "the role of an issue's document retired after the cut",
-			statement:     `select a.id, a.role from artifacts a where a.issue_key = $1`,
-			arguments:     []any{"IDX-10"},
-			index:         explaintest.AnyIndex,
-			eventsByIndex: true,
+			name:      "the role of an issue's document retired after the cut",
+			statement: `select a.id, a.role from artifacts a where a.issue_key = $1`,
+			arguments: []any{"IDX-10"},
+			index:     explaintest.AnyIndex,
 		},
 		{
 			// A project document's is read through events_artifact_id_seq_key.
-			name:          "the role of a project document retired after the cut",
-			statement:     `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
-			index:         explaintest.AnyIndex,
-			eventsByIndex: true,
+			name:      "the role of a project document retired after the cut",
+			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
+			index:     explaintest.AnyIndex,
 		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
@@ -170,7 +168,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				rule = explaintest.CondOptional
 			}
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
-			if read.eventsByIndex && explaintest.SeqScansRelation(t, plan, "events") {
+			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
 				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
 			}
 		})
