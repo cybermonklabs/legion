@@ -152,8 +152,9 @@ fi
 # its check run carries the runner's shutdown annotation beside exit code 143.
 # runner_shutdown_kills reads the pair off this run's check runs (runner-shutdown.sh says which
 # fields of which endpoint, and why a job it cannot read that way is no kill), and the program
-# below reads each job it names as cancelled. A read GitHub refused leaves the list empty, with
-# that script's warning in the log, so every failure stands as a failure.
+# below reads each job it names as cancelled. A read GitHub refused, or a ci.yaml whose jobs it
+# cannot read, leaves the list empty, with that script's warning in the log, so every failure
+# stands as a failure.
 mapfile -t failed < <(jq -r 'to_entries[] | select(.value.result == "failure") | .key' <<<"$NEEDS")
 shutdown='[]'
 if [ "${#failed[@]}" -gt 0 ] && killed_jobs=$(runner_shutdown_kills "${failed[@]}"); then

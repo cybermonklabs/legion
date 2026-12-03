@@ -367,9 +367,10 @@ check "says the runner was shut down and what was read" \
 check "leaves this run's verdict to the ci-ok job" \
   "$(contains "$out" 'the ci-ok job posts this run.s verdict at the end of the run, where that job reads as cancelled')"
 
-# A job whose `name:` is not its id, as ci.yaml's kind-image job (`kind / image`) and the kind
-# job's legs (`kind / <leg>`) are: its check runs are the names ci.yaml gives it.
-cat > "$work/kind.yaml" <<'YAML'
+# A ci.yaml whose jobs carry names of their own, as the kind jobs do: kind-image is `kind / image`,
+# and kind's legs are `kind / ${{ matrix.leg }}`, one check run for each leg its matrix gives,
+# the include-only leg among them. The route lists each check run by that name.
+cat > "$work/named.yaml" <<'YAML'
 env:
   CI_OK_EXEMPT: '["ci-ok"]'
 jobs:
@@ -377,26 +378,28 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
   lint:
     if: (github.event_name != 'merge_group' || github.run_attempt == '1')
+  typecheck:
+    if: needs.changes.outputs.typecheck == 'true'
+    uses: ./.github/workflows/ci-job-typecheck.yaml
   kind-image:
-    name: kind / image
     if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    name: kind / image
   kind:
+    if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     name: kind / ${{ matrix.leg }}
-    if: ${{ !cancelled() && needs.kind-image.result == 'success' && needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     strategy:
       matrix:
-        leg: [runtime-root, tree-stage4b]
-  ci-ok:
-    if: ${{ always() }}
+        leg: [runtime-root, leak-guard]
+        include: [{leg: tree-stage4b, t: 39}]
 YAML
-kind_selects='{"result": "success", "outputs": {"kind": "true"}}'
+kind_selects='{"result": "success", "outputs": {"typecheck": "true", "kind": "true"}}'
 
 echo "case: a merge_group run whose kind-image job, named kind / image, had its runner shut down"
 jobs 'kind / image=in_progress' lint=in_progress
 annotations 'kind / image' \
   'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
   'Process completed with exit code 143.'
-job=kind-image run_report "$kind_selects" merge_group failure "$work/kind.yaml"
+job=kind-image run_report "$kind_selects" merge_group failure "$work/named.yaml"
 check "exits 0" "$(is "$status" 0)"
 check "posts nothing" "$(is "$(posted)" 0)"
 check "reads the kind / image check run as that job's and says its runner was shut down" \
@@ -405,11 +408,11 @@ check "reads the kind / image check run as that job's and says its runner was sh
 echo "case: a merge_group run whose kind leg failed while the kind / image check run carries a shutdown"
 # `kind / image` begins with `kind / `, but it is the kind-image job's check run, not a leg of
 # kind: its annotations say nothing of the leg's failure, which stands.
-jobs 'kind / image=completed/success' 'kind / runtime-root=in_progress' 'kind / tree-stage4b=in_progress' lint=in_progress
+jobs 'kind / image=completed/success' 'kind / runtime-root=in_progress' 'kind / leak-guard=in_progress' 'kind / tree-stage4b=in_progress' lint=in_progress
 annotations 'kind / image' \
   'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
   'Process completed with exit code 143.'
-job=kind run_report "$kind_selects" merge_group failure "$work/kind.yaml"
+job=kind run_report "$kind_selects" merge_group failure "$work/named.yaml"
 check "exits 0" "$(is "$status" 0)"
 check "posts the failing check run at once" "$(is "$(posted)" 1)"
 check "failing" "$(is "$(field .conclusion)" failure)"
@@ -551,33 +554,6 @@ jobs typecheck=in_progress
 run_report '{"result": "success", "outputs": {}}' merge_group failure "$script_dir/../workflows/ci.yaml"
 check "reads it and posts" "$(is "$(posted)" 1)"
 check "failing on the job that decided the run" "$(is "$(field .conclusion)" failure)"
-
-# A ci.yaml whose jobs carry names of their own, as the kind jobs do: kind-image is `kind / image`,
-# and kind's legs are `kind / ${{ matrix.leg }}`, one check run for each leg its matrix gives,
-# the include-only leg among them. The route lists each check run by that name.
-cat > "$work/named.yaml" <<'YAML'
-env:
-  CI_OK_EXEMPT: '["ci-ok"]'
-jobs:
-  changes:
-    if: ${{ !github.event.pull_request.draft }}
-  lint:
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1')
-  typecheck:
-    if: needs.changes.outputs.typecheck == 'true'
-    uses: ./.github/workflows/ci-job-typecheck.yaml
-  kind-image:
-    if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    name: kind / image
-  kind:
-    if: needs.changes.outputs.kind == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
-    name: kind / ${{ matrix.leg }}
-    strategy:
-      matrix:
-        leg: [runtime-root, leak-guard]
-        include: [{leg: tree-stage4b, t: 39}]
-YAML
-kind_selects='{"result": "success", "outputs": {"typecheck": "true", "kind": "true"}}'
 
 echo "case: a job named by a literal and a job named by its matrix are each read by their own names"
 # Read by id prefix, `kind / image` would count under kind, which would then read failure for a

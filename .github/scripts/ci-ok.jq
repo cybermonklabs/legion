@@ -80,6 +80,10 @@ def check_run_names($defined; $job):
          prefix: null}
     end;
 
-# `is_check_run_of` is whether a check run named $name is one of $own's (check_run_names).
-def is_check_run_of($own; $name):
-  ($own.names | any(. == $name)) or ($own.prefix != null and ($name | startswith($own.prefix)));
+# `check_runs_of` is each check run of its input, an array of check runs, that is job $job's of the
+# jobs $defined: one whose `name` is one of check_run_names' names, or begins with its prefix.
+def check_runs_of($defined; $job):
+  check_run_names($defined; $job) as $own
+  | .[]
+  | .name as $name
+  | select(($own.names | any(. == $name)) or ($own.prefix != null and ($name | startswith($own.prefix))));

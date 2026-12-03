@@ -22,8 +22,7 @@ eight worker processes rather than one after another. Most rows wait on a child 
 a bound rather than compute, so eight workers on this runner's four CPUs finish sooner than four:
 the step took 50.4 s with one worker per CPU (job 137329421934) and 34.2 s with eight (job
 137338546977), against a median 178 s run alone over 412 pull-request runs of 2026-11-22, before the
-harnesses above ran beside it. app-logins.test.ts's rows, 32.5 s in that run, are one file in one
-worker, the floor of the step at any worker count.
+harnesses above ran beside it.
 
 ## What the search-measure helpers' tests check
 

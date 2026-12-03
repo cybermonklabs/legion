@@ -237,8 +237,9 @@ fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
-# Each job of the file as ci.yaml defines it, which owned reads a job's check-run names from.
-if ! defined=$(yq -o=json '.jobs // {}' "$workflow") || ! jq -e 'type == "object"' <<<"$defined" >/dev/null 2>&1; then
+# Each job of the file as ci.yaml defines it, which ci-ok.jq's check_run_names reads a job's
+# check-run names from.
+if ! defined=$(runner_shutdown_workflow_jobs "$workflow"); then
   echo "::error::$workflow holds no jobs mapping this script can read the jobs' names from"
   exit 1
 fi
@@ -247,9 +248,7 @@ read -r -d '' program <<'JQ' || true
 include "ci-ok";
 # mine($job): the route's jobs that are that job of ci.yaml's ($defined), by the check-run names
 # ci-ok.jq's check_run_names gives it.
-def mine($job):
-  check_run_names($defined; $job) as $own
-  | [$jobs[] | select(is_check_run_of($own; .name))];
+def mine($job): [$jobs | check_runs_of($defined; $job)];
 def ended($job):
   mine($job) as $mine
   | if ($mine | length) > 0 and all($mine[]; .status == "completed") then

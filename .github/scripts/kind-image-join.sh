@@ -14,7 +14,7 @@
 # CI runs it in ci.yaml's kind job, and its test in ci.yaml's test job.
 set -euo pipefail
 
-parts=(worker-image.tar.part-0 worker-image.tar.part-1 worker-image.tar.part-2 worker-image.tar.part-3 worker-image.tar.part-4)
+parts=(worker-image.tar.part-{0..4})
 fail() {
   echo "::error::$*" >&2
   exit 1
@@ -31,11 +31,10 @@ read -r want _ <worker-image.tar.sha256 || true
 [[ ${want:-} =~ ^[0-9a-f]{64}$ ]] || fail "worker-image.tar.sha256 holds no sha256 as its first field ($(head -c 200 worker-image.tar.sha256))"
 [[ ! -e worker-image.tar ]] || fail "worker-image.tar is here already, so the parts would be appended to it"
 
-for part in "${parts[@]}"; do
-  cat "$part" >>worker-image.tar
-  rm "$part"
-done
-read -r got _ < <(sha256sum worker-image.tar)
+# The archive is hashed as it is written, so it is read once; each part is deleted once appended,
+# so the disk never holds the image twice. A failed cat, rm or tee ends the join.
+got=$(for part in "${parts[@]}"; do cat "$part" && rm "$part" || exit; done | tee worker-image.tar | sha256sum)
+got=${got%% *}
 if [[ $got != "$want" ]]; then
   rm -f worker-image.tar
   fail "the joined worker-image.tar does not match worker-image.tar.sha256: its sha256 is $got, the sum file's is $want; a part changed between the image job and this leg"
