@@ -884,7 +884,10 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 // transaction's locks. RetryLockTimeouts and RetryVersionTableLockTimeouts call it after each
 // attempt has returned; a runner that calls Exec outside them calls it once the attempt's
 // transaction has rolled back. The diagnosis runs within LockTimeout, and its cleanup within
-// diagnosisCleanupTimeout, on the Locking's Clock (diagnoseHolders).
+// diagnosisCleanupTimeout, on the Locking's Clock (diagnoseHolders). An error that an attempt wraps
+// around the *LockTimeoutError before this runs must render its message when it is read, not when
+// it is made: fmt.Errorf writes its message once, at the call, before the diagnosis exists, so a
+// wrap of that kind would leave the diagnoses out of every message read from it.
 func DiagnoseLockTimeout(ctx context.Context, err error) {
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.diagnose == nil {

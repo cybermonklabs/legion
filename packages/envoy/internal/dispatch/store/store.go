@@ -594,7 +594,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return nil
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
-			return fmt.Errorf("execute migration: %w", err)
+			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
@@ -604,6 +604,17 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	pgmigrate.LogFixes(versionTable, fixes)
 	return nil
 }
+
+// executeError is a migration's failure to execute, read as "execute migration: <err>". It renders
+// that message when the message is read, not when the error is made: RetryLockTimeouts fills in a
+// lock timeout's holder diagnosis only after the attempt's transaction has rolled back
+// (pgmigrate.DiagnoseLockTimeout), after this wrap, and a message fmt.Errorf wrote here would leave
+// the diagnosis out of the boot's error and its WARN lines.
+type executeError struct{ err error }
+
+func (e executeError) Error() string { return "execute migration: " + e.err.Error() }
+
+func (e executeError) Unwrap() error { return e.err }
 
 // applyNonTransactionalMigration owns its connection so a cancellation or failed cleanup cannot
 // return a session-level advisory lock to the pool. Session and transaction advisory locks on the
