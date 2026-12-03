@@ -38,29 +38,29 @@ const (
 // whether a block of the kind records its own maker (made_by): an ask's answer part was made by
 // whoever answered, where every block of a comment or a message was made by its author.
 type itemTables struct {
-	items, blocks, blockNodes, item, state, refs, refNodes, texts string
-	makers                                                        bool
+	items, blocks, blockNodes, blockNodesOwed, item, state, refs, refNodes, refNodesOwed, texts string
+	makers                                                                                      bool
 }
 
 func (kind ItemKind) tables() (itemTables, error) {
 	switch kind {
 	case ItemComment:
 		return itemTables{
-			items: "comments", blocks: "comment_blocks", blockNodes: "comment_block_nodes",
+			items: "comments", blocks: "comment_blocks", blockNodes: "comment_block_nodes", blockNodesOwed: "comment_block_nodes_owed",
 			item: "comment_id", state: "comment_block_state",
-			refs: "comment_block_refs", refNodes: "comment_block_ref_nodes", texts: "comment_block_texts",
+			refs: "comment_block_refs", refNodes: "comment_block_ref_nodes", refNodesOwed: "comment_block_ref_nodes_owed", texts: "comment_block_texts",
 		}, nil
 	case ItemMessage:
 		return itemTables{
-			items: "messages", blocks: "message_blocks", blockNodes: "message_block_nodes",
+			items: "messages", blocks: "message_blocks", blockNodes: "message_block_nodes", blockNodesOwed: "message_block_nodes_owed",
 			item: "message_id", state: "message_block_state",
-			refs: "message_block_refs", refNodes: "message_block_ref_nodes",
+			refs: "message_block_refs", refNodes: "message_block_ref_nodes", refNodesOwed: "message_block_ref_nodes_owed",
 		}, nil
 	case ItemAsk:
 		return itemTables{
-			items: "asks", blocks: "ask_blocks", blockNodes: "ask_block_nodes",
+			items: "asks", blocks: "ask_blocks", blockNodes: "ask_block_nodes", blockNodesOwed: "ask_block_nodes_owed",
 			item: "ask_id", state: "ask_block_state",
-			refs: "ask_block_refs", refNodes: "ask_block_ref_nodes", texts: "ask_block_texts", makers: true,
+			refs: "ask_block_refs", refNodes: "ask_block_ref_nodes", refNodesOwed: "ask_block_ref_nodes_owed", texts: "ask_block_texts", makers: true,
 		}, nil
 	}
 	return itemTables{}, fmt.Errorf("index the blocks of a %q: not an item kind", string(kind))
@@ -1577,6 +1577,20 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 			delete from `+tables.blockNodes+`
 			where `+tables.item+` = $1::uuid and block_id = any($2)
 		`, itemID, unnamedIDs)
+		var owedIDs []string
+		for _, id := range unnamedIDs {
+			if graphstore.AddressFits(itemBlockNodeAddress(kind, itemID, id)) {
+				owedIDs = append(owedIDs, id)
+			}
+		}
+		if len(owedIDs) > 0 {
+			// kept for one release: inbox-roll-catch-up
+			b.Queue(fmt.Sprintf("queue the unnamed block nodes of %s %s", kind, itemID), `
+				insert into `+tables.blockNodesOwed+` (`+tables.item+`, block_id)
+				select $1::uuid, id from unnest($2::text[]) as id
+				on conflict do nothing
+			`, itemID, owedIDs)
+		}
 	}
 	if !tables.revisions() || len(i.written)+len(i.removed) == 0 {
 		return nil
@@ -1695,6 +1709,24 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		where p.stated
 		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing, i.linkNamed, BlockNodeKind)
+	var owedBlocks, owedToKinds, owedToIDs, owedKinds []string
+	for index, pair := range pairs {
+		if !i.linkNamed[index] && graphstore.AddressFits(itemBlockNodeAddress(kind, itemID, pair.blockID)) && graphstore.AddressFits(pair.target.ID) {
+			owedBlocks = append(owedBlocks, pair.blockID)
+			owedToKinds = append(owedToKinds, pair.target.Kind)
+			owedToIDs = append(owedToIDs, pair.target.ID)
+			owedKinds = append(owedKinds, pair.kind)
+		}
+	}
+	if len(owedBlocks) > 0 {
+		// kept for one release: inbox-roll-catch-up
+		b.Queue(fmt.Sprintf("queue the unnamed block mentions of %s %s", kind, itemID), `
+			insert into `+tables.refNodesOwed+` (`+tables.item+`, block_id, to_kind, to_id, kind)
+			select $1::uuid, p.block_id, p.to_kind, p.to_id, p.kind
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, to_kind, to_id, kind)
+			on conflict do nothing
+		`, itemID, owedBlocks, owedToKinds, owedToIDs, owedKinds)
+	}
 }
 
 // OwedItemBlock is one comment, message or ask owed a block index: its state row's owed_at is

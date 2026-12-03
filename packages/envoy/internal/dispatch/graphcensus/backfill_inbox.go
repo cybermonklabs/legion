@@ -226,16 +226,17 @@ func inboxPasses() []inboxPass {
 // inboxTables is every table the inbox backfill's passes read or write: the rows each pass walks,
 // with its item and block tables, the store's two tables, the log each row's event is read from,
 // the queues of the events an older build's outbox published (events_published_owed), of the
-// events of its writes no row's marker records (events_inbox_owed), of the comments it wrote
-// (comments_tuples_owed) and of the refs rows out of an item it wrote (refs_item_tuples_owed), the
-// owner rows a batch takes and an ask's waiting person is read under, and a document's block index
-// the block identity pass reads.
+// events of its writes no row's marker records (events_inbox_owed), of the messages it wrote
+// (messages_tuples_owed), of the comments it wrote (comments_tuples_owed), of the item blocks and
+// block-refs it wrote or updated (*_block_nodes_owed, *_block_ref_nodes_owed) and of the refs rows
+// out of an item it wrote (refs_item_tuples_owed), the owner rows a batch takes and an ask's
+// waiting person is read under, and a document's block index the block identity pass reads.
 func inboxTables() []string {
-	tables := []string{"messages", "message_nodes", "comments", "comment_tuples_stored", "comments_tuples_owed", "comment_mentions", "asks", "ask_tuples_stored",
+	tables := []string{"messages", "message_nodes", "messages_tuples_owed", "comments", "comment_tuples_stored", "comments_tuples_owed", "comment_mentions", "asks", "ask_tuples_stored",
 		"refs", "ref_tuples_stored", "refs_item_tuples_owed", "user_threads", "graph_nodes", "graph_tuples", "events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
 		"document_block_versions", "document_blocks", "document_block_texts"}
 	for _, kind := range inboxItemKinds {
-		tables = append(tables, kind.blocks, kind.blockNodes, kind.links, kind.linkNodes, kind.state)
+		tables = append(tables, kind.blocks, kind.blockNodes, kind.blockNodesOwed, kind.links, kind.linkNodes, kind.linkNodesOwed, kind.state)
 	}
 	for _, table := range []attemptTable{commentAttempts, messageAttempts} {
 		tables = append(tables, table.table)
@@ -410,26 +411,41 @@ func personTuples(tuples []graphstore.Tuple) (people, others []graphstore.Tuple)
 
 // --- messages ---------------------------------------------------------------------------------
 
-// messagesOwed is the messages rows the messages pass owes: each that names no node (the node
-// pair, migration 20261116114515), whose node the store holds (the object pass's), and whose
+// messagesOwed is the messages rows the messages pass owes: each with no message_nodes row naming
+// its node (migration 20261116114515), whose node the store holds (the object pass's), and whose
 // replies_to ends the store can key (graphstore.MessageFacts leaves a row past the bound whole to
 // its old arms, as its writer does).
 var messagesOwed = `
-	from messages m
+	from messages m` + messagesOwedRows
+
+// messagesOwedRows is messagesOwed after the messages row it reads, m: the read of its row of
+// message_nodes and the test the messages pass owes it by.
+var messagesOwedRows = `
 	left join message_nodes mn on mn.message_id = m.id
 	where mn.node_kind is null
 	  and exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindMessage + `' and n.id = m.id::text)
 	  and octet_length(coalesce(m.replies_to_block, '')) <= ` + addressBound
 
+// messagesKind is the messages pass's kind.
+const messagesKind = "messages"
+
+// dequeueOwedMessages and dequeueOwedComments remove marked rows from the message and comment
+// owed queues that the block-index tick's catch-up reads (messagesQueued, commentsQueued).
+// kept for one release: inbox-roll-catch-up
+const (
+	dequeueOwedMessages = `delete from messages_tuples_owed where message_id = any($1::uuid[])`
+	dequeueOwedComments = `delete from comments_tuples_owed where comment_id = any($1::uuid[])`
+)
+
 // messagesPass states each messages row an older build wrote as this release's message writer
 // states it (api's planMessageNode, createStoredMessage): one tuple per pointer the row holds and
 // the page a message on no issue hangs from (graphstore.MessageFacts), who wrote it
 // (graphstore.AuthorFacts), and what it owed its thread (inboxwrite.RecordOlder), under the
-// message.created or message.answered that stored it, dated at its created_at; and names its node
-// on the row.
+// message.created or message.answered that stored it, dated at its created_at; and records its
+// node in message_nodes.
 func messagesPass() inboxPass {
 	return inboxPass{
-		kind:  "messages",
+		kind:  messagesKind,
 		batch: `select m.id::text ` + messagesOwed + ` and m.id > $1::uuid order by m.id limit $2`,
 		start: []string{zeroUUID},
 		write: func(ctx context.Context, tx pgx.Tx, keys [][]string) (inboxWrote, error) {
@@ -437,6 +453,27 @@ func messagesPass() inboxPass {
 		},
 		remaining: messagesOwed,
 	}
+}
+
+// messagesQueued is the messages the trigger of migration 20261116114515 queued as a build before
+// this one inserted them (messages_tuples_owed), each joined to its messages row, m, and read by
+// rows, the rest of a message pass's owed rows after `from messages m` (messagesOwedRows,
+// pastBoundMessagesRows): the rows the block-index tick's catch-up reads in place of messages
+// whole (rollPasses). Every message this release writes holds its row of message_nodes from before
+// its insert, so the messages those passes owe after the backfill are an older build's, and each
+// is queued.
+// kept for one release: inbox-roll-catch-up
+func messagesQueued(rows string) string {
+	return `
+	from messages_tuples_owed owed
+	join messages m on m.id = owed.message_id` + rows
+}
+
+// messagesQueuedBatch is the read of one batch of the messages messagesQueued holds, in the order
+// of the queue's key.
+// kept for one release: inbox-roll-catch-up
+func messagesQueuedBatch(rows string) string {
+	return `select m.id::text ` + messagesQueued(rows) + ` and owed.message_id > $1::uuid order by owed.message_id limit $2`
 }
 
 // writeMessages takes the owner rows of ids, then reads again and locks the messages rows of ids
@@ -571,6 +608,12 @@ func writeMessages(ctx context.Context, tx pgx.Tx, ids []string) (inboxWrote, er
 		where message_nodes.node_kind is null
 	`, marked, graphstore.KindMessage); err != nil {
 		return inboxWrote{}, fmt.Errorf("name the nodes of a batch of messages on their rows: %w", err)
+	}
+	// The messages this batch stated, off the queue the block-index tick's catch-up reads
+	// (messagesQueued), after their messages rows, which the read above took.
+	// kept for one release: inbox-roll-catch-up
+	if _, err := tx.Exec(ctx, dequeueOwedMessages, marked); err != nil {
+		return inboxWrote{}, fmt.Errorf("take a batch of messages off the queue of what an older build wrote: %w", err)
 	}
 	return wrote, nil
 }
@@ -818,25 +861,29 @@ type RollRows struct {
 // same writes while it reads them (CatchUpComments); but a build that writes a comment's node
 // itself, as the store's own release does, writes a comment whose row names its node, which that
 // catch-up passes by, so only these passes reach it and the rows written with it; the event that
-// stores such a comment makes the tick owe them (rollOwedByEvents). The comment pointer pass and
-// the pass over the comments past the store's bound read here the queue the trigger of migration
-// 20261122100121 fills as such a build inserts a comment (commentsQueued) rather than comments
-// whole: no index of comments holds the comments those passes owe, whose marker is a row of
-// comment_tuples_stored they lack. The published-delivery pass reads here the queue the trigger of
-// migration 20261122100122 fills (publishedDeliveriesQueued) rather than the log: an older build's
-// outbox adds the topics an event reached to its published_destinations after the event commits,
-// appending no event, so no read of the log after the tick's cursor finds a publish that lands
-// after the tick has read its event. The pass over the queue of an older build's events
-// (inboxEventsPass) reads the queue migration 20261122100123 fills, here as in the backfill: an ask
-// assignment change or a comment or issue message edit or delete does not change a row's marker.
-// Each queue keeps its row until the backfill or tick records what the row owes and deletes it.
-// Each pass reads its rows through the index that holds the rows it owes
-// (TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes), but two: the asks pass reads asks
-// whole, as the object pass does, since its marker test reads an answer's moment through a cast no
-// index predicate may hold, and the fallback copies pass reads the published copies whole, a copy
-// holding no marker. The three citation passes read the queue the trigger of migration
-// 20261122100114 fills as such a build inserts a refs row out of an item (citationsQueued), the
-// rows the backfill's own run reads from refs whole.
+// stores such a comment makes the tick owe them (rollOwedByEvents). The messages pass and the pass
+// over the messages past the store's bound read here the queue the trigger of migration
+// 20261116114515 fills as an older build inserts a message (messagesQueued) rather than messages
+// whole. The comment pointer pass and the pass over the comments past the store's bound read here
+// the queue the trigger of migration 20261122100121 fills as such a build inserts a comment
+// (commentsQueued) rather than comments whole: no index of comments holds the comments those passes
+// owe, whose marker is a row of comment_tuples_stored they lack. The published-delivery pass reads
+// here the queue the trigger of migration 20261122100122 fills (publishedDeliveriesQueued) rather
+// than the log: an older build's outbox adds the topics an event reached to its
+// published_destinations after the event commits, appending no event, so no read of the log after
+// the tick's cursor finds a publish that lands after the tick has read its event. The pass over the
+// queue of an older build's events (inboxEventsPass) reads the queue migration 20261122100123
+// fills, here as in the backfill: an ask assignment change or a comment or issue message edit or
+// delete does not change a row's marker. Each queue keeps its row until the backfill or tick
+// records what the row owes and deletes it. Each pass reads its rows through the index that holds
+// the rows it owes (TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes), but two: the asks
+// pass reads asks whole, as the object pass does, since its marker test reads an answer's moment
+// through a cast no index predicate may hold, and the fallback copies pass reads the published
+// copies whole, a copy holding no marker. The six item block and block-ref passes read the queues
+// the triggers of migrations 20261116140000 and 20261116150000 (and refs' item index for items
+// holding no node yet) fill (blocksQueued, linksQueued), and the three citation passes read the
+// queue the trigger of migration 20261122100114 fills as such a build inserts a refs row out of an
+// item (citationsQueued), the rows the backfill's own run reads from those tables whole.
 // kept for one release: inbox-roll-catch-up
 func rollPasses() []inboxPass {
 	passes := []inboxPass{fallbackSessionsPass()}
@@ -851,16 +898,27 @@ func rollPasses() []inboxPass {
 		case publishedDeliveriesKind:
 			// kept for one release: events-published-owed
 			pass.batch, pass.remaining = publishedDeliveriesQueuedBatch, publishedDeliveriesQueued
+		case messagesKind:
+			pass.batch, pass.remaining = messagesQueuedBatch(messagesOwedRows), messagesQueued(messagesOwedRows)
+		case pastBoundMessages.kind:
+			pass.batch, pass.remaining = messagesQueuedBatch(pastBoundMessagesRows), messagesQueued(pastBoundMessagesRows)
 		case commentPointersKind:
 			pass.batch, pass.remaining = commentsQueuedBatch(commentPointersOwedRows), commentsQueued(commentPointersOwedRows)
 		case pastBoundComments.kind:
 			pass.batch, pass.remaining = commentsQueuedBatch(pastBoundCommentsRows), commentsQueued(pastBoundCommentsRows)
 		default:
 			for _, kind := range inboxItemKinds {
-				if pass.kind == kind.kind+"_refs" {
-					// kept for one release: inbox-roll-catch-up
+				switch pass.kind {
+				case kind.blocks:
+					pass.batch, pass.remaining = kind.blocksQueuedBatch(), kind.blocksQueued()
+				case kind.links:
+					pass.batch, pass.remaining = kind.linksQueuedBatch(), kind.linksQueued()
+				case kind.citationsKind():
 					pass.batch, pass.remaining = kind.citationsQueuedBatch(), kind.citationsQueued()
+				default:
+					continue
 				}
+				break
 			}
 		}
 		passes = append(passes, pass)
@@ -1130,7 +1188,7 @@ func writeCommentPointers(ctx context.Context, tx pgx.Tx, ids []string, causes [
 	// The comments this batch stated, off the queue the block-index tick's catch-up reads
 	// (commentsQueued), after their comments rows, which the read above took.
 	// kept for one release: inbox-roll-catch-up
-	if _, err := tx.Exec(ctx, `delete from comments_tuples_owed where comment_id = any($1::uuid[])`, marked); err != nil {
+	if _, err := tx.Exec(ctx, dequeueOwedComments, marked); err != nil {
 		return inboxWrote{}, fmt.Errorf("take a batch of comments off the queue of what an older build wrote: %w", err)
 	}
 	return wrote, nil
@@ -1172,7 +1230,7 @@ var pastBoundComments = pastBoundTable{
 	select id, true from held
 	on conflict (comment_id) do update set threads_recorded = true`,
 	owed:    `from comments c` + pastBoundCommentsRows,
-	dequeue: `delete from comments_tuples_owed where comment_id = any($1::uuid[])`,
+	dequeue: dequeueOwedComments,
 }
 
 // pastBoundCommentsRows is pastBoundComments.owed after the comments row it reads, c: the
@@ -1200,12 +1258,17 @@ var pastBoundMessages = pastBoundTable{
 	insert into message_nodes (message_id, threads_recorded)
 	select id, true from held
 	on conflict (message_id) do update set threads_recorded = true`,
-	owed: `
-	from messages m
+	owed:    `from messages m` + pastBoundMessagesRows,
+	dequeue: dequeueOwedMessages,
+}
+
+// pastBoundMessagesRows is pastBoundMessages.owed after the messages row it reads, m: its row of
+// message_nodes and the test the pass owes it by.
+// kept for one release: user-threads-triggers
+var pastBoundMessagesRows = `
 	left join message_nodes mn on mn.message_id = m.id
 	where mn.node_kind is null and not coalesce(mn.threads_recorded, false)
-	  and octet_length(coalesce(m.replies_to_block, '')) > ` + addressBound,
-}
+	  and octet_length(coalesce(m.replies_to_block, '')) > ` + addressBound
 
 // pastBoundRowsPass sets threads_recorded on each row of table an older build wrote past the
 // store's bound (the row of comment_tuples_stored or of message_nodes, migrations 20261116124447
@@ -1374,20 +1437,32 @@ func writeCommentMentions(ctx context.Context, tx pgx.Tx, keys [][]string) (inbo
 // owner rows, the event that recorded it, and the column of a block row naming its own maker,
 // which only an ask's has (an ask's answer part is made by whoever answered).
 type inboxItemKind struct {
-	kind                                                string
-	items, column                                       string
-	blocks, blockNodes, links, linkNodes, state, owners string
-	event                                               func(alias string) string
-	maker                                               string
+	kind                                                                string
+	items, column                                                       string
+	blocks, blockNodes, blockNodesOwed, links, linkNodes, linkNodesOwed string
+	state, owners                                                       string
+	event                                                               func(alias string) string
+	maker                                                               string
+}
+
+// citationsKind is the citation pass's kind for this item kind.
+func (kind inboxItemKind) citationsKind() string {
+	return kind.kind + "_refs"
 }
 
 var inboxItemKinds = []inboxItemKind{
-	{kind: graphstore.KindComment, items: "comments", column: "comment_id", blocks: "comment_blocks", blockNodes: "comment_block_nodes",
-		links: "comment_block_refs", linkNodes: "comment_block_ref_nodes", state: "comment_block_state", owners: commentOwners, event: commentEventOf},
-	{kind: graphstore.KindMessage, items: "messages", column: "message_id", blocks: "message_blocks", blockNodes: "message_block_nodes",
-		links: "message_block_refs", linkNodes: "message_block_ref_nodes", state: "message_block_state", owners: messageOwners, event: messageEventOf},
-	{kind: graphstore.KindAsk, items: "asks", column: "ask_id", blocks: "ask_blocks", blockNodes: "ask_block_nodes",
-		links: "ask_block_refs", linkNodes: "ask_block_ref_nodes", state: "ask_block_state", owners: askOwners, event: askOpenedOf, maker: "made_by"},
+	{kind: graphstore.KindComment, items: "comments", column: "comment_id",
+		blocks: "comment_blocks", blockNodes: "comment_block_nodes", blockNodesOwed: "comment_block_nodes_owed",
+		links: "comment_block_refs", linkNodes: "comment_block_ref_nodes", linkNodesOwed: "comment_block_ref_nodes_owed",
+		state: "comment_block_state", owners: commentOwners, event: commentEventOf},
+	{kind: graphstore.KindMessage, items: "messages", column: "message_id",
+		blocks: "message_blocks", blockNodes: "message_block_nodes", blockNodesOwed: "message_block_nodes_owed",
+		links: "message_block_refs", linkNodes: "message_block_ref_nodes", linkNodesOwed: "message_block_ref_nodes_owed",
+		state: "message_block_state", owners: messageOwners, event: messageEventOf},
+	{kind: graphstore.KindAsk, items: "asks", column: "ask_id",
+		blocks: "ask_blocks", blockNodes: "ask_block_nodes", blockNodesOwed: "ask_block_nodes_owed",
+		links: "ask_block_refs", linkNodes: "ask_block_ref_nodes", linkNodesOwed: "ask_block_ref_nodes_owed",
+		state: "ask_block_state", owners: askOwners, event: askOpenedOf, maker: "made_by"},
 }
 
 // eventOf is the event that recorded the item of this kind whose id the SQL itemID spells (a
@@ -1421,7 +1496,13 @@ func (kind inboxItemKind) lockItems(ctx context.Context, tx pgx.Tx, ids []string
 // (refs' ItemScope.blockNodeOf).
 func (kind inboxItemKind) blocksOwed() string {
 	return `
-	from ` + kind.blocks + ` b
+	from ` + kind.blocks + ` b` + kind.blocksOwedRows()
+}
+
+// blocksOwedRows is blocksOwed after the block row it reads, b: the item's node and the test the
+// block pass owes the row by.
+func (kind inboxItemKind) blocksOwedRows() string {
+	return `
 	join graph_nodes item on item.kind = '` + kind.kind + `' and item.id = b.` + kind.column + `::text
 	where not exists (
 		select 1 from ` + kind.blockNodes + ` bn
@@ -1429,12 +1510,32 @@ func (kind inboxItemKind) blocksOwed() string {
 	  and octet_length(b.node_id) <= ` + addressBound
 }
 
+// blocksQueued is the block rows of kind the triggers of migrations 20261116140000 and
+// 20261116150000 (and refs' item index for an item holding no node yet) queued (kind.blockNodesOwed),
+// each joined to its block row, b, and read by blocksOwedRows: the rows the block-index tick's
+// catch-up reads in place of kind.blocks whole (rollPasses).
+// kept for one release: inbox-roll-catch-up
+func (kind inboxItemKind) blocksQueued() string {
+	return `
+	from ` + kind.blockNodesOwed + ` owed
+	join ` + kind.blocks + ` b on b.` + kind.column + ` = owed.` + kind.column + ` and b.block_id = owed.block_id` + kind.blocksOwedRows()
+}
+
+// blocksQueuedBatch is the read of one batch of the block rows blocksQueued holds, in the order of
+// the queue's key.
+// kept for one release: inbox-roll-catch-up
+func (kind inboxItemKind) blocksQueuedBatch() string {
+	return `select b.` + kind.column + `::text, b.block_id ` + kind.blocksQueued() + `
+		and (owed.` + kind.column + `, owed.block_id) > ($1::uuid, $2)
+		order by owed.` + kind.column + `, owed.block_id limit $3`
+}
+
 // itemBlocksPass states each block row of kind an older build wrote as refs' item index states a
 // block it writes or takes over (planItemBlocks): the block's node, read under its item's
 // visibility, project and parties and made by the block's maker at the row's created_at - live
 // where the block stands at a position, gone where the item no longer holds it - and its part_of to
 // the item, dated by the row, where the store does not place it there now; under the event that
-// recorded the item; and names the node on the row.
+// recorded the item; and records the node in its side table.
 func itemBlocksPass(kind inboxItemKind) inboxPass {
 	return inboxPass{
 		kind: kind.blocks,
@@ -1531,6 +1632,16 @@ func (kind inboxItemKind) writeBlocks(ctx context.Context, tx pgx.Tx, keys [][]s
 	`, items, blockIDs, addresses, refs.BlockNodeKind); err != nil {
 		return inboxWrote{}, fmt.Errorf("name the nodes of a batch of %s on their rows: %w", kind.blocks, err)
 	}
+	// The blocks this batch stated, off the queue the block-index tick's catch-up reads
+	// (blocksQueued), after their block rows, which the read above took.
+	// kept for one release: inbox-roll-catch-up
+	if _, err := tx.Exec(ctx, `
+		delete from `+kind.blockNodesOwed+` owed
+		using unnest($1::uuid[], $2::text[]) as named (item, block)
+		where owed.`+kind.column+` = named.item and owed.block_id = named.block
+	`, items, blockIDs); err != nil {
+		return inboxWrote{}, fmt.Errorf("take a batch of %s off the queue of what an older build wrote: %w", kind.blocks, err)
+	}
 	return inboxWrote{rows: int64(len(items)), nodes: int64(len(nodes)), tuples: int64(len(tuples)) + statedOf(nodes)}, nil
 }
 
@@ -1539,7 +1650,13 @@ func (kind inboxItemKind) writeBlocks(ctx context.Context, tx pgx.Tx, keys [][]s
 // block row, which the block pass has marked - to a far end the store can key.
 func (kind inboxItemKind) linksOwed() string {
 	return `
-	from ` + kind.links + ` r
+	from ` + kind.links + ` r` + kind.linksOwedRows()
+}
+
+// linksOwedRows is linksOwed after the link row it reads, r: the block's node and the test the
+// link pass owes the row by.
+func (kind inboxItemKind) linksOwedRows() string {
+	return `
 	join graph_nodes block on block.kind = '` + refs.BlockNodeKind + `' and block.id = r.from_node
 	where not exists (
 		select 1 from ` + kind.linkNodes + ` rn
@@ -1548,10 +1665,31 @@ func (kind inboxItemKind) linksOwed() string {
 	  and octet_length(r.to_id) <= ` + addressBound
 }
 
+// linksQueued is the link rows of kind the triggers of migrations 20261116140000 and
+// 20261116150000 (and refs' item index for an item holding no node yet) queued (kind.linkNodesOwed),
+// each joined to its link row, r, and read by linksOwedRows: the rows the block-index tick's
+// catch-up reads in place of kind.links whole (rollPasses).
+// kept for one release: inbox-roll-catch-up
+func (kind inboxItemKind) linksQueued() string {
+	return `
+	from ` + kind.linkNodesOwed + ` owed
+	join ` + kind.links + ` r on r.` + kind.column + ` = owed.` + kind.column + ` and r.block_id = owed.block_id
+	  and r.to_kind = owed.to_kind and r.to_id = owed.to_id and r.kind = owed.kind` + kind.linksOwedRows()
+}
+
+// linksQueuedBatch is the read of one batch of the link rows linksQueued holds, in the order of
+// the queue's key.
+// kept for one release: inbox-roll-catch-up
+func (kind inboxItemKind) linksQueuedBatch() string {
+	return `select r.` + kind.column + `::text, r.block_id, r.to_kind, r.to_id, r.kind ` + kind.linksQueued() + `
+		and (owed.` + kind.column + `, owed.block_id, owed.to_kind, owed.to_id, owed.kind) > ($1::uuid, $2, $3, $4, $5)
+		order by owed.` + kind.column + `, owed.block_id, owed.to_kind, owed.to_id, owed.kind limit $6`
+}
+
 // itemLinksPass states each link row of kind an older build wrote as refs' item index states a link
 // it inserts (ItemIndexing.queueBlockRefs): one tuple out of the block's node, under the row's own
 // kind and to its own far end, dated by the row and carrying its source_seq, made by the block's
-// maker, under the event that recorded the item; and names the block's node on the row.
+// maker, under the event that recorded the item; and records the block's node in its side table.
 func itemLinksPass(kind inboxItemKind) inboxPass {
 	return inboxPass{
 		kind: kind.links,
@@ -1608,8 +1746,8 @@ func (kind inboxItemKind) writeLinks(ctx context.Context, tx pgx.Tx, keys [][]st
 	if len(tuples) == 0 {
 		return inboxWrote{}, nil
 	}
-	// The links are stated in this function's own body, beside the update that names their nodes
-	// on the link rows: a person's through graphstore.ToPerson, every other through
+	// The links are stated in this function's own body, beside the insert that records their nodes
+	// in the link side table: a person's through graphstore.ToPerson, every other through
 	// graphstore.Write (personTuples).
 	people, others := personTuples(tuples)
 	if err := graphstore.Write(ctx, tx, nil, others); err != nil {
@@ -1625,6 +1763,17 @@ func (kind inboxItemKind) writeLinks(ctx context.Context, tx pgx.Tx, keys [][]st
 		on conflict (`+kind.column+`, block_id, to_kind, to_id, kind) do nothing
 	`, items, blockIDs, toKinds, toIDs, kinds, fromNodes, refs.BlockNodeKind); err != nil {
 		return inboxWrote{}, fmt.Errorf("name the nodes of a batch of %s on their rows: %w", kind.links, err)
+	}
+	// The links this batch stated, off the queue the block-index tick's catch-up reads
+	// (linksQueued), after their link rows, which the read above took.
+	// kept for one release: inbox-roll-catch-up
+	if _, err := tx.Exec(ctx, `
+		delete from `+kind.linkNodesOwed+` owed
+		using unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[]) as named (item, block, to_kind, to_id, kind)
+		where owed.`+kind.column+` = named.item and owed.block_id = named.block
+		  and owed.to_kind = named.to_kind and owed.to_id = named.to_id and owed.kind = named.kind
+	`, items, blockIDs, toKinds, toIDs, kinds); err != nil {
+		return inboxWrote{}, fmt.Errorf("take a batch of %s off the queue of what an older build wrote: %w", kind.links, err)
 	}
 	return inboxWrote{rows: int64(len(tuples)), tuples: int64(len(tuples))}, nil
 }
@@ -1680,7 +1829,7 @@ func (kind inboxItemKind) citationsQueuedBatch() string {
 // event that recorded the item; and gives the row its row of ref_tuples_stored.
 func itemCitationsPass(kind inboxItemKind) inboxPass {
 	return inboxPass{
-		kind: kind.kind + "_refs",
+		kind: kind.citationsKind(),
 		batch: `select r.from_id, r.to_kind, r.to_id ` + kind.citationsOwed() + `
 			and (r.from_id, r.to_kind, r.to_id) > ($1, $2, $3)
 			order by r.from_id, r.to_kind, r.to_id limit $4`,

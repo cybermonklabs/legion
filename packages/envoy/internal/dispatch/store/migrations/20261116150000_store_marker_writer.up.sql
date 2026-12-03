@@ -27,7 +27,9 @@
 -- (comment_blocks, message_blocks, ask_blocks, comment_block_refs, message_block_refs and
 -- ask_block_refs), whose node pair sits in the six side tables of migration 20261116140000, an
 -- AFTER UPDATE trigger deletes the updated row's key from its side table where the setting is not
--- `on`. Every update of this release passes the WHEN by, so it pays no trigger function call.
+-- `on`, and queues that key in its matching owed-queue table so the block-index tick's catch-up
+-- sees it without scanning the parent table whole. Every update of this release passes the WHEN
+-- by, so it pays no trigger function call.
 -- The other markers of this release - a comment's row of comment_tuples_stored, ref_tuples_stored,
 -- message_nodes and an ask's row of ask_tuples_stored - each mark facts of columns no build updates
 -- (a comment's and a message's pointers, a refs row's key), or, for an ask, sit in a table no build
@@ -67,6 +69,8 @@ begin
   if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
     delete from public.comment_block_nodes
     where comment_id = new.comment_id and block_id = new.block_id;
+    insert into public.comment_block_nodes_owed (comment_id, block_id)
+    values (new.comment_id, new.block_id) on conflict do nothing;
   end if;
   return null;
 end;
@@ -78,6 +82,8 @@ begin
   if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
     delete from public.message_block_nodes
     where message_id = new.message_id and block_id = new.block_id;
+    insert into public.message_block_nodes_owed (message_id, block_id)
+    values (new.message_id, new.block_id) on conflict do nothing;
   end if;
   return null;
 end;
@@ -89,6 +95,8 @@ begin
   if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
     delete from public.ask_block_nodes
     where ask_id = new.ask_id and block_id = new.block_id;
+    insert into public.ask_block_nodes_owed (ask_id, block_id)
+    values (new.ask_id, new.block_id) on conflict do nothing;
   end if;
   return null;
 end;
@@ -101,6 +109,8 @@ begin
     delete from public.comment_block_ref_nodes
     where comment_id = new.comment_id and block_id = new.block_id
       and to_kind = new.to_kind and to_id = new.to_id and kind = new.kind;
+    insert into public.comment_block_ref_nodes_owed (comment_id, block_id, to_kind, to_id, kind)
+    values (new.comment_id, new.block_id, new.to_kind, new.to_id, new.kind) on conflict do nothing;
   end if;
   return null;
 end;
@@ -113,6 +123,8 @@ begin
     delete from public.message_block_ref_nodes
     where message_id = new.message_id and block_id = new.block_id
       and to_kind = new.to_kind and to_id = new.to_id and kind = new.kind;
+    insert into public.message_block_ref_nodes_owed (message_id, block_id, to_kind, to_id, kind)
+    values (new.message_id, new.block_id, new.to_kind, new.to_id, new.kind) on conflict do nothing;
   end if;
   return null;
 end;
@@ -125,6 +137,8 @@ begin
     delete from public.ask_block_ref_nodes
     where ask_id = new.ask_id and block_id = new.block_id
       and to_kind = new.to_kind and to_id = new.to_id and kind = new.kind;
+    insert into public.ask_block_ref_nodes_owed (ask_id, block_id, to_kind, to_id, kind)
+    values (new.ask_id, new.block_id, new.to_kind, new.to_id, new.kind) on conflict do nothing;
   end if;
   return null;
 end;

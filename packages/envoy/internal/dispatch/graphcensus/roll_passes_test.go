@@ -20,10 +20,12 @@ import (
 // user_threads rows whose marked_seq is null, the rows of the five other read-state tables whose
 // tuples_stored_at is null, the comment_mentions rows whose tuples_stored is false, and the
 // documents whose identities_stated is false; and the published-delivery pass, the pass over an
-// older build's events, the two passes over the comments an older build wrote and the three over
+// older build's events, the two passes over the messages and comments an older build wrote, the
+// six over the blocks and block-refs of an item an older build wrote or updated, and the three over
 // the citations of an item an older build wrote read their queues (events_published_owed,
-// events_inbox_owed, comments_tuples_owed, refs_item_tuples_owed) through their keys. Without
-// them, each tick that owes the catch-up read each of those tables whole (CatchUpOwedRows). The
+// events_inbox_owed, messages_tuples_owed, comments_tuples_owed, *_block_nodes_owed,
+// *_block_ref_nodes_owed, refs_item_tuples_owed) through their keys. Without them, each tick that
+// owes the catch-up read each of those tables whole (CatchUpOwedRows). The
 // plan is taken with sequential scans off, since a fixture's few rows are read fastest whole
 // however the statement is written; the index a plan then reads by is the one its predicate and
 // its order let it read by.
@@ -31,6 +33,14 @@ func TestTheRollPassesReadTheirOwedRowsThroughThePartialIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	readsBy := map[string]string{
 		"user_threads":                "user_threads_unmarked",
+		"messages":                    "messages_tuples_owed_pkey",
+		"messages_past_bound":         "messages_tuples_owed_pkey",
+		"comment_blocks":              "comment_block_nodes_owed_pkey",
+		"message_blocks":              "message_block_nodes_owed_pkey",
+		"ask_blocks":                  "ask_block_nodes_owed_pkey",
+		"comment_block_refs":          "comment_block_ref_nodes_owed_pkey",
+		"message_block_refs":          "message_block_ref_nodes_owed_pkey",
+		"ask_block_refs":              "ask_block_ref_nodes_owed_pkey",
 		"comment_refs":                "refs_item_tuples_owed_pkey",
 		"message_refs":                "refs_item_tuples_owed_pkey",
 		"ask_refs":                    "refs_item_tuples_owed_pkey",

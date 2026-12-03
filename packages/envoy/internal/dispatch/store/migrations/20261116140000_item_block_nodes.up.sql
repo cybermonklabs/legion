@@ -19,12 +19,18 @@
 --
 -- Every parent foreign key cascades on delete and is not deferrable, since writers insert the
 -- parent row before the side-table row in the same transaction. Each foreign key to graph_nodes is
--- not deferrable and added NOT VALID, so Postgres checks it inside the insert into the side table
--- and the block's node is written before the row that names it.
+-- not deferrable, so Postgres checks it inside the insert into the side table and the block's node
+-- is written before the row that names it.
 --
--- Creating these six empty tables and their (node_kind, node_address) indexes takes SHARE ROW
--- EXCLUSIVE on the six parent tables and graph_nodes for the foreign keys and ZERO ACCESS
--- EXCLUSIVE on any existing table. Half a second bounds any lock wait, shorter than
+-- Six matching owed-queue tables (*_block_nodes_owed, *_block_ref_nodes_owed) and after-insert
+-- triggers queue rows inserted by a build before this release (where dispatch.store_marker_writer
+-- is not `on`), so the block-index tick's catch-up reads only owed rows through each queue's
+-- primary key instead of scanning the six parent tables whole (graphcensus's rollPasses,
+-- blocksQueued, linksQueued).
+--
+-- Creating these empty tables, their indexes, and their triggers takes SHARE ROW EXCLUSIVE on the
+-- six parent tables and graph_nodes for the foreign keys and trigger catalogue writes, and ZERO
+-- ACCESS EXCLUSIVE on any existing table. Half a second bounds any lock wait, shorter than
 -- deadlock_timeout (1 s by default), so a conflict fails with 55P03 having applied nothing and the
 -- runner applies it again (pgmigrate.LockTimeoutAttempts).
 set local lock_timeout = '500ms';
@@ -36,7 +42,7 @@ create table comment_block_nodes (
   node_address text not null,
   primary key (comment_id, block_id),
   foreign key (comment_id, block_id) references comment_blocks (comment_id, block_id) on delete cascade,
-  constraint comment_block_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint comment_block_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 create index comment_block_nodes_address on comment_block_nodes (node_kind, node_address);
 
@@ -47,7 +53,7 @@ create table message_block_nodes (
   node_address text not null,
   primary key (message_id, block_id),
   foreign key (message_id, block_id) references message_blocks (message_id, block_id) on delete cascade,
-  constraint message_block_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint message_block_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 create index message_block_nodes_address on message_block_nodes (node_kind, node_address);
 
@@ -58,7 +64,7 @@ create table ask_block_nodes (
   node_address text not null,
   primary key (ask_id, block_id),
   foreign key (ask_id, block_id) references ask_blocks (ask_id, block_id) on delete cascade,
-  constraint ask_block_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint ask_block_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 create index ask_block_nodes_address on ask_block_nodes (node_kind, node_address);
 
@@ -72,7 +78,7 @@ create table comment_block_ref_nodes (
   node_address text not null,
   primary key (comment_id, block_id, to_kind, to_id, kind),
   foreign key (comment_id, block_id, to_kind, to_id, kind) references comment_block_refs (comment_id, block_id, to_kind, to_id, kind) on delete cascade,
-  constraint comment_block_ref_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint comment_block_ref_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 create index comment_block_ref_nodes_address on comment_block_ref_nodes (node_kind, node_address);
 
@@ -86,7 +92,7 @@ create table message_block_ref_nodes (
   node_address text not null,
   primary key (message_id, block_id, to_kind, to_id, kind),
   foreign key (message_id, block_id, to_kind, to_id, kind) references message_block_refs (message_id, block_id, to_kind, to_id, kind) on delete cascade,
-  constraint message_block_ref_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint message_block_ref_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 create index message_block_ref_nodes_address on message_block_ref_nodes (node_kind, node_address);
 
@@ -100,6 +106,165 @@ create table ask_block_ref_nodes (
   node_address text not null,
   primary key (ask_id, block_id, to_kind, to_id, kind),
   foreign key (ask_id, block_id, to_kind, to_id, kind) references ask_block_refs (ask_id, block_id, to_kind, to_id, kind) on delete cascade,
-  constraint ask_block_ref_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint ask_block_ref_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 create index ask_block_ref_nodes_address on ask_block_ref_nodes (node_kind, node_address);
+
+-- kept for one release: inbox-roll-catch-up
+create table comment_block_nodes_owed (
+  comment_id uuid not null,
+  block_id text not null,
+  primary key (comment_id, block_id),
+  foreign key (comment_id, block_id) references comment_blocks (comment_id, block_id) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create table message_block_nodes_owed (
+  message_id uuid not null,
+  block_id text not null,
+  primary key (message_id, block_id),
+  foreign key (message_id, block_id) references message_blocks (message_id, block_id) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create table ask_block_nodes_owed (
+  ask_id uuid not null,
+  block_id text not null,
+  primary key (ask_id, block_id),
+  foreign key (ask_id, block_id) references ask_blocks (ask_id, block_id) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create table comment_block_ref_nodes_owed (
+  comment_id uuid not null,
+  block_id text not null,
+  to_kind text not null,
+  to_id text not null,
+  kind text not null,
+  primary key (comment_id, block_id, to_kind, to_id, kind),
+  foreign key (comment_id, block_id, to_kind, to_id, kind) references comment_block_refs (comment_id, block_id, to_kind, to_id, kind) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create table message_block_ref_nodes_owed (
+  message_id uuid not null,
+  block_id text not null,
+  to_kind text not null,
+  to_id text not null,
+  kind text not null,
+  primary key (message_id, block_id, to_kind, to_id, kind),
+  foreign key (message_id, block_id, to_kind, to_id, kind) references message_block_refs (message_id, block_id, to_kind, to_id, kind) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create table ask_block_ref_nodes_owed (
+  ask_id uuid not null,
+  block_id text not null,
+  to_kind text not null,
+  to_id text not null,
+  kind text not null,
+  primary key (ask_id, block_id, to_kind, to_id, kind),
+  foreign key (ask_id, block_id, to_kind, to_id, kind) references ask_block_refs (ask_id, block_id, to_kind, to_id, kind) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create function comment_block_nodes_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.comment_block_nodes_owed (comment_id, block_id)
+    values (new.comment_id, new.block_id) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create function message_block_nodes_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.message_block_nodes_owed (message_id, block_id)
+    values (new.message_id, new.block_id) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create function ask_block_nodes_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.ask_block_nodes_owed (ask_id, block_id)
+    values (new.ask_id, new.block_id) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create function comment_block_ref_nodes_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.comment_block_ref_nodes_owed (comment_id, block_id, to_kind, to_id, kind)
+    values (new.comment_id, new.block_id, new.to_kind, new.to_id, new.kind) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create function message_block_ref_nodes_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.message_block_ref_nodes_owed (message_id, block_id, to_kind, to_id, kind)
+    values (new.message_id, new.block_id, new.to_kind, new.to_id, new.kind) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create function ask_block_ref_nodes_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.ask_block_ref_nodes_owed (ask_id, block_id, to_kind, to_id, kind)
+    values (new.ask_id, new.block_id, new.to_kind, new.to_id, new.kind) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create trigger comment_block_nodes_owed after insert on comment_blocks
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function comment_block_nodes_owed_by_older_writer();
+
+-- kept for one release: inbox-roll-catch-up
+create trigger message_block_nodes_owed after insert on message_blocks
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function message_block_nodes_owed_by_older_writer();
+
+-- kept for one release: inbox-roll-catch-up
+create trigger ask_block_nodes_owed after insert on ask_blocks
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function ask_block_nodes_owed_by_older_writer();
+
+-- kept for one release: inbox-roll-catch-up
+create trigger comment_block_ref_nodes_owed after insert on comment_block_refs
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function comment_block_ref_nodes_owed_by_older_writer();
+
+-- kept for one release: inbox-roll-catch-up
+create trigger message_block_ref_nodes_owed after insert on message_block_refs
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function message_block_ref_nodes_owed_by_older_writer();
+
+-- kept for one release: inbox-roll-catch-up
+create trigger ask_block_ref_nodes_owed after insert on ask_block_refs
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function ask_block_ref_nodes_owed_by_older_writer();

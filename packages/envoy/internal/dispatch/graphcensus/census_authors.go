@@ -403,9 +403,9 @@ func storedOwners(authors string) string {
 // statement (inlineAuthors).
 //
 // messagesNamed is the predicate that says a messages row names its node, which this release's
-// column pair holds (MessagesNameTheirNode). The sizing reads this on a database this branch's
-// migrations have not reached, where that column does not exist and no statement may name it, and
-// passes `false` there (readStoreKinds): a row of such a database names no node, so the arm
+// message_nodes side table holds (MessagesNameTheirNode). The sizing reads this on a database this
+// branch's migrations have not reached, where that table does not exist and no statement may name
+// it, and passes `false` there (readStoreKinds): a row of such a database names no node, so the arm
 // answers the same sessions either way.
 func recordedSessions(authors, messagesNamed string) string {
 	return `

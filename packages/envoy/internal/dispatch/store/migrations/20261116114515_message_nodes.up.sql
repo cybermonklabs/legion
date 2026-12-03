@@ -35,10 +35,16 @@
 -- messages. The foreign key to graph_nodes is NOT deferrable, so Postgres checks it inside the
 -- insert into message_nodes, and the node is written before the row (api's planMessageNode).
 --
--- Creating this empty table and its index message_nodes_address takes SHARE ROW EXCLUSIVE on
--- messages and graph_nodes for the foreign keys and ZERO ACCESS EXCLUSIVE on either. Half a second
--- bounds any lock wait, shorter than deadlock_timeout (1 s by default), so a conflict fails with
--- 55P03 having applied nothing and the runner applies it again (pgmigrate.LockTimeoutAttempts).
+-- messages_tuples_owed queues each message inserted by a build before this release (where
+-- dispatch.store_marker_writer is not `on`), so the block-index tick's catch-up reads only owed
+-- messages through messages_tuples_owed's primary key instead of scanning messages whole
+-- (graphcensus's rollPasses, messagesQueued).
+--
+-- Creating these empty tables, the index message_nodes_address, and the trigger takes SHARE ROW
+-- EXCLUSIVE on messages and graph_nodes for the foreign keys and trigger catalogue write, and ZERO
+-- ACCESS EXCLUSIVE on either. Half a second bounds any lock wait, shorter than deadlock_timeout
+-- (1 s by default), so a conflict fails with 55P03 having applied nothing and the runner applies it
+-- again (pgmigrate.LockTimeoutAttempts).
 set local lock_timeout = '500ms';
 
 create table message_nodes (
@@ -47,7 +53,28 @@ create table message_nodes (
   node_address text,
   -- kept for one release: user-threads-triggers
   threads_recorded boolean not null default false,
-  constraint message_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id) not valid
+  constraint message_nodes_node foreign key (node_kind, node_address) references graph_nodes (kind, id)
 );
 
 create index message_nodes_address on message_nodes (node_kind, node_address);
+
+-- kept for one release: inbox-roll-catch-up
+create table messages_tuples_owed (
+  message_id uuid primary key references messages (id) on delete cascade
+);
+
+-- kept for one release: inbox-roll-catch-up
+create function messages_tuples_owed_by_older_writer() returns trigger language plpgsql as $$
+begin
+  if current_setting('dispatch.store_marker_writer', true) is distinct from 'on' then
+    insert into public.messages_tuples_owed (message_id) values (new.id) on conflict do nothing;
+  end if;
+  return null;
+end;
+$$;
+
+-- kept for one release: inbox-roll-catch-up
+create trigger messages_tuples_owed after insert on messages
+  for each row
+  when (current_setting('dispatch.store_marker_writer', true) is distinct from 'on')
+  execute function messages_tuples_owed_by_older_writer();
