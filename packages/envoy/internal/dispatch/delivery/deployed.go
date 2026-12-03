@@ -107,7 +107,7 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // transaction id, which takes the issue's owner lock, and a write phase of the event's append and
 // the marking update, back to back. The issue is known before the write - the pass read it off
 // the row (listUnrecordedShipped) - and it is the event's owner, so its lock is the one the
-// append would otherwise be the first to take (events' lockEventOwner), by which time a write
+// append would otherwise be the first to take (store.QueueOwnerRow), by which time a write
 // before it had already given this transaction a transaction id to wait on it with, holding back
 // every reader's snapshot while this pass queued behind the issue's own writers.
 //

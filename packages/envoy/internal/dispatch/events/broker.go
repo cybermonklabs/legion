@@ -68,7 +68,7 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 // batch (QueueAppend). The caller must call Publish only after tx commits.
 //
 // The transaction holds its transaction id before the insert draws e's id from events_id_seq:
-// lockEventOwner takes it with pg_current_xact_id in the statement that locks the owner row,
+// store.QueueOwnerRow takes it with pg_current_xact_id in the statement that locks the owner row,
 // queued before the insert, or in a statement of its own for an ownerless event. That is the
 // writer invariant the safe horizon's proof rests on (horizon.go): a transaction that drew an id
 // g holds an xid below that of any observer that saw a later id commit.
@@ -160,7 +160,7 @@ const ownerClosedAtJSON = `coalesce((
 				'null'::jsonb)`
 
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
-// (lockEventOwner), which take the transaction's id, and the insert, which takes the next sequence
+// (store.QueueOwnerRow), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
 // issue's updated_at) to the row it inserted, in the same statement. An ask.opened event's payload
 // then records the event's own id (opened_event_id) through the id sequence's currval, the id the

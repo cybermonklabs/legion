@@ -810,7 +810,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		"mention-gone attempts failed":             unsendable,
 		"mention-gone receipts":                    unsendable,
 		// A document-gone attempt settles nowhere: the receipt its row owes has no owner left to
-		// append to once its document is no longer a project's (lockEventOwner), so the settle
+		// append to once its document is no longer a project's (store.QueueOwnerRow), so the settle
 		// fails and the pass logs it. It is still left out of every send batch, which is what
 		// keeps the sendable attempts above in the batch they filled.
 		"document-gone attempts settled": 0,

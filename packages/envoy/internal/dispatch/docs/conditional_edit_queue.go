@@ -36,7 +36,6 @@ const conditionalEditReleaseTimeout = 5 * time.Second
 // died, or whose room-sync connection is down, counts for nothing until it is a member again, and
 // writes its row back with its next admission.
 const (
-	conditionalEditQueueLock   = advisorystore.ConditionalEditQueueSQL
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue

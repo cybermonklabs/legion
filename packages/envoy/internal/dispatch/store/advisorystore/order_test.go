@@ -101,7 +101,7 @@ func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
 
 // One statement takes its keys in the order of their hashes, so it orders its rows both ways.
 func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
-	g := NewGraph([]Record{took("events/owner_rows.go:60 LockOwnerRows", nil, OwnerArtifact.Name, OwnerIssue.Name)})
+	g := NewGraph([]Record{took("store/ownerlock.go LockOwnerRows", nil, OwnerArtifact.Name, OwnerIssue.Name)})
 	for _, e := range []Edge{{OwnerArtifact.Name, OwnerIssue.Name}, {OwnerIssue.Name, OwnerArtifact.Name}} {
 		if _, ok := g[e]; !ok {
 			t.Errorf("a statement over owner-lock/artifact and owner-lock/issue gives no edge %s: %v", e, g)

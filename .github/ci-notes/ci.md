@@ -3897,9 +3897,10 @@ must have written one. The order tests fail on a cycle of the graph that the reg
 `KnownCycles` does not hold, on a listed cycle no record shows, and on an edge that runs against
 the published `Order`; a failed run uploads the records as `lock-order-records`. The script is
 the one list of the tests: a file it names that is gone or holds no test fails the step, so no
-list beside it can drift. The tests are the API's, events', the store's and prioritystore's, the
-packages a pull request to the Dispatch server changes, and the job compiles four test binaries
-and runs some ninety tests, so it runs on the pull request rather than being held back for the
+list beside it can drift. The tests are the access package's, the API's, events', the store's and
+prioritystore's, the packages a pull request to the Dispatch server changes, and the job compiles
+five test binaries of them, and the order tests' own, and runs some ninety tests, so it runs on
+the pull request rather than being held back for the
 queue. It shares ci-job-dispatch-memory.yaml with dispatch-memory
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and restores go-envoy-test, as that job does
 (.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test).

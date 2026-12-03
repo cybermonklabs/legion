@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -46,10 +47,12 @@ func TestLockOwnersTakesEachKindInItsOwnStatement(t *testing.T) {
 	t.Parallel()
 	s, owners := openFleetStore(t)
 	ctx := testwait.Context(t)
-	// storetest.Traced also reopens the pool with a tracer, but imports package store.
+	// storetest.Traced also reopens the pool with a tracer, but imports package store. The
+	// test's tracer runs after the store's own chain, so the registry's tracer still times and
+	// records each take (the dispatch-lock-order job runs this test).
 	tr := &ownerLockTrace{}
 	config := s.Pool.Config()
-	config.ConnConfig.Tracer = tr
+	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tr)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)

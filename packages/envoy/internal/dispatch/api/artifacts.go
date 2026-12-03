@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -863,6 +864,14 @@ func (s *server) storeArtifact(
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if target.IssueKey == nil {
+			// A document no issue owns is its own owner, and no other transaction can hold the
+			// owner lock of one this transaction creates: the lock-order recorder takes its
+			// takes, the document service's and the event append's, as a class of their own.
+			created := store.ArtifactOwner(artifact.ID).LockKey()
+			r = r.WithContext(advisorystore.CreatedOwner(r.Context(), created))
+			documentCtx = advisorystore.CreatedOwner(documentCtx, created)
 		}
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)

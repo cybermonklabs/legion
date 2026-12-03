@@ -51,6 +51,16 @@ func (r scopedRig) asBeta(t *testing.T, method, path string, body any) <-chan *h
 	return answered
 }
 
+// asPersonAsync sends a request as the rig's person from another goroutine, and answers its
+// response on the channel it returns.
+func (r scopedRig) asPersonAsync(t *testing.T, method, path string, body any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	request := withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- r.serve(request) }()
+	return answered
+}
+
 func (r scopedRig) issueIn(t *testing.T, project, title string) string {
 	t.Helper()
 	return createdIssue(t, "create "+title, r.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -102,51 +112,137 @@ func TestACreateIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing
 // (foreignDependencyTargets), and again under the dependency locks (readCreateParent,
 // validateIssueParent, writeBlockedBy), so a create or a PATCH that names one whose project
 // turned private meanwhile is refused as naming an issue that does not exist.
-func TestADependencyWriteIsRefusedWhenItsTargetsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
-	t.Parallel()
+func runDependencyVisibilityRace(t *testing.T, write string) {
+	t.Helper()
 	for _, field := range []string{"parent", "blocked_by"} {
 		code := map[string]string{"parent": "PARENT_INPUT", "blocked_by": "BLOCKED_BY_INPUT"}[field]
-		for _, write := range []string{"create", "PATCH"} {
-			t.Run(write+" "+field, func(t *testing.T) {
-				t.Parallel()
-				rig := newScopedRig(t)
-				target := rig.issueIn(t, "ALPHA", "A target in another project")
-				var value any = target
-				if field == "blocked_by" {
-					value = []string{target}
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			rig := newScopedRig(t)
+			target := rig.issueIn(t, "ALPHA", "A target in another project")
+			var value any = target
+			if field == "blocked_by" {
+				value = []string{target}
+			}
+			var own string
+			body := map[string]any{field: value}
+			method, path := http.MethodPatch, ""
+			if write == "create" {
+				method, path = http.MethodPost, "/api/v1/issues"
+				body["project"], body["title"], body["spec"], body["force"] = "BETA", "Names a target that turns private", "# Spec", true
+			} else {
+				own = rig.issueIn(t, "BETA", "An issue of the token's own project")
+				path = "/api/v1/issues/" + own
+			}
+			hold := holdDependencyLock(t, rig, "ALPHA")
+			answered := rig.asBeta(t, method, path, body)
+			awaitLockWaiters(t, rig.database, 1)
+			makePrivate(t, hold.Tx, "ALPHA")
+			requireRefusedAs(t, "a "+write+" whose "+field+" target's project turned private under the dependency locks",
+				awaitAnswer(t, answered, "the "+write), http.StatusBadRequest, code)
+			if own == "" {
+				var count int
+				if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where project_key = 'BETA'`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("BETA holds %d issues (%v), want none", count, err)
 				}
-				var own string
-				body := map[string]any{field: value}
-				method, path := http.MethodPatch, ""
-				if write == "create" {
-					method, path = http.MethodPost, "/api/v1/issues"
-					body["project"], body["title"], body["spec"], body["force"] = "BETA", "Names a target that turns private", "# Spec", true
-				} else {
-					own = rig.issueIn(t, "BETA", "An issue of the token's own project")
-					path = "/api/v1/issues/" + own
-				}
-				tx, err := rig.database.Pool.Begin(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-				if _, err := advisorystore.LockProjectIssueDependencies("ALPHA").Exec(context.Background(), tx); err != nil {
-					t.Fatalf("hold ALPHA's dependency lock: %v", err)
-				}
-				answered := rig.asBeta(t, method, path, body)
-				awaitLockWaiters(t, rig.database, 1)
-				makePrivate(t, tx, "ALPHA")
-				requireRefusedAs(t, "a "+write+" whose "+field+" target's project turned private under the dependency locks",
-					awaitAnswer(t, answered, "the "+write), http.StatusBadRequest, code)
-				if own == "" {
-					return
-				}
-				issue := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil))
-				if issue.Parent != nil || slices.Contains(issue.BlockedBy, target) {
-					t.Fatalf("the refused PATCH left %s with parent %v and blocked_by %v", own, issue.Parent, issue.BlockedBy)
-				}
-			})
-		}
+				return
+			}
+			issue := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+own, nil))
+			if issue.Parent != nil || slices.Contains(issue.BlockedBy, target) {
+				t.Fatalf("the refused PATCH left %s with parent %v and blocked_by %v", own, issue.Parent, issue.BlockedBy)
+			}
+		})
+	}
+}
+
+// holdDependencyLock holds project's dependency lock, the lock a write that names a parent or a
+// blocked_by target takes before it reads them again (lockIssueDependencyWrite), in a transaction
+// of its own.
+func holdDependencyLock(t *testing.T, rig scopedRig, project string) *lockstep.Hold {
+	t.Helper()
+	hold := &lockstep.Hold{Name: project + "'s dependency lock"}
+	lockstep.Begin(t, rig.database, hold)
+	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(context.Background(), hold.Tx); err != nil {
+		t.Fatalf("hold %s: %v", hold.Name, err)
+	}
+	return hold
+}
+
+func TestACreateIsRefusedWhenItsParentsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	runDependencyVisibilityRace(t, "create")
+}
+
+func TestAPatchIsRefusedWhenItsTargetsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	runDependencyVisibilityRace(t, "PATCH")
+}
+
+// A create's inherited P0 check: a new issue with no priority under a parent is checked first on
+// the pool and again under the dependency locks (refuseNewChildP0WithoutScope in createIssueFrom),
+// so a parent whose priority becomes P0 meanwhile refuses a caller with no p0 scope.
+func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	parent := rig.issueIn(t, "BETA", "Parent that turns P0")
+
+	hold := holdDependencyLock(t, rig, "BETA")
+	patchAnswered := rig.asPersonAsync(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"priority": 0})
+	awaitLockWaiters(t, rig.database, 1)
+
+	createAnswered := rig.asBeta(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "title": "Child under parent that turns P0", "parent": parent, "spec": "# Spec", "force": true,
+	})
+	awaitLockWaiters(t, rig.database, 2)
+	hold.Release()
+
+	patched := awaitAnswer(t, patchAnswered, "the person's P0 PATCH of "+parent)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("PATCH %s to P0: status=%d body=%s", parent, patched.Code, patched.Body.String())
+	}
+	if got := decodeBody[model.Issue](t, patched); got.Priority == nil || *got.Priority != 0 {
+		t.Fatalf("PATCH %s to P0 left priority %v, want 0", parent, got.Priority)
+	}
+	requireRefusedAs(t, "a create whose parent turned P0 under the dependency locks",
+		awaitAnswer(t, createAnswered, "the create under "+parent), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+	var count int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where parent_key = $1`, parent).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("%s holds %d children (%v), want none", parent, count, err)
+	}
+}
+
+// A PATCH close's spec-writer check: read on the pool before settlement
+// (spareSettlementOfARefusedClose) and again under owner-lock/issue (refuseSpecWriterOfIssueWrite
+// in writeIssue), so a session that loses its architect role meanwhile is refused the close.
+func TestACloseIsRefusedWhenItsSpecWriterRoleGoesBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	issue := createdIssue(t, "create a Legion issue in BETA", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "BETA", "title": "Legion issue whose architect role goes before close",
+		"labels": []string{"legion"}, "spec": "# Spec", "force": true,
+	})).Key
+	published := putRoleHoldersAs(t, rig.handler, issue, map[string]any{
+		"holders": []issueRoleHolder{{Role: specWriterArchitectRole, Session: brokerTestSession}},
+		"actor":   daemonSessionOf("BETA"),
+	})
+	if published.Code != http.StatusOK {
+		t.Fatalf("publish %s as architect on %s: status=%d body=%s", brokerTestSession, issue, published.Code, published.Body.String())
+	}
+
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
+	answered := rig.asBeta(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"})
+	awaitLockWaiters(t, rig.database, 1)
+	if _, err := hold.Tx.Exec(context.Background(), `delete from issue_role_holders where issue_key = $1`, issue); err != nil {
+		t.Fatalf("clear %s's role holders: %v", issue, err)
+	}
+	if err := hold.Tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit %s's role-holder clear: %v", issue, err)
+	}
+	requireRefusedAs(t, "a close whose spec-writer architect role went under its owner lock",
+		awaitAnswer(t, answered, "the close of "+issue), http.StatusForbidden, "DOCUMENT_WRITER_NOT_ARCHITECT")
+	got := decodeBody[model.Issue](t, rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+issue, nil))
+	if got.Status == "done" || got.ClosedAt != nil {
+		t.Fatalf("the refused close left %s with status=%q closed_at=%v", issue, got.Status, got.ClosedAt)
 	}
 }
 
@@ -179,5 +275,35 @@ func TestARetractionIsRefusedWhenItsCheckIsUncoveredBetweenItsTwoReads(t *testin
 		awaitAnswer(t, answered, "the retraction of "+result.ID), http.StatusForbidden, "PROJECT_SCOPE")
 	if _, held := storedRetraction(t, rig.database, result.ID); held {
 		t.Fatalf("the refused retraction left a retraction of %s", result.ID)
+	}
+}
+
+// A closed-issue check on a suggestion comment that mentions someone: plain comments are accepted
+// on a closed issue (takenWhenClosed), and only a suggestion is refused (refusedWhenClosed); its
+// first read on the pool (refuseOwnerBeforeResolving) runs because the comment mentions someone,
+// and the second read under owner-lock/issue (lockCommentOwner) refuses the suggestion when the
+// issue closes meanwhile.
+func TestACommentIsRefusedWhenItsIssueClosesBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	rig := newScopedRig(t)
+	issue := rig.issueIn(t, "BETA", "Open issue that closes during a suggestion")
+	hold := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: issue + "'s owner lock"}, store.IssueOwner(issue))
+	answered := rig.asBeta(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+		"body":       "Proposing an edit while the issue closes.",
+		"suggestion": map[string]any{"replace_with": "after"},
+		"mentions":   []map[string]any{{"target": "session:s1"}},
+	})
+	awaitLockWaiters(t, rig.database, 1)
+	if _, err := hold.Tx.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = $1`, issue); err != nil {
+		t.Fatalf("close %s: %v", issue, err)
+	}
+	if err := hold.Tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit %s's close: %v", issue, err)
+	}
+	requireRefusedAs(t, "a suggestion comment whose issue closed under its owner lock",
+		awaitAnswer(t, answered, "the suggestion comment on "+issue), http.StatusConflict, "ISSUE_CLOSED")
+	var count int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("%s holds %d comments (%v), want none", issue, count, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -475,7 +476,7 @@ func raceWriter(ctx context.Context, t *testing.T, s *Store, shape writerShape, 
 	for _, owner := range touch {
 		table, column := ownerRowTable(owner)
 		if shape != rowFirstWriter {
-			if _, err := tx.Exec(ctx, ownerLock, OwnerLockNamespace, owner.LockKey()); err != nil {
+			if _, err := tx.Exec(ctx, advisorystore.OwnerWriteLock, OwnerLockNamespace, owner.LockKey()); err != nil {
 				return legacy, err
 			}
 			if _, err := tx.Exec(ctx, `select 1 from `+table+` where `+column+`::text = $1 for no key update`, owner.Key); err != nil {
@@ -835,4 +836,10 @@ func TestTryLockOwnersSkipsAnOwnerWhoseRowAWriterOfAnEarlierBuildHolds(t *testin
 			}
 		})
 	}
+}
+
+// ownerLockArgs is the arguments of the read phase's owner lock statement
+// (advisorystore.OwnerLockStatement) for the lock keys keys.
+func ownerLockArgs(keys []string) []any {
+	return []any{OwnerLockNamespace, keys, OwnerLockLegacyWindow.Seconds(), OwnerLockMarkWindow.Seconds()}
 }

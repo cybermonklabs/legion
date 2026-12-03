@@ -230,9 +230,6 @@ type copiedSource struct {
 	document string
 }
 
-// See advisorystore for the project copy lock's statement and two-key namespace.
-const projectCopiesLock = advisorystore.ProjectCopiesSQL
-
 // lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a
 // settlement's copy-source read (copiedAskSources), and the owed copies a settlement's retraction
 // or restoration, a source's answer or resolution, or the boot's restoration marks (owedCopiesOf).
