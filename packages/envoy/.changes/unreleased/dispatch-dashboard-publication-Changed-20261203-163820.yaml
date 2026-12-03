@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Dashboard asset publication no longer writes the server commit to `dashboard_builds.commit`; serving processes record their own commits in the registry. Pruning keeps the registry locked while it reads live builds and deletes unused assets. Registration waits for the build and its asset links; if an older prune removes the build before registration can stamp its start, the registry write rolls back and waits for publication. The first serving registration, not publication, starts the replacement build's page-retirement clock.
+time: 2026-12-03T16:38:20Z
+custom:
+    Issue: INFRA-7368

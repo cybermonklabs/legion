@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    Run `envoy-dispatch migrate` with the new image before rolling out Dispatch. It checks the configuration, applies database migrations, runs the required release passes and publishes and prunes dashboard assets without starting a server. `envoy-dispatch config check` checks configuration without connecting to services, and `envoy-dispatch migrate wait` waits for the release prerequisites and lists what is missing on timeout.
+    Set `DISPATCH_MIGRATE_STEP=on` on the server to wait for that work rather than run it at boot. `/livez` answers as soon as the listener opens. `/readyz` names missing prerequisites until the process can serve, then checks Postgres reachability. Before the gate opens, `/healthz` and application routes return `503 NOT_READY`. The default, `off`, still runs release work at boot.
+time: 2026-12-03T16:38:20Z
+custom:
+    Issue: INFRA-7368

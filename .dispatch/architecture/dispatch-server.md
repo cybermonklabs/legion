@@ -2,17 +2,33 @@
 title: Dispatch server
 parent: envoy
 depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
-paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes]
+paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/readiness]
 ---
 The composition root of the native Dispatch API: `cmd/dispatch` reads its boot configuration from the environment and assembles the server. `internal/dispatch/routes` is the router. It mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the dashboard's files. Most subsystems that `cmd/dispatch` composes are child components below. Some packages it composes, for example `processes`, `cireconcile`, `startup` and `texttreefill`, have no page of their own. Its wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency, so no edge is drawn for it.
 
+`envoy-dispatch migrate` validates configuration with the same checks as `config check`, applies embedded Postgres migrations, runs the required release passes, and publishes and prunes dashboard assets.
+It exits without registering or announcing a server.
+With `DISPATCH_MIGRATE_STEP=off` (the default), the server runs the migrations and release passes before listening.
+With the step on, it listens before opening the database and waits for those prerequisites without running them.
+
+`readiness.Check` reads every embedded migration version and every required release pass in one read-only snapshot, including the decisions receipt for this executable and the dashboard build and links for its web dist.
+`migrate wait` polls those database prerequisites without starting or registering a server.
+The step-on server's `/livez` answers `204` from the start; `/readyz` answers `503` with `ready: false` and the `missing` list, including `registry` while admission waits after the release prerequisites pass.
+Before the gate opens, `/healthz` and application requests answer `503 NOT_READY`.
+Once serving, `/readyz` checks a one-second Postgres ping on the health pool, rereading no release prerequisites; `/healthz` resumes its dependency and build diagnostics.
+
+In step-on mode the process registers with its dashboard asset precondition before it starts its background work.
+`decisionStep.Run` and the leased boot repairs start only after the application gate opens.
+The four one-shot repairs (plain-text refresh tokens, decided ask wordings, review content hashes and repository renames) take separate leases in sequence on one reserved connection, with bounded attempts and retries for unfinished work.
+The issue-ask repair takes its own lease for the first full sweep and the subsequent ten-minute passes.
+
 It also starts the background loops. The README sorts most of them into three shapes (`cmd/dispatch/README.md`, "Background loops"): woken loops (the embedding queue, the reference excerpts, the edit notices, the suggestion outcomes, the intakes' delivery settings, the block schema, `schemanodes.Installer`, and the copy of the GitHub reads' record, `githubreads.Copy`, which `/healthz` answers `github` from), boot passes (embedding coverage, task progress), and timers that stay because nothing announces what they would miss (the delivery reconcile, the architecture import and the webhook redelivery sweep, each jittered every period, the CI reconcile pass, `cireconcile`, every 5 minutes under lease `ci-reconcile` and only with NATS and the App's private key, the keyed writes' maintenance sweep, `api.RunMaintenanceSweep`, once a minute under lease `suggestion-outcomes`, and the GitHub rate reading, `runRateReading`, in every process that has the App's private key, with no lease, which logs one `github_rate_reading` JSON line for each installation of the App, with its listed permissions, every ten minutes and in the last minute before each counter reset of any installation: a pass is due 45 s before each known reset it has not yet tried in that minute, or at once when one is already inside it, and a reset counts as tried once a line of its installation is written in that minute, failed or not; it keeps the resets a failed reading could not read, and counts the process's own calls by caller kind on the one `githubrate.Counter` that the process's clients calling with installation tokens count on: the API's, and the CI reconcile's where the process has NATS). The Legion state intake (`legion.StartIntake`, `dispatch-legion`) is no timer: it runs whenever the server has NATS, takes each Legion daemon's state events from the held durable `legion-state-events`, and reads a daemon's state whole only where the events cannot carry it, among other times when a write of the project's Legion setting wakes it. Every woken loop waits on one shared listener per process, a `pglisten.Hub` named `dispatch-listener <process id>` in `pg_stat_activity`, which the document rooms' room sync is registered on too, on one held connection of the store's listener pool. It LISTENs on `dispatch_embeddings`, `dispatch_excerpts_owed`, `dispatch_edit_notices`, `dispatch_events`, `dispatch_block_schema`, `dispatch_duty_holds`, `dispatch_delivery_settings`, `dispatch_legion_settings` and `dispatch_github_read_attempts`, beside the room-sync channels. It LISTENs on `dispatch_embeddings` only with an embedder, on `dispatch_delivery_settings` only with NATS and the GitHub App, on `dispatch_legion_settings` only with NATS, and on `dispatch_github_read_attempts` only with the GitHub App. It LISTENs on the other five in every process. It signals every loop after each successful LISTEN, since Postgres does not replay a notification sent while it was reconnecting. No loop waits for it: each runs its boot pass whether or not it has connected.
 
-The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
+The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the process registers and opens application routes.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
 The pause of the fill reads the answers reads that its process serves, and a process that the registry has not admitted serves none.
-The search coverage counts loop (`embedqueue.RunCounts`) also takes nothing and writes nothing until the server listens and the registry admits the process.
-`joinRegistry` starts the registry's prune (`processes.RunPrune`) and the announcer only after the registry admits the process.
+The search coverage counts loop (`embedqueue.RunCounts`) waits for the same point.
+`cmd/dispatch` starts the registry's prune (`processes.RunPrune`) and the announcer after registration.
 The fill is a held duty, and it has none of the three shapes above.
 One process at a time holds its `duty.Hold`, `search-text-versions-fill`, and writes `search_text_versions` from the event log, and every other process that runs the fill stands by.
 Its two wakes are on the shared listener: `dispatch_events` wakes the holder's next pass, and `dispatch_duty_holds` wakes a standby's next try for the hold.

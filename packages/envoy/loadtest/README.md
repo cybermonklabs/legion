@@ -389,8 +389,9 @@ status 1: `loadgen run: dispatch (pid N) exited during the step (first seen gone
 does not measure the load`. `run-step.sh` renders `TABLES.md` for diagnosis, with the mark
 `(dispatch exited)` after the step name, and exits with status 1, pointing at `loadgen run`'s
 message and at `run.log`. A Dispatch crash or out-of-memory kill at a high step thus never reads as
-the overload that the series measures. A restart that fails (Dispatch does not report `/healthz`
-within 120 s) leaves no Dispatch, which is such an exit.
+the overload that the series measures. A restart that fails (for example, `/readyz` times out
+on a build that supports the migrate step, or `/healthz` does not report `ok` and `nats` within
+120 s) is such a failure.
 
 **A step whose commit rows cannot be read fails.** The committed counts, the receipts and the
 delivery latencies all come from the run's rows of `public.loadtest_event_commits` (Delivery latency,
@@ -863,7 +864,8 @@ The processes:
   the stack's listener (`ENVOY_URL`) and NATS. It gets no `AWS_*` variables, so it calls no
   embedding model. `DISPATCH_WEB_DIST` is an empty directory. `DISPATCH_PPROF_PORT` is the pprof
   port.
-  The stack sets `DISPATCH_METRICS_ADDR=127.0.0.1:<metrics port>` only on the legacy startup path, since this tree's Dispatch has no such setting and `migrate` refuses unknown settings.
+  On the step-on path the stack omits `DISPATCH_METRICS_ADDR`: `envoy-dispatch config check`
+  refuses it because no settings row reads it. The legacy path still sets it for historical builds.
   With no listener on that port, the 5 s sampler records each scrape as a failed read and the metric columns stay empty (Pools and admission, below).
 - **The listener's latency proxy** (`envoy_proxy`), only under `LOADTEST_ENVOY_RTT` (run-step.sh
   `--envoy-rtt`): `loadgen proxy -rtt <d>` from `LOADTEST_ENVOY_PROXY_PORT` to the listener.
@@ -1883,8 +1885,10 @@ first. A null seed restores nothing. The pilot's 11 MB dump restored in 3 s.
 `dispatch_binary_sha256`. It refuses, before anything starts, a build whose `newest_migration` is
 older than the seed's migration (naming both) and a seed whose check did not pass. A template
 recorded complete for the same seed dump is reused. Otherwise it creates `dispatch_replay_<key>`
-from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, starts that build's
-Dispatch on it directly (it migrates the copy forward; `/healthz` within 1,800 s), waits for the
+from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, then uses the
+stack's startup sequence on the copy, directly against Postgres. With a build that supports
+`migrate`, it runs that command first and waits for `/readyz`; otherwise Dispatch migrates at
+boot. Both paths wait for `/healthz` to report `ok` and `nats` (within 1,800 s), then wait for the
 block-index backfill (`document_block_versions` with a null version and `block_grammar_owed`
 empty, when they exist; at most 3,600 s, logged every 30 s), then `wait_quiet` (no owed work, then
 below 0.05 cores over 30 s), stops Dispatch and runs `vacuum analyze`. It installs no commit-time
@@ -2713,16 +2717,18 @@ leave it off where Dispatch's CPU is (a replay that compares one build against a
 
 ### Pools and admission
 
-The 5 s sampler tries to scrape #2402's Prometheus endpoint (`GET <metrics>/metrics`, the port
-that `DISPATCH_METRICS_ADDR` names). It keeps every `dispatch_*` series it reads in `samples.json`
-`metrics`. The table uses the in-window samples (as Resources, above). A maximum is over the
+The 5 s sampler tries to scrape #2402's Prometheus endpoint (`GET <metrics>/metrics`). The
+legacy startup path sets that port via `DISPATCH_METRICS_ADDR`. The sampler keeps every
+`dispatch_*` series it reads in `samples.json` under `metrics`. The table uses the in-window
+samples (as Resources, above). A maximum is over the
 samples whose scrape worked; a delta is the last such sample minus the first, and needs
 two. A series that the first sample lacks counts from 0 there: a pool that opens on first use has
 no series until it opens. A scrape that fails (the GET fails or answers other than 200, the text
 does not parse, or it holds no `dispatch_*` series) counts as a failed read and a skipped metrics
-sample. This tree's Dispatch does not serve the endpoint, so the table shows zero scraped samples
-and `-` in the columns for the metrics themselves. A skipped scrape is not one of the failed
-reads of the Resources mark. `run.log` shows the first three failed scrapes and their total.
+sample. This tree's Dispatch does not listen on that separate metrics port, so the table shows
+zero scraped samples and `-` in the columns for the metrics themselves. A skipped scrape is not
+one of the failed reads of the Resources mark. `run.log` shows the first three failed scrapes
+and their total.
 Under `-allow-foreign` without `-metrics`, every sample is skipped.
 
 | Column | Unit | What it shows | Source |

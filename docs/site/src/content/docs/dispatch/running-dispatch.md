@@ -35,7 +35,8 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 
 | Need | Setting | Notes |
 | --- | --- | --- |
-| Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here and applies its own migrations at start. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
+| Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
+| A separate migration step | `DISPATCH_MIGRATE_STEP` | Set to `on` to run release work before starting the server. With `off` (the default), the server runs that work at startup. See [Migrations](#migrations). |
 | A shared agent token | `DISPATCH_AGENT_TOKEN` | Required to start. A fallback credential for agents; agents normally sign in through the secrets broker, as a person's sign-in on a box (`agent-secrets login`) or a Dispatch sign-in its person approves for chosen scopes (`dispatch login --device --scope`), and otherwise use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
 | Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer people sign in through, Dispatch's client there and that client's secret, and exactly one of: the group a person must be in, through a Cognito sign-in pool; or the Google Workspace domain whose people may sign in, with Google itself as the issuer. Required for the default cookie sign-in. [Signing people in](#signing-people-in) covers both. |
 | The browser address | `DISPATCH_SERVER_URL` | Dispatch's canonical address: the exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL, and does the same for each served address. Dispatch answers a request whose `Host` names none of its other addresses as this one. |
@@ -147,9 +148,9 @@ above). It still needs the refresh-token step: revoke everyone's refresh tokens 
 global sign-out, or disabling the app client), then clear any still stored in plain text —
 `update people set refresh_token = null, confirmed_at = null where refresh_token not like 'v1:%'`
 — before the cutover: domain mode's own retirement sends such a row's token to Google's
-revocation endpoint instead, which cannot revoke a token Google never issued, and logs an ERROR
-every boot until the row is cleared or its person signs in again. A person's own next sign-in
-under the domain overwrites their sealed pool token anyway, but someone who never signs in again
+revocation endpoint instead, which cannot revoke a token Google never issued. The leased startup
+repair logs an error on each attempt until the row is cleared or its person signs in again. A
+person's own next sign-in under the domain overwrites their sealed pool token anyway, but someone who never signs in again
 keeps theirs in `people` indefinitely, still redeemable at the pool until it is revoked there.
 
 Moving the other way, from a domain back to the Cognito pool, needs both steps: the group sign-in
@@ -416,16 +417,24 @@ Sign in, then open **Settings**:
 
 ## Health check
 
-`GET /healthz` needs no credential. It answers `200` while the server can serve requests, which is
-while Postgres answers:
+These endpoints need no credential. Use `GET /livez` for liveness and startup: it answers `204`
+as soon as the server listens and does not check its dependencies.
+
+Use `GET /readyz` to decide when to send traffic. A server waiting for the migrate step answers
+`503` with `ready: false` and a `missing` list that names each unrecorded migration, required
+pass (including this build's decisions receipt), or missing dashboard assets. It reports
+`registry` while it waits to register, and `database` when Postgres cannot be read.
+Once the server opens application routes, `/readyz` checks only whether Postgres answers within
+one second on a dedicated health connection. On success it returns `200` with `ready: true`
+and an empty `missing` list. Neither NATS nor the file store decides readiness.
+
+Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
+application routes, `/healthz` and those routes answer `503 NOT_READY`. After that, `/healthz`
+answers `200` when Postgres answers:
 
 ```json
 {"ok":true,"db":true,"nats":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
-
-It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
-liveness probe on it would restart every server at once during a database failover. Point a load
-balancer's or Kubernetes' readiness probe at it.
 
 - `ok` is whether this server can serve requests, the same as `db`.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
@@ -711,8 +720,11 @@ A server that closed an idle connection first could close it at the instant the 
 ## Running more than one copy
 
 Dispatch runs as more than one server against one database, so a new version rolls out without
-taking Dispatch away from everyone: start the new version, let it take traffic, then stop the old
-one. Three things have to be true first; Dispatch checks the first for you.
+taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
+serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
+new version does the release work at boot. Wait for `/readyz` to return `200` on the new
+processes before sending them traffic or stopping the old version. Three things have to be true
+first; Dispatch checks the first for you.
 
 - **Give every server the same `DISPATCH_SIGNING_KEY`.** A sign-in made on one server is checked by
   whichever server answers next, so each server must accept the key the others sign with. Left
@@ -840,14 +852,28 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
-what it waited on; end the holder, or let it finish, and start again.
+To run migrations separately from serving, use the new image and the same database, dashboard
+files and configuration that its servers will use:
+
+1. Run `envoy-dispatch config check` to check the configuration without contacting the database
+   or other services.
+2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
+   again, applies pending migrations, runs the required release passes, and publishes and prunes
+   the dashboard assets. It exits nonzero on failure, so do not roll out the image if it fails.
+3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission.
+   To check the database prerequisites without starting a server, run `envoy-dispatch migrate
+   wait` with the same image and configuration. It exits nonzero and lists missing prerequisites
+   on timeout (30 minutes by default; set `--timeout` to change it). It does not wait for server
+   registration.
+
+With the step off or unset, a server runs migrations and release passes before it listens.
+Concurrent migration runners take turns so a migration applies once. The default migration
+lock timeout is five seconds per attempt. If a lock holder outlasts the migration's retries,
+the run fails and names the migration and what it waited on; let the holder finish and try again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
-of the text it applied. At every start, before it applies anything, it compares each recorded
+of the text it applied. Before applying anything, the migration runner compares each recorded
 migration with the file of the same version in the release it runs. A migration recorded before
 this check, with no name, takes the identity the release records of the file and is never
 refused, so the first start of the release that brings the check refuses nothing. When the
@@ -890,7 +916,8 @@ DATABASE_URL='<your database URL>' envoy-dispatch census
 It reads the database without changing it, and reports each pending migration's tables, their
 sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
 that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+any server moves. Dispatch repairs rows it already holds in release passes or leased background
+jobs rather than rewriting those rows in schema migrations.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

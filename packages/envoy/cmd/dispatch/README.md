@@ -24,8 +24,14 @@ Each item below names a variable, then its purpose.
 - `DATABASE_URL`
 
   Postgres connection string.
-  Dispatch applies embedded migrations before serving.
+  `migrate` applies embedded migrations for a step-on server; a step-off server applies them at boot (Database migrations, below).
   The pool size is fixed in code (`store.sharedPoolSize`), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
+
+- `DISPATCH_MIGRATE_STEP`
+
+  Set to `on` to run release work separately with `envoy-dispatch migrate` before starting the server.
+  The server listens without migrating and opens application routes only after the release prerequisites pass and it registers.
+  `off` (the default, including when unset) runs the migrations and release passes before listening.
 
 - `DISPATCH_AGENT_TOKEN`
 
@@ -189,7 +195,8 @@ An issue imported from GitHub (`POST /api/v1/issues` with `external`) names its 
 No setting seeds a default repository or chooses the project of an import.
 A boot that still sets one of the two settings that did is refused, naming what replaced it (`removedSettings` in `cmd/dispatch/settings.go`).
 
-Every project has an owner, and a boot over a project with none refuses to serve until `DISPATCH_PROJECT_OWNER_FALLBACK` names a full member to own it, or an operator gives it one (Giving a project to another owner, below).
+Every project must have an owner before the release serves.
+In `migrate` or step-off boot, `DISPATCH_PROJECT_OWNER_FALLBACK` can name a full member to own each ownerless project; an operator can also assign the owners explicitly (Giving a project to another owner, below).
 
 `DISPATCH_SERVER_URL` is Dispatch's canonical address, the first of the addresses it serves.
 `DISPATCH_SERVED_ORIGINS` lists the others (below).
@@ -297,7 +304,7 @@ One middleware around the router reads that address once for each request, befor
 - A peer outside every range, and every peer while the list is empty, keeps the rule Dispatch always had: the rightmost `X-Forwarded-For` entry, or the connection's own address when the header names none.
   So a forged line of two entries never makes its second entry from the right the key.
 
-`/healthz`, `/livez` and `/metrics` are served above the router (`dispatchHandler`, `cmd/dispatch/main.go`), so they read no caller address and never answer `400 FORWARDED_FOR_INVALID`.
+`/healthz`, `/livez`, `/readyz` and `/metrics` are served above the router (`dispatchHandler`, `cmd/dispatch/main.go`), so they read no caller address and never answer `400 FORWARDED_FOR_INVALID`.
 
 `DISPATCH_ALLOWED_LOGINS`, `DISPATCH_APP_CLIENT_SECRET` and `DISPATCH_ASSET_STORE_BUCKET` are removed:
 a boot that still sets any of them is refused, naming what replaced it.
@@ -470,8 +477,8 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 Dispatch stops serving a read-only broker token at most ten seconds after the broker ends it: Dispatch reuses a live answer for `ciphertoken.AffirmativeCacheTTL`, five seconds, from the introspection that gave it, and an introspection already in flight when the token ends may take `introspectTimeout`, five seconds, to finish.
 
-The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
-`/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
+The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez`, `/readyz` and `/metrics` take no broker token at all.
+The probes and metrics take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and make no write for it.
 The document socket's heartbeat re-checks the browser credential it was admitted with, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried (Identity, above), and nothing the request carries beside it (`api.signInStillResolves`), so a read-only token sent beside a cookie cannot keep that socket open once the cookie ends.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
@@ -1278,7 +1285,9 @@ It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the state those writes leave owed, so a Dispatch server started on the seeded database rewrites none of it:
 the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
-A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the decisions step's first phase, the embeddings `project_key` fill, the keyword fill, the text tree fill, the refs forms index and the coverage counts fill.
+The release step still runs the passes the seed does not settle, including the `session_titles` fill and the decisions step's first phase.
+The serving process runs the embeddings `project_key` fill, keyword fill, text tree fill, refs forms index and coverage counts fill.
+None of these passes writes a `document_search` or search table row on that seed.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event (`events.OpenedEventIDs`) and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
 The newest move of an issue is into the status that the issue is in now, so the second fault of `GET /api/v1/priorities` and the listing with `?moved=true` read real moves, and the report counts the moves and the moves into `backlog` or `icebox`, which are the rows of `events_backlog_moves`.
@@ -1419,6 +1428,11 @@ Run it after any change to the proxy.
 
 ## Checking a deploy
 
+Before sending traffic to a new process, check `GET /readyz` on that process, not through a proxy that can answer from the previous build.
+Wait for `200` with `ready: true`; a `503` lists what is missing.
+If the process is waiting for release work, run `envoy-dispatch migrate wait` with the new image and its configuration to check the database prerequisites independently of registration.
+While the step-on server is starting, `/healthz` and application routes answer `503 NOT_READY`; use `/readyz` to see why.
+
 After a deploy, check through the front proxy that the live socket, the keyed write path and the two keyed sends work.
 Run the commands from a checkout of this repository with `bun install` run, each against `https://<dispatch>`, the deployment's dashboard origin, and the two sends from a browser signed in to it.
 `<token file>` holds an agent token (the shared one, or a personal `dsp_` token from Settings → Agent tokens), and `<scratch issue>` is the key of an issue the checks may leave comments on.
@@ -1426,8 +1440,8 @@ Run the commands from a checkout of this repository with `bun install` run, each
 1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise extended CONNECT (the section above).
 
 2. `curl -s https://<dispatch>/healthz` prints a body with `"idempotency_keys":true`: this build judges `Idempotency-Key` (Keyed writes, below).
-   The field is a fact of the build, so a `503` for a database or NATS that is down carries it too;
-   a body without it is a Dispatch that would make a retried write twice, and the `dispatch` command sends a failed write again under its key and asks nothing first, so that build must not serve.
+   Once the server opens application routes, the field is a fact of the build, so a `503` for an unreachable database carries it too.
+   After readiness, a health body without the field does not confirm that the build judges keyed writes; do not send traffic until you have confirmed it.
 
 3. `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` posts one comment twice under one `Idempotency-Key`, as a page whose first answer was lost asks again.
    It passes when the repeat is Dispatch's stored answer and the issue holds the comment once:
@@ -1460,6 +1474,9 @@ Run the commands from a checkout of this repository with `bun install` run, each
 ## Running more than one process
 
 Two `envoy-dispatch` processes serve one Postgres and one NATS, so a release rolls instead of taking Dispatch away from everyone while it deploys.
+With the step on, run the new image's `envoy-dispatch migrate` while the old build serves, then start the new processes and send them traffic only when `/readyz` answers `200`.
+With the step off, the new processes run that release work at boot while the old build serves.
+
 A rolling update is supported, under two preconditions; the server checks the first itself.
 
 **Every process is given the same `DISPATCH_SIGNING_KEY`.**
@@ -1517,7 +1534,7 @@ A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
 **Turning `DISPATCH_PARENT_STATUS_RULE` on (INFRA-4731) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
-With the setting on, a process refuses a write that leaves a parent's status out of line with its children's (`409 PARENT_STATUS_CONFLICT`, Routes, below), and its boot runs the one-time fix of the pairs that break that rule (below).
+With the setting on, release work includes the one-time fix of the pairs that break the rule (below), and a serving process refuses a write that leaves a parent's status out of line with its children's (`409 PARENT_STATUS_CONFLICT`, Routes, below).
 A process with the setting off still takes such a write after the fix ran, and the fix does not run again.
 So no process of the earlier setting may serve once a process with the setting on serves, whether the deploy changes the setting or first brings an image that reads it.
 Turn the setting on only when two conditions hold.
@@ -1645,24 +1662,24 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Each leased loop has its own caller, including the CI verify loop, the embedding and search items fills, the one-time parent status fix and the merge window reconcile. The four one-shot boot repairs use distinct leases in sequence on one caller. The pool has one connection for each caller, including the six callers of the three intakes' holds and the two callers of the keyword fill's hold, thirty-three (`store.LeasePoolSize`'s comment lists the names; `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
+  Each leased loop has its own caller, including the CI verify loop, the embedding and search items fills, the one-time parent status fix and the merge window reconcile.
+  The four one-shot boot repairs use distinct leases in sequence on one caller.
+  The pool has one connection for each caller, including the six callers of the three intakes' holds and the two callers of the keyword fill's hold, thirty-three (`store.LeasePoolSize`'s comment lists the names; `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
   The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
   the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
   the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
   `cmd/dispatch/main.go` says at the call site which loop is which and why.
 
-- The parent status fix runs once per database, at boot, before the server listens.
-  With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/main.go`).
-  So the process takes no write, and no loop writes, until the fix ends.
+- The parent status fix runs once per database before the new release serves, in `migrate` or in a step-off boot (`api.RunParentStatusFix`).
+  With the step on, `/readyz` reports `pass parent-status-fix` until it finds the fix's record when `DISPATCH_PARENT_STATUS_RULE=on`.
   One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
   That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
-  A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
-  A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
-  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
-  A change that fails ends the boot with exit 1 and no record, and the next boot plans the fix again from what stands.
+  A runner that finds the lease held waits for the record, reading it again every second.
+  A runner that finds the record runs nothing, also after the setting was off for a time, so turning it off and on again runs no second fix.
+  A change that fails ends the release work with exit 1 and no record, and the next run plans the fix again from what stands.
   Each change and its comment commit together, so no issue is changed or commented twice.
-  With the setting off, the boot reads and writes nothing for the fix, and the fix's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
+  With the rule off, the release pass reads and writes nothing for the fix; a serving process reserves the fix's lease-pool connection either way.
   Since no second fix runs, a parent and a child that came to break the rule while the setting was off still break it once the setting is on again.
   The rule judges each status change of such a child against its parent, a move within a group too (`parentStatusConflictOf`, `api/parent_status_rule.go`), so a daemon's move of the child from `in_progress` to `testing` under a `done` parent is refused with `409 PARENT_STATUS_CONFLICT`.
   Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
@@ -1716,12 +1733,14 @@ What the two processes share, and what each keeps to itself:
   `/healthz` reports each as `nats`, `signin` and `service_tokens`, and none of them fails the probe.
 
 - Each build's dashboard assets are in the database.
-  Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (Routes, below), so a page of one build served by one process is served its chunks by a process of another build.
+  `migrate` publishes the new build's assets before a step-on server starts; with the step off, the server publishes them before it listens (`internal/dispatch/dashboard`, migration `0136`).
+  The serving process reads a local miss under `/assets/` from the database (Routes, below), whichever build published the chunk.
   The published files include the `.br` and `.gz` copy the web build writes beside each JavaScript, CSS and SVG file of at least 1 KiB (`packages/dispatch/web/src/precompressed-assets.ts`).
-  A process that cannot publish (the database refuses the write, or the build holds a file over 8 MiB, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first) exits before it is ready, so a rolling update keeps the processes it would have replaced.
-  A restart on a build already stored writes no bytes.
-  The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
-  a failed prune is logged and the boot goes on.
+  If publication fails because the database refuses it or a file exceeds 8 MiB, `migrate` or the step-off boot exits nonzero, leaving the previous build serving during a roll.
+  CI's `bun run check:asset-sizes` in `packages/dispatch` also refuses a file over that limit.
+  Publishing a build already stored writes no asset bytes.
+  After publication, pruning keeps each build a live process serves and the 20 most recently published or started builds.
+  A failed prune fails `migrate`; a step-off boot logs it and continues.
 
 **Two processes share a live document session through Postgres.**
 Durable convergence does not depend on it:
@@ -1855,12 +1874,12 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Pool | Connections | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 33 | The periodic maintenance loops and one-time jobs (`duty.Exclusive`), including one caller for the four sequential boot repairs, and the callers of the intakes' and keyword fill's holds (`duty.Hold`). One connection per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 33 | One connection per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`): periodic maintenance loops and one-time jobs (`duty.Exclusive`), including one caller for the four sequential boot repairs, and the callers of the intakes' and keyword fill's holds (`duty.Hold`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
 | Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
-| Health (`healthPoolSize`) | 1 | The `/healthz` probe. |
+| Health (`healthPoolSize`) | 1 | The `/readyz` and `/healthz` probes. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
@@ -1896,8 +1915,18 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 
 ### Two builds at once
 
-A release rolls: while build N serves, build N+1 starts beside it on the same Postgres and NATS, and a page or a `dispatch` command of either build can reach a process of either build.
+A release rolls: build N keeps serving on the shared Postgres and NATS while build N+1 runs `envoy-dispatch migrate`, then starts with `DISPATCH_MIGRATE_STEP=on`.
+Once build N+1 is ready, a page or a `dispatch` command of either build can reach a process of either build.
+With the step off, build N+1 runs the migrations and release passes itself before listening, beside the same previous build.
 So for each surface the two builds share, this is what build N+1 may change while build N serves:
+
+- **Dashboard assets.**
+  `dashboard.Publish` writes the asset build and its links without writing `dashboard_builds.commit`; the process registry records the serving server's commit.
+  Publication still records `owner_lock_protocol` so the legacy trigger can read it.
+  `dashboard.Prune` holds the asset lock and then `registryLock` while it reads live builds and deletes unneeded assets.
+  Under `registryLock`, registration checks its build row and asset links before recording the process.
+  If an older build's prune deletes the row between the check and the serving-start update, the update affects zero rows, the registration rolls back, and the process waits for the assets to be published again.
+  A page's retirement clock starts at the replacement build's first serving registration, not its publication (Routes, below).
 
 - **Request bodies.**
   A new member is additive and ignorable.
@@ -2060,14 +2089,19 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **What the fleet does not see of this build: a lapse.**
   The registry does not see this build's own processes for a moment when earlier registrations queue: an earlier build takes the registry's lock in its own code, before its insert, so the 5-second bound of its trigger does not bound that wait, and while the lock is held longer than about 10 seconds, two or more such registrations in a row, a heartbeat of this build can find its row past the 15-second live window.
   Every row of this build then reads as not live for up to that excess, until the heartbeat renews it as lapsed, rejoins with a WARN and runs admission again.
-  Nothing is lost in that time, by what each reader of live rows decides: the schema admission starts from the reading process's own numbers and never narrows; the boot's dashboard prune keeps the 20 builds started last, which every boot of this build renews; the embedder identity and the file-store reads change anything only in a fleet whose processes already disagree, and then they re-queue derived vectors, or keep an upload's bytes in the bucket alone, where a process with no bucket answers 503 until `backfill-files --restore`; the new-version notice, the startup announcer and the CI pass list change only what they show.
+  The schema admission starts from the reading process's own numbers and never narrows.
+  Dashboard pruning still keeps the 20 builds most recently published or started; registration renews this build's time.
+  The embedder identity and file-store decisions change only in a fleet whose processes already disagree, and then they re-queue derived vectors or keep an upload's bytes in the bucket alone, where a process with no bucket answers `503` until `backfill-files --restore`.
+  The new-version notice, the startup announcer and the CI pass list change only what they show.
   A lapse drains nothing unless a process whose signing keys differ registers inside it: its admission does not see this build's rows, and each lapsed process of this build is then refused at its next renew, drains and exits 1, and a cookie minted on one side fails on the other.
   Main carries the same path for any lapse, such as a stalled database; the lapse here needs earlier processes with no dashboard, which the image never runs.
   This was found by reading the code (`processes.go` `Live`, `admit`, `renew`), not measured.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
-`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
+`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit.
+The migration tests boot that release first on one database and one NATS, run this tree's `migrate` against the shared database, then start this tree's server with the step on.
+They check that the previous build serves through a failed migration, and that both builds can serve after a successful one, including when the earlier build is the first-rollout build below.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 It also runs the page admission across the earlier build's departure.
@@ -2116,10 +2150,15 @@ So turn on the file store, or change the embedder, no sooner than the release af
 Dispatch's background loops come in three shapes, so that a database nobody writes costs them nothing except where GitHub gives them no change to wake on.
 `cmd/dispatch/main.go` states the classes at the call site.
 
-The five boot repairs do not block the listener. With `DISPATCH_MIGRATE_STEP=on`, they start only after registration and the serving gate opens; with step-off, they start after the listener binds and the process registers.
+The five boot repairs do not block the listener.
+With `DISPATCH_MIGRATE_STEP=on`, the process registers before starting background loops, and `decisionStep.Run` and the leased repairs wait until the serving gate opens.
+With the step off, the leased repairs start after the listener binds and the process registers.
 The first four run in order on one lease-pool connection and take separate leases: `retire-plain-refresh-tokens`, `restore-decided-wordings`, `fill-review-content-hashes` and `rename-repositories`.
-A process retries an unfinished job after a minute (with jitter) if the pass failed or another process held its lease. Committed tokens, ask wordings, batches of 500 review hashes and repository rename lines stay written, so a surviving process starts from what remains. Reviews without stored version text do not keep the job running.
-If a process dies between revoking a token and clearing its row, the replacement repeats the issuer call; RFC 7009 revocation is idempotent. If no issuer is configured, the job reports the tokens it could not revoke and stops.
+A process retries an unfinished job after a minute (with jitter) if the pass failed or another process held its lease.
+Committed changes to tokens, ask wordings, review hashes (in batches of 500) and repository renames stay written, so a surviving process starts from what remains.
+Reviews without stored version text do not keep the job running.
+If a process dies between revoking a token and clearing its row, the replacement repeats the issuer call; RFC 7009 revocation is idempotent.
+If no issuer is configured, the job reports the tokens it could not revoke and stops.
 The `issue-ask-repair` loop starts its own leased sweep with no time window, retries if it misses the startup lease, and then runs every 10 minutes.
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
@@ -2301,7 +2340,9 @@ A process that finds it held tries again
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
-Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured, the display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which is as long as it takes to store a tree for every stored text that has none at this build's display-parser version, the outbox's publish scan is woken, never periodic (`outbox.Run`), the settlement resumption still runs every minute, and the block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full). The interval passes of the issue ask repair run every 10 minutes; like the other periodic leases, they record their period in `duty_passes`. The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
+Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured, the display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which is as long as it takes to store a tree for every stored text that has none at this build's display-parser version, the outbox's publish scan is woken, never periodic (`outbox.Run`), the settlement resumption still runs every minute, and the block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full).
+The interval passes of the issue ask repair run every 10 minutes; like the other periodic leases, they record their period in `duty_passes`.
+The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
@@ -2341,7 +2382,7 @@ Each read runs in a read-only transaction of its own, under three bounds:
   At that deadline pgx closes the connection and asks the server to cancel the statement.
   `DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT` replaces that deadline for an end-to-end test with one past the statement timeout, and a deployment never sets it.
 
-The two reads run one after the other before the server listens, so they delay the boot by at most 20 s in all; a lock on a table alone delays it by about 5 s for that table.
+The two reads run one after the other before application routes open, so they delay startup by at most 20 s in all; a lock on a table alone delays it by about 5 s for that table.
 `DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT` replaces the 5 s lock timeout for an end-to-end test with one of at least 1 ms (the reads send it to Postgres in whole milliseconds, and Postgres reads a `lock_timeout` of `0ms` as none), the statement timeout staying 1 s past it and the client deadline 4 s past that, and a deployment never sets it.
 The read takes ACCESS SHARE on its table and holds it until its transaction rolls back or its connection ends, normally milliseconds after the read; no statement timeout bounds how long it holds it.
 Row writes go on beside it, but a `TRUNCATE` or another statement that wants ACCESS EXCLUSIVE waits behind it for that long.
@@ -2572,7 +2613,23 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 ## Database migrations
 
-Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
+For a step-on deployment, run `envoy-dispatch migrate` once with the new image, database, dashboard files and configuration, before rolling out its serving processes.
+Run `envoy-dispatch config check` with the same configuration to check it separately without a database connection or an external service call.
+It reports unknown and removed `DISPATCH_` settings, including unknown `_FILE` forms, and local configuration errors by setting name without printing values.
+It ignores unrelated environment variables.
+
+The migrate command runs the configuration check first, applies the embedded migrations, then runs the document-search fill, session-titles fill, decisions phase 1, parent status fix (if enabled), project-owner assignment and dashboard asset publication and pruning.
+It logs the count of asks outside the anchor artifact index, including zero.
+A failed prerequisite, count read, publication or prune exits nonzero.
+It does not register a serving process or announce a build.
+
+`envoy-dispatch migrate wait [--timeout <duration>]` checks the same image's release prerequisites without running them, polling every two seconds.
+It exits 0 when they are complete or exits nonzero and lists what is still missing after the timeout (30 minutes by default).
+It does not wait for a serving process to register.
+With `DISPATCH_MIGRATE_STEP=off` or unset, the server runs the migrations and release passes itself before it listens.
+
+The migration runner applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`.
+It creates that table under its advisory lock, so concurrent migration runs take turns.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
 
 **A migration must leave the release before it able to read and write the schema.**
@@ -2844,13 +2901,13 @@ It locks `users` alone, `ACCESS EXCLUSIVE` for the drop; `people` is new.
 Its census counts the `users` rows the drop deletes.
 
 No migration retires the refresh tokens that `0068`'s release stored in plain text:
-every boot does (Identity, above), since a task of that release can write one during the roll, or after a rollback, once every migration has run, and a token written after a boot waits for the next one.
+the leased startup job does (Identity, above), since a task of that release can write one during the roll, or after a rollback, once every migration has run.
 So once the last task of the earlier release is gone, the deployer restarts Dispatch once and then checks three things:
 that process's leased repair logged `failed=0`; no `a sign-in replaced a refresh token the pool did not revoke` line has appeared since the roll began (each one names a person to sign out at the pool);
 and `select count(*) from people where refresh_token is not null and refresh_token not like 'v1:%'` answers `0`.
 A summary with `failed=<n>` above zero has an ERROR line for each token it could not revoke;
 the next attempt tries again if an issuer is configured, and signing that person out at the pool ends it at once.
-A non-zero count with no such line is a token a task of the earlier release wrote after the last boot, which another restart retires.
+A non-zero count with no such line is a token a task of the earlier release wrote after the last completed pass; start a fresh process to run the job again after that earlier task is gone.
 
 The leased job revokes only the plain-text tokens still in `people`.
 Under `0068`'s release a sign-in that replaced a person's token, or a logout that cleared it, removed it without revoking it, and it stays valid at the pool until it expires in any backup that holds it.
@@ -2887,9 +2944,11 @@ Building it takes `SHARE` on `artifacts`; its census answers `0` because it refu
 A decided ask that a release before LEGION-651 reworded gets back, in code, the wording its decision was given on:
 the `previous` wording of the first `ask.edited` after its latest `ask.answered` or `ask.resolved`, with no `ask.opened` between.
 No migration rewrites those rows, since the census refuses one that does (Pre-deploy census, below).
-The leased restoration selects only still-reworded asks (`docs.Service.RestoreDecidedWordings`), reading `events` through `events_ask_payload_id`. It commits the wording, references, parts and settlement marks together in a transaction per ask.
+The leased restoration selects only still-reworded asks (`docs.Service.RestoreDecidedWordings`), reading `events` through `events_ask_payload_id`.
+It commits the wording, references, parts and settlement marks together in a transaction per ask.
 After commit it logs `dispatch: restored a decided ask's wording` with the ask, its document and the question it asks again.
-In each transaction it marks the block ask's own document and documents holding copies as owing settlement, then arms those settlements after commit. The pass logs `dispatch: restored decided asks' wordings` with `restored=<n> copies=<n>`.
+In each transaction it marks the block ask's own document and documents holding copies as owing settlement, then arms those settlements after commit.
+The pass logs `dispatch: restored decided asks' wordings` with `restored=<n> copies=<n>`.
 The earlier boot restoration on the 2026-10-11 production dump (3,739 asks, 82,153 events) restored 5 asks, each a block ask on a document of its own, and marked no copies owed:
 the one other document holding one of those blocks had an ask of its own under that id, so it was not a copy.
 A settlement that writes the decided wording back into its block logs `dispatch: wrote a decided ask's wording back into its block`.
@@ -2898,7 +2957,9 @@ Each document's settlement runs the same statement over its own decided asks bef
 A close by a release before the withdrawal left its issue's asks open, and a reopen by one left the asks a close withdrew resolved.
 No migration writes the withdrawals, since the census refuses one that rewrites rows (Pre-deploy census, below);
 code repairs them instead (`api.RepairIssueAsks`).
-The first leased pass starts after the listener opens and sweeps without a time window. Then one process runs a pass every 10 minutes (`api.IssueAskRepairInterval`) under the same lease, `issue-ask-repair`. Both kinds of pass are bounded at 5 minutes.
+The first leased pass starts after the process registers and opens application routes, and sweeps without a time window.
+Then one process runs a pass every 10 minutes (`api.IssueAskRepairInterval`) under the same lease, `issue-ask-repair`.
+Both kinds of pass are bounded at 5 minutes.
 Each issue is repaired in its own transaction holding the issue's row:
 a closed issue holding open asks gets them withdrawn exactly as a close withdraws them, attributed to the actor of its latest `issue.closed` (an issue with no such event is logged and skipped), so the asks left open on issues closed before the release are withdrawn naming each issue's earlier closer;
 an open issue holding `withdrawn` asks gets them restored, attributed to the actor of the event that reopened it;
@@ -2914,7 +2975,8 @@ A pass logs `dispatch: repaired the asks of closed and reopened issues` with `wi
 swept=<n> left_resolved=<n>`; one that fails or runs out of time is logged, and the next pass repairs what it left:
 each interval pass that listed its candidates moves the bound to one interval before its own start, and carries every issue it did not repair, failed or not reached, into the next pass.
 The bound and the carried issues live in the memory of the process that ran the pass, not in the database:
-another process starts its first pass without a bound, so it rediscovers older settlement marks a dead holder left. It never sees the issues the other process carried in memory.
+another process starts its first pass without a bound, so it rediscovers older settlement marks a dead holder left.
+It never sees the issues the other process carried in memory.
 
 While a release before this one serves beside it, a reopen made by a process of that release runs none of what this release's reopen does once a settlement of the closed issue's document has saved it:
 no reopen mark (`docs.Service.MarkReopenOwedAskDocuments`), no move of the approval request and no carry of the approval to the version that settlement wrote (`docs.Service.FollowClosedIssueVersions`), and no deletion of the editors such settlements kept.
@@ -3152,7 +3214,7 @@ Migration `20261115051200_server_build_announcements_tuple_kinds` later adds `tu
 A row a build of an earlier release inserts names only `commit` and lists no kinds, which is true of it; the column rewrites no row, the release before it never reads it, and its census answers `0`.
 
 Migration `0136_dashboard_assets` creates `dashboard_builds`, `dashboard_assets` and `dashboard_build_assets`, from which a server answers a page of another build that asks for that build's chunks (`internal/dispatch/dashboard`).
-`envoy-dispatch migrate` publishes the assets when `DISPATCH_MIGRATE_STEP=on`; with the setting off or unset, the serving process publishes them at boot.
+`envoy-dispatch migrate` publishes the assets for a step-on server; with the setting off or unset, the serving process publishes them at boot.
 Prune keeps the 20 most recent builds by publication or start time and every build a live process serves.
 It takes the asset lock and then the registry lock, in that order, before it reads the live builds.
 Registration checks the build and its asset links under the registry lock and does not join or start the step-on workers while they are missing.
@@ -3160,13 +3222,19 @@ It creates tables and touches no row; its census answers `0`.
 The release before it never reads or writes these tables, so it serves beside `0136` unaffected while both run
 — its own pages are served from its own image, as before
 — and rolling Dispatch back past `0136` is an image rollback alone, with no schema to restore:
-the tables are left for the next release that carries them, whose boot prunes what no build still needs.
+the tables are left for the next release that carries them, whose release work prunes what no build still needs.
 
 Migration `20261130115613_dashboard_builds_last_live` adds `dashboard_builds.last_live_at`, when a server process of the build last left the registry, and a statement trigger on `server_processes` that stamps it for every build a delete takes a row of: a deregistration, or the prune of a process gone without one (`processes.PruneAge`, which stamps it ten minutes or more after the process left, never earlier).
 The live socket's retirement reads it to count its hour from when the fleet last served another build (`GET /ws/live`, below).
 The column is a plain nullable add, a catalog change that rewrites no row, and `create trigger` takes `SHARE ROW EXCLUSIVE` on `server_processes`, a few rows, for the migration's short transaction, so a heartbeat waits behind it;
 it refuses and rewrites no row, and its census answers `0`.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
+
+Migration `20261203123505_release_pass_receipts` creates `release_pass_receipts`, keyed by pass and release build.
+The decisions phase 1 pass records its completion even when nothing was owed, using the stamped commit or, in an unstamped build, the executable's hash.
+Readiness checks this build's receipt, not whether the older build has since written more asks.
+The serving decisions loop processes those later writes after the gate opens.
+An image rollback leaves the receipts in place; the down migration refuses to drop the table once it holds a receipt.
 
 Migration `0137_request_keys` creates `request_keys`, the one record of every keyed write (Keyed writes, below), and its two indexes:
 `request_keys_created_at`, for the sweep that deletes a key past its 24 hours, and the partial `request_keys_owed_sends` (`created_at`, over rows with no answer yet whose recovery point names a message), for the delivery sweep's read of a keyed send whose process died before its first attempt.
@@ -3502,16 +3570,15 @@ The risk `20261101182454` carries is its lock.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the 5.2 GiB table every document save writes and every search page still reads for its snippet:
 a read is not held, since `ACCESS SHARE` does not conflict with it, but every version write waits for the commit, and the migration waits for every version write already in flight.
 Every migration runs with `lock_timeout` at `pgmigrate.LockTimeout`, five seconds, and the runner applies one whose lock wait outlasts it `pgmigrate.LockTimeoutAttempts` times, three, pausing with doubling pauses (two seconds then four seconds) between attempts and holding nothing meanwhile.
-A holder that outlives all three fails the migration and the boot with it:
-that pod never serves, the release before it keeps serving every request, and the deployment reports the new pod crash-looping.
-A retry is safe — the failed attempt's transaction rolled back, so nothing of it is in the database and no version record was written, and the next boot applies the migration again from the same state.
+A holder that outlives all three fails `migrate` or the step-off boot; the previous release keeps serving during a roll.
+A retry is safe: the failed attempt's transaction rolled back and recorded no version.
 
 Migration `20261101182501_document_search_backfill` creates `document_search_backfill`, the one row that records how far the fill of `20261101182447`'s table has got:
 the keyset cursor (`artifact_id`, the highest document the pass has covered, the all-zero uuid before its first batch) and `done`.
 It writes no `document_search` row and reads no large table, so it locks only the table it creates and commits in milliseconds.
 Its census answers `0`: a new table, whose one row the migration inserts.
 
-The fill itself is `store.FillDocumentSearch`, which the boot runs immediately after the migrations and before the server serves (`cmd/dispatch/main.go`), not a migration.
+The fill itself is `store.FillDocumentSearch`, a release pass after the migrations, not a migration.
 A migration is one transaction, and the single statement this used to be
 — `insert … select distinct on (artifact_id) … from artifact_versions where markdown is not null order by artifact_id, number desc` — measured 35.5 s on a production-shaped database (`artifact_versions` 3337 MB, 200,000 versions, 40,000 documents), with every row it wrote uncommitted for those 35.5 s.
 `20261101182454`'s trigger is live by then, so a version write to a document the statement had already written ran its own `insert … on conflict (artifact_id) do update` on that key and waited for the whole statement;
@@ -3520,12 +3587,10 @@ Each batch is instead one short transaction that takes the next `store.DocumentS
 The batch is 1,000 documents, about 0.9 ms a document on the shape above, so a batch is about a second and the pass about forty of them, and a writer that meets a key the pass holds waits for one batch rather than for the whole fill.
 The cursor is taken from the ids the batch read and never from the insert's `returning`, because a row the guard skips returns nothing and the cursor would stall on it;
 the pass is finished when a batch takes no further id, and each batch is idempotent, so running it twice, or from two processes at once, writes the same table.
-A boot after the pass has finished reads that one row and stops, so it costs no read of `artifact_versions` at all.
-A failure stops the boot (`slog.Error`, then exit 1), unlike the `asks_anchor_artifact_id` count beside it:
-this release's search reads `document_search` alone, so a process serving with the table unfilled would answer a search with documents missing.
-The rolling deploy keeps that correct — the release before this one serves every request until the new process has filled the table and begins serving
-— and the operator follow-up is that wait:
-a pod of this release takes the fill's time (about 35 s on production's shape) to become ready on the first boot after the deploy, and the boot logs each batch and the total.
+A release pass after the fill has finished reads that one row and stops, without reading `artifact_versions`.
+A failed fill stops `migrate` or step-off boot, because search would miss documents if the table were incomplete.
+`migrate` also fails if it cannot count the asks outside `asks_anchor_artifact_id`; step-off boot only logs a warning for that diagnostic.
+During a roll the old release serves while the fill runs (about 35 s on the production shape measured above).
 
 Migration `20261117100008_session_titles` creates `session_titles`, one row for each session that ever stamped a title: `session_id`, the primary key; `title`, the title its newest titled event stamped, which a check holds to a non-empty string; and `titled_at`, that event's `created_at`.
 `delivery.ResolveSessionTitles` reads it by primary key, one `session_id = any($1)` read of `session_titles_pkey` for a page's whole list, where it read `events` on every page read: the `distinct on` read before #3517 cost 42 to 133 ms of a Delivery answer over three projects and 812,386 events, and #3517's ordered read a session of `events_session_actor_created_at_idx` still read `events` each time.
@@ -3558,15 +3623,14 @@ Its census answers `0`: a trigger runs only on later inserts and rewrites no row
 
 Migration `20261117100016_session_titles_backfill` creates `session_titles_backfill`, the one row that stands for the fill of `20261117100008`'s table for the events stored before `20261117100015`'s trigger: `session_id`, the keyset cursor, `''` before the first batch.
 It writes no `session_titles` row and reads no other table, so it locks only the table it creates; its census answers `0`.
-The fill is `store.FillSessionTitles`, which the boot runs after `store.FillDocumentSearch` and before the server listens (`cmd/dispatch/main.go`), not a migration, for `20261101182501`'s reason: one statement would read every session's events in one transaction while the trigger is live, and a write of a session the statement had already written would wait for the whole statement at its commit.
-Production runs two replicas under `strategy: RollingUpdate`.
-A new pod listens only after the migrations and the fill, so the old pods serve requests while the migrations and the fill run.
-The old build reads titles from `events`, and `20261117100015`'s trigger stores the titles of the events the old pods write.
-A failed fill exits the new pod, stops the rollout and leaves the old pods serving.
+The fill is `store.FillSessionTitles`, a release pass after `store.FillDocumentSearch`, not a migration.
+A single transaction would read every session's events while the trigger is live, making a write of a session the fill had already reached wait for the fill's commit.
+During a rolling update the old build serves while release work runs, and `20261117100015`'s trigger stores the titles it writes.
+A failed fill stops `migrate` or the step-off boot and leaves the old build serving.
 Each batch is one short transaction that takes the next `store.SessionTitlesFillBatch` (1,000) sessions above the cursor, writes each one's newest title under the trigger's own guard, so a row the trigger wrote meanwhile is never replaced by an older one, moves the cursor and commits.
-The batch that takes no further session deletes the row, so a boot after the pass has finished reads one empty table and stops, and a database emptied of its rows owes no fill.
-A failure stops the boot (`slog.Error`, then exit 1): this release reads titles from `session_titles` alone, so a process serving with the table unfilled would name every earlier session by its id.
-The operator follow-up is the wait for the migrations and the fill on the first boot of this release:
+The batch that takes no further session deletes the row, so a later run sees the empty table and stops.
+This release reads titles from `session_titles` alone, so it cannot serve until the fill completes.
+The first rollout onto this release must allow time for these migrations and the fill:
 `packages/envoy/scripts/session-titles-scale.sh` times the four migrations and the fill together on 1.5 million titled session events, more than 1.25 times production's newest event id on 2026-11-24, and they end inside the 60 s that leaves the compose deployer's 90 s room for the rest of the boot.
 
 Migration `20261126203311_delivery_run_jobs_failed` builds `delivery_run_jobs_failed` on `delivery_run_jobs (repo, run_id) where conclusion = 'failure'`, the failed jobs alone.
@@ -3878,8 +3942,8 @@ Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the re
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.
 `ran_at` is when the fix wrote the row, by the database's clock.
 `unlinked` counts the issues that the fix unlinked from a `done` parent, and `moved` counts the issues that it moved to `in_progress`.
-With `DISPATCH_PARENT_STATUS_RULE` on, the process that runs the fix writes the row after the fix's last change commits, and every process serves only once the row is there (`api.RunParentStatusFixAtBoot`).
-A boot that finds the row runs no fix, also after the setting was off for a time.
+With `DISPATCH_PARENT_STATUS_RULE=on`, the release pass writes the row after the fix's last change commits (`api.RunParentStatusFix`).
+Readiness requires that record; a later run that finds it skips the fix, even if the rule was off for a time.
 A new table: nothing existing is read, locked or rewritten, the previous release neither reads nor writes it, and its census answers `0`.
 
 Migration `20261120204136_spec_writer_guard` adds `projects.proven_sessions`, `boolean not null default false`, the project's proven-sessions setting (`/api/v1/projects/{key}/proven-sessions`, Routes below), and creates `project_role_holder_marks`, one row for each project whose role holders Dispatch has taken a publication of (`PUT /api/v1/issues/{key}/role-holders`).
@@ -4111,7 +4175,8 @@ It also counts them before its writes, and where that count finds none, it runs 
 A failure of that first count is not a failure of the pass, which then runs every line.
 Each pass logs `dispatch: rewrote renamed repositories' old names` with `pairs`, `rows`, `deleted`, `failures` and `left`:
 at INFO when `failures` and `left` are `0`, and at ERROR otherwise, with `left=unknown` where nothing counted the rows.
-A failed write pass is retried. A process that could not read the pairs at boot reports that failure once and serves with no pairs until it restarts.
+A failed write pass is retried.
+A process that could not read the pairs at boot reports that failure once and serves with no pairs until it restarts.
 
 From the same release on, every write of such a field stores the new name (`refs.Renames.Canonical` and `CanonicalURL`):
 an issue's own repository and its external link URLs on a create and a patch, a project's default repository, the delivery settings' repositories, an architecture source's repository, and the issue URLs a pull request's body cites.
@@ -4309,9 +4374,10 @@ select key, default_assignee from projects p
 where not exists (select 1 from people where email = p.default_assignee);
 ```
 
-Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`store.EnsureProjectOwners`, run at boot, before the server serves):
-set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
-or give each one an owner with the command above.
+If any project has no owner, `migrate` or step-off boot fails, naming each project by key and both repairs without logging anyone's email (`store.EnsureProjectOwners`).
+To let the release pass assign the owners, set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, then retry.
+Each grant is recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`).
+Alternatively, give each project an owner with the command above.
 
 ### Pre-deploy census
 
@@ -6100,7 +6166,7 @@ With `DISPATCH_DEV_SIGNIN=1` a request whose `Host` is not the dashboard origin 
 On any server, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written (`resolveClientAddress`) is answered before the router sets any of the three or answers the `410` too, so it carries none of them either.
 An unknown path under `/api`, `/v1`, `/auth`, `/ws`, or `/healthz`, outside `/api/v2`, is a JSON 404 `{"code":"NOT_FOUND","error":"no route for GET
 /v1/issues","hint":"GET /api/v1 lists every route"}`, and no unknown path under those roots, `/api/v2`'s included, is answered the dashboard shell.
-Every server process publishes its dashboard build's assets into the database at boot (Running more than one process, above), so a missing local file under `/assets/` is read whole from the database under the same key (`assets/<file>`) before Dispatch answers, through a cache of at most 64 MiB the process's requests share;
+After release work publishes the dashboard's assets (Running more than one process, above), a missing local file under `/assets/` is read whole from the database under the same key (`assets/<file>`) before Dispatch answers, through a cache of at most 64 MiB the process's requests share;
 it never reads `index.html` or a non-asset path from there.
 A path no build published remains `404 {"error":"not found"}` and any other read failure is a 502 with no cache header.
 A hashed JavaScript, CSS or SVG file of at least 1 KiB goes out in brotli (`Content-Encoding: br`) to a request whose `Accept-Encoding` takes `br`, else in gzip to one that takes `gzip`, else as it is: the web build writes the `.br` and `.gz` copy beside the file, and Dispatch sends the copy with the file's own `Content-Type`.
@@ -6222,8 +6288,9 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/healthz` (GET; none)
 
-  The readiness probe: `200` while this process can serve requests, which is while Postgres answers within `store.healthProbeTimeout` (two seconds) on the health pool
-  — a dedicated one-connection pool, never the shared one — and `ok` says the same.
+  Before a step-on server opens application routes, `/healthz` and application requests answer `503` with `code: "NOT_READY"`.
+  Once those routes open, `/healthz` reports dependency and build diagnostics.
+  It answers `200` while Postgres answers within `store.healthProbeTimeout` (two seconds) on the dedicated health pool, not the shared pool, and `ok` says the same.
   A database that stops answering is `503` with `db: false` inside that bound, never silence, and the reason is logged.
   It is not a liveness check (`/livez` is):
   it fails while the database is unreachable, so a liveness probe on it would restart every server process during a database failover.
@@ -6304,8 +6371,17 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/livez` (GET; none)
 
-  Answer `204` with no body, reading nothing: it says only that the process answers.
-  A liveness or startup probe asks it rather than `/healthz`, so a slow or unreachable Postgres, NATS or file store neither restarts the process nor adds load on every probe period.
+  Answer `204` with no body as soon as the server listens, even while a step-on server is waiting to serve.
+  Use this for liveness and startup probes; it does not read Postgres, NATS or the file store.
+
+- `/readyz` (GET; none)
+
+  Use this to decide when to send traffic.
+  During step-on startup it answers `503` with `{"ready":false,"missing":[...]}`.
+  `missing` names each unrecorded embedded migration (`migration <version>_<name>`), unfinished required pass (`pass <name>`, including `pass decisions-phase-1` for this build's missing receipt), missing dashboard build or links (`assets`), or unreadable database (`database`).
+  Once the release prerequisites pass, it reports `registry` while this process waits to register, plus `assets` if its assets disappear during that wait.
+  After the gate opens, or once a step-off server is serving, it answers `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on the health pool within one second, or `503` with `missing: ["database"]` otherwise.
+  It does not recheck release prerequisites or probe the file store or NATS after startup.
 
 - `/api/v1/events/log?after=&limit=` (GET; cookie, trusted header, or bearer)
 
@@ -6431,8 +6507,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
     Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
-    The fleet counts each other build's last start (`last_started_at`, renewed at publication and registration), its last departure (`last_live_at`, set by deregistration or by pruning a process that died), and the last heartbeat of its remaining registry rows.
-    Publication is not evidence that a build is live. The first serving registration starts that build's one-hour clock even if its assets were published hours earlier.
+    For each other build, the fleet counts its latest publication or start (`last_started_at`), its last departure (`last_live_at`, set by deregistration or by pruning a process that died), and the last heartbeat of its remaining registry rows.
+    Publication is not evidence that a build is live.
+    The first serving registration starts that build's one-hour clock even if its assets were published hours earlier.
     So the hour counts from when the fleet last served two builds: a rollout that kept two builds live for longer, a rollback to a build that first served days ago, and a rollout stopped halfway and undone, whose pages loaded the build it took back, each give the pages of the other build their hour from the moment its last process left.
     The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names the live build's entry (`live_entry`); the upgrade's own request line names the page's (`web_build`).
     It is accepted first so the page reads the code: a refused upgrade reaches a page only as 1006.

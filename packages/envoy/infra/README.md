@@ -1714,6 +1714,10 @@ template does.
 `migrateStep`, false by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job
 before updating the app Deployment and sets `DISPATCH_MIGRATE_STEP=on` on both workloads.
 Set it only with an `envoyImage` that contains the migrate command.
+`mergeWindowImage` still makes the component set `DISPATCH_MERGE_WINDOW_WORKER_URL`.
+Until the server reads that setting ([#6695](https://github.com/cybermonklabs/legion/pull/6695)),
+`envoy-dispatch config check` refuses it as unknown, which fails the Job.
+Wait for a server image that includes that change before setting both inputs.
 The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
 The Job can use up to one app pod's Postgres connections while the existing pods still serve:
 allow for that demand when sizing the instance. With `clusterOnly`, the component refuses
@@ -2266,11 +2270,12 @@ before tailscaled starts, and `cert-publish` and the advertiser have no liveness
 no traffic, their loops log a failure and try again, and `cert-publish` exits on the one state it
 cannot recover from, a certificate cache it cannot read.
 
-Readiness is the other question. `envoy-dispatch` is ready while `curl -fsS` of its `/healthz`
-succeeds (every 10 seconds, three failures), which Postgres alone decides: the server serves while
-NATS is down. `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5
-seconds, two failures in a row taking it out; that endpoint answers within 5 seconds, so the probe
-allows 6. A front-door pod is ready while it hosts the Service ([The front door](#the-front-door)).
+With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
+with three failures allowed. With the step on, the app uses `/readyz` as described above.
+A NATS outage does not make the app unready in either mode.
+`envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two
+failures in a row taking it out; that endpoint answers within 5 seconds, so the probe allows 6.
+A front-door pod is ready while it hosts the Service ([The front door](#the-front-door)).
 Without `natsInCluster` the app and the listener reach NATS only through the front door's SOCKS5
 proxy, so with no front-door pod ready the listener fails readiness within its probe's window (10
 seconds) and leaves its Service, while the app stays ready, and the in-cluster `allowedNamespaces`
@@ -2408,9 +2413,9 @@ deleting the Cloud SQL instance deletes its backups. A teardown therefore takes 
 The `migrateStep` Job is part of `pulumi up`; the commands below are separate, read-only checks.
 Before an image update, run two of its subcommands against the database, neither of which writes:
 `envoy-dispatch census`, which reports what its pending migrations will touch, and
-`envoy-dispatch versions`, which says what its next boot would do with each recorded version and
-exits 1 where a version would be refused or has no file in that image. Each reaches the database
-as the app does, so run it in a one-off pod built from the app's own pod template: its account,
+`envoy-dispatch versions`, which says what the image's migration runner would do with each recorded
+version and exits 1 where a version would be refused or has no file in that image. Each reaches the
+database as the app does, so run it in a one-off pod built from the app's own pod template: its account,
 its one init container (the Cloud SQL Auth Proxy sidecar), and `DATABASE_URL` as the app's
 container reads it. Run it with a login that may create pods in `<namespace>`, `IMG` the image by
 its digest, and `RUN` either subcommand. The pod gets a name of its own (`generateName`), so a pod
