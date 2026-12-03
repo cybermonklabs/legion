@@ -100,7 +100,10 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		pending = recordPendingRoom(ctx, tx, room, read.latest, recovered)
 	}
 	read = read.after(pending)
-	through, gated := appendingThrough(ctx, room, flush)
+	through, gated, err := appendingThrough(ctx, room, flush)
+	if err != nil {
+		return 0, 0, err
+	}
 	head, admitted := read.latest, len(updates)
 	if gated {
 		var replaced bool

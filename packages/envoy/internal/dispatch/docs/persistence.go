@@ -33,11 +33,16 @@ type PgVersioned struct {
 	// or waits for it and dropped with the last, so it holds only the rooms being written.
 	locksMu sync.Mutex
 	locks   map[string]*roomLock
-	// afterAppendCommit runs between an append's commit and the advance of the room cursor that
-	// takes that version in, inside the document's advisory lock the append holds across both.
-	// Nil outside tests; tests use it to hold a reader of the cursor and the head in that window
+	// afterAppendCommit runs between an append's commit and the landing of the versions that
+	// commit had in flight, holding the room's state where a flush took it (appendRoomTx). Nil
+	// outside tests; tests use it to hold a reader of the cursor and the head in that window
 	// (TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow).
 	afterAppendCommit func(room string, version persistence.Version)
+	// afterAppendCommitFailed runs when an append's writes pipeline or its commit failed, before
+	// the room is failed and before the run's in-flight versions are dropped (appendRoomTx). Nil
+	// outside tests; a test holds the append there while another writer takes the document's
+	// lock the failed transaction let go (TestARoomBatchWhoseCommitFailsFailsItsRoom).
+	afterAppendCommitFailed func(room string, cause error)
 	// beforeAppendRollback runs on a room append's own connection, holding the transaction the
 	// append left open and the document's lock that transaction took, just before that
 	// transaction is rolled back (appendRoomTx's finish). Nil outside tests; a test stops the

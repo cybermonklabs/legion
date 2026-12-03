@@ -630,10 +630,10 @@ func TestXidAssigningSQLKnowsWhatTakesATransactionId(t *testing.T) {
 		`select pg_current_xact_id_if_assigned()`:                     false,
 		`select status, closed_at is null from issues where key = $1`: false,
 		`select pg_advisory_lock(hashtext($1))`:                       false,
-		`select pg_advisory_xact_lock(hashtext($1))`:                   false,
-		`select pg_try_advisory_xact_lock(hashtext($1))`:               false,
-		`begin`:                                                       false,
-		`commit`:                                                      false,
+		`select pg_advisory_xact_lock(hashtext($1))`:                  false,
+		`select pg_try_advisory_xact_lock(hashtext($1))`:              false,
+		`begin`:  false,
+		`commit`: false,
 	} {
 		if got := storetest.XidAssigningSQL(sql); got != want {
 			t.Errorf("storetest.XidAssigningSQL(%q) = %v, want %v", sql, got, want)

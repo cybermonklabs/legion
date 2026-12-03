@@ -88,7 +88,13 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// room's close needs, and the room is closed and reloaded (reloadReplacedRoom).
 	//
 	// The cursor is the one this settlement marked its context with, which its repairs' appends
-	// are gated on (appendingCursor), so the two can never disagree.
+	// are gated on (appendingCursor), so the two can never disagree. It is read once the room
+	// holds no version another writer's commit left in flight: the document's lock this
+	// transaction holds passes on at that commit, and a version it may never store would say
+	// this room stands where the store does when it does not (roomCursor.resolved).
+	if err := st.cursor.resolved(ctx); err != nil {
+		return settleDone, st.stoppedShort(err)
+	}
 	if st.cursor != nil && st.cursor.heldThrough() != head {
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {

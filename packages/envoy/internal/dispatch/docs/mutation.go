@@ -2432,6 +2432,14 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	var read []byte
 	var point roomPoint
 	if !fromStore {
+		// The cursor the Apply below reads is read from the committed run: the document's lock
+		// this transaction holds passes on at another writer's commit, so that writer's run can
+		// still be in flight here, and a version it may never store is no proof that the room
+		// holds what the store does. The wait is made here rather than inside the Apply, which
+		// holds the room (roomCursor.resolved).
+		if err := s.residentCursorResolved(ctx, room); err != nil {
+			return renderedTree{}, authorCapture{}, err
+		}
 		var readErr error
 		err = s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			if cursor := s.cursorOf(live); cursor != nil && cursor.heldThrough() != head {

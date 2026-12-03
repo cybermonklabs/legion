@@ -536,8 +536,15 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
-		return s.warmFork(write, live)
+	live := s.srv.GetDoc(write.artifactID)
+	if live != nil && !closedIssueCommentMark(ctx, write) {
+		behind, err := s.roomBehindHead(ctx, write.artifactID, live, head)
+		if err != nil {
+			return nil, err
+		}
+		if !behind {
+			return s.warmFork(write, live)
+		}
 	}
 	return s.coldFork(ctx, write, head)
 }
@@ -583,12 +590,19 @@ func closedIssueCommentMark(ctx context.Context, write *liveWrite) bool {
 // admits them, appendBrowser), so the cold path costs it the same exposure for the moment until
 // its catch-up lands; a warm fork from a room missing the other process's rows would instead be
 // refused at its append.
-func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Doc, head int64) bool {
+func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Doc, head int64) (bool, error) {
 	cursor := s.cursorOf(live)
 	if cursor == nil {
-		return false
+		return false, nil
 	}
-	return transactionCursor(ctx, room, cursor).heldThrough() != head
+	read := transactionCursor(ctx, room, cursor)
+	// The lock passes on at a writer's commit, so the run that writer is storing can still be in
+	// flight here: this verdict waits for it rather than reading a room as behind for a version
+	// that may never be stored, or as at the head for one that may not be (roomCursor.resolved).
+	if err := read.resolved(ctx); err != nil {
+		return false, err
+	}
+	return read.heldThrough() != head, nil
 }
 
 // warmFork is readFork's fork of live, the room resident for write's document: the room as of an
@@ -671,9 +685,15 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 		}
 		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
-		loaded.Update = nil
-		return s.warmFork(write, live)
+	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) {
+		behind, err := s.roomBehindHead(ctx, write.artifactID, live, head)
+		if err != nil {
+			return nil, err
+		}
+		if !behind {
+			loaded.Update = nil
+			return s.warmFork(write, live)
+		}
 	}
 	fork, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
@@ -752,6 +772,14 @@ func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 // all for a cold write (coldFork).
 func (w *liveWrite) heldThrough() int64 {
 	return w.withOwnAppends(w.point.cursor.heldThrough())
+}
+
+// resolved waits for the in-flight versions of the room instance this write's fork was read
+// from, another writer's run (roomCursor.resolved). This write's own appends are not in flight
+// until its commit records them (Ledger.takeRoomCursors), by which time its gate has read the
+// cursor for the last time.
+func (w *liveWrite) resolved(ctx context.Context) error {
+	return w.point.cursor.resolved(ctx)
 }
 
 // withOwnAppends folds into base, the version the document a write is made on stands at, the
@@ -1007,9 +1035,14 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 // The origin carries rendering, the operation's own rendering of what the update leaves, which the
 // room's update observer takes when it can (renderedReplica.changedBy). An update the room already
 // held is no commit: ygo calls no update observer for it, so there is nothing for the observer to
-// classify. marginRoom is the room document a margin write's fork was warm-built from, or the zero
-// pointer (liveWrite.marginRooms): the update is tagged margin-only when the document it reaches is
-// that one (liveWriteOrigin.marginOnly). shadow, on the write's last update, is the shadow whose
+// classify, and this cancels the suppression slot it queued and broadcasts nothing. A catch-up of
+// the room between the commit and here is one way the room comes to hold it: the commit's
+// versions are landed by then, and a catch-up reading them as the committed run applies the
+// write's own stored row, which changes nothing in Yjs
+// (TestACatchUpThatAppliesALiveWritesRowBeforeItsPublishLeavesTheRoomWriting). marginRoom is the
+// room document a margin write's fork was warm-built from, or the zero pointer
+// (liveWrite.marginRooms): the update is tagged margin-only when the document it reaches is that
+// one (liveWriteOrigin.marginOnly). shadow, on the write's last update, is the shadow whose
 // window the update's drain closes.
 func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, marginRoom weak.Pointer[crdt.Doc], shadow *roomShadow) error {
 	ctx := withOwnerVerified(context.Background())

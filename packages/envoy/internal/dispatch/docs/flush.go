@@ -253,6 +253,13 @@ func (f *RoomFlush) heldThrough() int64 {
 	return foldAppended(f.cursor.heldThrough(), f.appended(nil))
 }
 
+// resolved waits for the in-flight versions of the instance this flush stores of: the versions
+// the flush has appended itself are the caller's own transaction's, which no commit has answered
+// for either, and the gate counts them through heldThrough rather than waiting for them.
+func (f *RoomFlush) resolved(ctx context.Context) error {
+	return f.cursor.resolved(ctx)
+}
+
 // storedContentChange reports whether f stored an update as a change to the document's content,
 // for which a settlement is owed, whether or not the room's shadow measured it again. A nil flush
 // stored nothing.
@@ -297,10 +304,12 @@ func foldAppended(base int64, versions []persistence.Version) int64 {
 // backfill's (lockDocumentRoom), which a repair's flush runs under too (storeRepair). So the
 // append this makes takes no lock of its own: a second acquisition would cost a round trip and
 // grant what the caller holds (appendUpdatesTx). The caller calls this before its own append.
-// The classes are read under that lock, and every writer marks what it stored before the lock
-// passes on, so no update is stored twice. Every class is measured before the append: it renders
-// and decodes nothing between the read of the room's queue and the write, so the flush is the
-// lock, that read, the measures, and one statement.
+// The classes are read under that lock, and every writer holds its room's state from before the
+// commit that stores its run until it has marked that run stored, so a writer that takes the
+// document's lock the instant a commit drops it reads the room's queue only once the run it
+// committed is marked and no update is stored twice (appendRoomTx, commitConsuming). Every class
+// is measured before the append: it renders and decodes nothing between the read of the room's
+// queue and the write, so the flush is the lock, that read, the measures, and one statement.
 func (s *Service) flushThrough(ctx context.Context, tx pgx.Tx, flush *RoomFlush, through uint64) error {
 	updates, taking := s.flushRun(flush, through)
 	if len(updates) == 0 {
@@ -449,7 +458,15 @@ var errUnclassifiedRepair = errors.New("the room recorded no class for a repair 
 // just before the settlement commits (commitSettlement): a settlement can still end without
 // committing - its room closed under it - and the room's persistence then stores the room's
 // updates against the head the store still stands at.
+//
+// What it stores of the room is decided under the document's advisory lock its caller holds, so
+// it waits first for the versions another writer's commit left in flight on the instance: that
+// lock passes on at the commit, and both the class this reads and the run its flush stores are
+// read from the room's committed run (roomCursor.resolved).
 func (l *Ledger) storeRepair(ctx context.Context, tx pgx.Tx, room string, cursor *roomCursor, update []byte) error {
+	if err := cursor.resolved(ctx); err != nil {
+		return err
+	}
 	seq, changed, err := l.service.repairClass(room, cursor, update)
 	if err != nil {
 		return err

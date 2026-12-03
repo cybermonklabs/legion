@@ -2214,21 +2214,27 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // commitSettlement commits a settlement's transaction, tx (commitConsuming): the in-flight credits
 // committed lists are marked consumed and the room updates the settlement stored marked stored,
 // their credits landed (flushCapture), before the room's state is released. Before the commit,
-// under the document's advisory lock tx holds until then, the instance the settlement stored them
-// of takes in every version it appended - those updates and its repairs, in version order - as a
-// live write's commit takes in its own (Ledger.takeRoomCursors): a writer queued on that lock
-// takes it the instant the commit drops it, and must find the cursor at the head. advanced
-// reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
-// tell then whether it holds what its cursor says (Ledger.fail). Once the commit has released the
-// room's state, the last version it appended is noted to the compaction queue
-// (noteStoredUpdates).
+// under the document's advisory lock tx holds until then, every version it appended - those
+// updates and its repairs, in version order - is recorded in flight on the instance it stored
+// them of, as a live write's commit records its own (Ledger.takeRoomCursors): a writer queued on
+// that lock takes it the instant the commit drops it, waits there for these versions
+// (roomCursor.resolved) and then reads the cursor at the head. The commit lands them, and a
+// commit that fails drops them, so nothing is left holding a version the store may never have
+// taken. advanced reports whether it recorded any, for a caller whose commit fails to fail the
+// room, which cannot tell then whether it holds what its cursor says (Ledger.fail). Once the
+// commit has released the room's state, the last version it appended is noted to the compaction
+// queue (noteStoredUpdates).
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
 	captures := []roomCapture{{room: room, capture: committed}}
 	var appended []persistence.Version
+	var inFlight []inFlightRun
 	if flush := ledger.flushFor(room); flush != nil {
 		appended = flush.appended(nil)
-		advanceRoomCursorThrough(flush.cursor, appended)
 		advanced = len(appended) > 0
+		if advanced {
+			recordInFlight(flush.cursor, appended)
+			inFlight = append(inFlight, inFlightRun{cursor: flush.cursor, versions: appended})
+		}
 		captures = append(captures, flushCapture(flush))
 	}
 	ledger.flushes = nil
@@ -2236,8 +2242,10 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
+		dropInFlightRuns(inFlight)
 		return advanced, err
 	}
+	landInFlightRuns(inFlight)
 	// The settlement's own transaction commits here rather than through Ledger.Commit, so the
 	// display tree of the version it wrote is stored here too: a settlement's version is a text
 	// a reader is shown like any other, and its markdown is this write's own, not the markdown of

@@ -14,9 +14,12 @@ import (
 // documentCursor is the durable version the document a write was made on holds every update
 // through: a room instance's cursor for an update made in a room, or a transaction's own view of
 // it (liveWrite.heldThrough), which adds the versions that transaction has appended itself and no
-// room holds until it publishes.
+// room holds until it publishes. resolved waits for the room instance's in-flight versions, the
+// run another writer's commit is about to make durable, so heldThrough is read from the
+// committed run alone (roomCursor.resolved).
 type documentCursor interface {
 	heldThrough() int64
+	resolved(ctx context.Context) error
 }
 
 // ErrRoomBehindHead refuses an append the gate cannot admit from the room it was made in

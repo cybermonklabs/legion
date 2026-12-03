@@ -94,9 +94,14 @@ type roomLoad struct {
 	// (takeState, takeLoadedState) and decodes it itself (bootstrapLoadedState) rather than ygo:
 	// nil once taken, and for a load that read an empty history.
 	state []byte
-	// appended are the versions took recorded before the instance existed, folded into its cursor
-	// when it does (start). instance is that instance, which took advances directly from then on.
+	// appended are the versions took recorded before the instance existed and a commit has
+	// landed, folded into its cursor when the instance exists (start). reserved are the versions
+	// took recorded that no commit has answered for yet, kept apart from appended because the
+	// transaction that is about to store them can still fail: start carries them onto the new
+	// instance as its in-flight versions, and land or drop takes each off (roomCursor). instance
+	// is that instance, which took, land and drop reach directly from then on.
 	appended []int64
+	reserved []int64
 	instance *roomInstance
 	// size is the encoded bytes of the history the load read, which the room counts as resident
 	// once it loads (onLoadDocument). rendered is what a document socket's admission made of the
@@ -162,22 +167,69 @@ func (s *Service) takeLoadedState(room string) []byte {
 	return nil
 }
 
-// took records version, which this process has made durable for the room while its load runs: on
-// the load until the instance exists, and on that instance's cursor after (start).
-func (load *roomLoad) took(version persistence.Version) {
+// took records versions, which this process is about to make durable for the room while its load
+// runs, as in flight: on the load until the instance exists, and on that instance's cursor after
+// (start). The commit that stores them lands them (land) or, where it failed, drops them (drop).
+func (load *roomLoad) took(versions []persistence.Version) {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	if load.instance != nil {
-		advanceRoomCursor(&load.instance.cursor, version)
+		recordInFlight(&load.instance.cursor, versions)
 		return
 	}
-	load.appended = append(load.appended, int64(version))
+	for _, version := range versions {
+		load.reserved = append(load.reserved, int64(version))
+	}
+}
+
+// land takes versions, which a commit has made durable, off the reservations took left and into
+// the versions the instance this load leaves behind holds: on the instance where one exists by
+// now, which land and drop reach through its cursor, and on the load's record otherwise, where
+// they join appended for start to fold in.
+func (load *roomLoad) land(versions []persistence.Version) {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance != nil {
+		landInFlight(&load.instance.cursor, versions)
+		return
+	}
+	for _, version := range versions {
+		if load.dropReservedLocked(int64(version)) {
+			load.appended = append(load.appended, int64(version))
+		}
+	}
+}
+
+// drop takes versions, which the commit that was to store them did not, off the reservations took
+// left: the room this load leaves behind never holds them.
+func (load *roomLoad) drop(versions []persistence.Version) {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	if load.instance != nil {
+		dropInFlight(&load.instance.cursor, versions)
+		return
+	}
+	for _, version := range versions {
+		load.dropReservedLocked(int64(version))
+	}
+}
+
+// dropReservedLocked takes version off the load's reservations and reports whether it held one:
+// a version landed or dropped twice is taken off once. Its caller holds the load's mu.
+func (load *roomLoad) dropReservedLocked(version int64) bool {
+	at := slices.Index(load.reserved, version)
+	if at < 0 {
+		return false
+	}
+	load.reserved = slices.Delete(load.reserved, at, at+1)
+	return true
 }
 
 // start is the instance this load leaves behind: it stands at the head the load read, with every
-// version took recorded since folded in, in order and only where each follows the one before, as
-// every advance of a cursor is (advanceRoomCursor). The load holds it from here, so a version
-// appended before ygo publishes the loaded room still reaches it.
+// version took recorded and a commit landed since folded in, in order and only where each follows
+// the one before, as every advance of a cursor is (advanceRoomCursor), and with the reservations
+// no commit has answered for yet in flight on its cursor. The load holds it from here, so a
+// version appended before ygo publishes the loaded room still reaches it.
 func (load *roomLoad) start() *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
@@ -185,21 +237,34 @@ func (load *roomLoad) start() *roomInstance {
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))
 	}
-	load.appended = nil
+	load.instance.cursor.inFlight = slices.Clone(load.reserved)
+	slices.Sort(load.instance.cursor.inFlight)
+	load.appended, load.reserved = nil, nil
 	return load.instance
 }
 
-// tookResidentVersion records version, which this process has just made durable for room outside
-// the room itself, on the instance that has to take it in: the resident one, or the one the load
-// under way is about to leave behind (roomLoad). A document this process holds no room or load
-// for takes nothing: the room that loads next reads the version from the store.
-func (s *Service) tookResidentVersion(room string, version persistence.Version) {
+// tookResidentVersions records versions, which this process is about to make durable for room
+// outside the room itself, as in flight on the instance that has to take them in: the resident
+// one, or the one the load under way is about to leave behind (roomLoad). It answers the runs it
+// recorded, which its caller's commit lands or drops (inFlightRun). A document this process holds
+// no room or load for takes nothing: the room that loads next reads the versions from the store.
+func (s *Service) tookResidentVersions(room string, versions []persistence.Version) []inFlightRun {
+	if len(versions) == 0 {
+		return nil
+	}
+	var runs []inFlightRun
 	if loading, ok := s.roomLoads.Load(room); ok {
-		loading.(*roomLoad).took(version)
+		load := loading.(*roomLoad)
+		load.took(versions)
+		runs = append(runs, inFlightRun{load: load, versions: versions})
 	}
 	if live := s.srv.GetDoc(room); live != nil {
-		advanceRoomCursor(s.cursorOf(live), version)
+		if cursor := s.cursorOf(live); cursor != nil {
+			recordInFlight(cursor, versions)
+			runs = append(runs, inFlightRun{cursor: cursor, versions: versions})
+		}
 	}
+	return runs
 }
 
 // keepInstance starts the bookkeeping of live, the document room's load read, and lists it for
@@ -268,6 +333,19 @@ func (s *Service) cursorOf(live *crdt.Doc) *roomCursor {
 	return nil
 }
 
+// residentCursorResolved waits until the cursor of the instance resident for room holds no
+// in-flight version (roomCursor.resolved), for a decision taken under the document's advisory
+// lock that reads that cursor outside a transaction's own write or flush: a version's capture
+// of the room it versions (captureLiveTextAndAuthors). A document no room of this process holds
+// waits for nothing.
+func (s *Service) residentCursorResolved(ctx context.Context, room string) error {
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return nil
+	}
+	return s.cursorOf(live).resolved(ctx)
+}
+
 // roomCursor is which durable versions one instance of a room holds: every version through
 // through - the head its load read, raised as the versions after it arrive - and the versions in
 // above, each past through+1, that the instance holds with a gap below them. A version reaches it
@@ -288,6 +366,21 @@ type roomCursor struct {
 	mu      sync.Mutex
 	through int64
 	above   []int64
+	// inFlight are the versions a writer of this instance has recorded before its commit and
+	// neither landed nor dropped (recordInFlight): the run one transaction is about to make
+	// durable, which the instance does not hold yet and may never hold - the commit can fail, and
+	// another process can then store its own update at that number. They are kept apart from
+	// above, which is what the instance holds: a decision taken under the document's advisory
+	// lock waits for them (resolved) and then reads through and above alone (heldThrough, held),
+	// a catch-up reads those two without waiting and so applies the stored row at an in-flight
+	// version, whoever wrote it, and a read that takes no lock reads them without waiting too.
+	inFlight []int64
+	// waiting counts the resolution waiters inside resolved, and settled is the channel each of
+	// them waits on, closed and dropped by the land or the drop that empties inFlight. A waiter
+	// holds no mutex of the cursor while it waits, so the owner of the in-flight versions needs
+	// nothing of it to resolve them.
+	waiting int
+	settled chan struct{}
 	// replaced is set once the gate admitted a browser's append from the instance on a stored
 	// history replaced under it (storedHistoryHolds, markReplaced): no stored row at or below
 	// through remains, so no catch-up fills the gap above it and the instance never stands at the
@@ -303,25 +396,24 @@ type roomCursor struct {
 //
 //   - the room's load, which starts the cursor at the head it read and the versions this process
 //     appended while it ran (keepInstance, roomLoad);
-//   - a room's batch of browser updates that committed, inside the lock it holds, for each
-//     update its flush stored (PgVersioned.AppendRoomFlush), and an append of updates no class
-//     holds (PgVersioned.AppendUpdatesWithCredit);
-//   - a live write's commit, for the versions its publish is about to apply to the room
-//     (Ledger.takeRoomCursors), and that publish itself (publishLiveUpdate), and a joined
-//     transaction's commit for the room updates it flushed (Ledger.takeRoomCursors);
-//   - a settlement's commit, for its repairs and the room updates it stored around them, its
-//     superseded path included (commitSettlement);
-//   - the block-id backfill's stamp, which commits through that same path (backfillBlockIDs);
+//   - every writer whose commit lands a run it recorded in flight first, through landInFlight,
+//     which advances by each version it lands: a room's batch of browser updates and an append
+//     of updates no class holds (appendRoomTx), a live write's commit and a joined transaction's
+//     commit for the room updates it flushed (Ledger.takeRoomCursors), a settlement's commit for
+//     its repairs and the room updates it stored around them, its superseded path included
+//     (commitSettlement), and the block-id backfill's stamp, which commits through that same
+//     path (backfillBlockIDs);
+//   - a published live write, for the version it applies to the room (publishLiveUpdate);
 //   - catch-up, for each stored row it applied (catchUpRoom).
 //
-// Only one of them records its version on a second instance as well: a live write's commit,
-// which follows this call with Service.tookResidentVersion so the room its publish is about to
-// reach - a room still loading, or one that replaced the write's fork - takes the version in
+// Only one writer records its versions on a second instance as well: a live write's commit,
+// which records them through Service.tookResidentVersions so the room its publish is about to
+// reach - a room still loading, or one that replaced the write's fork - takes them in
 // (Ledger.takeRoomCursors). That is sound there because the publish then applies the update to
 // that very room (publishLiveUpdate): the instance credited with the version ends up holding it.
 //
 // The repair appends - a settlement's and the backfill's - are the opposite case, and none of
-// them calls tookResidentVersion. Their update is written into one room instance before it is
+// them calls tookResidentVersions. Their update is written into one room instance before it is
 // stored (applySuppressed), and nothing replays it into a room that loaded since but catch-up: a
 // room that read the store before the repair committed does not hold the repair, so this advance
 // must reach the instance the repair was written into and no other. Crediting a room load in
@@ -342,7 +434,13 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	}
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
-	at := int64(version)
+	cursor.advanceLocked(int64(version))
+}
+
+// advanceLocked is advanceRoomCursor for a caller holding the cursor's mu: the landing of an
+// in-flight run takes the versions off inFlight and advances by each under one hold of it, so no
+// waiter it wakes can read a cursor that has resolved a version and not taken it in.
+func (cursor *roomCursor) advanceLocked(at int64) {
 	if at <= cursor.through {
 		return
 	}
@@ -359,23 +457,168 @@ func advanceRoomCursor(cursor *roomCursor, version persistence.Version) {
 	cursor.above = slices.Delete(cursor.above, 0, folded)
 }
 
-// advanceRoomCursorThrough advances cursor through versions, the run one transaction appended for
-// its instance, ascending (RoomFlush.appended): a flush's room updates, the repairs stored between
-// them and the transaction's own appends interleave by version, and a cursor advances only by the
-// version that follows the one it stands at, so the instance takes them in that one order or
-// stops where the run has a gap.
-func advanceRoomCursorThrough(cursor *roomCursor, versions []persistence.Version) {
+// recordInFlight records versions, the run one transaction is about to commit for cursor's room
+// instance, as in flight on it: from here until that commit answers, a decision taken under the
+// document's advisory lock waits rather than reading the cursor (resolved), because the run is
+// neither held by the room nor, until the commit, held by the store. Its caller records them
+// under that same lock, after its own locked reads, and lands or drops them as the commit
+// answers: appendRoomTx for a room's own batch, Ledger.takeRoomCursors for a live write and the
+// room updates a transaction flushed, and commitSettlement for a settlement's.
+//
+// A version already in flight is recorded once: a live write's commit records its versions on the
+// instance it wrote and again on the instance its publish will reach (tookResidentVersions),
+// which are one and the same for a warm write.
+func recordInFlight(cursor *roomCursor, versions []persistence.Version) {
+	if cursor == nil || len(versions) == 0 {
+		return
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
 	for _, version := range versions {
-		advanceRoomCursor(cursor, version)
+		at := int64(version)
+		if index, found := slices.BinarySearch(cursor.inFlight, at); !found {
+			cursor.inFlight = slices.Insert(cursor.inFlight, index, at)
+		}
 	}
 }
 
+// landInFlight takes versions, which the commit that recorded them in flight has made durable,
+// off cursor's in-flight versions and advances the cursor by each (advanceRoomCursor), under one
+// hold of the cursor's mu, and wakes the resolution waiters once none is left.
+func landInFlight(cursor *roomCursor, versions []persistence.Version) {
+	resolveInFlight(cursor, versions, true)
+}
+
+// dropInFlight takes versions, which the commit that recorded them in flight did not store, off
+// cursor's in-flight versions without advancing it, and wakes the resolution waiters once none is
+// left: the room never held them, and another process's update can stand at those numbers.
+func dropInFlight(cursor *roomCursor, versions []persistence.Version) {
+	resolveInFlight(cursor, versions, false)
+}
+
+// resolveInFlight is landInFlight and dropInFlight.
+func resolveInFlight(cursor *roomCursor, versions []persistence.Version, stored bool) {
+	if cursor == nil || len(versions) == 0 {
+		return
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	for _, version := range versions {
+		at := int64(version)
+		if index, found := slices.BinarySearch(cursor.inFlight, at); found {
+			cursor.inFlight = slices.Delete(cursor.inFlight, index, index+1)
+		}
+		if stored {
+			cursor.advanceLocked(at)
+		}
+	}
+	if len(cursor.inFlight) == 0 && cursor.settled != nil {
+		close(cursor.settled)
+		cursor.settled = nil
+	}
+}
+
+// inFlightRun is one run of versions recorded in flight on one holder: a room instance's cursor,
+// or the record of a room still loading (roomLoad), whose reservations the instance that load
+// leaves behind takes over (roomLoad.start). A transaction that recorded runs lands them all when
+// its commit returns without error and drops them all otherwise.
+type inFlightRun struct {
+	cursor   *roomCursor
+	load     *roomLoad
+	versions []persistence.Version
+}
+
+// landInFlightRuns lands each run, which the commit that recorded them has made durable.
+func landInFlightRuns(runs []inFlightRun) {
+	for _, run := range runs {
+		if run.load != nil {
+			run.load.land(run.versions)
+			continue
+		}
+		landInFlight(run.cursor, run.versions)
+	}
+}
+
+// dropInFlightRuns drops each run, which the commit that recorded them did not store.
+func dropInFlightRuns(runs []inFlightRun) {
+	for _, run := range runs {
+		if run.load != nil {
+			run.load.drop(run.versions)
+			continue
+		}
+		dropInFlight(run.cursor, run.versions)
+	}
+}
+
+// resolved waits until cursor holds no in-flight version, under ctx, and is what a decision taken
+// under the document's advisory lock calls before it reads the cursor. The lock passes on at the
+// commit that makes such a run durable, so the writer queued on it can take the lock while the
+// run's versions are still in flight: an unresolved version is no proof that the room holds the
+// update the store holds at that number, and a reader that trusted one could version a document
+// missing another process's edit. The wait ends with the commit's round trip, as the wait on the
+// session lock the writers held before this build did.
+//
+// It holds the cursor's mu only to read the in-flight versions and to take a place in the queue,
+// never while it waits, and the owner of those versions needs no lock a waiter holds to land or
+// drop them: it holds the document's advisory lock until its commit, so no waiter can be inside
+// the state lock that owner takes around it (commitConsuming, appendRoomTx). A nil cursor, a
+// document no room instance holds, waits for nothing.
+func (cursor *roomCursor) resolved(ctx context.Context) error {
+	if cursor == nil {
+		return nil
+	}
+	for {
+		cursor.mu.Lock()
+		if len(cursor.inFlight) == 0 {
+			cursor.mu.Unlock()
+			return nil
+		}
+		if cursor.settled == nil {
+			cursor.settled = make(chan struct{})
+		}
+		settled := cursor.settled
+		cursor.waiting++
+		cursor.mu.Unlock()
+		select {
+		case <-settled:
+		case <-ctx.Done():
+			cursor.endWait()
+			return ctx.Err()
+		}
+		cursor.endWait()
+	}
+}
+
+// endWait takes one resolution waiter out of the count resolutionWaiters answers.
+func (cursor *roomCursor) endWait() {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	cursor.waiting--
+}
+
+// resolutionWaiters is how many callers wait inside resolved for cursor's in-flight versions to
+// land or drop. Tests read it to hold the window after a commit open while a writer that took the
+// document's lock waits in it.
+func (cursor *roomCursor) resolutionWaiters() int {
+	if cursor == nil {
+		return 0
+	}
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+	return cursor.waiting
+}
+
+// heldThrough is the version cursor's instance holds every durable update through: the committed
+// run, which counts no version another writer has in flight (recordInFlight).
 func (cursor *roomCursor) heldThrough() int64 {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
 	return cursor.through
 }
 
+// held is the committed run cursor's instance holds: every version through through, and the
+// versions above it past a gap. It names no in-flight version, so a catch-up reading it applies
+// the stored row at such a version rather than skipping it (catchUpRoom).
 func (cursor *roomCursor) held() (through int64, above []int64) {
 	cursor.mu.Lock()
 	defer cursor.mu.Unlock()
@@ -456,11 +699,18 @@ func appendingCursor(ctx context.Context, room string, flush *RoomFlush) documen
 // appendingThrough is the version appendingCursor holds every update through, read now, and
 // whether any cursor gates the append at all: the through an append made under ctx hands its gate
 // (gateAppend). Its caller reads it once it holds the document's advisory lock, so a peer of the
-// same room whose append committed under that lock has already advanced the cursor.
-func appendingThrough(ctx context.Context, room string, flush *RoomFlush) (through int64, gated bool) {
+// same room whose append committed under that lock has already landed its versions on the cursor.
+//
+// It waits first until that cursor holds no in-flight version (roomCursor.resolved): the lock
+// passes on at a writer's commit, so the run that writer is storing can still be unresolved when
+// this append takes the lock, and the gate reads the committed run alone.
+func appendingThrough(ctx context.Context, room string, flush *RoomFlush) (through int64, gated bool, err error) {
 	cursor := appendingCursor(ctx, room, flush)
 	if cursor == nil {
-		return 0, false
+		return 0, false, nil
 	}
-	return cursor.heldThrough(), true
+	if err := cursor.resolved(ctx); err != nil {
+		return 0, false, err
+	}
+	return cursor.heldThrough(), true, nil
 }
