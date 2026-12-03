@@ -65,6 +65,36 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 	}).connections
 }
 
+// QueueSubscribers is the client id of the connection that holds each subscription in queue group
+// queue of account that a message published on subject reaches, one per subscription, in no
+// particular order: the server's own table of subscriptions, which it routes a publish by (Subsz,
+// tested against subject), read once. A client id is the one nats.go's GetClientID reports for a
+// connection to this server. The answer is exact at that read and no later: a subscribe the server
+// has not read yet is not in it, and a connection that closed stays in it until the server has
+// read the close and dropped the connection's subscriptions (nats-server v2.15.1 closeConnection,
+// client.go:6344), so a test that waits for a group to change polls it. It lists the subscriptions
+// of this server's own connections, not those a route or a leaf node carries from another server.
+// It fails the test when the server is stopped, and when the server cannot list the subscriptions,
+// as for a subject that is not a literal publish subject.
+func (s *Server) QueueSubscribers(t testing.TB, account, subject, queue string) []uint64 {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("testnats: the server at %s is stopped, and holds no subscriptions until it starts again", s.url)
+	}
+	listed, err := srv.Subsz(&natsserver.SubszOptions{Account: account, Test: subject, Subscriptions: true, Limit: math.MaxInt})
+	if err != nil {
+		t.Fatalf("testnats: list the subscriptions on %s in account %s of the server at %s: %v", subject, account, s.url, err)
+	}
+	var subscribers []uint64
+	for _, sub := range listed.Subs {
+		if sub.Queue == queue {
+			subscribers = append(subscribers, sub.Cid)
+		}
+	}
+	return subscribers
+}
+
 // takenConnections is how many client connections srv has accepted since it started (varz's
 // total_connections): each connection counts once, from the moment the server accepted it.
 func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {
