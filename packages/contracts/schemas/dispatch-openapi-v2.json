@@ -9176,7 +9176,7 @@
     },
     "/api/v2/issues": {
       "get": {
-        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match.",
+        "description": "List the issues, filtered. project=\u003ckey\u003e, repeatable, keeps those projects' issues, with no default project; GET /api/v2/projects/{key}/issues lists one project's. ref=\u003cKEY or owner/repo#n\u003e keeps the issue a key names, or the issues linked to that GitHub issue or pull request (an issue imported from it, or one a link names), none where nothing is; any other ref is 400 INVALID_ISSUE_REF. Only issues of projects the reader may see are listed or counted. ancestor=\u003ckey\u003e keeps every issue below the named issue on its parent chain, up to 32 links across projects, excluding the named issue itself (each item carries its stored parent, including a visible issue under a hidden parent; a leaf or unknown key answers an empty page). key=\u003ckey\u003e, repeatable, keeps those issues alone, at most 250 occurrences counted before deduplication (more is 400 INVALID_QUERY naming 250); an unknown or unreadable key adds no item, and no key matching answers an empty page. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), last_event_id (the id of the issue's newest event, null with none), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every readable issue the filters match (null on cursor pages).",
         "operationId": "getApiV2Issues",
         "parameters": [
           {
@@ -9319,6 +9319,23 @@
             }
           },
           {
+            "name": "ancestor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
             "name": "project",
             "in": "query",
             "schema": {
@@ -9360,7 +9377,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PageOfIssueSummary"
+                  "$ref": "#/components/schemas/IssueListPageV2"
                 }
               }
             }
@@ -19938,7 +19955,7 @@
     },
     "/api/v2/projects/{key}/issues": {
       "get": {
-        "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every issue the filters match. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+        "description": "List one project's issues, filtered: the rows GET /api/v2/issues?project={key} answers for the same filters. Only issues of projects the reader may see are listed or counted. ancestor=\u003ckey\u003e keeps every issue below the named issue on its parent chain, up to 32 links across projects, excluding the named issue itself (each item carries its stored parent, including a visible issue under a hidden parent; a leaf or unknown key answers an empty page). key=\u003ckey\u003e, repeatable, keeps those issues alone, at most 250 occurrences counted before deduplication (more is 400 INVALID_QUERY naming 250); an unknown or unreadable key adds no item, and no key matching answers an empty page. status=, repeatable, keeps the issues standing in any of those statuses (a blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no issue); parent=\u003ckey\u003e an issue's children; label=, repeatable, the issues carrying every label named; priority=, repeatable, 0 to 3 or none, a value matching the priority each issue resolves to, its resolved_priority, so a child with no priority of its own under a P0 issue is listed under 0, and none listing the issues that resolve none; advances=, repeatable, a priority id, none for the work that advances no live priority or any for the work that advances one, own or inherited, several a union; own=true keeps, of the issues the advances values answer, those whose own row names a priority a value matches and no issue above them carries it, so a child that only inherits a priority or restates one an issue above it carries is left out and none keeps nothing, and without an advances value it filters nothing (advances=any\u0026own=true over backlog and icebox is the second fault of GET /api/v2/priorities); open=true the open issues; updated_from and updated_to window updated_at, and closed_from and closed_to closed_at, RFC3339, each from inclusive and to exclusive, so an open issue matches no closed window (a closed_to at or before closed_from is 400 INVALID_CLOSED_WINDOW, an updated_to at or before updated_from 400 INVALID_QUERY); route_status=live, holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. Each is one row: its own fields (priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included), last_event_id (the id of the issue's newest event, null with none), its route's reach (route_status, route_holder, route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress {tasks, children}, tasks and children each null when it has none. limit 1 to 250 (default 50) and offset; total counting every readable issue the filters match (null on cursor pages). 404 PROJECT_NOT_FOUND for a project that does not exist or that the reader may not see.",
         "operationId": "getApiV2ProjectsByKeyIssues",
         "parameters": [
           {
@@ -20089,6 +20106,23 @@
             }
           },
           {
+            "name": "ancestor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -20113,7 +20147,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PageOfIssueSummary"
+                  "$ref": "#/components/schemas/IssueListPageV2"
                 }
               }
             }
@@ -33837,6 +33871,256 @@
         ],
         "type": "object"
       },
+      "IssueListItemV2": {
+        "additionalProperties": false,
+        "properties": {
+          "advances": {
+            "items": {
+              "$ref": "#/components/schemas/IssueAdvance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "advances_revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "assignee": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "blocked_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "claim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IssueClaim"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closed_at": {
+            "format": "date-time",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "components": {
+            "$ref": "#/components/schemas/IssueComponents"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "due_date": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "last_event_id": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "moved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "moved_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "open_asks": {
+            "type": "integer"
+          },
+          "parent": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "primary_artifact_id": {
+            "type": "string"
+          },
+          "priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "priority_from": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "progress": {
+            "$ref": "#/components/schemas/IssueProgress"
+          },
+          "rank": {
+            "type": "string"
+          },
+          "repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resolved_priority": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "resolved_repo": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route_holder": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route_status": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "route_status_reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "status",
+          "priority",
+          "resolved_priority",
+          "priority_from",
+          "rank",
+          "labels",
+          "parent",
+          "blocked_by",
+          "advances",
+          "advances_revision",
+          "assignee",
+          "claim",
+          "components",
+          "route",
+          "repo",
+          "resolved_repo",
+          "due_date",
+          "route_status",
+          "route_holder",
+          "route_status_reason",
+          "created_by",
+          "created_at",
+          "updated_at",
+          "closed_at",
+          "last_seq",
+          "primary_artifact_id",
+          "open_asks",
+          "progress",
+          "last_event_id"
+        ],
+        "type": "object"
+      },
+      "IssueListPageV2": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IssueListItemV2"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "type": "object"
+      },
       "IssueMarkV2Input": {
         "properties": {
           "actor": {
@@ -34324,216 +34608,6 @@
         },
         "required": [
           "holders"
-        ],
-        "type": "object"
-      },
-      "IssueSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "advances": {
-            "items": {
-              "$ref": "#/components/schemas/IssueAdvance"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "advances_revision": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "assignee": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "blocked_by": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "claim": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/IssueClaim"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "closed_at": {
-            "format": "date-time",
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "components": {
-            "$ref": "#/components/schemas/IssueComponents"
-          },
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_by": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Actor"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "due_date": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "key": {
-            "type": "string"
-          },
-          "labels": {
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "last_seq": {
-            "type": "integer"
-          },
-          "moved_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "moved_by": {
-            "$ref": "#/components/schemas/Actor"
-          },
-          "open_asks": {
-            "type": "integer"
-          },
-          "parent": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "primary_artifact_id": {
-            "type": "string"
-          },
-          "priority": {
-            "type": [
-              "null",
-              "integer"
-            ]
-          },
-          "priority_from": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "progress": {
-            "$ref": "#/components/schemas/IssueProgress"
-          },
-          "rank": {
-            "type": "string"
-          },
-          "repo": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "resolved_priority": {
-            "type": [
-              "null",
-              "integer"
-            ]
-          },
-          "resolved_repo": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route_holder": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route_status": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "route_status_reason": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "status": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "title",
-          "status",
-          "priority",
-          "resolved_priority",
-          "priority_from",
-          "rank",
-          "labels",
-          "parent",
-          "blocked_by",
-          "advances",
-          "advances_revision",
-          "assignee",
-          "claim",
-          "components",
-          "route",
-          "repo",
-          "resolved_repo",
-          "due_date",
-          "route_status",
-          "route_holder",
-          "route_status_reason",
-          "created_by",
-          "created_at",
-          "updated_at",
-          "closed_at",
-          "last_seq",
-          "primary_artifact_id",
-          "open_asks",
-          "progress"
         ],
         "type": "object"
       },
@@ -38332,36 +38406,6 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/HandoffV2"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "limit": {
-            "type": "integer"
-          },
-          "offset": {
-            "type": "integer"
-          },
-          "total": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "type": "object"
-      },
-      "PageOfIssueSummary": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/IssueSummary"
             },
             "type": [
               "array",

@@ -55,17 +55,6 @@ var (
 	listIssuesPageQueryAtCut  = issueSummaryQuery(false, true, true, true)
 )
 
-// The texts of GET /api/v2/issues and GET /api/v2/projects/{key}/issues, as the above
-// are /api/v1's, over the filters of /api/v2 (issueListFiltersV2): the same joins, order and
-// page cut, so the two versions answer the same rows for the same filters. /api/v2 answers no
-// listing at a cut (v2AsOf), so it has no text for one.
-var (
-	listIssuesV2Query           = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, false, true, false)
-	listPinnedIssuesV2Query     = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, false, true, false)
-	listIssuesV2PageQuery       = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, false, true, true, false)
-	listPinnedIssuesV2PageQuery = issueListingQuery(issueListFiltersV2, issuePriorityFilterTermsV2, issueListFiltersV2Parameters, true, true, true, false)
-)
-
 // issueSummaryQuery writes one listing statement. `matched` applies every filter to `issues i`
 // and to the terms the `advances` and `priority` filters compute once per request
 // (issueListFilters), so `total` is a count over `filtered`, which runs none of the joins that

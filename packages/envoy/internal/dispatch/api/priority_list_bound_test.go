@@ -101,9 +101,14 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	answer, statement := listingRequest(t, forced.handler, forced.trace, target)
 	switch {
 	case request.v2:
-		listed := decodeBody[page[model.IssueSummary]](t, answer)
-		if len(listed.Items) != priorityListPage || listed.Total != request.answers {
-			t.Fatalf("%s answers %d issues of %d, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
+		listed := decodeBody[issueListPageV2](t, answer)
+		if len(listed.Items) != priorityListPage || listed.Total == nil || *listed.Total != request.answers {
+			t.Fatalf("%s answers %d issues of %v, want %d of %d", target, len(listed.Items), listed.Total, priorityListPage, request.answers)
+		}
+		for _, item := range listed.Items {
+			if item.LastEventID == nil {
+				t.Fatalf("%s item %s has null last_event_id", target, item.Key)
+			}
 		}
 	case request.paged:
 		page := decodeBody[model.IssueSummaryPage](t, answer)
