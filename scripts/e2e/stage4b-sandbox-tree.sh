@@ -5434,21 +5434,21 @@ begin github-credential-refresh
 # Secret, and the kubelet rewrites the projected hosts.yml in the architect's container in place,
 # so the file read at issue-independence and the file now differ, in the same pod, with nothing sent
 # to the agent between the reads; the old token stops working at its own expiry while the new one
-# answers. Every assertion on the daemon's timing is a property of the log's own pairs: each
-# `refreshed` line is judged against the line before it in the architect's lease chain (`written`,
-# then `refreshed`…), never against a remembered first expiry — by the time this checkpoint runs,
-# any number of cycles may have elapsed, and the first live run compared the second refresh against
-# the first lease and failed on a daemon that had obeyed the rule twice.
+# answers. In the architect's lease chain, each line after the first is judged against the
+# preceding lease, never against a remembered first expiry.
 gh_pod=$(claim_sandbox "$tree1" architect) || fail "tree 1's architect has no Sandbox locator"
 [ "$(op get pod "$gh_pod" -o jsonpath='{.metadata.uid}')" = "$gh_before_uid" ] || fail "the architect's pod $gh_pod ($(op get pod "$gh_pod" -o jsonpath='{.metadata.uid}')) is not the one whose hosts.yml was read at issue-independence ($gh_before_uid), so its file is a new pod's first, not a refresh"
-# gh_lease_lines prints the architect's lease chain as the daemon log has it: every `written` and
-# `refreshed` line for this pod and role, time-ordered, one JSON object per line.
+gh_launch_write="sandbox runtime: a launch wrote its slot's github credential"
+gh_refresh="sandbox runtime: github credential refreshed"
+# gh_lease_lines prints every initial write, kept-pod launch write and refresh for the
+# architect's pod and role, time-ordered, one JSON object per line.
 gh_lease_lines() {
   jq -R -s -c --arg sandbox "$gh_pod" --arg role architect \
-    '[split("\n")[] | fromjson? | select((.msg == "sandbox runtime: github credential written" or .msg == "sandbox runtime: github credential refreshed") and .sandbox == $sandbox and .role == $role)] | sort_by(.time) | .[]' "$daemon_log"
+    --arg launch_write "$gh_launch_write" --arg refresh "$gh_refresh" \
+    '[split("\n")[] | fromjson? | select((.msg == "sandbox runtime: github credential written" or .msg == $launch_write or .msg == $refresh) and .sandbox == $sandbox and .role == $role)] | sort_by(.time) | .[]' "$daemon_log"
 }
 lease_lines=$(gh_lease_lines)
-[ -n "$lease_lines" ] || fail "the daemon log has no 'github credential written' or 'refreshed' line for the architect of $gh_pod"
+[ -n "$lease_lines" ] || fail "the daemon log has no credential lease line for the architect of $gh_pod"
 [ "$(sed -n 1p <<<"$lease_lines" | jq -r .msg)" = "sandbox runtime: github credential written" ] ||
   fail "the architect's lease chain in the daemon log does not start with a 'written' line: $(sed -n 1p <<<"$lease_lines")"
 note "the architect's first lease (app $(sed -n 1p <<<"$lease_lines" | jq -r .app)) was written at $(sed -n 1p <<<"$lease_lines" | jq -r .time) and expires at $(sed -n 1p <<<"$lease_lines" | jq -r .expiresAt); $(grep -c refreshed <<<"$lease_lines") refresh(es) logged so far"
@@ -5471,21 +5471,26 @@ refreshed_after_read() {
 }
 on_tree "$tree1" until_true 2700 "the daemon to refresh the architect's github credential" refreshed_after_read
 lease_lines=$(gh_lease_lines)
-# Every refresh against its own antecedent: made with the review App, at least fifteen minutes
-# before the lease it replaces expires (the daemon re-mints once fewer than twenty remain, appauth
-# refreshWindow, and its write follows within the minute), for a lease that expires later.
+# A refresh or kept-pod launch must write a review App lease that expires later than its
+# predecessor. Only a refresh must write at least fifteen minutes before the preceding lease
+# expires: appauth re-mints with twenty minutes left, and its periodic write follows within a minute.
+# Only a refresh counts toward the checkpoint after the read.
 previous=
 refreshed_at=
 while IFS= read -r line; do
   if [ -n "$previous" ]; then
-    [ "$(jq -r .msg <<<"$line")" = "sandbox runtime: github credential refreshed" ] || fail "the architect's lease chain carries a second 'written' line after the first; the pod's Secret was written anew: $line"
-    [ "$(jq -r .app <<<"$line")" = review ] || fail "the architect's credential was refreshed with app $(jq -r .app <<<"$line"), want review: $line"
-    line_s=$(date -d "$(jq -r .time <<<"$line")" +%s) || fail "a refreshed line's time is not a time: $line"
+    lease_message=$(jq -r .msg <<<"$line")
+    [ "$lease_message" = "$gh_refresh" ] || [ "$lease_message" = "$gh_launch_write" ] ||
+      fail "the architect's lease chain carries a second 'written' line after the first; the pod's Secret was written anew: $line"
+    [ "$(jq -r .app <<<"$line")" = review ] || fail "the architect's credential was written with app $(jq -r .app <<<"$line"), want review: $line"
+    line_s=$(date -d "$(jq -r .time <<<"$line")" +%s) || fail "a lease line's time is not a time: $line"
     antecedent_expiry=$(jq -r .expiresAt <<<"$previous")
     antecedent_expiry_s=$(date -d "$antecedent_expiry" +%s) || fail "a lease line's expiresAt is not a time: $previous"
-    [ "$line_s" -le $((antecedent_expiry_s - 900)) ] || fail "the daemon refreshed the architect's credential at $(jq -r .time <<<"$line"), fewer than fifteen minutes before the expiry $antecedent_expiry of the lease it replaced: $line"
-    [ "$(date -d "$(jq -r .expiresAt <<<"$line")" +%s)" -gt "$antecedent_expiry_s" ] || fail "the refreshed lease expires no later than the one it replaced ($antecedent_expiry): $line"
-    if [ -z "$refreshed_at" ] && [ "$line_s" -gt "$before_s" ]; then refreshed_at=$(jq -r .time <<<"$line"); refreshed_s=$line_s; fi
+    if [ "$lease_message" = "$gh_refresh" ]; then
+      [ "$line_s" -le $((antecedent_expiry_s - 900)) ] || fail "the daemon refreshed the architect's credential at $(jq -r .time <<<"$line"), fewer than fifteen minutes before the expiry $antecedent_expiry of the lease it replaced: $line"
+      if [ -z "$refreshed_at" ] && [ "$line_s" -gt "$before_s" ]; then refreshed_at=$(jq -r .time <<<"$line"); refreshed_s=$line_s; fi
+    fi
+    [ "$(date -d "$(jq -r .expiresAt <<<"$line")" +%s)" -gt "$antecedent_expiry_s" ] || fail "the new lease expires no later than the one it replaced ($antecedent_expiry): $line"
   fi
   previous=$line
 done <<<"$lease_lines"

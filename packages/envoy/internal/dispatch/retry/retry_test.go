@@ -365,6 +365,11 @@ func TestEachCallersBackoffKeepsItsSchedule(t *testing.T) {
 			reading: byPrevious,
 			waits:   []time.Duration{250 * ms, 500 * ms, 1000 * ms, 2 * sec, 4 * sec, 8 * sec, 10 * sec, 10 * sec},
 		},
+		{
+			caller:  "B27 mergewindow passRetry",
+			backoff: Backoff{Base: 5 * sec, Cap: 1 * minute},
+			waits:   []time.Duration{5 * sec, 10 * sec, 20 * sec, 40 * sec, 60 * sec, 60 * sec},
+		},
 	}
 	for _, row := range rows {
 		t.Run(row.caller, func(t *testing.T) {
