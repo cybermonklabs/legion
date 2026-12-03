@@ -406,7 +406,7 @@ func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
 	code := run()
-	printCloneSummary(cloneSummaryOutput, time.Since(started))
+	printCloneSummary(os.Stderr, time.Since(started))
 	if shared.admin == nil {
 		return code
 	}

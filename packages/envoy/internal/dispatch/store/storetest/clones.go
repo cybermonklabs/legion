@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -12,8 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-var cloneSummaryOutput io.Writer = os.Stderr
 
 // cloneTiming covers the per-test database alone, from its first admin Acquire through
 // store.Open (or through the JIT statement for Empty, which opens no pool).
@@ -24,24 +21,28 @@ type cloneTiming struct {
 
 type cloneInterval struct{ start, end time.Time }
 
-var clones struct {
+type cloneStats struct {
 	sync.Mutex
 	intervals                              []cloneInterval
 	wait, waitMax, create, createMax, open time.Duration
 }
 
-func (c *cloneTiming) record() {
+var clones cloneStats
+
+func (c *cloneTiming) record() { clones.record(c) }
+
+func (s *cloneStats) record(c *cloneTiming) {
 	if c.end.IsZero() {
 		return // The create statement never ran.
 	}
-	clones.Lock()
-	defer clones.Unlock()
-	clones.intervals = append(clones.intervals, cloneInterval{c.start, c.end})
-	clones.wait += c.wait
-	clones.waitMax = max(clones.waitMax, c.wait)
-	clones.create += c.create
-	clones.createMax = max(clones.createMax, c.create)
-	clones.open += c.open
+	s.Lock()
+	defer s.Unlock()
+	s.intervals = append(s.intervals, cloneInterval{c.start, c.end})
+	s.wait += c.wait
+	s.waitMax = max(s.waitMax, c.wait)
+	s.create += c.create
+	s.createMax = max(s.createMax, c.create)
+	s.open += c.open
 }
 
 // timedAdminExec runs statement on the admin pool and times the wait for a connection and the
@@ -118,13 +119,15 @@ func cloneWall(intervals []cloneInterval) time.Duration {
 	return wall
 }
 
-func printCloneSummary(w io.Writer, tests time.Duration) {
-	clones.Lock()
-	defer clones.Unlock()
-	if len(clones.intervals) == 0 {
+func printCloneSummary(w io.Writer, tests time.Duration) { clones.print(w, tests) }
+
+func (s *cloneStats) print(w io.Writer, tests time.Duration) {
+	s.Lock()
+	defer s.Unlock()
+	if len(s.intervals) == 0 {
 		tests = 0 // A run that made no clones reports an all-zero summary.
 	}
 	fmt.Fprintf(w, "storetest clones: n=%d wait_s=%.3f wait_max_s=%.3f create_s=%.3f create_max_s=%.3f open_s=%.3f in_progress_s=%.3f tests_s=%.3f\n",
-		len(clones.intervals), clones.wait.Seconds(), clones.waitMax.Seconds(), clones.create.Seconds(), clones.createMax.Seconds(),
-		clones.open.Seconds(), cloneWall(clones.intervals).Seconds(), tests.Seconds())
+		len(s.intervals), s.wait.Seconds(), s.waitMax.Seconds(), s.create.Seconds(), s.createMax.Seconds(),
+		s.open.Seconds(), cloneWall(s.intervals).Seconds(), tests.Seconds())
 }
