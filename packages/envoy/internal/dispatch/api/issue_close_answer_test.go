@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -24,7 +26,7 @@ import (
 // while a build that reads an ask's state from its block serves do they write each ask's state into
 // its blocks, the write that refreshes the stale anchor. The reopen moves the issue the close left
 // done, so the two moves run in order against the one issue, not as subtests a reader could run
-// alone, and each failure names the move it came from.
+// alone, and each check's failure names the move it came from.
 //
 // Each move's document write also leaves the issue's two documents owing a settlement, which saves
 // a version of each and appends an artifact.version event of the issue for it. On
@@ -32,12 +34,21 @@ import (
 // read of the issue, which then answered their sequence, not the move's: 20 for a close at 19 in a
 // main run (job 137359069610), and 21 beside a CPU-loading neighbour. Each test has a database of
 // its own, so the writer was this test's own fixture. The fixture here runs its document service
-// on a clock nothing moves (newCloseAsksFixtureSettlingWhenAsked), so the read meets the issue as
-// the move left it, and the test runs the settlement itself once it has read the move, as the
-// timer would have, before the next move.
+// on settles, a clock that stands still but where the test moves it (newCloseAsksFixtureOn), with
+// a settle delay of an hour, beyond awaitSettledOn's reach (documentSettleReach): no move runs a
+// settlement a write armed, so the read meets the issue as the move left it. Each call that
+// settles the issue's documents runs on a goroutine of its own while the test moves settles to
+// each deadline armed within reach: the fixture's own settlements, the test's after it has read
+// each move, as the timer would have run it, before the next (settleIssueDocumentsOn), and each
+// move's PATCH (awaitAnswerOn), whose close settles the documents before its transaction
+// (settleIssueBeforeClose). Only such a move ends the pause SettleIssueDocuments takes before it
+// runs again a settlement that stopped short (issueSettleRetryPause), and its budget for the issue
+// (issueSettleBudget, 3 s on settles), which also bounds each wait for the rooms' appends, stays
+// out of reach, so no wall time a loaded machine spends decides the settlement.
 func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T) {
 	t.Parallel()
-	f := newCloseAsksFixtureSettlingWhenAsked(t)
+	settles := clocktest.New(time.Now())
+	f := newCloseAsksFixtureOn(t, time.Hour, settles)
 	anchored := createThreadComment(t, f.handler, f.issue, map[string]any{
 		"body":   "Does this still hold?",
 		"anchor": map[string]any{"artifact": "spec", "quote": "Context"},
@@ -54,9 +65,9 @@ func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T
 		before := readIssueDetail(t, f.handler, f.issue)
 		var patched *httptest.ResponseRecorder
 		whileTheReleaseBeforeServes(t, f.database, func() {
-			patched = dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{
+			patched = awaitAnswerOn(t, move.name+"'s PATCH", serveRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue, map[string]any{
 				"status": move.status,
-			}, "alice")
+			}, "alice"), settles)
 		})
 		if patched.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", move.name, patched.Code, patched.Body.String())
@@ -73,10 +84,30 @@ func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T
 				move.name, response.LastSeq, move.eventType, event.seq, event.payloadLastSeq, detail.LastSeq, event.seq)
 		}
 		// The settlement the move's document write left owed, which the timer would have run.
-		if err := f.documents.SettleIssueDocuments(context.Background(), f.issue); err != nil {
-			t.Fatalf("settle the documents %s wrote: %v", move.name, err)
-		}
+		settleIssueDocumentsOn(t, f.documents, f.issue, settles)
 	}
+}
+
+// awaitAnswerOn waits for the answer that lands on answered, from a request the test serves on a
+// goroutine of its own (serveRequest), and answers it, moving settles, the document service's fake
+// clock, meanwhile to each deadline armed within reach (awaitSettledOn), as settleIssueDocumentsOn
+// does for a settlement the test runs itself: a close through PATCH settles the issue's documents
+// before its transaction (settleIssueBeforeClose), and only such a move ends that settlement's
+// pause before it runs again one that stopped short. what names the request in the wait's
+// failure, whose one bound is the shared wait's (testwait.Until).
+func awaitAnswerOn(t *testing.T, what string, answered <-chan *httptest.ResponseRecorder, settles *clocktest.Fake) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	awaitSettledOn(t, what+" to answer (whether it had)", func() (bool, bool) {
+		if response == nil {
+			select {
+			case response = <-answered:
+			default:
+			}
+		}
+		return response != nil, response != nil
+	}, settles)
+	return response
 }
 
 // TestCloseAndReopenAdviceDescribeTheAsksThePatchLeaves closes an issue on which the closing

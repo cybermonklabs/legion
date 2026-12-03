@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -62,17 +62,6 @@ func newCloseAsksFixture(t *testing.T) closeAsksFixture {
 	return newCloseAsksFixtureSettlingAfter(t, 20*time.Millisecond)
 }
 
-// newCloseAsksFixtureSettlingWhenAsked is closeAsksFixture over a document service on a clock
-// nothing moves (clocktest.Held), so the settle timer each write arms never fires: no settlement
-// runs by itself, only one a caller asks for, such as the fixture's and the test's
-// SettleIssueDocuments or a close's before its transaction (settleIssueBeforeClose). A test that
-// reads what a write left, and would read a settlement's own events if one landed first, builds
-// its fixture here.
-func newCloseAsksFixtureSettlingWhenAsked(t *testing.T) closeAsksFixture {
-	t.Helper()
-	return newCloseAsksFixtureOn(t, 20*time.Millisecond, clocktest.Held())
-}
-
 // newCloseAsksFixtureSettlingAfter is closeAsksFixture over a document service whose settle delay
 // is settle, on the real clock. Wherever the fixture needs a settlement it runs it itself
 // (SettleIssueDocuments), so it is built the same whatever the delay, and it leaves no document
@@ -82,20 +71,36 @@ func newCloseAsksFixtureSettlingAfter(t *testing.T, settle time.Duration) closeA
 	return newCloseAsksFixtureOn(t, settle, nil)
 }
 
-// newCloseAsksFixtureOn is closeAsksFixture over a document service whose settle delay is settle
-// and whose timers run on serviceClock (docs.Deps.Clock); nil is the real clock.
-func newCloseAsksFixtureOn(t *testing.T, settle time.Duration, serviceClock clock.Clock) closeAsksFixture {
+// newCloseAsksFixtureOn is closeAsksFixture over a document service whose settle delay is settle,
+// on the real clock where settles is nil. Otherwise every timer and bound of the service runs on
+// settles (docs.Deps.Clock), a fake clock only the test moves, as on browserDocumentServiceOn's
+// service: the fixture runs each of its settlements on a goroutine of its own while it moves
+// settles to each deadline armed within reach (settleIssueDocumentsOn), and the cleanup shuts the
+// service down through the shared wait (docstest.Shutdown), on a context that ends where that wait
+// gives up (testwait.Context), since Shutdown's drain budget (docs.ShutdownDrainBudget) runs on
+// settles, which nothing moves at the cleanup. A settle delay beyond awaitSettledOn's reach
+// (documentSettleReach) keeps those moves from running a settlement a write armed.
+func newCloseAsksFixtureOn(t *testing.T, settle time.Duration, settles *clocktest.Fake) closeAsksFixture {
 	t.Helper()
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: settle, Clock: serviceClock})
-		t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+		if settles == nil {
+			documents = docs.New(docs.Deps{Store: database, Settle: settle})
+			t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+			return documents
+		}
+		documents = docs.New(docs.Deps{Store: database, Settle: settle, Clock: settles})
+		t.Cleanup(func() { _ = docstest.Shutdown(t, testwait.Context(t), documents) })
 		return documents
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Closing with asks", closeDecision)
 	f := closeAsksFixture{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
 	settleDocuments := func(what string) {
 		t.Helper()
+		if settles != nil {
+			settleIssueDocumentsOn(t, documents, f.issue, settles)
+			return
+		}
 		if err := documents.SettleIssueDocuments(context.Background(), f.issue); err != nil {
 			t.Fatalf("settle %s: %v", what, err)
 		}
