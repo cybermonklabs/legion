@@ -62,27 +62,6 @@ func directiveLines(sql string) []landedToken {
 	return directives
 }
 
-// directiveReading is what the runner reads of a migration's directives, each field as the runner
-// reads it: nonTransactional, whether it applies the file outside a transaction, as
-// nonTransactionalHeader reads line 1. A directive the runner comes to read is one more field,
-// read in directiveReadings and named in String.
-type directiveReading struct {
-	nonTransactional bool
-}
-
-// directiveReadings is the runner's reading of the directives of sql.
-func directiveReadings(sql string) directiveReading {
-	return directiveReading{nonTransactional: nonTransactionalHeader(sql)}
-}
-
-// String is the reading as landedDifference's refusal names it.
-func (r directiveReading) String() string {
-	if r.nonTransactional {
-		return "non-transactional"
-	}
-	return "transactional"
-}
-
 // lineCounter answers the line of each offset of sql it is given, 1 + the line breaks before it,
 // for offsets given in increasing order: it counts each byte once, where counting from the start
 // for each token would count a long file's bytes once a token.
@@ -99,12 +78,13 @@ func lineCounter(sql string) func(offset int) int {
 // base commit holds, and head, this head's file of its version, written as a reason that names the
 // head's file, and whether there is one. It is the first token whose kind or exact text differs,
 // case included, or that one of the two lacks (landedTokens); where every token agrees, it is the
-// first directive line that differs, byte for byte, by its text or by its line (directiveLines);
-// where those agree too, it is a directive the runner reads otherwise in head than in base
-// (directiveReadings). A byte the runner reads is part of the directive, so the lines are compared
-// whole, and first; the runner's own reading then refuses what that comparison passes and the
-// runner still reads otherwise. The space between tokens and every comment off a directive line,
-// a replaces line among them, are prose, which the rule leaves to the chain of replaces lines.
+// first directive line that differs, byte for byte, by its text or by its line (directiveLines).
+// That comparison also holds equal how the runner reads each directive: the runner reads a
+// directive only as a whole line, as nonTransactionalHeader reads line 1, and a marked file's
+// line 1 is a directive line that directiveLines records whole, so two files with the same
+// directive lines, byte for byte on the same lines, are read alike. The space between tokens and
+// every comment, off a directive line, a replaces line among them, are prose, which the rule
+// leaves to the chain of replaces lines.
 func landedDifference(base, head Migration) (string, bool) {
 	baseTokens, headTokens := landedTokens(base.SQL), landedTokens(head.SQL)
 	if i := firstDifference(baseTokens, headTokens, func(a, b landedToken) bool {
@@ -117,9 +97,6 @@ func landedDifference(base, head Migration) (string, bool) {
 		return a.text == b.text && a.line == b.line
 	}); i >= 0 {
 		return head.Name + " changes a directive line of a landed migration: " + differenceAt(baseLines, headLines, i, "directive line"), true
-	}
-	if baseReading, headReading := directiveReadings(base.SQL), directiveReadings(head.SQL); baseReading != headReading {
-		return fmt.Sprintf("%s changes how the runner reads a directive of a landed migration: the runner reads the base's file as %s and this file as %s", head.Name, baseReading, headReading), true
 	}
 	return "", false
 }

@@ -18,9 +18,10 @@ const (
 	ReplacesRule EditRule = iota
 	// StatementRule holds the statements and the directive lines of a landed migration as the base
 	// has them, then the chain: a database that applied the base's text keeps what that text made,
-	// while a fresh database applies the head's, so a head that changes a statement or a directive
-	// line makes the two differ, which no replaces line mends. An edit of any other comment, or of
-	// the space between tokens, passes with its replaces lines. Dispatch's store takes it.
+	// while a fresh database applies the head's, so a head that changes a statement, or a directive
+	// line compared byte for byte, makes the two differ, which no replaces line mends. An edit of a
+	// comment or of the space between tokens, off a directive line, passes with its replaces lines.
+	// Dispatch's store takes it.
 	StatementRule
 )
 
@@ -73,10 +74,11 @@ type EditCheck struct {
 //
 // rule is the store's (EditRule). Under ReplacesRule the chain is all CheckEdits holds. Under
 // StatementRule a head file that differs from the base's must also hold the base's statements,
-// token for token as Postgres reads them, and its -- pgmigrate: directive lines, each on the same
-// line (landedDifference), or it is refused before the chain is read, naming the file, the line and
-// the two tokens or directive lines, and asking for a new migration: no replaces line is offered as
-// the remedy, since a database that applied the base's text would keep what that text made.
+// token for token as Postgres reads them, and its -- pgmigrate: directive lines, byte for byte on
+// the same lines (landedDifference), or it is refused before the chain is read, naming the file,
+// the line, and the token or directive line that differs, with the base's where it has one, and
+// asking for a new migration: no replaces line is offered as the remedy, since a database that
+// applied the base's text would keep what that text made.
 func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {

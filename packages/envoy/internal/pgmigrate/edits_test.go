@@ -372,7 +372,7 @@ func TestAByteTheRunnerReadsOnTheMarkerLineIsRefused(t *testing.T) {
 		},
 		`the marker and a bare \r before the next line's text`: {
 			head:       nonTransactionalMarker + "\r" + rest + declares,
-			difference: `its line 1 has the directive line "-- pgmigrate:non-transactional\r-- A window's id is <owner key>#<first block>. The indexer's per-owner delete filters by kind" where the base's line 1 has "-- pgmigrate:non-transactional"`,
+			difference: fmt.Sprintf("its line 1 has the directive line %q where the base's line 1 has %q", nonTransactionalMarker+"\r"+strings.SplitN(rest, "\n", 2)[0], nonTransactionalMarker),
 		},
 		"the marker's line ending in CRLF": {
 			head:       nonTransactionalMarker + "\r\n" + rest + declares,

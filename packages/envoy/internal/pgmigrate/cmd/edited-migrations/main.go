@@ -10,11 +10,12 @@
 // Each store is compared under its own rule (pgmigrate.EditRule). Dispatch's takes the statement
 // rule, which also refuses, before it reads those replaces lines, a head file that changes a
 // statement of the base's file, token for token as Postgres reads it, or one of its -- pgmigrate:
-// directive lines or the line it stands on, whatever replaces lines it holds: a database that
-// applied the base's text keeps what that text made, while a fresh database applies this tree's,
-// so such a change is written as a new migration. An edit of any other comment, or of the space
-// between tokens, passes with its replaces lines. The broker's takes the replaces rule, which
-// refuses what the replaces lines above refuse and nothing more.
+// directive lines, compared whole and byte for byte, or the line it stands on, whatever replaces
+// lines it holds: a database that applied the base's text keeps what that text made, while a
+// fresh database applies this tree's, so such a change is written as a new migration. An edit of
+// a comment or of the space between tokens, off a directive line, passes with its replaces lines.
+// The broker's takes the replaces rule, which refuses what the replaces lines above refuse and
+// nothing more.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //
