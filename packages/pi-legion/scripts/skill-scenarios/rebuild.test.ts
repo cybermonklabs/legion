@@ -166,7 +166,21 @@ test("rebuild reads Dispatch as of the case's time", async () => {
   const input = RebuildCase.parse({
     ...kase,
     dispatchReads: [overridePath],
-    world: { ...kase.world, dispatch: [{ path: overridePath, body: overrideBody }] },
+    world: {
+      ...kase.world,
+      dispatch: [{ path: overridePath, body: overrideBody }],
+      evidence: {
+        failedCheck: "example-check",
+        reviewThread: {
+          id: "example-thread",
+          url: "https://example.invalid/reviews/1",
+          comment: 1,
+        },
+        laneOutput: "example-check exited 1",
+        changedTextPath: "docs/example.md",
+        programNames: [{ name: "example-check", definingPath: "scripts/example.test.ts" }],
+      },
+    },
   });
   let comments: unknown;
   let overriddenComments: string | undefined;

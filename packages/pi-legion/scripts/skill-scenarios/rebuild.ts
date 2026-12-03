@@ -60,6 +60,24 @@ export const CaseWorld = z.strictObject({
       z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
     ])
     .optional(),
+  evidence: z
+    .strictObject({
+      failedCheck: nonEmpty.optional(),
+      reviewThread: z
+        .strictObject({
+          id: nonEmpty,
+          url: nonEmpty,
+          comment: z.number().int().positive().optional(),
+        })
+        .optional(),
+      laneOutput: nonEmpty.optional(),
+      changedTextPath: nonEmpty.optional(),
+      programNames: z
+        .array(z.strictObject({ name: nonEmpty, definingPath: nonEmpty }))
+        .nonempty()
+        .optional(),
+    })
+    .optional(),
 });
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
