@@ -960,8 +960,7 @@ func seedReviewBesideFix(t *testing.T, pool *store.Pool, fix bool) {
 // whose Legion footer names captureHead, the commit the review step started at, decides its round
 // though the fix moved the pull request to pushedHead, since the read judges it by the commit
 // workflow.Engine.ReviewBesideFix reads, in the transaction that reads the reviewer's session. The
-// control, kept: with no fix beside the review the same approval is passed over at pushedHead, as
-// before.
+// control: with no fix beside the review, the same approval is passed over at pushedHead.
 func TestAListedReviewOfXDecidesBesideTheFix(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
