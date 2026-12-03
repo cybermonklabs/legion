@@ -32,10 +32,11 @@ import (
 // INFRA-7284's branch with main, whose statements the branch's own are compared with. When the
 // branch's base moves, the copy is frozen again at the new base: render the statements there,
 // exactly as each read sends them, and replace every one below. They were rendered at
-// b1f34b4bd1a33cfb7ac9c09d8e4d075f00b5a15c; at this commit, as at 2bc61be4, the base before it,
-// refs/closure.go, refs/visibility.go and every function of refs/graph.go that readEdgeRows' text
-// is made of are byte for byte as they were there, so each statement renders the same.
-const mergeBaseCommit = "576300b51a6d1d2a0c66bbc145e2493e1d2ab559"
+// b1f34b4bd1a33cfb7ac9c09d8e4d075f00b5a15c; at this commit, as at 576300b5 and 2bc61be4, the
+// bases before it, refs/closure.go, refs/visibility.go and every function of refs/graph.go that
+// readEdgeRows' text is made of are byte for byte as they were there, so each statement renders
+// the same.
+const mergeBaseCommit = "0f5434c8314cf43771e14beb3946481cc45fab52"
 
 // baseShimMode is which read a baseStatements stands under.
 type baseShimMode int
