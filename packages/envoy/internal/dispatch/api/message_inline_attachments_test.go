@@ -51,13 +51,12 @@ func uploadInlineAttachment(t *testing.T, handler http.Handler, route, name, med
 	return fmt.Sprintf("dispatch://%s/artifact/%s@v%d", owner, artifact.Slug, result.Version.Number)
 }
 
-func TestDirectSendInlineAttachments(t *testing.T) {
-	t.Parallel()
-	const session = "s1"
+func inlineAttachmentListener(t *testing.T) (*httptest.Server, <-chan listenerwire.SendRequest) {
+	t.Helper()
 	sends := make(chan listenerwire.SendRequest, 4)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+session:
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["aside","steer","btw","dispatch-inline-attachments"]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var send listenerwire.SendRequest
@@ -80,6 +79,13 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 		}
 	}))
 	t.Cleanup(listener.Close)
+	return listener, sends
+}
+
+func TestDirectSendInlineAttachments(t *testing.T) {
+	t.Parallel()
+	const session = "s1"
+	listener, sends := inlineAttachmentListener(t)
 	bucket := &recordingInlineFileStore{Memory: filestest.NewMemory()}
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, files: bucket, clock: clocktest.Held()})
 	base := "/api/v1/agents/" + session + "/artifacts"
@@ -311,6 +317,87 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 			t.Fatalf("%s was not sent", row.prefix)
 		}
 		assertNoPrivatePayload(row.prefix+" HTTP response", response.Body.String())
+	}
+}
+
+func TestInlineAttachmentMetadataOverflow(t *testing.T) {
+	t.Parallel()
+	const session = "s1"
+	const mediaType = "application/octet-stream"
+	const marker = "Keep my message even if the list of omitted files does not fit."
+	listener, sends := inlineAttachmentListener(t)
+	bucket := &recordingInlineFileStore{Memory: filestest.NewMemory()}
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, files: bucket})
+
+	// The names are valid upload names, but angle brackets take seven bytes after
+	// both JSON encodings. The short artifact slugs keep the message body small.
+	contents := bytes.Repeat([]byte{'x'}, (192<<10)+1)
+	lines := []string{marker}
+	var want []model.AttachmentOmission
+	for i := range 72 {
+		name := fmt.Sprintf("diagram-%02d-%s.bin", i, strings.Repeat("<", 2400))
+		lines = append(lines, uploadInlineAttachment(t, handler, "/api/v1/agents/"+session+"/artifacts", name, mediaType, contents))
+		want = append(want, model.AttachmentOmission{
+			Name: name, MediaType: mediaType, Size: int64(len(contents)), Reason: inlineAttachmentTooLarge,
+		})
+	}
+	body := strings.Join(lines, "\n\n")
+	created := postAgentMessage(t, handler, session, map[string]any{"body": body, "delivery": "steer"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("send with an oversized omission list: status %d", created.Code)
+	}
+	message := decodeBody[model.Message](t, created)
+	if message.Body != body || len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
+		t.Fatal("the overflow case did not send the original message")
+	}
+	if !slices.Equal(message.Deliveries[0].AttachmentOmissions, want) {
+		t.Fatalf("send API reported %d omissions, want all %d with their original metadata",
+			len(message.Deliveries[0].AttachmentOmissions), len(want))
+	}
+
+	var addressed listenerwire.SendRequest
+	select {
+	case addressed = <-sends:
+	default:
+		t.Fatal("the listener did not take the addressed message")
+	}
+	envelope := contracts.AgentSendEnvelope(session, addressed.IdempotencyKey, contracts.Message{
+		Source: addressed.Source, Text: addressed.Message, Payload: addressed.Payload,
+	})
+	envelope.DispatchAttachments = addressed.DispatchAttachments
+	encoded, err := json.Marshal(envelope)
+	if err != nil || len(encoded) >= 1<<20 || addressed.Message != body || !strings.Contains(envelope.Payload, marker) {
+		t.Fatalf("encoded delivery uses %d bytes, err=%v; want original text and less than 1 MiB", len(encoded), err)
+	}
+	var items []struct {
+		inlineAttachment
+		OmittedCount int `json:"omitted_count"`
+	}
+	if err := json.Unmarshal([]byte(envelope.DispatchAttachments), &items); err != nil {
+		t.Fatalf("decode the attachment list: %v", err)
+	}
+	listed := len(items) - 1
+	if listed <= 0 || listed >= len(want) || items[listed].OmittedCount != len(want)-listed ||
+		items[listed].Name != "" || items[listed].Data != nil {
+		t.Fatalf("got %d items for %d omitted files; want file entries and a trailing count of the rest", len(items), len(want))
+	}
+	for i, item := range items[:listed] {
+		if item.AttachmentOmission != want[i] || item.Data != nil || item.OmittedCount != 0 {
+			t.Fatalf("wire item %d did not describe the omitted file in message order", i)
+		}
+	}
+	if len(bucket.reads) != 0 {
+		t.Fatal("opened the content of files past the raw budget")
+	}
+
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+session+"/messages", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("reload live view data: status %d", read.Code)
+	}
+	rows := decodeBody[[]messageRead](t, read)
+	if len(rows) != 1 || rows[0].Message.ID != message.ID || len(rows[0].Message.Deliveries) != 1 ||
+		!slices.Equal(rows[0].Message.Deliveries[0].AttachmentOmissions, want) {
+		t.Fatal("reloading the conversation lost omitted file details")
 	}
 }
 

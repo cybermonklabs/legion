@@ -218,3 +218,5 @@ For a person's direct Send or Aside, Dispatch reads the target session's own ref
 Dispatch reads the files after it commits the delivery claim, and packs up to 192 KiB of raw content in reference order, subject to the encoded envelope limit.
 It still sends the original text and references when it cannot carry the files.
 It records omission details when the listener confirms the send, and does not claim that a duplicate carried any new content.
+If the omission list cannot fit either, the delivery carries the entries that fit in reference order and the number of files it could not list.
+Dispatch still stores the exact omission details for every file in the attempt that the sender reads.

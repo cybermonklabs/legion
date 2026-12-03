@@ -51,3 +51,4 @@ It holds the two OpenAPI documents of Dispatch's API, which `envoy-dispatch open
 An addressed Dispatch delivery can carry an optional `dispatch_attachments` array encoded as a JSON string, separate from the original payload.
 An older envelope reader ignores the field and keeps the message text and references.
 The Dispatch API returns `attachment_omissions` on a delivery attempt, with file names, media types, byte counts and reasons but no file contents.
+When some omission details cannot fit, a final `{"omitted_count":N}` item in `dispatch_attachments` gives their count.

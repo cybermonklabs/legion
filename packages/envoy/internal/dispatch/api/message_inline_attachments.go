@@ -111,8 +111,7 @@ func (s *server) inlineAttachmentFiles(ctx context.Context, session string, when
 		slugs[i], versions[i] = ref.slug, ref.version
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select left(coalesce(a.name, wanted.slug), 512),
-		       case when octet_length(v.mime) <= 255 then v.mime end,
+		select coalesce(a.name, wanted.slug), v.mime,
 		       coalesce(v.size, -1), coalesce(v.id::text, ''), coalesce(v.sha256, ''), v.in_row is true
 		from unnest($2::text[], $3::integer[]) with ordinality as wanted(slug, version, ord)
 		left join artifacts a on a.ref_key = 'agent/' || $1 || '/' || wanted.slug
@@ -231,20 +230,42 @@ func (s *server) prepareInlineAttachments(ctx context.Context, session string, p
 	return s.packInlineAttachments(readCtx, pending.frame, candidates)
 }
 
+// inlineAttachmentStringBytes counts the bytes of a valid UTF-8 value through both JSON
+// strings, not including the escaped quotes around it. Postgres returns valid UTF-8.
+func inlineAttachmentStringBytes(value string) int {
+	n := len(value)
+	for _, r := range value {
+		switch r {
+		case '"', '\\':
+			n += 3 // an escaped quote or backslash is two escaped bytes
+		case '\b', '\f', '\n', '\r', '\t':
+			n += 2 // two-byte escape, then escape the backslash
+		case '<', '>', '&':
+			n += 6 // \u00xx with its backslash escaped again
+		case '\u2028', '\u2029':
+			n += 4 // seven escaped bytes for a three-byte rune
+		default:
+			if r < ' ' {
+				n += 6
+			}
+		}
+	}
+	return n
+}
+
 func (s *server) packInlineAttachments(ctx context.Context, base []byte, candidates []inlineAttachmentFile) preparedInlineAttachments {
 	// The base is compact Go JSON, so quotes and backslashes each grow by one byte
 	// when put inside the payload string. Count the quotes and syntax of both fields.
 	remaining := inlineAttachmentEscapedLimit - len(base) - len(`,"payload":"","dispatch_attachments":"[]"`)
+	// Reserve an escaped trailing count: comma, object syntax, and up to 20 decimal digits.
+	remaining -= len(`,{\"omitted_count\":}`) + 20
 	for _, b := range base {
 		if b == '"' || b == '\\' {
 			remaining--
 		}
 	}
-	// Give all records in the frame room for metadata first, so earlier content cannot
-	// crowd out later omissions. A metadata string's bytes cost at most seven each after
-	// both JSON encodings (e.g. '<' becomes '\\u003c'). The fixed allowance covers keys,
-	// quotes, size, reason and separators. A record that cannot fit even without data
-	// is still recorded on the attempt, never silently dropped.
+	// Give the names in the omission list room first, so file contents cannot
+	// crowd them out. A name past the bound is still recorded on the attempt.
 	seen := make(map[string]struct{})
 	for i := range candidates {
 		file := &candidates[i]
@@ -266,7 +287,11 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 			}
 		}
 		file.Size = max(0, file.Size)
-		cost := 128 + 7*(len(file.Name)+len(file.MediaType))
+		var digits [20]byte
+		cost := len(`,{\"name\":\"\",\"media_type\":\"\",\"size\":,\"reason\":\"\"}`) +
+			len(strconv.AppendInt(digits[:0], file.Size, 10)) +
+			inlineAttachmentStringBytes(file.Name) + inlineAttachmentStringBytes(file.MediaType) +
+			inlineAttachmentStringBytes(file.Reason)
 		if cost <= remaining {
 			file.inFrame = true
 			remaining -= cost
@@ -275,6 +300,7 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 
 	rawRemaining := int64(inlineAttachmentRawLimit)
 	var attachments []inlineAttachment
+	unlisted := 0
 	prepared := preparedInlineAttachments{files: make([]model.AttachmentOmission, 0, len(candidates))}
 	for _, file := range candidates {
 		if file.Reason == "" { // same immutable version as an earlier reference
@@ -297,10 +323,23 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 		prepared.files = append(prepared.files, file.AttachmentOmission)
 		if file.inFrame {
 			attachments = append(attachments, file.inlineAttachment)
+		} else {
+			unlisted++
 		}
 	}
-	if len(attachments) != 0 {
-		encoded, _ := json.Marshal(attachments) // only strings and integers
+	if len(attachments) != 0 || unlisted != 0 {
+		encoded := []byte{'['}
+		if len(attachments) != 0 {
+			encoded, _ = json.Marshal(attachments) // only strings and integers
+		}
+		if unlisted != 0 {
+			if len(attachments) != 0 {
+				encoded[len(encoded)-1] = ','
+			}
+			encoded = append(encoded, `{"omitted_count":`...)
+			encoded = strconv.AppendInt(encoded, int64(unlisted), 10)
+			encoded = append(encoded, '}', ']')
+		}
 		prepared.wire = string(encoded)
 	}
 	return prepared
