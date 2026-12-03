@@ -2350,28 +2350,12 @@ var rumIntakeHosts = map[string]string{
 	"uk1.datadoghq.com": "browser-intake-uk1-datadoghq.com",
 }
 
-// resolveRUMConfig does not return any setting value in a refusal.
+// resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
+// Neither a refusal nor a warning includes setting values.
 func resolveRUMConfig(env settingValues, localHeaderServer bool) (*routes.RUMConfig, error) {
-	config := routes.RUMConfig{
-		ApplicationID: strings.TrimSpace(env.get("DISPATCH_RUM_APPLICATION_ID")),
-		ClientToken:   strings.TrimSpace(env.get("DISPATCH_RUM_CLIENT_TOKEN")),
-		Site:          strings.TrimSpace(env.get("DISPATCH_RUM_SITE")),
-		Env:           strings.TrimSpace(env.get("DISPATCH_RUM_ENV")),
-	}
+	var config routes.RUMConfig
 	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	override := env.get(overrideSetting)
-	if config == (routes.RUMConfig{}) && override == "" {
-		return nil, nil
-	}
-	if config.ApplicationID == "" || config.ClientToken == "" || config.Site == "" || config.Env == "" {
-		return nil, errors.New("set all four RUM settings together: DISPATCH_RUM_APPLICATION_ID, DISPATCH_RUM_CLIENT_TOKEN, DISPATCH_RUM_SITE and DISPATCH_RUM_ENV")
-	}
-	host, ok := rumIntakeHosts[config.Site]
-	if !ok {
-		return nil, errors.New("DISPATCH_RUM_SITE must be a supported Datadog site")
-	}
-	config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
-	if override != "" {
+	if override := env.get(overrideSetting); override != "" {
 		if !localHeaderServer {
 			return nil, errors.New(overrideSetting + " requires trusted-header identity and a loopback listener")
 		}
@@ -2382,6 +2366,40 @@ func resolveRUMConfig(env settingValues, localHeaderServer bool) (*routes.RUMCon
 			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
 		}
 		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	}
+	const siteSetting = "DISPATCH_RUM_SITE"
+	missing := make([]string, 0, 4)
+	for _, setting := range []struct {
+		name   string
+		target *string
+	}{
+		{"DISPATCH_RUM_APPLICATION_ID", &config.ApplicationID},
+		{"DISPATCH_RUM_CLIENT_TOKEN", &config.ClientToken},
+		{siteSetting, &config.Site},
+		{"DISPATCH_RUM_ENV", &config.Env},
+	} {
+		*setting.target = strings.TrimSpace(env.get(setting.name))
+		if *setting.target == "" {
+			missing = append(missing, setting.name)
+		}
+	}
+	if config == (routes.RUMConfig{}) {
+		return nil, nil
+	}
+	host := rumIntakeHosts[config.Site]
+	if len(missing) != 0 || host == "" {
+		attrs := make([]slog.Attr, 0, 2)
+		if len(missing) != 0 {
+			attrs = append(attrs, slog.String("missing", strings.Join(missing, ", ")))
+		}
+		if config.Site != "" && host == "" {
+			attrs = append(attrs, slog.String("unsupported", siteSetting))
+		}
+		slog.LogAttrs(context.Background(), slog.LevelWarn, "dispatch: browser RUM disabled", attrs...)
+		return nil, nil
+	}
+	if config.IntakeOrigin.Host == "" {
+		config.IntakeOrigin = url.URL{Scheme: "https", Host: host}
 	}
 	return &config, nil
 }

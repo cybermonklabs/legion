@@ -202,7 +202,7 @@ func rumSettingReachesShell(setting, field string) func(*testing.T) {
 			t.Errorf("%s did not reach the dashboard shell as %s with the same-origin forward", setting, field)
 		}
 		missing := withOverrides(values, map[string]string{setting: " "})
-		assertRUMRefusal(t, bootEnvironment(missing), values, setting)
+		assertRUMDisabled(t, bootEnvironment(missing), missing, []string{setting}, "")
 	}
 }
 
@@ -218,7 +218,8 @@ func rumSiteReachesIntake(t *testing.T) {
 	}
 	unsupported := rumFixtureSettings()
 	unsupported["DISPATCH_RUM_SITE"] = "datadog.example"
-	assertRUMRefusal(t, bootEnvironment(unsupported), unsupported, "DISPATCH_RUM_SITE")
+	assertRUMDisabled(t, bootEnvironment(unsupported), unsupported, nil, "DISPATCH_RUM_SITE")
+	assertRUMDisabled(t, bootEnvironment(nil), nil, nil, "")
 }
 
 func rumTestOriginReachesOnlyTheForward(t *testing.T) {
@@ -241,8 +242,18 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 		}
 	}
 	assertRUMRefusal(t, bootEnvironment(values), values, setting)
+	partial := withOverrides(values, map[string]string{
+		"DISPATCH_RUM_APPLICATION_ID": "",
+		"DISPATCH_RUM_CLIENT_TOKEN":   "",
+		"DISPATCH_RUM_SITE":           "datadog.example",
+	})
+	assertRUMRefusal(t, bootEnvironment(partial), partial, setting)
+	assertRUMDisabled(t, envGetter(headerIdentityEnvironment(partial)), partial,
+		[]string{"DISPATCH_RUM_APPLICATION_ID", "DISPATCH_RUM_CLIENT_TOKEN"}, "DISPATCH_RUM_SITE")
 	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
 	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
+	wrongPartial := withOverrides(partial, map[string]string{setting: origin + "/capture"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrongPartial)), wrongPartial, setting)
 	for _, invalid := range []string{
 		"http://example.net:7777",
 		"https://127.0.0.1:7777",
@@ -260,6 +271,42 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 	}
 }
 
+func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
+	t.Helper()
+	var logged cmdtest.LockedBuffer
+	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
+	boot, err := resolveBootConfig(env)
+	restore()
+	if err != nil || boot.RUM != nil {
+		t.Fatal("boot must accept the settings with no RUM configuration")
+	}
+	if rumShell(t, boot) != rumShellHTML {
+		t.Error("the dashboard must serve the original shell with RUM disabled")
+	}
+	output := logged.String()
+	for name, value := range values {
+		if value := strings.TrimSpace(value); value != "" && strings.Contains(output, value) {
+			t.Errorf("startup warning exposed the value of %s", name)
+		}
+	}
+	lines := logtest.JSONLines(t, output)
+	if len(missing) == 0 && unsupported == "" {
+		if len(lines) != 0 {
+			t.Error("boot logged a warning with no RUM settings or override")
+		}
+		return
+	}
+	if len(lines) != 1 || lines[0][slog.LevelKey] != slog.LevelWarn.String() {
+		t.Fatalf("boot logged %d lines, want one warning", len(lines))
+	}
+	if got, _ := lines[0]["missing"].(string); got != strings.Join(missing, ", ") {
+		t.Errorf("the warning did not list exactly these missing settings: %v", missing)
+	}
+	if got, _ := lines[0]["unsupported"].(string); got != unsupported {
+		t.Errorf("the warning did not identify the unsupported setting %q", unsupported)
+	}
+}
+
 func assertRUMRefusal(t *testing.T, env settingValues, values map[string]string, setting string) {
 	t.Helper()
 	_, err := resolveBootConfig(env)
@@ -267,22 +314,32 @@ func assertRUMRefusal(t *testing.T, env settingValues, values map[string]string,
 		t.Fatalf("boot did not refuse the RUM configuration by naming %s", setting)
 	}
 	for name, value := range values {
-		if strings.Contains(err.Error(), value) {
+		if value := strings.TrimSpace(value); value != "" && strings.Contains(err.Error(), value) {
 			t.Errorf("boot refusal exposed the value of %s", name)
 		}
 	}
 }
 
-func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
+const rumShellHTML = "<!doctype html><html><head></head><body></body></html>"
+
+func rumShell(t *testing.T, boot bootConfig) string {
 	t.Helper()
-	path := writeFile(t, "index.html", "<!doctype html><html><head></head><body></body></html>")
+	path := writeFile(t, "index.html", rumShellHTML)
 	handler := routerFor(t, boot, routes.AppContextOptions{WebDistDir: filepath.Dir(path)})
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
-	_, after, open := strings.Cut(response.Body.String(), `<script id="dispatch-rum-config" type="application/json">`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("dashboard shell status = %d, want 200", response.Code)
+	}
+	return response.Body.String()
+}
+
+func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
+	t.Helper()
+	_, after, open := strings.Cut(rumShell(t, boot), `<script id="dispatch-rum-config" type="application/json">`)
 	data, _, close := strings.Cut(after, "</script>")
 	var config map[string]string
-	if response.Code != http.StatusOK || !open || !close || json.Unmarshal([]byte(data), &config) != nil {
+	if !open || !close || json.Unmarshal([]byte(data), &config) != nil {
 		t.Fatal("dashboard shell did not hold an inert RUM configuration")
 	}
 	return config

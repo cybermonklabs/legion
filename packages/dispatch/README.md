@@ -1044,8 +1044,13 @@ An old live Send without a message ID can time its endpoint but cannot time deli
 Leave the stored historical records unchanged.
 
 The merge can happen before the RUM seed.
-Set the seed's values in the deployment before the server rollout that the report measures.
-Count the first full UTC day from the start of the first Dispatch pod with the RUM settings from that seed.
+To enable browser RUM, set all four `DISPATCH_RUM_*` values from the seed in the deployment.
+Dispatch starts without browser RUM if the set is incomplete or the site is unsupported.
+It logs one startup warning with the affected setting names, not their values.
+If all four settings and the test override are empty, Dispatch disables RUM without a warning.
+If the page has no RUM configuration, correct the settings and restart the Dispatch pods before measuring.
+
+Count the first full UTC day from the start of the first Dispatch pod that serves the RUM configuration.
 Confirm the deployed release contains the merge and serves the exact browser asset.
 Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
 The runner needs both commit objects locally to check merge ancestry.
@@ -1126,7 +1131,9 @@ arguments. A total database time or an unexplained remainder does not prove a CP
 
 #### Check browser timings before rollout
 
-Start `scripts/e2e/envoy-session-delivery.sh --serve` with the four RUM settings and a loopback capture as `DISPATCH_TEST_RUM_INTAKE_ORIGIN`.
+Set all four RUM settings with a supported site.
+Set `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to a loopback HTTP capture origin.
+Start `scripts/e2e/envoy-session-delivery.sh --serve`.
 Use `X-Dispatch-User: live-delivery` to sign in to the loopback fixture.
 Use a fresh Chromium navigation for the Inbox, an issue page, and the agent live view.
 Use the browser context's init script to observe buffered Element Timing entries before the app starts.
