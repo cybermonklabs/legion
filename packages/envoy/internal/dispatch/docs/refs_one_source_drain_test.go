@@ -76,9 +76,9 @@ func oneSourceAnswerMarkdown(question, answered string) string {
 // Four sources are stored as a build that predates the rule left them, each with the edges that
 // build wrote:
 //
-//   - a comment and a document whose text names one issue in prose and another in a code span,
-//     with an edge to each from the source and from its block: a reference written in code is
-//     held by no index now, so the code span's edges go and the prose's stay;
+//   - a comment and a document whose text names one issue in prose and another by its bare key in
+//     a code span, with an edge to each from the source and from its block: a bare key written in
+//     code is held by no index now, so the code span's edges go and the prose's stay;
 //   - a document holding an answered ask block, with an edge to the question's issue and one to
 //     the issue the opening line's `answer` value names, from the document and from its block:
 //     the ask is its answer's one source, so the answer's edges go and the question's stay, the

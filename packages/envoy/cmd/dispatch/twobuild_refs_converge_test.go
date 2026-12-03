@@ -1,9 +1,9 @@
 //go:build twobuild
 
 // The reference half of the two-build suite: the stored edges of this build's one rule for a
-// mention - the document is the one source of a mention inside an ask block, and a reference a
-// text writes in code is held by no index - converge on what this build writes, from text the
-// previous build wrote and indexed by the rule before it (twobuild_harness_test.go holds the
+// mention - the document is the one source of a mention inside an ask block, and a bare key or a
+// `#id` a text writes in code is held by no index - converge on what this build writes, from text
+// the previous build wrote and indexed by the rule before it (twobuild_harness_test.go holds the
 // harness both halves start their builds with).
 //
 // Each row writes the same two texts twice, once on each build, over target issues of its own,
