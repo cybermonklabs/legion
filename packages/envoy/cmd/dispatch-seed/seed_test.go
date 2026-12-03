@@ -162,8 +162,19 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This build reads store.GraphEdgesView, which reads comments.answers, so the rollback,
+	// which drops that column, cannot run while that view stands. The test states the view
+	// again over the graph_edges that the rollback restores, because the seed's report reads it.
+	if _, err := database.Pool.Exec(context.Background(),
+		`drop view `+store.GraphEdgesView); err != nil {
+		t.Fatalf("drop %s before the rollback: %v", store.GraphEdgesView, err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
 		t.Fatalf("restore the schema before comment answers: %v", err)
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`create view `+store.GraphEdgesView+` as select * from graph_edges`); err != nil {
+		t.Fatalf("state %s over the restored graph_edges: %v", store.GraphEdgesView, err)
 	}
 	seedAtOnce(t, database)
 	var replies int
