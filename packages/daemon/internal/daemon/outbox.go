@@ -307,7 +307,7 @@ type outboxTrees interface {
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
 	OpenPodResume(ctx context.Context, project, issue string, role claim.Role) (id, pause int64, found bool, err error)
-	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token, role claim.Role) error
+	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
 	ArmPodBackstop(ctx context.Context, backstop store.PodWakeBackstop) error
@@ -3975,7 +3975,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// source and this drops that claim's backstop alone (store.CancelPodBackstops), so it
 		// cannot wake the claim later. The decline of an idle release stays because the issue
 		// comes back.
-		r.takeOverRelease(ctx, row.Issue, token, payload.Role)
+		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":
 		// One role stop of an idle pod's release. Its fence is the release's own mark and nothing

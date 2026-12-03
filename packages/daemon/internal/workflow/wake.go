@@ -119,7 +119,7 @@ type Pods interface {
 	// A release can arm one for a claim whose phase stays open, to bring its pod back.
 	// The cutover repair uses this read to pass over a merger its backstop can still wake
 	// (cutoverMergerRepair).
-	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role) (bool, error)
+	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
 	// WaitsForItsSlot is whether issue owes a worker a start of its current phase and generation
 	// that waits for its admission slot while no slot of the issue stands
 	// (record.SuperviseRequest.NeedsSlot, which the outbox holds back until the slot comes): such

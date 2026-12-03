@@ -123,9 +123,11 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.SendFailures = math.MaxInt32 + 1 }))
 		}, supervise.RuleInt4Fit},
 		{"a pause's stop that arms the backstop of another issue", func() error {
+			// Every field of the backstop is set, so its issue is the one thing wrong with it.
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
 				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Claim: implementer.Claim, Role: implementer.Role, DueAt: pausedAt.Add(time.Hour)}})
+					Backstop: &PodWakeBackstop{Project: "legion", Issue: "LEGION-209", Claim: implementer.Claim, Role: implementer.Role,
+						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
 				return err
 			})
 		}, supervise.RulePauseStop},

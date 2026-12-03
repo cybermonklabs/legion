@@ -34,7 +34,7 @@ func TestOldAndNewBackstopWritersShareTheMigratedTable(t *testing.T) {
 	if got := rowsAsText(t, st, open); !slices.Equal(got, []string{"implementer:", "tester:"}) {
 		t.Fatalf("open backstops after both writers = %q, want one unnamed backstop per role", got)
 	}
-	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, tester, claim.RoleTester); err != nil {
+	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, tester); err != nil {
 		t.Fatalf("cancel the old writer's tester backstop: %v", err)
 	}
 	if got := rowsAsText(t, st, open); !slices.Equal(got, []string{"implementer:"}) {

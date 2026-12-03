@@ -442,7 +442,7 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, t
 	if err != nil || !taken {
 		return false, err
 	}
-	return true, CancelPodBackstops(ctx, tx, p.project, issue, token, role)
+	return true, CancelPodBackstops(ctx, tx, p.project, issue, token)
 }
 
 // PauseOfWake is the one rule of which pause holds a wake of claim token, issue's role (decision
