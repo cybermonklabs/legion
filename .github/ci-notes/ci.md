@@ -770,6 +770,11 @@ The three jobs whose tag steps lean on this job's untagged run of ./cmd/dispatch
 and ./cmd/cipherd: each runs only what its tag adds, so a change that starts one
 must start this job too (check-ci-filters.sh's rule 15).
 
+## envoy_go: No job of envoy-go installs Bun
+
+No job of envoy-go installs Bun. pmdoc's Go tests read the browser editor's answers from
+testdata/engine-answers.json, which envoy-go-build checks.
+
 ## envoy_go_build: envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build)
 
 envoy's Go build, vet, format, generated-code and migration checks (envoy-go-build): the
@@ -784,6 +789,24 @@ through the composite action .github/actions/spec-check. gofmt -l . walks every 
 file under packages/envoy, and
 `go build ./cmd/dispatch ./cmd/listener` and the darwin vet compile packages of that
 module alone, as the two actions' builds of their commands do.
+
+The job installs Bun and the workspace for the generated Go contracts check, "Check pmdoc
+fixtures are up to date" (including `testdata/engine-answers.json`), and "Compare pmdoc's
+reading with the browser editor's". The differential reads pmdoc's Markdown corpus at the base
+and head with Go and the editor, and compares the head's display reads with the editor's
+read-only engine. It takes the edited-migrations step's base output. Nine nonzero counts fail the
+job: regressions, misreads, engine-tree regressions, head panics, head panics in the gate's
+re-read, documents newly refused by the writer, engine readings Go's schema refuses, display
+readings unlike the read-only engine's, and version readings unlike the editing engine's.
+Churn, engine-tree churn, and lost fixed points are reported without failing the job.
+The `envoy-go` job, not this job, runs `TestRendererVersionGoldenHoldsTheCorpus`. The test fails
+when Go's rendering of a document in `testdata/corpus/*.md` changes, and its message asks for a
+`RendererVersion` increase. It hashes no other rendering: not Go's rendering of the engine's tree,
+and not `testdata/corpus-display`.
+The filter includes the differential script, generator, Go test closure, corpus, editor and
+contracts sources, and Bun install inputs.
+The job also typechecks every script under `packages/envoy/internal/dispatch/pmdoc/gen`
+against the proof editor's committed upstream declarations, which its filter includes.
 
 ## envoy_go_build: Those two steps judge the files at the actions' default paths,
 
@@ -1105,13 +1128,19 @@ The Envoy client's job (envoy-client).
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
 store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
 the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
-packages/envoy), and every .md file under packages/envoy, which internal/dispatch/store's
-`packages/envoy/internal/dispatch/store/search_text_test.go#TestSearchTextKeepsEveryLexeme` walks (its //ci:reads line declares
-packages/envoy/**/*.md). The
-filter names the wide root rather than that package list and that glob, and its
-generated block keeps it off the Go test files the job does not compile, and
-listener_server_change's tagged soak test, which rule 15 holds this filter to, is
-not among them. No bun_install anchor: no test of these packages runs bun.
+packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and Go test
+files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
+(such as the store's search corpus and `packages/envoy/cmd/dispatch/README.md`, read by
+the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
+files `check-ci-filters.sh`'s rule 15 holds the job to.
+`.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
+every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
+`internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these
+reads names does not start the shared race job.
+
+The computed filter includes the Go test files the job compiles and the tagged
+`listener_server_change` soak test that rule 15 holds it to. No bun_install anchor:
+no test of these packages runs bun.
 
 ## envoy_go_race: listener-server-change takes its -run from this script
 
@@ -3423,12 +3452,12 @@ does in dispatch-browser-nightly.yaml's call, which declares these same two.
 ## envoy-go-build: envoy's Go build, vet, format, generated-code and migration checks
 
 envoy's Go build, vet, format, generated-code and migration checks: the Go format check, the
-two generated-code checks, the vet of the module as darwin compiles it, the check that no
-migration a database may have run is edited, and the build and pack of the envoy commands. It
-also runs the tests of internal/dispatch/architecture/notes, internal/runnerlog,
-internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and cmd/ci-report, whose
-one run this is (envoy-go's unit step leaves them out), the architecture-note check over this
-repository's own .dispatch/architecture through the composite action
+generated-code checks, the pmdoc fixture check and differential, the vet of the module as darwin
+compiles it, the check that no migration a database may have run is edited, and the build and pack
+of the envoy commands. It also runs the tests of internal/dispatch/architecture/notes,
+internal/runnerlog, internal/dispatch/specgraph, cmd/architecture-check, cmd/spec-check and
+cmd/ci-report, whose one run this is (envoy-go's unit step leaves them out), the architecture-note
+check over this repository's own .dispatch/architecture through the composite action
 .github/actions/architecture-check, and the spec-file check over its .dispatch/spec through the
 composite action .github/actions/spec-check,
 both of which other repositories can call. These come back on every push; the slow half, the
@@ -3840,13 +3869,10 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-No job of this lane installs Bun: pmdoc's tests, which shell out to the generated TypeScript
-fixtures under internal/dispatch/pmdoc/gen and refuse to run without bun in CI
-(render_readback_test.go), were the only ones here that needed it, and they run in envoy-go's
-unit step now, while the "Check pmdoc fixtures are up to date" step that keeps those fixtures
-current is envoy-go-build's. delivery's, the bus's, natscred's and the auth service's NATS
-runs in the test process (internal/testnats), so no job here needs a container runtime of its
-own.
+No job of this lane installs Bun. pmdoc's Go tests read committed fixtures without Bun; the
+fixture check and the differential that uses the browser editor run in envoy-go-build.
+The delivery, bus, natscred and auth service tests run NATS in the test process
+(internal/testnats), so no job here needs a container runtime of its own.
 
 Delivery, the Dispatch store, the bus, the listener, the registry store, the session cache,
 kvwatch, natscred, the NATS auth service, the sign-in code flow and the test NATS servers share
