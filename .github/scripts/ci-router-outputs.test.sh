@@ -249,8 +249,8 @@ PY
 # kind from the terms dispatch://INFRA-5794/spec#b-r8 fixes, one line each; and `absent: <name>`
 # for each of them the workflow's changes job does not have yet, since each comes with the job it
 # gates. daemon_live and agent_harness are held: on a pull request each is true only where its
-# filter says yes and the pull request carries lane:<its own name>, so full-ci alone and the
-# other's label alone leave it off, and neither label turns it on where its filter says no. That label
+# filter says yes and the pull request carries lane:<its own name>, so the other's
+# label alone leaves it off, and neither label turns it on where its filter says no. That label
 # names each with an underscore, so an output the changes job writes daemon-live or agent-harness,
 # with a dash, is a fault, not an absent output. kind runs on no pull request whatever the labels,
 # and in a merge group and a dispatch of a branch where its filter says yes, or on every-job.
@@ -286,7 +286,7 @@ sibling_terms() {
       continue
     fi
     [ "$(verdict_of --event pull_request "${verdicts[@]}")" = false ] || echo "$name: an unlabelled pull request turns it on"
-    [ "$(verdict_of --event pull_request "${verdicts[@]}" --label full-ci)" = false ] || echo "$name: full-ci alone turns it on"
+    [ "$(verdict_of --event pull_request "${verdicts[@]}" --label full-ci)" = false ] || echo "$name: full-ci turns it on"
     [ "$(verdict_of --event pull_request "${verdicts[@]}" --label "lane:$name")" = true ] || echo "$name: lane:$name leaves it off"
     [ "$(verdict_of --event pull_request --verdicts false --label "lane:$name")" = false ] \
       || echo "$name: lane:$name turns it on where its filter says no"
@@ -365,11 +365,12 @@ check "a pull request with full-ci whose one file its filter does not select lea
 check "a pull request with lane:agent_harness whose one file its filter does not select leaves it off" \
   "$(is "$(harness_of --event pull_request --verdicts false --label lane:agent_harness)" false)"
 
-echo "case: a kind output written as a held one fails its pull-request rows"
-broken=$(copy_with "$work/siblings-kind-held" ci.yaml "$ref_line" "$(held_term kind lane:kind)"$'\n'"$ref_line")
+echo "case: a kind output written with a full-ci term fails its pull-request rows"
+full_ci_kind="      kind: \${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:kind')) && steps.filter.outputs.kind || 'false' }}"
+broken=$(copy_with "$work/siblings-kind-held" ci.yaml "$ref_line" "$full_ci_kind"$'\n'"$ref_line")
 got=$(sibling_terms "$broken" "$sibling_filters")
-check "lane:kind turns it on, and it says so" \
-  "$(is "$(grep '^kind: ' <<<"$got" | tr '\n' '|')" "kind: a pull request under lane:kind its filter selects turns it on|")"
+check "full-ci and lane:kind turn it on, and say so" \
+  "$(is "$(grep '^kind: ' <<<"$got" | tr '\n' '|')" "kind: a pull request under full-ci its filter selects turns it on|kind: a pull request under lane:kind its filter selects turns it on|")"
 
 echo "case: an agent_harness lifted by lane:agent-harness, a label with a dash, fails its lane row"
 broken=$(copy_with "$work/siblings-dashed" ci.yaml "'lane:agent_harness'" "'lane:agent-harness'")
@@ -409,6 +410,14 @@ broken=$(copy_with "$work/siblings-dashed-name" ci.yaml "      agent_harness: \$
 got=$(sibling_terms "$broken" "$sibling_filters")
 check "the label names no output of the changes job, and it says so rather than calling agent_harness absent" \
   "$(is "$(grep -E '^(agent_harness: |absent: agent_harness$)' <<<"$got")" "agent_harness: the changes job writes it as agent-harness, which lane:agent_harness does not name")"
+
+echo "case: a daemon_live still lifted by full-ci fails naming daemon_live and full-ci"
+broken=$(copy_with "$work/siblings-full-ci" ci.yaml \
+  "contains(github.event.pull_request.labels.*.name, 'lane:daemon_live')" \
+  "contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'lane:daemon_live')" \
+  "$ref_line" "$kind_term"$'\n'"$ref_line")
+got=$(sibling_terms "$broken" "$sibling_filters")
+check "full-ci turns daemon_live on, and says so" "$(is "$(grep '^daemon_live: ' <<<"$got")" "daemon_live: full-ci turns it on")"
 
 echo "case: an output that carries a full-ci term again stays in the set and fails the full-ci case"
 broken=$(copy_with "$work/full-ci-back" ci.yaml \
