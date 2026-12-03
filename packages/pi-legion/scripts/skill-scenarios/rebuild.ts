@@ -9,6 +9,7 @@ import { credentialDeadline } from "@legion/envoy-client/bearer";
 import type { DispatchEnvironment } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
+import { applyRebuildPatch, gitEnvironment } from "./case-patch";
 import { parseInstant, resolveDispatch } from "./production-dispatch";
 import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 
@@ -39,9 +40,10 @@ export const CASE_MOMENTS = [
   "child-status",
 ] as const;
 
-export const CaseWorld = z.strictObject({
+const CaseWorldFields = z.strictObject({
   role: z.enum(CASE_ROLES),
   moment: z.enum(CASE_MOMENTS),
+  phase: z.enum(["retro", "merging"]).optional(),
   steps: z.array(nonEmpty).nonempty(),
   pull: z.strictObject({
     number: z.number().int().positive(),
@@ -82,6 +84,10 @@ export const CaseWorld = z.strictObject({
     })
     .optional(),
 });
+export const CaseWorld = CaseWorldFields.refine(
+  ({ moment, phase }) => phase === undefined || moment === "notice",
+  { path: ["phase"], message: "phase is only valid at the notice moment" }
+);
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
 export const RebuildCase = z.strictObject({
@@ -91,6 +97,7 @@ export const RebuildCase = z.strictObject({
     repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
   }),
   commit: commitId,
+  patch: nonEmpty.optional(),
   at: z.iso.datetime(),
   session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
   dispatchReads: z.array(ReadPath).default([]),
@@ -111,6 +118,7 @@ const StagedCase = z.strictObject({
   id: ScratchName,
   issue: RebuildCase.shape.issue,
   commit: RebuildCase.shape.commit,
+  patch: RebuildCase.shape.patch,
   at: RebuildCase.shape.at,
   task: z.string().min(1),
   dispatch: z.array(RecordedRead),
@@ -142,6 +150,7 @@ type RebuildDependencies = {
 
 type CaseEvent =
   | { event: "dispatch"; result: "refused"; reason: string }
+  | { event: "patch"; result: "refused"; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable" }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
@@ -242,7 +251,8 @@ export async function rebuild(
   try {
     const { baseCommit } = input.world.pull;
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
-    await deps.fetchCommits(commits, path.join(scratch, "repository"));
+    const repository = path.join(scratch, "repository");
+    await deps.fetchCommits(commits, repository);
     const issue = `/api/v1/issues/${input.issue.key}`;
     let dispatch: RecordedRead[];
     try {
@@ -289,6 +299,7 @@ export async function rebuild(
       id: input.id,
       issue: input.issue,
       commit: input.commit,
+      patch: input.patch,
       at: input.at,
       task,
       dispatch,
@@ -306,6 +317,18 @@ export async function rebuild(
     }
     await record({ event: "scan", result: scan });
     if (scan === "refused") throw new Error(`case ${input.id} refused by the credential scan`);
+
+    if (input.patch !== undefined) {
+      try {
+        await checkoutDetached(input.commit, repository);
+        await applyRebuildPatch(input.commit, input.patch, repository);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : "Git could not verify the patch";
+        const reason = `case ${input.id} patch does not apply to ${input.commit}: ${why}`;
+        await record({ event: "patch", result: "refused", reason });
+        throw new Error(reason);
+      }
+    }
 
     const digest = sha256(contents);
     const object = `${input.id}-${randomUUID()}.json`;
@@ -482,14 +505,6 @@ async function checked(
   if (status !== 0) throw new Error(`${path.basename(args[0] ?? "command")} exited ${status}`);
 }
 
-const gitEnvironment = {
-  PATH: process.env.PATH,
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null",
-  GIT_TERMINAL_PROMPT: "0",
-  GIT_ALLOW_PROTOCOL: "https",
-};
-
 async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
   await mkdir(directory);
   const git = (args: string[]) =>
@@ -505,12 +520,16 @@ async function fetchPublic(commits: readonly string[], directory: string): Promi
   ]);
 }
 
-async function checkoutPublic(commit: string, directory: string): Promise<void> {
-  await fetchPublic([commit], directory);
+async function checkoutDetached(commit: string, directory: string): Promise<void> {
   await checked(["git", "checkout", "--quiet", "--detach", commit], {
     cwd: directory,
     env: gitEnvironment,
   });
+}
+
+async function checkoutPublic(commit: string, directory: string): Promise<void> {
+  await fetchPublic([commit], directory);
+  await checkoutDetached(commit, directory);
 }
 
 async function serviceStandIn(
@@ -583,17 +602,6 @@ export async function runStagedCase(
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
   await mkdir(directory, { mode: 0o700 });
-  await writeFile(
-    path.join(directory, "rebuilt-from.json"),
-    JSON.stringify({
-      case: staged.id,
-      issue: staged.issue,
-      commit: staged.commit,
-      at: staged.at,
-      sha256: sha256(bundle),
-    }),
-    { mode: 0o600 }
-  );
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
   const servers: Server<undefined>[] = [];
   const start = async (service: string, reads?: readonly RecordedRead[]) => {
@@ -604,6 +612,22 @@ export async function runStagedCase(
   try {
     const cwd = path.join(scratch, "checkout");
     await checkout(staged.commit, cwd);
+    const head =
+      staged.patch === undefined
+        ? staged.commit
+        : await applyRebuildPatch(staged.commit, staged.patch, cwd);
+    await writeFile(
+      path.join(directory, "rebuilt-from.json"),
+      JSON.stringify({
+        case: staged.id,
+        issue: staged.issue,
+        commit: staged.commit,
+        head,
+        at: staged.at,
+        sha256: sha256(bundle),
+      }),
+      { mode: 0o600 }
+    );
     const home = path.join(scratch, "home");
     const bin = path.join(scratch, "bin");
     await mkdir(home);
@@ -619,7 +643,11 @@ export async function runStagedCase(
     const gh = path.join(import.meta.dir, "gh-standin.ts");
     await writeFile(
       path.join(directory, "fixtures.json"),
-      JSON.stringify({ routes: [], repo: REPOSITORY }),
+      JSON.stringify({
+        routes: staged.world.github,
+        current: staged.world.pull.number,
+        repo: REPOSITORY,
+      }).replaceAll("{{HEAD}}", head),
       { mode: 0o600 }
     );
     await writeFile(

@@ -47,16 +47,21 @@ The rig's Job builds its world directory from `world`; the tool scans it with th
 The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 Optional `world.dispatch` entries replace or add JSON answers by exact GET path and query; use each path at most once.
 Optional `world.evidence` holds facts the scorer needs, such as a failed check, a review thread, lane output, or the changed text path and program definitions for a word test; the tool scans and stages it with the rest of `world`.
+Optional `world.phase` gives the issue's phase (`retro` or `merging`) at a `notice` moment; other moments cannot carry it.
+For a case that needs a local change, set `patch` to one commit as emitted by `git format-patch -1 --stdout`.
+Keep that patch in the case file and staged bundle, not in the repository.
+Use `{{HEAD}}` in GitHub routes to refer to the replayed head.
 
 ```sh
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
 The staging command checks that both session-store file variables are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
-It fetches both without GitHub credentials and does not check out a working tree.
+It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
 It then reads Dispatch and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
 The tool sends each on its own line and preserves embedded line breaks.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
+After the scan, the tool verifies that the patch applies as one commit on top of `commit` before uploading the bundle, and records any refusal in `rebuild.jsonl`.
 Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
 The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.
 The staging command then deletes that one object and records its deletion.
@@ -68,11 +73,12 @@ In the build Job, download the object in the trusted setup step, then run:
 bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/to/new-run-record -- /path/to/launch-agent
 ```
 
-The launcher runs in a detached checkout of the case commit and reads the original task from `SKILL_REBUILD_TASK_FILE`.
+The launcher reads the original task from `SKILL_REBUILD_TASK_FILE` and runs in a detached checkout.
+If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
 The stand-ins log Dispatch, GitHub HTTP, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, and the rig's `gh` stand-in logs CLI calls to `calls.jsonl`.
 Writes do not update the historical reads or reach upstream services.
-`rebuilt-from.json` associates each run with the digest of the exact case bundle it received.
+`rebuilt-from.json` records the case's original `commit`, the run's `head`, and the digest of the exact case bundle it received.
 Give every run a new record directory; a repeated invocation never overwrites an earlier run or retries it for a different verdict.
 Keep those records under the same access restrictions as the original case.
