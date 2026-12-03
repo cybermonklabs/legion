@@ -7,9 +7,11 @@ POSTGRES_JOBS = (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENV
 LOOPBACK_SCRIPT = ".github/scripts/postgres-service-loopback.sh"
 LOOPBACK_STEP = "Reach the service through the kernel at 127.0.0.1:5432"
 PG_STAT_STATEMENTS_START = at(ENVOY_RACE_IMPOSSIBLE_JOB, PG_STAT_STATEMENTS_STEP, ENVOY_GO_FILE)
+DEDICATED_POSTGRES_START = at(ENVOY_LEGS_JOB, DEDICATED_POSTGRES_STEP, ENVOY_GO_FILE)
 LOOPBACK_STEPS = ", ".join([
     *(at(job, LOOPBACK_STEP, ENVOY_GO_FILE) for job in POSTGRES_JOBS),
     PG_STAT_STATEMENTS_START,
+    DEDICATED_POSTGRES_START,
 ])
 ROUNDTRIPS_SCRIPT = ".github/scripts/postgres-roundtrips.sh"
 ROUNDTRIPS_START = "Time round trips to the idle service and start the round-trip probe"
@@ -74,16 +76,9 @@ GATE = gate("envoy_go", "envoy-go", runs=[
         (ENVOY, DATABASE_SKIPS_TEST_PKGS,
          "packages/envoy/scripts/database-skips.test.sh's runs of the counter on each package", {}),
     ], workflow=ENVOY_GO_FILE),
-    # check-ci-filters.sh reduces only a one-line go test, so the legs' unit step is pinned whole:
-    # its packages come from .github/scripts/go_legs.py through xargs into database-skips.sh
-    # --count-table, which runs them in one go test -json and counts the skips of the broker's
-    # tree, its command and the writer hold's client among them (DATABASE_SKIPS_PKGS less
-    # DEFAULT_EXCEPT; hold_envoy_legs holds each of those to a leg here). The Run names every
-    # package the unit legs run (ENVOY_UNIT_PACKAGES, from leg_run_packages): those go-legs.yaml
-    # lists in them, and each package `go list ./...` prints that no place names, which leg 5, the
-    # job `unlisted` names, runs - so a change to only such a package's test files starts this
-    # job. Each leg runs the step over its own share, so the legs together compile and run those
-    # packages, each once.
+    # The lister gives the unit wrapper the shared packages, including any unlisted packages
+    # leg 5 runs, and leg 3 also runs each dedicated package on its own server.
+    # Both kinds use the skip counter with the same flags, so the broker's table is counted.
     # It names those and not the superset ./...: the module but the race lane's packages other
     # than those whose skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
     # service's natscallout and the test NATS servers run in a leg too),
@@ -104,10 +99,18 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # which envoy-go-alone runs. The tests stay compiled into this step's binary, which is what a
     # skipped test is.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
-        (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],
+        (ENVOY, [f"./{p}/" for p in ENVOY_SHARED_PACKAGES],
          f"database-skips.sh --count-table's go test -json -timeout {UNIT_TEST_TIMEOUT} over each unit leg's "
-         f"packages of {GO_LEGS}", {}),
+         f"shared packages of {GO_LEGS}", {}),
+        *((ENVOY, [f"./{p}/"], f"leg 3's separate database-skips.sh run of ./{p}/", {})
+          for p in ENVOY_DEDICATED_PACKAGES),
     ], workflow=ENVOY_GO_FILE),
+    pinned_step(ENVOY_LEGS_JOB, DEDICATED_POSTGRES_STEP, ".",
+                DEDICATED_POSTGRES_SCRIPT + ' start "${{ job.services.postgres.id }}"', [],
+                workflow=ENVOY_GO_FILE),
+    pinned_step(ENVOY_LEGS_JOB, "leg-round-trip-probe", ".",
+                DEDICATED_POSTGRES_SCRIPT + ' probe ${{ matrix.leg }} "${{ job.services.postgres.id }}"', [],
+                workflow=ENVOY_GO_FILE),
     # Only what the natslive tag adds, one package at a time: the rig's own matrix, the one
     # test of internal/bus that needs a real server image, the auth service's check that the
     # deployed server lets an empty allow list through, which its guard refuses, and the edge
@@ -127,20 +130,24 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     (".github/actions/pull-test-images/**", at(ENVOY_LEGS_JOB, "Pull test container images", ENVOY_GO_FILE)),
     (TAGGED_TESTS, f"{at(ENVOY_NATSLIVE_JOB, NATS_MATRIX_STEP, ENVOY_GO_FILE)} takes its -run from it"),
     (ROUNDTRIPS_SCRIPT, f"run by {ROUNDTRIPS_STARTS} and {ROUNDTRIPS_REPORTS}"),
+    (DEDICATED_POSTGRES_SCRIPT, f"run by {DEDICATED_POSTGRES_START} and the leg's round-trip probe step"),
     (LOOPBACK_SCRIPT, f"run by {LOOPBACK_STEPS}"),
     (".github/scripts/postgres-service-address.sh",
      f"{ROUNDTRIPS_SCRIPT} runs it in {ROUNDTRIPS_STARTS}; {LOOPBACK_SCRIPT} runs it in {LOOPBACK_STEPS}"),
     (DATABASE_SKIPS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it, and "
                             f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it and copies it"),
+    (UNIT_LEG_WRAPPER, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} runs it"),
     (DATABASE_SKIPS_TEST, f"{at(ENVOY_SKIPS_JOB, DATABASE_SKIPS_TEST_STEP, ENVOY_GO_FILE)} runs it"),
-    (GO_LEGS_SCRIPT, at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)),
-    (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
+    (GO_LEGS_SCRIPT, f"{at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and {DEDICATED_POSTGRES_SCRIPT} run it"),
+    (GO_LEGS, f"{GO_LEGS_SCRIPT} reads the shared and dedicated packages from it"),
     (".github/scripts/go-cpu-exec.py",
      f"{ENVOY_GO_FILE}'s env hands it to every go test of the file's jobs as GOFLAGS' -exec, so each test "
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),
     (".github/actions/go-test-events-check/**", at(ENVOY_LEGS_JOB, "Check the job kept go test events", ENVOY_GO_FILE)),
 ) + go_cpu_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+  + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE, step=DEDICATED_POSTGRES_STEP)
+  + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE, step=DEDICATED_POSTGRES_STEP)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)

@@ -8,7 +8,7 @@ The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#wh
 
 ## What the unit step counts and skips
 
-Each leg's packages run in one `go test -json` through `database-skips.sh --count-table`, which
+Each leg's packages run through `database-skips.sh --count-table`, which
 also answers c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and
 that none skips: `go test` reports a skip as a pass, so the script counts the skips of the broker's
 packages among the leg's, `./internal/cipher/...`, its command, `./cmd/cipherd/`, and the writer
@@ -35,6 +35,17 @@ from:
   [What the backend count counts](#what-the-backend-count-counts));
 - the rows whose bound is on time, which envoy-go-alone runs on a runner nothing else loads
   (`UNIT_ALONE_TESTS`).
+
+## Why the unit leg samples its Postgres connections
+
+The unit step below runs the leg's packages in one go test, several test binaries at once
+against this one service, and some of them run their own tests several at a time, each
+test on a database and pools of its own, so this samples the service's client connections
+every 2 s from here on, and the step after the unit step prints the peak against
+max_connections: a change that makes the step open more at once shows there before it
+shows as a 53300 refusal.
+Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
+The loop runs in the background past its own step, until the runner ends the job.
 
 ## What the backend count counts
 

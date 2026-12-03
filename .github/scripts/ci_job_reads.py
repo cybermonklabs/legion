@@ -885,8 +885,8 @@ def ceiling_run(job, workflow=""):
                       ["./internal/dispatch/store/cmd/connections"], mode="build")
 
 
-def ceiling_reads(job, workflow=""):
-    return reads((CEILING, f"{at(job, CEILING_STEP, workflow)} runs it"))
+def ceiling_reads(job, workflow="", step=CEILING_STEP):
+    return reads((CEILING, f"{at(job, step, workflow)} runs it"))
 
 
 # Every job with a Postgres service starts it on the command line
@@ -1864,6 +1864,9 @@ ENVOY_RACE_LEGS_JOB = "envoy-go-race-legs"
 ENVOY_INTEGRATION_PACKAGE = "internal/integration"
 ENVOY_LEGS = go_legs.module_entry(ENVOY, Path(GO_LEGS))
 UNIT_TEST_STEP = "Unit test envoy Go package"
+UNIT_LEG_WRAPPER = "packages/envoy/scripts/ci-leg-tests.sh"
+DEDICATED_POSTGRES_SCRIPT = ".github/scripts/envoy-go-dedicated-postgres.sh"
+DEDICATED_POSTGRES_STEP = "Start dedicated Postgres servers for leg 3"
 
 
 def within(package, lane_package):
@@ -1916,7 +1919,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     single = {job.job: job for job in ENVOY_RACE_LANE if job.job != ENVOY_RACE_JOB}
     problems = legs_key_problems(entry, ENVOY_PLAIN_JOB, ENVOY_RACE_JOB,
                                  f"{ENVOY_GO_FILE}, {ENVOY_RACE_FILE} and the race lane's single-package jobs' files",
-                                 extra=(go_legs.TWICE,), jobs=tuple(sorted(single)))
+                                 extra=(go_legs.TWICE, go_legs.DEDICATED_POSTGRES), jobs=tuple(sorted(single)))
     for name, job in single.items():
         ran = go_legs.job_packages(entry.get(name))
         if ran != [p.name for p in job.packages]:
@@ -1924,6 +1927,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
                             f"{', '.join(p.name for p in job.packages)}: give the job's legs that package alone, a "
                             f"group of its tests each")
     plain = go_legs.job_packages(entry.get(ENVOY_PLAIN_JOB))
+    plain += list(go_legs.dedicated_postgres(entry))
     race = go_legs.job_packages(entry.get(ENVOY_RACE_JOB))
     twice = sorted(entry.get(go_legs.TWICE) or {})
     lane = RACE_JOBS[ENVOY_RACE_JOB].packages
@@ -1972,7 +1976,9 @@ hold_envoy_legs(ENVOY_LEGS)
 # module rather than from the file, so the gate's Run covers a new package's test files before
 # anyone lists it.
 ENVOY_GO_PACKAGES = go_legs.go_packages(ENVOY)
-ENVOY_UNIT_PACKAGES = leg_run_packages(ENVOY_LEGS, ENVOY_PLAIN_JOB, ENVOY_GO_PACKAGES)
+ENVOY_SHARED_PACKAGES = leg_run_packages(ENVOY_LEGS, ENVOY_PLAIN_JOB, ENVOY_GO_PACKAGES)
+ENVOY_DEDICATED_PACKAGES = list(go_legs.dedicated_postgres(ENVOY_LEGS))
+ENVOY_UNIT_PACKAGES = ENVOY_SHARED_PACKAGES + ENVOY_DEDICATED_PACKAGES
 ENVOY_RACE_LEG_PACKAGES = go_legs.job_packages(ENVOY_LEGS[ENVOY_RACE_JOB])
 ENVOY_RACE_STEP = RACE_JOBS[ENVOY_RACE_JOB].step
 ENVOY_RACE_SCRIPT = legs_script(
@@ -2175,12 +2181,11 @@ UNIT_ALONE_SCRIPT = "\n".join(
     for package, names in sorted(UNIT_ALONE_TESTS.items()))
 UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
                    + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
-# Each leg's packages in one go test through the skip counter, which counts the skips of the
-# table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).
+# Run the leg's usual package list together, and give each dedicated leg 3 package the same flags.
 UNIT_TEST_SCRIPT = legs_script(
     ENVOY, ENVOY_PLAIN_JOB,
-    f"{Path(DATABASE_SKIPS_SCRIPT).relative_to(ENVOY).as_posix()} --timeout {UNIT_TEST_TIMEOUT} "
-    f"--skip {names_pattern(UNIT_SKIP_TESTS)} --count-table")
+    f"{Path(UNIT_LEG_WRAPPER).relative_to(ENVOY).as_posix()} ${{{{ matrix.leg }}}} --timeout {UNIT_TEST_TIMEOUT} "
+    f"--skip {names_pattern(UNIT_SKIP_TESTS)} --count-table --")
 
 
 def hold_web_fixture_tests():

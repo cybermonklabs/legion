@@ -293,15 +293,9 @@ packages/envoy:
       - internal/dispatch/legion                # 617 s (run 46059758378, its read-rule seeds beside each other)
       - cmd/dispatch                            # 316 s
       - internal/dispatch/specform              # 84 s (a dev box's run, not CI's)
-      - cmd/dispatch-seed                       # 83 s
       - internal/dispatch/duty                  # 31 s
-      - internal/dispatch/architecture          # 31 s
       - internal/dispatch/githubapp             # 27 s
       - internal/dispatch/processes             # 23 s
-      - internal/dispatch/workflowstore         # 21 s
-      - internal/dispatch/events                # 17 s
-      - internal/dispatch/access                # 9 s
-      - internal/dispatch/pmdoc/schemanodes     # 8 s
       - internal/dispatch/deliveryaudit         # 6 s
       - internal/dispatch/cmd/seed-issue-shape  # 6 s (run 46413618134)
       - internal/dispatch/dashboard             # 5 s
@@ -569,6 +563,15 @@ packages/envoy:
       - internal/dispatch/docs: 2               # 444 s modelled
     3:
       - internal/dispatch/docs: 3               # 444 s modelled
+  # Leg 3's packages that use their own Postgres: each package maps to its localhost port.
+  # why: .github/ci-notes/ci.md#why-six-of-leg-3s-packages-run-on-servers-of-their-own
+  envoy-go-leg-3-postgres:
+    cmd/dispatch-seed: 5434                       # 83 s
+    internal/dispatch/events: 5435                # 17 s
+    internal/dispatch/pmdoc/schemanodes: 5436      # 8 s
+    internal/dispatch/architecture: 5437          # 31 s
+    internal/dispatch/access: 5438                # 9 s
+    internal/dispatch/workflowstore: 5439         # 21 s
   # The NATS auth service runs in a plain leg and a race leg: its hold rows read the broker's hold
   # row from Postgres and skip without it, and the plain leg's database-skips.sh counts those skips,
   # where the race leg's go test counts none. The test NATS servers run in both as well: their
