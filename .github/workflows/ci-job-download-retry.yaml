@@ -3,7 +3,7 @@ name: CI job download-retry
 # The three jobs of `.github/workflows/ci.yaml#download-retry` job, in a file of their own:
 # `download-retry`, which proves the retries of the workflows' own sites, and
 # `download-retry-images` and `download-retry-images-worker`, which prove the inline retries of
-# the four Dockerfiles, the worker image's alone in the second, as five runs of one matrix, and
+# the four Dockerfiles, the worker image's alone in the second, as six runs of one matrix, and
 # the other three in the first. ci.yaml's job of the same
 # id calls this file, and that caller keeps `needs: changes` and the `if:` that decides whether
 # any runs, on the `changes` output download_retry: 'true' on a run that selects every job
@@ -674,7 +674,7 @@ jobs:
 
   # The same recovering fault, inside the Dockerfiles whose network RUN lines carry the inline
   # retry: this job builds the Envoy and held-port images under it and the browser image twice,
-  # and download-retry-images-worker below builds the worker image five times. The rig:
+  # and download-retry-images-worker below builds the worker image six times. The rig:
   # .github/ci-budgets.md, "The download-retry-images job's rig". Each build has a proxy of its
   # own, started with --coalesce-outage-gap <G>: the first request of a listed host opens an
   # outage of 60 s, a host first reached while it is open joins it, a host first reached less
@@ -911,7 +911,7 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The worker image's build under the same recovering fault, in a job of its own and five times.
+  # The worker image's build under the same recovering fault, in a job of its own and six times.
   # why: .github/ci-notes/ci-job-download-retry.md#the-worker-images-job-of-its-own
   #
   # timeout-minutes (ci-budgets.md's Budgets note): each run is a runner job of its own, so this
@@ -923,7 +923,7 @@ jobs:
   # the worker Dockerfile's longest single ladder, its `go mod download` at 5 x 900 + 150 =
   # 4650 s, a fault window of its own outside the injected ones, above the ci-ok report's 2460 s
   # (ci-budgets.md's Budgets note, "The ci-ok report").
-  # So 16679 + 4650 = 21329 s -> 356 min, for each of the five runs.
+  # So 16679 + 4650 = 21329 s -> 356 min, for each of the six runs.
   download-retry-images-worker:
     if: inputs.download_retry_images == 'true'
     name: download-retry-images-${{ matrix.run }}
@@ -941,16 +941,18 @@ jobs:
           # download, about 20 s in.
           - run: worker-2
             hosts: npmjs.org,github.com,objects.githubusercontent.com,release-assets.githubusercontent.com,jdx.dev,nodejs.org,awscli.amazonaws.com,go.dev,dl.k8s.io,googleapis.com,golang.org,googlesource.com,google.com,authelia.com,cel.dev,codeberg.org,dario.cat,dmitri.shuralyov.com,filippo.io,git.sr.ht,gitlab.com,go.etcd.io,go.opencensus.io,go.opentelemetry.io,go.uber.org,go.yaml.in,go4.org,gonum.org,gopkg.in,gotest.tools,honnef.co,k8s.io,modernc.org,mvdan.cc,rsc.io,musl.libc.org
-          # Run 3: notices 4/23's fetches, about 55-100 s in, and tar 4/7's Ubuntu source
-          # downloads, about 30-40 s in.
+          # Run 3: notices 4/24's fetches, about 55-100 s in.
           - run: worker-3
-            hosts: raw.githubusercontent.com,launchpad.net,launchpadlibrarian.net
+            hosts: raw.githubusercontent.com
           # Run 4: azure-cli's toolchain 6/7, about 116 s in.
           - run: worker-4
             hosts: astral.sh,pypi.org,pythonhosted.org
           # Run 5: webkit-check 2/2, about 204-250 s in, and runtime 26/40's bare `az version`.
           - run: worker-5
             hosts: playwright.dev,microsoft.com,windows.net
+          # Run 6: tar 4/7's two Ubuntu source downloads, about 30-70 s in.
+          - run: worker-6
+            hosts: launchpad.net,launchpadlibrarian.net
     steps:
       # As the download-retry job's first step, and for the reason its comment gives: a
       # `no_proxy` or `NO_PROXY` of `*` reads every host past the proxy, and the probe below is

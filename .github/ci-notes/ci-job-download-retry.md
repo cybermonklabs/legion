@@ -101,8 +101,8 @@ The builds do not fit one job. With its 300 s of base image pulls, the 900 s smo
 (twice) and worker builds would come to 1400 + 16449 + 4263 + 3360 + 2213 + 2213 = 29898 s, and
 with the single slowest retried step that the Budgets note adds, the worker image's 4650 s ladder,
 to 34548 s, above the 360 minutes GitHub gives a job on a hosted runner. So the worker image's
-build runs in a job of its own, download-retry-images-worker, five times: the five runs of its
-matrix are five runner jobs, so its one key bounds one run, at 200 + 30 + 16449 = 16679 s, the
+build runs in a job of its own, download-retry-images-worker, six times: the six runs of its
+matrix are six runner jobs, so its one key bounds one run, at 200 + 30 + 16449 = 16679 s, the
 30 s being its step that fetches the history the worker build's contract stamp is read from, and
 16679 + 4650 = 21329 s, 356 minutes. The other builds stay in download-retry-images, at
 1400 + 4263 + 3360 + 2213 + 2213 = 13449 s and 13449 + 3150 = 16599 s, 277 minutes, the browser
@@ -135,8 +135,8 @@ the four took 1024, 362, 213 and 192 s under a window per host.
 ## The worker image's job of its own
 
 download-retry-images-worker builds the worker image under the same recovering fault as
-download-retry-images, in a job of its own and five times: each of the five runs of its matrix is
-a runner job of its own, shown as download-retry-images-worker and -worker-2 to -worker-5 (`run`).
+download-retry-images, in a job of its own and six times: each of the six runs of its matrix is
+a runner job of its own, shown as download-retry-images-worker and -worker-2 to -worker-6 (`run`).
 The section above says why one job cannot hold this build with the others (dispatch://INFRA-1545,
 round 63). The rig, the coalesced outages, the price each report holds the build to and what each
 run faults are download-retry-images', and the `# why:` above the report step names the key. THE
@@ -236,7 +236,7 @@ what each arm faults, not a price: the budgets count retried calls.
   138409597020 beside go.dev, first at 159.5 s. Three more are the tar stage's, which main's
   #6765 added after those jobs: musl.libc.org, launchpad.net and launchpadlibrarian.net, where
   launchpad.net's source-file addresses send the download (a 303). Run 1 lists all of them, and
-  runs 2 to 5 the clusters THE FIVE WORKER RUNS names.
+  runs 2 to 6 the clusters THE SIX WORKER RUNS names.
 - The Envoy image, 24 hosts: registry.npmjs.org; deb.debian.org; proxy.golang.org,
   sum.golang.org, golang.org and google.golang.org; storage.googleapis.com; github.com, which its
   proxy passed ten requests to in job 138228770096; and the go-get hosts authelia.com and
@@ -322,7 +322,7 @@ is the first listed host reached, at 5.4 s in job 138409597173, so it opens outa
 passed on and run 1 drives only the key. Run 2, the `browser-apt` arm, lists the apt hosts alone,
 so `apt-get update` opens an outage of its own and the apt calls are driven.
 
-THE FIVE WORKER RUNS. The worker image is built five times, once for each run of the matrix of
+THE SIX WORKER RUNS. The worker image is built six times, once for each run of the matrix of
 download-retry-images-worker, each run a job of its own. A stage runs its RUN lines in order, and
 the RUN that meets an outage retries through it, so only a run's first outage lands where an
 unfaulted build reaches the host: every fault before a RUN moves the start of each RUN after it,
@@ -350,19 +350,22 @@ request comes in a clean no-cache build:
   dario.cat, dmitri.shuralyov.com, filippo.io, git.sr.ht, gitlab.com, go.etcd.io,
   go.opencensus.io, go.opentelemetry.io, go.uber.org, go.yaml.in, go4.org, gonum.org, gopkg.in,
   gotest.tools, honnef.co, k8s.io, modernc.org, mvdan.cc and rsc.io. It lists musl.libc.org too,
-  for tar 3/7's musl download: tar 2/7's `apk add` took 9.6 s in job 143681402503, so that
-  download asks about 20 s in, inside this run's outage, which github.com opened at 25.1 s there.
-- Run 3, `worker-3`, about 55-100 s in: notices 4/23's fetches, from raw.githubusercontent.com.
-  It lists launchpad.net and launchpadlibrarian.net too, for tar 4/7's two Ubuntu source
-  downloads, about 30-40 s in, after tar 3/7's musl download. They come within G of every outage
-  run 2 opens, so run 2 would pass them on as the musl call going on; here they open this run's
-  outage, and notices 4/23's first request, about 55 s in, joins it.
+  for tar 3/7's musl download, which asks about 20-30 s in, after tar 2/7's `apk add`: in job
+  143866571971 musl.libc.org, first requested at 27.5 s, opened this run's outage 1.
+- Run 3, `worker-3`, about 55-100 s in: notices 4/24's fetches, from raw.githubusercontent.com.
 - Run 4, `worker-4`, about 116 s in: azure-cli's toolchain 6/7, from astral.sh, pypi.org and
   pythonhosted.org.
 - Run 5, `worker-5`, about 204-250 s in: webkit-check 2/2, from playwright.dev and
   microsoft.com. It lists windows.net too, for runtime 26/40's `az version`, which stays bare (the
   Dockerfile says why). Run 5 first reached azcliprod.blob.core.windows.net at 313.9 s in job
   138996340699, within 230 s after its outage, so it did not fault it.
+- Run 6, `worker-6`, about 30-70 s in: tar 4/7's two Ubuntu source downloads, from launchpad.net
+  and launchpadlibrarian.net, where launchpad.net's source-file addresses send the download (a
+  303). They are a run of their own because they come within G of the outage run 2 opens for tar
+  3/7's musl download, so run 2 passes them on as that call going on, and a run that faults them
+  with raw.githubusercontent.com opens its outage there and leaves notices 4/24 outside it: in
+  job 143866572349, launchpad.net, first requested at 66.7 s, opened that run's only outage, and
+  raw.githubusercontent.com came at 144.3 s, after it ended, not faulted.
 
 THE STATED LIMIT. Six RUN lines met no faulted request in any run at c7939327bc14, read from its
 run 45590427437 (dispatch://INFRA-1545/artifact/r67-image-run-coverage-md). Five of them stay this
@@ -535,7 +538,7 @@ site that apt passes on its own path.
 
 Each report uses `continue-on-error: true` so a failed report does not skip later arms.
 GitHub Actions includes only steps with an `id` in the `steps` context. Each report has an
-ID of the form `report-<arm>`, where `<arm>` is its proxy name, but for the five runs of the
+ID of the form `report-<arm>`, where `<arm>` is its proxy name, but for the six runs of the
 worker job, which are one job's steps and so share `report-worker` and name their proxies by the
 matrix's `run`. The verdict checks all steps with that prefix. It reads `outcome`, the result
 before `continue-on-error` changes a failed report's `conclusion` to `success`.
