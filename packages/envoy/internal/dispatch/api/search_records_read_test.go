@@ -394,29 +394,34 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 // both: alice's search for marrowquill, which names no project, answers an issue of SEEN, a public
 // project, an issue of HIDDEN, a private project of alice's, a comment alice keeps to herself (a
 // node reserved for its author), and a comment bob deletes once the search has answered; alice
-// opens the two issues. Bob, a full member, so an open reader who sees SEEN and not HIDDEN, reads
-// the record with alice's words, caller and client, the issue of SEEN with its kind, id, address,
-// owner and title, in the results and as an opened hit, and each of the other three by its rank
-// alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private comment,
-// reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
-// is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
-// all, since it names no project, and the page's total does not count it.
+// opens the two issues. A search that names no project is seen, while a project is private, only
+// by its maker and a reader who sees every project (dispatch://INFRA-7328/comment/69297690-93bf-43c6-9102-2151cfdde232).
+// Dave, a full member whom HIDDEN's access list names, so a reader of every project, reads the
+// record with alice's words, caller and client, the two issues with their kind, id, address, owner
+// and title, in the results and as opened hits, and each comment by its rank alone, with no kind,
+// id, address or owner. Alice, who owns HIDDEN and wrote the private comment, reads the issues and
+// her comment with all four, and the deleted comment by its rank alone, as everyone does: it is
+// gone. Erin, a full member, searches for marrowquill too while HIDDEN's access list names her, and
+// is then taken off it: she reads her own record, the issue of SEEN with all four and the issue of
+// HIDDEN and the deleted comment by their rank alone, and not alice's, since she no longer sees
+// every project. Carol, a restricted member whom SEEN's access list names, reads neither record,
+// since each names no project, and the page's total does not count them.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	const carol = "carol@example.com"
+	const carol, dave, erin = "carol@example.com", "dave@example.com", "erin@example.com"
 	seen := createInteractionIssue(t, handler, "SEEN", "Marrowquill harbour wall", "Notes on the harbour wall.")
 	hidden := createInteractionIssue(t, handler, "HIDDEN", "Marrowquill tide tables", "Notes on the tide tables.")
 	private := createThreadComment(t, handler, seen.Key, map[string]any{"body": "A marrowquill note its author keeps to herself."}, "alice")
 	deleted := createThreadComment(t, handler, seen.Key, map[string]any{"body": "A marrowquill remark its author deletes."}, "bob")
 	awaitBackgroundWrites(t, served)
 
-	// carol is a restricted member whom SEEN's access list names, bob a full member; HIDDEN is
-	// alice's and private.
+	// carol is a restricted member whom SEEN's access list names, bob a full member, and dave and
+	// erin full members whom HIDDEN's names; HIDDEN is alice's and private.
 	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, carol)
-	seedExec(t, database, "bob, a full member", `insert into people (email, member_kind) values ('bob', 'full')
-		on conflict (email) do update set member_kind = excluded.member_kind`)
+	seedExec(t, database, "bob, dave and erin, full members", `insert into people (email, member_kind) values ('bob', 'full'), ($1, 'full'), ($2, 'full')
+		on conflict (email) do update set member_kind = excluded.member_kind`, dave, erin)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the access writes: %v", err)
@@ -425,6 +430,11 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	by := model.Actor{Kind: "user", ID: "alice"}
 	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "SEEN", access.PrincipalPerson, carol, by); err != nil {
 		t.Fatalf("name carol on SEEN's access list: %v", err)
+	}
+	for _, reader := range []string{dave, erin} {
+		if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "HIDDEN", access.PrincipalPerson, reader, by); err != nil {
+			t.Fatalf("name %s on HIDDEN's access list: %v", reader, err)
+		}
 	}
 	if _, _, err := access.SetOwner(ctx, tx, deps.Events, "HIDDEN", "alice", by); err != nil {
 		t.Fatalf("give HIDDEN to alice: %v", err)
@@ -449,17 +459,29 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	}
 
 	const client = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	ranks := func(response *httptest.ResponseRecorder) map[string]int {
+		rank := map[string]int{}
+		for index, hit := range decodeBody[model.SearchResponse](t, response).Results {
+			rank[hit.Kind+" "+hit.ID] = index + 1
+		}
+		return rank
+	}
 	response := serveSearch(handler, searchAs("/api/v1/search?q=marrowquill", "alice", client))
 	search := searchIDOf(t, "alice's search for marrowquill", response)
-	rank := map[string]int{}
-	for index, hit := range decodeBody[model.SearchResponse](t, response).Results {
-		rank[hit.Kind+" "+hit.ID] = index + 1
-	}
+	rank := ranks(response)
 	seenHit, hiddenHit := "issue "+seen.Key, "issue "+hidden.Key
 	privateHit, deletedHit := "comment "+private.ID, "comment "+deleted.ID
 	for _, hit := range []string{seenHit, hiddenHit, privateHit, deletedHit} {
 		if rank[hit] == 0 {
 			t.Fatalf("alice's search answered %v, want %s among its hits", rank, hit)
+		}
+	}
+	erinsResponse := serveSearch(handler, searchAs("/api/v1/search?q=marrowquill", erin, client))
+	erinsSearch := searchIDOf(t, "erin's search for marrowquill", erinsResponse)
+	erinsRank := ranks(erinsResponse)
+	for _, hit := range []string{seenHit, hiddenHit, deletedHit} {
+		if erinsRank[hit] == 0 {
+			t.Fatalf("erin's search answered %v, want %s among its hits", erinsRank, hit)
 		}
 	}
 	served.detached.wait()
@@ -468,6 +490,17 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		if opened := openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": kind, "id": id, "rank": rank[hit]}); opened.Code != http.StatusCreated {
 			t.Fatalf("alice opens %s at rank %d: %d %s", hit, rank[hit], opened.Code, opened.Body.String())
 		}
+	}
+	off, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin erin's removal from HIDDEN: %v", err)
+	}
+	defer off.Rollback(ctx)
+	if _, _, err := access.RemovePrincipal(ctx, off, deps.Events, "HIDDEN", access.PrincipalPerson, erin, by); err != nil {
+		t.Fatalf("take erin off HIDDEN's access list: %v", err)
+	}
+	if err := off.Commit(ctx); err != nil {
+		t.Fatalf("commit erin's removal from HIDDEN: %v", err)
 	}
 	if removed := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted.ID, nil, "bob"); removed.Code != http.StatusOK {
 		t.Fatalf("bob deletes his comment: %d %s", removed.Code, removed.Body.String())
@@ -479,11 +512,13 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	openedShown := append([]string{"opened_at"}, shown...)
 	slices.Sort(openedShown)
 	for _, reader := range []struct {
-		login string
-		sees  []string
+		login, search, caller string
+		rank                  map[string]int
+		opened, sees, unread  []string
 	}{
-		{"bob", []string{seenHit}},
-		{"alice", []string{seenHit, hiddenHit, privateHit}},
+		{login: dave, search: search, caller: "alice", rank: rank, opened: []string{hiddenHit, seenHit}, sees: []string{seenHit, hiddenHit}},
+		{login: "alice", search: search, caller: "alice", rank: rank, opened: []string{hiddenHit, seenHit}, sees: []string{seenHit, hiddenHit, privateHit}},
+		{login: erin, search: erinsSearch, caller: erin, rank: erinsRank, sees: []string{seenHit}, unread: []string{search}},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
 			var record *searchRecordAnswer
@@ -491,32 +526,35 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			answer := readSearchRecords(t, handler, "/api/v2/search-records?"+url.Values{
 				"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode(), reader.login)
 			for index := range answer.Items {
-				if answer.Items[index].ID == search {
+				if answer.Items[index].ID == reader.search {
 					record = &answer.Items[index]
+				}
+				if slices.Contains(reader.unread, answer.Items[index].ID) {
+					t.Errorf("%s reads the search %s, want it unread", reader.login, answer.Items[index].ID)
 				}
 			}
 			if record == nil {
-				t.Fatalf("%s reads %v, want alice's search %s among them", reader.login, searchRecordIDs(answer), search)
+				t.Fatalf("%s reads %v, want %s's search %s among them", reader.login, searchRecordIDs(answer), reader.caller, reader.search)
 			}
-			if record.Words != "marrowquill" || record.CallerKind != "user" || record.CallerID != "alice" || record.Client != client {
-				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user alice, %q",
-					reader.login, record.Words, record.CallerKind, record.CallerID, record.Client, client)
+			if record.Words != "marrowquill" || record.CallerKind != "user" || record.CallerID != reader.caller || record.Client != client {
+				t.Errorf("%s reads the search's words, caller and client as %q, %s %q, %q; want marrowquill, user %s, %q",
+					reader.login, record.Words, record.CallerKind, record.CallerID, record.Client, reader.caller, client)
 			}
 			byRank := map[int]string{}
-			for hit, at := range rank {
+			for hit, at := range reader.rank {
 				byRank[at] = hit
 			}
-			if len(record.Results) != len(rank) {
-				t.Fatalf("%s reads %d results, want the search's %d", reader.login, len(record.Results), len(rank))
+			if len(record.Results) != len(reader.rank) {
+				t.Fatalf("%s reads %d results, want the search's %d", reader.login, len(record.Results), len(reader.rank))
 			}
 			for index, item := range record.Results {
 				requireSearchRecordItem(t, reader.login+"'s result at rank "+fmt.Sprint(index+1), item, index+1,
 					byRank[index+1], slices.Contains(reader.sees, byRank[index+1]), shown, seen.Key)
 			}
-			if len(record.OpenedHits) != 2 {
-				t.Fatalf("%s reads %d opened hits, want alice's two", reader.login, len(record.OpenedHits))
+			if len(record.OpenedHits) != len(reader.opened) {
+				t.Fatalf("%s reads %d opened hits, want %d", reader.login, len(record.OpenedHits), len(reader.opened))
 			}
-			for index, hit := range []string{hiddenHit, seenHit} {
+			for index, hit := range reader.opened {
 				item := record.OpenedHits[index]
 				if !slices.Contains(reader.sees, hit) {
 					if got := memberNames(item); !slices.Equal(got, []string{"opened_at", "rank"}) {
@@ -524,7 +562,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 					}
 					continue
 				}
-				requireSearchRecordItem(t, reader.login+"'s opened hit "+hit, item, rank[hit], hit, true, openedShown, seen.Key)
+				requireSearchRecordItem(t, reader.login+"'s opened hit "+hit, item, reader.rank[hit], hit, true, openedShown, seen.Key)
 			}
 		})
 	}
@@ -534,7 +572,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 		answer := readSearchRecords(t, handler, "/api/v2/search-records?"+url.Values{
 			"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode(), carol)
 		if len(answer.Items) != 0 || answer.Total == nil || *answer.Total != 0 {
-			t.Errorf("carol reads %v and total %s, want no record and a total of 0: alice's search names no project",
+			t.Errorf("carol reads %v and total %s, want no record and a total of 0: each search names no project",
 				searchRecordIDs(answer), searchRecordsTotal(answer))
 		}
 	})

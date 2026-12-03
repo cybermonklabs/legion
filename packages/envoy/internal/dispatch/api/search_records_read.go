@@ -80,8 +80,14 @@ func realCallerSQL(alias string) string {
 // project holds. A record whose search named more projects than it kept (project_count above the
 // keys it holds) cannot name the rest, so only a reader who sees every project of the deployment
 // sees it, judged now: a flag set when it was stored would go stale once a project turned private.
-// A record that names none belongs to no project, so only an open reader sees it
-// (access.OpenClause), never a restricted member.
+// A record that names none is a search over every project its maker saw, private ones included, so
+// only its maker and a reader who sees every project of the deployment see it, as the record that
+// cannot name the rest (dispatch://INFRA-7328/comment/69297690-93bf-43c6-9102-2151cfdde232). With
+// no project private every open reader sees every project, so it passes every open reader, as
+// before a project could be private; never a restricted member's other than her own.
+// search_records' policy holds the same rule (dispatch_search_record_visible, migration
+// 20261203144126_search_record_of_no_project), and the maker is matched as its strict match does
+// (searchRecordMakerSQL).
 //
 // A record whose caller names a person is seen only by a reader the person rule lets see that
 // person (access.PersonClause): a person's browser (caller kind user), a personal agent token
@@ -102,7 +108,7 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
 		then not exists (select from ` + named + ` as named (key) where not (` + access.ProjectClause("named.key", viewerParam) +
 		` or (` + open + ` and not ` + access.HiddenPrivateProjectClause("named.key", viewerParam) + `)))
-		else ` + open + ` end)
+		else ` + searchRecordMakerSQL(alias, viewerParam) + ` or ` + everyProject + ` end)
 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) or ` + everyProject + `)
 	and (case
 		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
@@ -111,6 +117,23 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `) or ` + person + `
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + access.SessionClause(caller, viewerParam) + `
 		else true end))`
+}
+
+// searchRecordMakerSQL is true where the viewer viewerParam binds made the search_records row
+// alias names, as search_records' policy matches its maker (dispatch_search_record_maker_is_viewer):
+// a session's search by the viewer's session, and a person's browser's, a personal token's and a
+// broker token's that acts for a person by the viewer's person, each login in its canonical form.
+// A record of a caller that names neither has no maker among the viewers.
+func searchRecordMakerSQL(alias, viewerParam string) string {
+	caller, kind := alias+".caller_id", alias+".caller_kind"
+	person := `public.dispatch_canonical_login(` + caller + `) = ` + access.ViewerPerson(viewerParam)
+	return `coalesce(case
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + caller + ` = ` + viewerParam + `::jsonb->>'session'
+		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
+		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `
+			then not (starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)
+				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)) and ` + person + `
+		else false end, false)`
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at
