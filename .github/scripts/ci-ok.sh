@@ -64,8 +64,8 @@
 #                      pull_request: one is selected only when EVENT is pull_request too.
 #                      ci-ok-classes.sh reads it off ci.yaml's jobs. (A job an event must hold back
 #                      otherwise needs no list: `changes` sets its output false there, as it does
-#                      for the slow suites on a pull request without the label full-ci or the
-#                      job's own lane:<output>, whose skip this verdict accepts and whose line
+#                      for the slow suites on a pull request without the job's own
+#                      lane:<output> label, whose skip this verdict accepts and whose line
 #                      says the pull request held it back. It also sets dispatch-browser-pr's
 #                      output false on a pull request whose run selects the full dispatch-browser
 #                      lane, which runs the subset's rows on the same head: that skip's line names
