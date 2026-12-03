@@ -397,6 +397,27 @@ func counterMessageRows() []counterRow {
 			},
 		},
 		{
+			// in_reply_to's foreign key lets the person's reply go only with the session's reply
+			// under it, and the walk up from that reply meets its deleted parent: the person's
+			// reply, the topmost of the two, is what reaches the direct message. Both are written
+			// as the base build inserts a message (frozenInsertMessage), so no delivery row holds
+			// the person's reply and the delete is the messages' alone.
+			name:  "a delete of a person's own reply and the session's reply under it, leaving the direct message",
+			moves: movedPairs("alice", counterSession),
+			setup: func(t *testing.T, rig *counterRig) {
+				rig.extra = model.Message{ID: uuid.NewString()}
+				if _, err := rig.database.Pool.Exec(context.Background(), frozenInsertMessage, rig.extra.ID, nil,
+					[]byte(`{"kind":"user","id":"alice"}`), "And another thing.", "session:"+counterSession,
+					rig.aliceRoot.ID, nil, nil, nil, rig.now(t)); err != nil {
+					t.Fatalf("insert alice's own reply under her direct message: %v", err)
+				}
+				insertReplyAs(t, rig.database.Pool, rig.extra, rig.now(t))
+			},
+			write: func(t *testing.T, rig *counterRig) {
+				update(t, rig, `delete from messages where id = $1::uuid or in_reply_to = $1::uuid`, rig.extra.ID)
+			},
+		},
+		{
 			name:  "the end-to-end reset's delete of every message and every mark (seed.ts)",
 			moves: movedPairs(append([]string{"alice", counterSession, "bob", counterSession}, counterSeeded...)...),
 			write: func(t *testing.T, rig *counterRig) {

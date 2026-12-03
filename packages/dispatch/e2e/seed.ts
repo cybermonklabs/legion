@@ -60,6 +60,11 @@ const tables = [
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
+  // Each person's kept count of each session's unread direct replies (migration 20261203134314),
+  // which triggers on messages, user_agent_read, user_agent_state and user_agent_reply_read keep.
+  // No foreign key reaches it, so the closure below does not find it: a row left behind would
+  // count an earlier scenario's unread replies for a person and session of the same names.
+  "user_agent_unread",
   // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
   // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
   // the closure below does not find them: a row a scenario stored would show its issue's facts on

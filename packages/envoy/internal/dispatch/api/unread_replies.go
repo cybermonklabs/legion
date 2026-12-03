@@ -17,11 +17,15 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 // `direct_marks(session_id, read_through, cleared_before, at)`, which is one of the three
 // sources `GET /api/v1/me/agents/state` joins (the viewer's pin is the third).
 //
-// Both endpoints that read it build on this fragment rather than on a predicate of their own:
-// `GET /api/v1/me/agents/state` counts its rows per session (`unread_replies`), and
-// `GET /api/v1/agents/{session_id}/messages` unions its roots into the conversation window. The
-// two disagreeing is exactly LEGION-301's overflow defect - a reply counted, never shown, then
-// marked read by a watermark that only moves forward - so one edit has to move both.
+// Both endpoints that read this definition must stay in step: `GET /api/v2/agents/{session_id}/messages`
+// (and its `/api/v1` counterpart, plus the Inbox) runs this fragment directly to union unread
+// roots into the conversation window, while `GET /api/v1/me/agents/state` and `GET /api/v2/me/marks`
+// read the kept counter `user_agent_unread` (migration 20261203134314), whose SQL function
+// `user_agent_unread_count` mirrors this walk narrowed to one session and is kept equal to it by
+// triggers on `messages`, `user_agent_read`, `user_agent_state` and `user_agent_reply_read`.
+// The count and the window disagreeing is exactly LEGION-301's overflow defect - a reply counted,
+// never shown, then marked read by a watermark that only moves forward - so any edit to this
+// fragment must move `user_agent_unread_count` with it.
 //
 // Parameters, in this order, so a query appending its own starts at $4:
 //

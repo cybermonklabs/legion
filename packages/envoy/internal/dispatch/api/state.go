@@ -283,22 +283,36 @@ type userAgentStates map[string]userAgentState
 // own clock, and a browser a few seconds fast must not be refused.
 const agentStateCutoffSkew = time.Minute
 
-// userAgentStatesQuery reads a viewer's per-session state from three sources, so a session named
-// by any one of them is in the answer: the shared unreadDirectRepliesCTE gives `direct_marks`,
-// every session with a Clear (user_agent_state) or a read mark (user_agent_read), and
-// `unread_direct_replies` counted per session, every session holding a reply the viewer has not
-// read; `pinned` is every session the viewer pinned. A pinned session with neither a mark nor an
-// unread reply is named by `pinned` alone, which is why the join is three ways and not two.
-// Parameters are the fragment's own (unreadDirectRepliesArgs): the pin
-// is keyed on the canonical login, $1, as the read mark is.
-const userAgentStatesQuery = `
-	with recursive` + unreadDirectRepliesCTE + `,
+// userAgentStatesQuery and userAgentStateOneQuery read a viewer's per-session state from three
+// sources, so a session named by any one of them is in the answer: `direct_marks`, every session
+// with a Clear (user_agent_state, keyed on the raw actor id $2) or a read mark (user_agent_read,
+// keyed on the canonical login $1); `unread`, the kept unread counter (user_agent_unread,
+// migration 20261203134314, keyed on $1, which triggers hold equal to unreadDirectRepliesCTE's
+// count); and `pinned`, every session the viewer pinned (user_agent_pin, keyed on $1). A pinned
+// session with neither a mark nor an unread reply is named by `pinned` alone, which is why the
+// join is three ways and not two. Two statements rather than one with an optional $3 arm so each
+// keeps its primary-key plan on both custom and generic plans.
+const (
+	userAgentStatesQuery = `
+	with direct_marks as (
+		select coalesce(marked.session_id, cleared.session_id) as session_id,
+		       marked.read_through, cleared.cleared_before
+		from (
+			select session_id, read_through from user_agent_read
+			where login = $1
+		) marked
+		full join (
+			select session_id, cleared_before from user_agent_state
+			where login = $2
+		) cleared on cleared.session_id = marked.session_id
+	),
 	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
+		select session_id, unread from user_agent_unread
+		where login = $1
 	),
 	pinned as (
 		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
+		where login = $1
 	)
 	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
 	       direct_marks.cleared_before, direct_marks.read_through,
@@ -308,13 +322,51 @@ const userAgentStatesQuery = `
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
 	order by 1
 `
+	userAgentStateOneQuery = `
+	with direct_marks as (
+		select coalesce(marked.session_id, cleared.session_id) as session_id,
+		       marked.read_through, cleared.cleared_before
+		from (
+			select session_id, read_through from user_agent_read
+			where login = $1 and session_id = $3
+		) marked
+		full join (
+			select session_id, cleared_before from user_agent_state
+			where login = $2 and session_id = $3
+		) cleared on cleared.session_id = marked.session_id
+	),
+	unread as (
+		select session_id, unread from user_agent_unread
+		where login = $1 and session_id = $3
+	),
+	pinned as (
+		select session_id, pinned_at from user_agent_pin
+		where login = $1 and session_id = $3
+	)
+	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
+	       direct_marks.cleared_before, direct_marks.read_through,
+	       coalesce(unread.unread, 0), pinned.pinned_at
+	from direct_marks
+	full join unread on unread.session_id = direct_marks.session_id
+	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	order by 1
+`
+)
 
-// loadUserAgentStates runs userAgentStatesQuery for login, narrowed to sessionID when it is
-// not nil. The read mark, the pin and the viewer's own direct messages are matched on the
-// canonical login, so one person is one viewer however their identity source spells them; the
-// Clear (user_agent_state, migration 0033) is keyed on the raw actor id.
+// loadUserAgentStates reads login's per-session agent state from user_agent_read,
+// user_agent_state, user_agent_unread and user_agent_pin, narrowed to sessionID when it is not
+// nil. The read mark, the kept unread count and the pin are keyed on the canonical login, so one
+// person is one viewer however their identity source spells them; the Clear (user_agent_state,
+// migration 0033) is keyed on the raw actor id.
 func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
+	canonical := model.CanonicalLogin(login)
+	var rows pgx.Rows
+	var err error
+	if sessionID == nil {
+		rows, err = s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, canonical, login)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(ctx, userAgentStateOneQuery, canonical, login, *sessionID)
+	}
 	if err != nil {
 		return nil, err
 	}

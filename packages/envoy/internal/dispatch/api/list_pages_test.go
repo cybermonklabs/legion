@@ -98,6 +98,22 @@ func (s *seededTemplate) build(databaseURL string) error {
 	}
 	s.seeded = time.Since(began)
 	began = time.Now()
+	// Flush the seed's asynchronous commits (the test server runs synchronous_commit=off) before
+	// vacuuming so VACUUM can set every page's hint bits and mark the visibility map all-visible
+	// (delivery/run_jobs_plan_test.go, requireTheNamedJobsReadIsIndexOnly).
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the template's log flush: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("flush the template's log (%s): %w", statement, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the template's log flush: %w", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 		return fmt.Errorf("vacuum the template: %w", err)
 	}
@@ -115,7 +131,13 @@ func newRecordedRig(t *testing.T, database *store.Store, options testServerOptio
 	if roster != nil {
 		options.envoyURL, _ = sessionsListener(t, listenerAnswer(t, roster))
 	}
-	handler, _, _ := newTestServer(t, options)
+	handler, _, _, served := newRegisteredTestServer(t, options)
+	// register starts takeBootMark asynchronously on options.store; wait for it before any
+	// measured request runs so its background `select max(id) from events` cannot land inside one
+	// request's recorded statements and not another's.
+	if served.bootMark != nil {
+		testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
+	}
 	return recordedRig{handler: handler, database: database, sent: sent}
 }
 
