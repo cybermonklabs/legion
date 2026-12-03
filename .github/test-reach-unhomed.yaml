@@ -124,8 +124,6 @@ unhomed:
     row: "test-value-md 9.28 TestSearchReadSplitReport: tool; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/api/statement_timing_test.go: DISPATCH_BENCH_DATABASE_URL"
     row: "test-value-md 3.8 statement timings, TestRelatedTermsRefreshTiming among them (devbox-tests-md section 3): delete the CI step, the tool part stays a tool; INFRA-5796"
-  - finding: "variable: packages/envoy/internal/dispatch/api/statement_timing_test.go: DISPATCH_BENCH_TIMING"
-    row: "test-value-md 3.8 statement timings, TestRelatedTermsRefreshTiming among them (devbox-tests-md section 3): delete the CI step, the tool part stays a tool; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/api/thread_pages_bound_test.go: DISPATCH_BENCH_DATABASE_URL"
     row: "test-value-md 9.22 TestThreadPagesHoldTheirBoundOnTheLargestIssues: tool, a Benchmark function, and its line out of database-skips.sh; INFRA-5796"
   - finding: "variable: packages/envoy/internal/dispatch/delivery/intake_burst_test.go: DISPATCH_INTAKE_BURST"

@@ -540,28 +540,34 @@ check "keeps it a failure" \
 # A job split into legs is judged through its caller. ci-ok needs the ci.yaml job that calls the
 # legs' file, and GitHub gives that job the combined result of every job the file ran: a job that
 # failed or was cancelled fails the call, and a job its own `if:` skipped fails nothing. So a
-# leg's result reaches ci-ok whole when the legs are jobs of the called file and no job of that
-# file carries an `if:` of its own. No job of the file waits for the legs to pass their result
-# on: such a job's only work is a test of `needs.*.result`, and it costs a second wait for a
-# runner between the last leg and ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# leg's result reaches ci-ok whole when the legs are jobs of the called file and no job that runs
+# for the caller carries an `if:` of its own beyond the file's `inputs.job` selector, which only
+# skips the other caller's jobs. No job of the file waits for the legs to pass their result on:
+# such a job's only work is a test of `needs.*.result`, and it costs a second wait for a runner
+# between the last leg and ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 # Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off
 # ci.yaml, and one leg of the file, named as GitHub names its check run.
 # gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
 # caller calls: whether ci-ok needs the caller, the file, the job ids of the file that carry an
-# `if:`, whether the removed job is still in it, and the check run of the legs job's first leg.
+# `if:` that is not the file's `inputs.job` selector, whether the removed job is still in it, and
+# the check runs of the legs job's first two legs.
 gate_facts() {
   python3 - "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
-import pathlib, sys, yaml
+import pathlib, re, sys, yaml
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
 ci = yaml.safe_load((root / "ci.yaml").read_text())
 jobs = ci["jobs"]
 needed = caller in (jobs["ci-ok"].get("needs") or [])
 uses = str(jobs[caller].get("uses", ""))
 called = yaml.safe_load((root.parent.parent / uses.removeprefix("./")).read_text())["jobs"]
-with_if = ",".join(sorted(j for j, job in called.items() if "if" in (job or {}))) or "none"
-first = (called[legs].get("strategy") or {}).get("matrix", {}).get("leg", [None])[0]
-leg = f"{caller} / " + str(called[legs]["name"]).replace("${{ matrix.leg }}", str(first))
-print(f"needed={needed}|file={uses}|if={with_if}|removed_present={removed in called}|leg={leg}")
+selector = re.compile(r"\s*inputs\.job\s*==\s*'[^']+'\s*")
+bad_if = ",".join(sorted(j for j, job in called.items()
+                         if "if" in (job or {}) and not selector.fullmatch(str(job["if"])))) or "none"
+matrix = (called[legs].get("strategy") or {}).get("matrix", {})
+dim = "leg" if "leg" in matrix else next(k for k, v in matrix.items() if isinstance(v, list))
+name = str(called[legs]["name"])
+runs = [f"{caller} / " + name.replace("${{ matrix." + dim + " }}", str(v)) for v in matrix[dim][:2]]
+print(f"needed={needed}|file={uses}|bad_if={bad_if}|removed_present={removed in called}|leg1={runs[0]}|leg2={runs[1]}")
 PY
 }
 
@@ -595,21 +601,24 @@ run_real_classes() {
 
 shutdown_lines=('The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.'
   'Process completed with exit code 143.')
-# The six jobs that only passed their legs' result on, each with the caller ci-ok judges it
-# through and the legs job it waited for.
+# The jobs that only passed their legs' result on, each with the caller ci-ok judges it through
+# and the legs job it waited for.
 for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   daemon-go:daemon-go-race-legs:daemon-go-race envoy-go-race:envoy-go-race-legs:envoy-go-race \
   envoy-go-race-api:envoy-go-race-api-legs:envoy-go-race-api \
-  envoy-go-race-docs:envoy-go-race-docs-legs:envoy-go-race-docs; do
+  envoy-go-race-docs:envoy-go-race-docs-legs:envoy-go-race-docs \
+  envoy-session-stall:envoy-session-stall-legs:envoy-session-stall \
+  envoy-refill:envoy-refill-legs:envoy-refill; do
   IFS=: read -r caller legs removed <<<"$gate"
   facts=$(gate_facts "$caller" "$legs" "$removed")
-  leg=${facts##*|leg=}
+  leg2=${facts##*|leg2=}
+  leg=${facts%|leg2=*}; leg=${leg##*|leg1=}
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "no job of that file carries an if:, so none can end skipped while the call runs" \
-    "$(contains "$facts" '|if=none|')"
-  check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
+  check "no job of that file carries an if: beyond its inputs.job selector, so none can end skipped while the call runs" \
+    "$(contains "$facts" '|bad_if=none|')"
+  check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'
   run_real_classes "$caller" failure
   check "fails" "$(is "$status" 1)"
@@ -619,7 +628,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
     "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
 
   echo "case: a leg of $removed the platform killed reads as a runner shutdown of $caller"
-  check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
+  check_runs changes lint "$leg" "$leg2"
   annotations "$leg" "${shutdown_lines[@]}"
   run_real_classes "$caller" failure
   check "fails" "$(is "$status" 1)"
@@ -628,7 +637,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   check "says a runner shutdown cut it off" "$(contains "$out" 'a runner shutdown cut this one off')"
 
   echo "case: control, every leg of $removed passed"
-  check_runs changes lint "$leg" "${leg% (leg 1)} (leg 2)"
+  check_runs changes lint "$leg" "$leg2"
   run_real_classes "$caller" success
   check "passes" "$(is "$status" 0)"
 done

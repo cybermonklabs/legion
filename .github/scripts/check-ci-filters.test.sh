@@ -2342,6 +2342,118 @@ check "so the check fails once the line is taken out" "$(is "$status" 1)"
 check "naming the test file and the path it reads" \
   "$(contains "$out" '::error file=mod/lib/assets_test.go::mod/lib/assets_test.go reads mod/assets/data.json')"
 
+# The changes job's generate mode runs rule 28's and rule 29's read check
+# (ci_filter_coverage.check_declared_reads) only when the change creates a file the ci-filters
+# job's own filter does not match, where no run of that job this pull request starts would judge
+# it: an added file at a path an unchanged test already reads with no //ci: line goes unheld until
+# a later pull request starts the ci-filters job and fails on it. Otherwise it leaves the check to
+# the ci-filters job, since it judges only the //ci: lines and changes no filter. The created
+# files are the ones ci-filters-generate.sh diffs its base for (CI_FILTERS_BASE) and hands over
+# through CI_FILTERS_CREATED; with no base, an unreadable base, or a failed diff the mode falls
+# open and runs the check. The real ci-filters job's filter is ci_filters; these cases give the
+# fixture's app job that filter name.
+# with_ci_filters <root>: rename the app job's filter to ci_filters, the filter the ci-filters job
+# carries, keeping its output and its if: in step.
+with_ci_filters() {
+  replace "$1/.github/ci-gates/app.py" 'GATE = gate("app", "app"' 'GATE = gate("ci_filters", "app"'
+  replace "$1/.github/workflows/ci.yaml" "$(every_job_output app)" "$(every_job_output ci_filters)"
+  replace "$1/.github/workflows/ci.yaml" "needs.changes.outputs.app == 'true'" "needs.changes.outputs.ci_filters == 'true'"
+}
+# reads_undeclared <root>: a lib test that reads fixtures/data.json through .. with no //ci: line.
+reads_undeclared() {
+  cat > "$1/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestData(t *testing.T) {
+	if _, err := os.ReadFile("../../fixtures/data.json"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+}
+
+echo "case: the generate mode runs the read check when a created file outside the ci-filters filter is read undeclared"
+root=$(fixture declared-read-generate-runs)
+with_ci_filters "$root"
+# base: a lib test that reads nothing outside its package, and no fixtures/data.json yet.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import "testing"
+
+func TestData(t *testing.T) {}
+GO
+rm "$root/fixtures/data.json"
+base_commit=$(commit_all "$root" base)
+# head: the test reads a created file through .. with no //ci: line.
+reads_undeclared "$root"
+echo '{}' > "$root/fixtures/data.json"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode falls open on the undeclared read" \
+  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "says the read check ran because the created file is outside the filter" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: fixtures/data.json is created outside the ci_filters filter$')"
+check "naming the test file and the path it reads" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+# Control: the engine of cfb3f323, which always skips the read check in the generate mode.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if mode != "generate" or generate_runs_read_check(filters, quantifier):' 'if mode != "generate":'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "with the read check always skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
+check "and the filter holds the job's read set" "$(contains "$(filter_of ci_filters)" '^mod/lib/\*\*$')"
+
+echo "case: the generate mode leaves the read check to the ci-filters job when every created file is under its filter"
+root=$(fixture declared-read-generate-left)
+with_ci_filters "$root"
+base_commit=$(commit_all "$root" base)
+# head: create a Go source file under the module, which the ci_filters filter selects.
+printf 'package lib\n\nfunc Added() {}\n' > "$root/mod/lib/added.go"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "leaves the read check to the ci-filters job" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) are all under its filter$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+left=$(cat "$root.generated.yaml")
+# Control: an engine that always runs the read check in the generate mode; the line shows it ran,
+# and the filters it writes are byte for byte the same, since the check changes no filter.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if not matcher.covers(p)' 'if True'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the control runs the read check, the line showing it ran" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: ')"
+check "and writes the filters byte for byte the same as the skip" "$(is "$(cat "$root.generated.yaml")" "$left")"
+
+echo "case: the generate mode runs the read check when the base cannot be read"
+root=$(fixture declared-read-generate-unreadable-base)
+with_ci_filters "$root"
+# head reads a created file undeclared, so running the check falls open.
+reads_undeclared "$root"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
+check "the generate mode falls open" "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "says the read check ran because the created files could not be determined" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: the files the change creates could not be determined (no base, an unreadable base, or a diff that failed)$')"
+check "naming the undeclared read" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+# Control: an engine that skips the read check when the created files are unknown; the generation
+# then writes its filters all the same.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'a diff that failed)")
+        return True' 'a diff that failed)")
+        return False'
+run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
+check "with the unknown created files skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
+
 # Rule 22: a gate that reads a harness under .github/scripts reads every script that harness links
 # into its fixtures (through every `for linked in ...` loop of the harness, not the last one only),
 # runs or sources, every module it imports in any form, and what each script it reaches sources or
@@ -4089,9 +4201,9 @@ check "exits 0" "$(is "$status" 0)"
 # A workflow two jobs of ci.yaml call holds a job named for each (ci-job-test.yaml holds test and
 # tooling-checks), and the check reads each such job as its own caller's alone, holding its go
 # commands, its env and its gated steps to that caller's filter. That reading holds only while the
-# job runs under that caller alone: each caller has a job of the file named for it, that job's
-# `if:` is exactly `inputs.job == '<its id>'` (or that comparison behind `!cancelled()`, for a job
-# that restates jobs it needs, as envoy-refill restates its legs), and the caller passes
+# job runs under that caller alone: each caller has a job of the file that runs under it alone, one
+# named for it or one whose `if:` is `inputs.job == '<its id>'`; a job named for a caller carries
+# exactly that `if:`; and the caller passes
 # `job: <its own id>`. check_called_jobs holds all three, and each case below up to the report
 # steps' one breaks one.
 
@@ -4193,14 +4305,14 @@ check "names the caller and the id it must pass" \
 # A caller with no job of its own in the file runs none of the jobs named for the others, whose
 # `if:` admits only their own ids, so no step of the file is held to its gate: the check names
 # that caller rather than reading the file as if it ran something.
-echo "case: a workflow two jobs call that holds a job named for one of them and none for the other"
+echo "case: a workflow two jobs call that holds a job named for one of them and no job that runs under the other alone"
 root=$(fixture shared-file-none-named)
 shared_file "$root" test tooling-checks
-replace "$root/.github/workflows/shared.yaml" $'  tooling-checks:\n    if:' $'  tooling:\n    if:'
+replace "$root/.github/workflows/shared.yaml" $'  tooling-checks:\n    if: inputs.job == \'tooling-checks\'' $'  tooling:\n    if: inputs.job == \'test\''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the caller with no job of its own there, and the job it must have" \
-  "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which holds jobs named for its other callers (test) and none named tooling-checks, so no job of it runs under tooling-checks that this check can hold to tooling-checks's gate; give the file a job named tooling-checks, or call another file")"
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::job tooling-checks calls .github/workflows/shared.yaml, which holds jobs named for its other callers (test) and no job that runs under tooling-checks alone, so no job of it runs under tooling-checks that this check can hold to tooling-checks's gate; give the file a job named tooling-checks or one with \`if: inputs.job == 'tooling-checks'\`, or call another file")"
 
 # GitHub reads `${{ inputs.job == 'x' }}` as the bare comparison, and `&& true` adds nothing, yet
 # the check proves the one form and refuses every other rather than reasoning about it: a term
@@ -4303,74 +4415,6 @@ check "names the gate and the step" \
 check "and names the step that is now gated on a filter no gate of its job declares" \
   "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks step \"Run the tooling-checks steps\" is gated on filter app, but no file of .github/ci-gates declares a gate of app for job tooling-checks's steps in .github/workflows/shared.yaml")"
 check "and those are its two problems" "$(contains "$out" '^::error::2 CI filter problem(s)$')"
-
-# envoy-refill's caller runs two jobs of ci-job-envoy-e2e-local.yaml: envoy-refill-legs, whose
-# `if:` admits that caller alone, and envoy-refill, which restates the legs' result behind
-# `!cancelled()`, so a leg that failed still reaches it. legs_and_restater <root> gives
-# split_callers' fast caller that shape: its go test step moves into tooling-checks-legs, a
-# matrix job under `if: inputs.job == 'tooling-checks'`, and tooling-checks waits for those legs
-# under the second `if:` and reports. The fast gate's citation follows the step into the legs.
-legs_and_restater() {
-  local root=$1
-  replace "$root/.github/workflows/shared.yaml" $'  tooling-checks:\n    if: inputs.job == \'tooling-checks\'\n' \
-    $'  tooling-checks-legs:\n    if: inputs.job == \'tooling-checks\'\n    strategy:\n      matrix:\n        leg: [1, 2]\n'
-  cat >> "$root/.github/workflows/shared.yaml" <<'YAML'
-  tooling-checks:
-    needs: [tooling-checks-legs]
-    if: ${{ !cancelled() && inputs.job == 'tooling-checks' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Pass only when every leg passed
-        run: test "${{ needs.tooling-checks-legs.result }}" = success
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: tooling-checks
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-YAML
-  replace "$root/.github/ci-gates/fast.py" 'at("tooling-checks", "Run the tooling-checks steps"' \
-    'at("tooling-checks-legs", "Run the tooling-checks steps"'
-}
-
-# The legs' go test is claimed by the fast gate alone, so a reading of the legs under the other
-# caller, test, whose gate claims no go command, would fail it as unclaimed there.
-echo "case: a caller of a shared workflow whose legs admit it alone and whose own job restates them behind !cancelled()"
-root=$(fixture shared-file-legs)
-shared_file "$root" test tooling-checks
-split_callers "$root"
-legs_and_restater "$root"
-run_check "$root"
-check "passes" "$(is "$status" 0)"
-check "and counts the legs' step under the fast filter" \
-  "$(contains "$out" '^report: tooling-checks: [0-9][0-9]* files (filter fast)$')"
-run_generate "$root"
-check "the fast filter takes the files the legs' test reads" "$(contains "$(filter_of fast)" '^fixtures/\*\*$')"
-
-echo "case: legs of a shared workflow whose if: could admit another caller"
-root=$(fixture shared-file-legs-either)
-shared_file "$root" test tooling-checks
-split_callers "$root"
-legs_and_restater "$root"
-replace "$root/.github/workflows/shared.yaml" $'  tooling-checks-legs:\n    if: inputs.job == \'tooling-checks\'\n' \
-  $'  tooling-checks-legs:\n    if: inputs.job == \'tooling-checks\' || inputs.job == \'test\'\n'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "reads the legs under the other caller too, whose gate claims none of their go commands" \
-  "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks-legs of .github/workflows/shared.yaml, which job test calls step \"Run the tooling-checks steps\" runs \`go test ./cmd/app ./lib\`, which no Run of a gate in .github/ci-gates lists")"
-
-echo "case: a job that restates its legs under always() rather than !cancelled()"
-root=$(fixture shared-file-legs-always)
-shared_file "$root" test tooling-checks
-split_callers "$root"
-legs_and_restater "$root"
-replace "$root/.github/workflows/shared.yaml" "    if: \${{ !cancelled() && inputs.job == 'tooling-checks' }}" \
-  "    if: \${{ always() && inputs.job == 'tooling-checks' }}"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the job, the if: it carries and the two it may carry" \
-  "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks of .github/workflows/shared.yaml, which jobs test, tooling-checks of .github/workflows/ci.yaml all call, carries \`if: \${{ always() && inputs.job == 'tooling-checks' }}\`: give it \`if: inputs.job == 'tooling-checks'\`, or \`if: \${{ !cancelled() && inputs.job == 'tooling-checks' }}\` when it restates jobs it needs")"
 
 echo "case: a package added to a go command the table claims, outside the job's filter"
 root=$(fixture appended-package)

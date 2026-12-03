@@ -58,10 +58,9 @@ variables:
     class: set
     jobs: [broker-multiprocess, envoy-go, envoy-go-race, envoy-go-race-api]
     why: The Postgres server the broker's store tests make their databases on, a service of each job that runs them.
-  CI:
-    class: set
-    jobs: [envoy-go, envoy-go-build]
-    why: GitHub sets it in every job; pmdoc's engine readings skip without bun only where it is unset, and fail where it is set.
+  DISPATCH_BENCH_TIMING:
+    class: opt-out
+    why: A person sets it on a quiet machine to hold the live view's deltas to the clock, which TestAnIssuesLegionLiveViewOnTheClock reads only there; no job sets it, and envoy-go-race-api runs the test.
   DISPATCH_E2E_VISUAL_SEED:
     class: set
     jobs: [dispatch-browser]
@@ -144,6 +143,14 @@ variables:
   PLAYWRIGHT_BASE_URL:
     class: opt-out
     why: A run against a deployed https Dispatch sets it, and the plain-HTTP rows skip there; no job sets it, and dispatch-browser runs those rows.
+  PMDOC_DIFF_RENDERING_REPORTED:
+    class: set
+    jobs: [envoy-go-build]
+    set_by_script: packages/envoy/internal/dispatch/pmdoc/gen/differential.sh
+    why: differential.sh sets it for the head binary's TestDifferentialCompare so the rendering gates report their counts instead of failing; envoy-go-build runs that script with --rendering-reported.
+  PMDOC_ENGINE_QUESTIONS:
+    class: opt-out
+    why: gen/engine-answers.sh sets it to a path to record the engine's questions when a person regenerates pmdoc's answers; no job sets it, and envoy-go and envoy-go-build run the pmdoc tests.
   PMDOC_WRITE_DISPLAY:
     class: opt-out
     why: A person sets it to write testdata's display fixtures again, and TestReadForDisplayMatchesItsFixtures then writes them and returns before it compares; no job sets it, and envoy-go and envoy-go-build run the comparison.

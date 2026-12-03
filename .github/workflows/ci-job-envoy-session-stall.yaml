@@ -15,12 +15,11 @@ name: CI job envoy-session-stall
 # go-envoy cache builds; leg 2 holds the nine that start a Dispatch server, the NATS auth service
 # or the CI-result stack, and alone compiles those commands first
 # (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
-# gives each suite's time and why the split is this one). The job envoy-session-stall waits for
-# the legs and passes only when every leg passed: it carries the check-run name
-# `envoy-session-stall / envoy-session-stall` that ci-ok's job map and every other reader of
-# that name read.
+# gives each suite's time and why the split is this one). ci-ok reads the legs through the
+# caller's result, which GitHub makes out of every job of this file: a leg that failed or was
+# cancelled fails it, so no job here waits for the legs only to pass their result on.
 #
-# Each leg's last step, and the restating job's, reports ci-ok for the caller: on a merge-group
+# Each leg's last step reports ci-ok for the caller: on a merge-group
 # run this job's own result decides, it posts the failing ci-ok at once
 # (.github/actions/ci-ok-report), as every job of ci.yaml ends, so a failing leg does not wait for
 # the other to end. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for
@@ -128,6 +127,7 @@ jobs:
       # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
       # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
       - name: Build natsd and the listener the Envoy stacks start
+        if: matrix.leg == 1
         env:
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
@@ -139,11 +139,11 @@ jobs:
       # queues it and returns; the leg's suites then run beside each other, no more at once than
       # the runner has cores, queued longest first, and the leg's "Wait for the script harnesses
       # and judge them" is their verdict and prints each one's log
-      # (.github/ci-notes/ci.md#the-harness-pool). Each stack keeps its state and any binaries it
-      # builds in its own scratch directory, serves on ports the kernel chose, and makes a database
-      # of its own for each Dispatch server and the CI-result stack's brokers. The Envoy stacks
-      # share the prebuilt natsd and listener. The suites also share the checkout, the Postgres
-      # service and the Go module and build caches.
+      # (.github/ci-notes/ci.md#the-harness-pool). Each stack keeps its state and any
+      # binaries it builds in its own scratch directory, serves on ports the kernel chose, and
+      # makes a database of its own for each Dispatch server and the CI-result stack's brokers.
+      # The Envoy stacks share the prebuilt natsd and listener. The suites also share the checkout,
+      # the Postgres service and the Go module and build caches.
       #
       # The role takeover smoke (INFRA-404, A5): one line per row of its spec's R8 table, driven
       # with real client processes against a listener and natsd this job already sets Go up for.
@@ -410,46 +410,6 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-session-stall
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The job of the caller's name, which restates the legs' result under the check-run name
-  # `envoy-session-stall / envoy-session-stall`, so ci-ok's job map, the merge queue and every
-  # reader of that name read what they read before the legs. A leg's own failure has already
-  # posted its early ci-ok from the leg. `!cancelled()` runs it after a leg that failed, where
-  # GitHub would skip a job whose needs did not all succeed.
-  # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
-  envoy-session-stall:
-    needs: [envoy-session-stall-legs]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      # The ci-ok report below is an action of this repository's .github.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result. .github/scripts/runner-shutdown.sh passes over no check run that restates
-      # its legs' result, so a leg the platform killed reads as this job's failure.
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.envoy-session-stall-legs.result }}" != success ]; then
-            echo "::error::envoy-session-stall's legs ended ${{ needs.envoy-session-stall-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-session-stall's legs ended success"
-
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

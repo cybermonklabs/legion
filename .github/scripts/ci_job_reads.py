@@ -180,11 +180,11 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The ten gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
-    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
-    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
-    own, and daemon_live and agent_harness, whose jobs' steps are ci.yaml's own - declare what
-    they read themselves, CI_SELF among it."""
+    its own. The twelve gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
+    the seven whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
+    envoy_go_race_api, envoy_go_race_docs, envoy_refill and envoy_session_stall), whose called
+    workflows carry job ids of their own, and daemon_live and agent_harness, whose jobs' steps
+    are ci.yaml's own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -2858,6 +2858,8 @@ TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_C
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
 TOOLS_TEST_STEP = "Test the tools module"
+# The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
+TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
@@ -3001,6 +3003,7 @@ EDITED_MIGRATIONS_STEP = "Check that no migration a database may have run is edi
 EDITED_MIGRATIONS_BASE = ".github/scripts/edited-migrations-base.sh"
 EDITED_MIGRATIONS_SCRIPT = "\n".join([
     f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'echo "base=$base" >> "$GITHUB_OUTPUT"',
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])

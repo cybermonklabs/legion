@@ -82,10 +82,34 @@ every_filter() {
   fi
 }
 
+# The generate mode runs rules 28 and 29's read check (ci_filter_coverage.check_declared_reads)
+# when the change creates a file outside the ci-filters job's own filter, where no run the pull
+# request starts of that job would judge it; otherwise it leaves the check to the ci-filters job
+# (.github/ci-notes/ci.md). So the created files are computed here, against the same base the
+# comparison below reads (CI_FILTERS_BASE), and handed to the engine through CI_FILTERS_CREATED, a
+# file of one created path per line. `--no-renames --diff-filter=A` counts a rename or a copy by
+# its new path, since --no-renames reads it as the old path deleted and the new one added. With no
+# base, a base that cannot be read, or a diff that fails, nothing is handed over and the engine
+# falls open, running the check as it did before the mode skipped it.
+created_file=
+base=${CI_FILTERS_BASE:-}
+if [ -n "$base" ]; then
+  if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    timeout -k 5 60 .github/scripts/fetch-depth-if-shallow.sh --depth=1 -q --no-tags origin "$base" 2>&1 | tail -3
+  fi
+  if created=$(git diff --no-renames --diff-filter=A --name-only "$base" HEAD 2>/dev/null); then
+    created_file=$(mktemp)
+    printf '%s\n' "$created" >"$created_file"
+    export CI_FILTERS_CREATED="$created_file"
+  fi
+fi
+
 started=$(date +%s)
 timeout -k 15 "$LIMIT" .github/scripts/check-ci-filters.sh generate "$computed"
 status=$?
 echo "the filter generation took $(($(date +%s) - started)) s and exited $status"
+# The engine has read the created files; the generate run above was their one reader.
+[ -z "$created_file" ] || rm -f "$created_file"
 if [ "$status" -ne 0 ] || [ ! -s "$computed" ]; then
   why="check-ci-filters.sh generate exited $status"
   [ "$status" -eq 124 ] && why="check-ci-filters.sh generate ran past ${LIMIT} s"
