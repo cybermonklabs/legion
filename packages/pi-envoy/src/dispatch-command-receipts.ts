@@ -5,6 +5,7 @@ import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
+import { shellCommandFrom } from "./typed-shell";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";
 
@@ -13,14 +14,23 @@ const address = z.object({
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
 });
-const lateReceipt = address.extend({ state: z.enum(["refuse", "spent"]) });
+const markedReceipt = address.extend({
+  state: z.enum([
+    "refuse",
+    "spent",
+    "answered",
+    "shell-launching",
+    "shell-started",
+    "shell-refused",
+  ]),
+});
 const receipt = z.union([
   address.extend({
     state: z.literal("pending"),
     body: z.string(),
     mode: z.enum(["aside", "steer"]),
   }),
-  lateReceipt,
+  markedReceipt,
 ]);
 export type CommandAddress = z.infer<typeof address>;
 export type CommandReceipt = z.infer<typeof receipt>;
@@ -35,14 +45,29 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
     const read = receipt.safeParse(entry.data);
     // Forks copy custom entries, not authority to act for their parent.
     if (!read.success || read.data.session_id !== session) continue;
-    receipts.set(handledAttemptKey(read.data.message_id, read.data.attempt), read.data);
+    const mark = read.data;
+    const key = handledAttemptKey(mark.message_id, mark.attempt);
+    const previous = receipts.get(key);
+    // Older Pi versions wrote "spent" before running or refusing a shell command. Only a
+    // preceding pending shell receipt identifies that case, and it does not prove launch.
+    if (
+      mark.state === "spent" &&
+      previous?.state === "pending" &&
+      shellCommandFrom(previous.body) !== undefined
+    ) {
+      receipts.set(key, { ...mark, state: "shell-launching" });
+    } else {
+      receipts.set(key, mark);
+    }
   }
   return receipts;
 }
 
-// If Dispatch answers after Pi leaves, only a refusal is possible. Its marker cannot be appended
-// to the closed transcript. Keep it in that recipient's private state directory instead; this
-// file cannot authorize execution and never holds command text.
+const lateReceipt = markedReceipt.extend({ state: z.enum(["refuse", "spent", "answered"]) });
+
+// A refusal or an answer can reach Dispatch after Pi leaves its session. Keep the marker in
+// that recipient's private state directory if its transcript is closed. The marker cannot
+// authorize execution and never holds command text.
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");

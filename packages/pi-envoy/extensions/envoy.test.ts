@@ -1989,6 +1989,79 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("waits for the shell Send's live reply when its frame returns after a session switch", async () => {
+    const cwd = makeCommandDirectory();
+    const slug = "shell-live-reply-return";
+    const body = "!printf 'once\\n' >> runs; printf original";
+    const { agent, context, fixture, inputs, replies } = await bootDirectSession(slug, {
+      accept: (count) => ({ accepted: true, body: count === 1 ? body : DIRECT_MESSAGE_BODY }),
+      cwd,
+      sendUserInput: async () => ({ handled: "prompt" }),
+    });
+    const replyStarted = Promise.withResolvers<void>();
+    const releaseReply = Promise.withResolvers<void>();
+    const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+    const requests: { readonly search: string; readonly body: unknown }[] = [];
+    const dispatchFetch = rowFetch();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      if (url.pathname === replyPath) {
+        requests.push({ search: url.search, body: JSON.parse(init?.body?.toString() ?? "null") });
+        if (requests.length === 1) {
+          replyStarted.resolve();
+          await releaseReply.promise;
+        }
+      }
+      return dispatchFetch(input, init);
+    });
+
+    const frame = directDispatchEnvelope("steer", slug, { body });
+    const inbox = `_INBOX.${slug}`;
+    const answers = (subject: string) =>
+      natsState.published
+        .filter((published) => published.subject === subject)
+        .map(({ data }) => new TextDecoder().decode(data));
+    try {
+      agent.push(frame, inbox);
+      await settled("the shell's output reply to reach Dispatch", replyStarted.promise);
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "new" },
+        sessionContext("ses_after_live_reply")
+      );
+      expect(answers(inbox)).toEqual(["received", "nak"]);
+      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+      const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+      if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
+
+      const returned = `${inbox}.returned`;
+      resumed.push(frame, returned);
+      // An unrelated Send passes through the ordered handoff while the shell reply is held.
+      resumed.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
+      await until("the next Send to reach the host", () => inputs.length === 1);
+      expect(answers(returned)).toEqual(["received"]);
+      expect(replies).toEqual([]);
+
+      releaseReply.resolve();
+      await until("the returned shell frame to settle", () => answers(returned).includes("done"));
+      expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("once\n");
+      expect(requests).toEqual([
+        {
+          search: "",
+          body: {
+            actor: { kind: "session", id: "ses_delivery" },
+            attempt: 1,
+            body: `${body}\n\n\`\`\`\noriginal\n\`\`\``,
+          },
+        },
+      ]);
+      expect(replies).toHaveLength(1);
+      expect(inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+    } finally {
+      releaseReply.resolve();
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   test("refuses a confirmed queued slash Send once after a session move without showing it", async () => {
     const body = "/unknown-queued-command";
     const {

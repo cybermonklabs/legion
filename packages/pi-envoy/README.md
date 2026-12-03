@@ -262,11 +262,15 @@ record of handled attempts keys on the attempt a frame names, so a client on the
 the `message.created` event and names that attempt first spends it, and the person's own frame
 then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
 
-If Dispatch confirms a `!` command before the host leaves or stops but the command has not run,
-the original session runs it once on return and replies with its result.
-An unstarted `/` command is instead refused on return.
+If Pi leaves or stops a session with a confirmed `!` still waiting to launch, the original
+session runs it once on return and replies with its result.
 A `!` accept that answers after the host leaves is refused, not run on return.
-None of these commands returns to the agent as a raw line.
+An unstarted `/` command is also refused on return.
+
+If Pi stops during or after shell launch without delivering a result, it does not run the
+command again on return. The Dispatch reply says the result is unknown. If Dispatch already
+stored a reply, that reply stands. A reply still in flight across a session switch can finish
+before Pi settles the returned frame. The agent does not receive the raw command line on return.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page
