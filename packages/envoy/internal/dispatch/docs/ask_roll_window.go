@@ -70,13 +70,12 @@ func anotherBuildServes(ctx context.Context, q processes.Querier) (bool, error) 
 }
 
 // answersLeftTheMarkdown is the schema version from which no build reads an ask's answer from
-// its block: the version that introduced the `decision` type, read off the installed schema
-// (its since), which is the version this release, the one that took the answer out of the
-// markdown, introduced. At this release it is this build's own version, so the rule reads as R5
-// words it - no process below this build's schema version - and a later schema keeps that since
-// as it keeps every element's, so the number does not move with the build reading it. A manifest
-// that declares no `decision` type - only one a test installs in place of this build's - bounds
-// the fleet at its own version. It serves anotherBuildServes alone, and goes with it.
+// its block: the `decision` type's since, read off the installed schema, which is the version of
+// the release that took the answer out of the markdown. A later schema keeps that since as it
+// keeps every element's, so the bound stays where it is when a later build raises its own
+// version, and does not move with the build reading it. A manifest that declares no `decision`
+// type - only one a test installs in place of this build's - bounds the fleet at its own version.
+// It serves anotherBuildServes alone, and goes with it.
 //
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state

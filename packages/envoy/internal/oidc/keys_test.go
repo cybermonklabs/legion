@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,7 +165,9 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	keys.Lifetime, keys.MinRefresh = time.Millisecond, time.Millisecond
 	time.Sleep(10 * time.Millisecond)
 	issuer.DelayKeys(time.Second)
-	ctx := WithKeysDeadline(context.Background(), time.Now().Add(50*time.Millisecond))
+	deadline, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	ctx := WithKeysDeadline(context.Background(), deadline)
 	start := time.Now()
 	key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
 	if err != nil || key == nil {
@@ -364,7 +367,9 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			ctx := WithKeysDeadline(context.Background(), time.Now().Add(100*time.Millisecond))
+			deadline, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			ctx := WithKeysDeadline(context.Background(), deadline)
 			_, errs[i] = keys.Key(ctx, "exchange-key", testAlgorithm)
 			live[i] = ctx.Err()
 		}()
@@ -406,7 +411,9 @@ func TestAStaleSetThatHoldsTheKeyAnswersAtOnceAndRefreshesInTheBackground(t *tes
 	keys.Lifetime = time.Millisecond
 	time.Sleep(5 * time.Millisecond)
 	issuer.DelayKeys(500 * time.Millisecond)
-	ctx := WithKeysDeadline(context.Background(), time.Now().Add(time.Second))
+	budget, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ctx := WithKeysDeadline(context.Background(), budget)
 	start := time.Now()
 	key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
 	if err != nil || key == nil {
@@ -452,6 +459,48 @@ func TestAGoodReadAfterAFailedOneSettlesAMissingKeyID(t *testing.T) {
 	_, err := keys.Key(context.Background(), "never-published-3", testAlgorithm)
 	if !errors.Is(err, ErrNoKey) || errors.Is(err, ErrKeySet) {
 		t.Fatalf("a key id the latest, good read does not hold, within MinRefresh of the earlier failure: err = %v, want ErrNoKey and not ErrKeySet", err)
+	}
+}
+
+// A key-set read that lands between a caller's read of the cached set and its miss check settles
+// that caller's key id too: the caller is answered from the set cached as it decides (settleMiss),
+// never refused ErrNoKey, the 401 of a key the issuer does not publish, by the older set it read
+// first, although the newer set holds its key. The landing is placed exactly there: Key reads its
+// clock (Keys.Now) once it has read the cached set and before it checks the miss window, and on
+// that one reading another caller's read of the rotated set runs to its end.
+func TestAReadThatLandsBeforeTheMissCheckAnswersFromTheNewerSet(t *testing.T) {
+	issuer := oidctest.New(t)
+	keys, _ := keysFor(t, issuer, "key-a")
+	at := time.Unix(1_800_000_000, 0)
+	var landing atomic.Pointer[func()]
+	keys.Now = func() time.Time {
+		if land := landing.Swap(nil); land != nil {
+			(*land)()
+		}
+		return at
+	}
+	if _, err := keys.Key(context.Background(), "key-a", testAlgorithm); err != nil {
+		t.Fatalf("Key(the cached key): %v", err)
+	}
+	rotated := issuer.PublishKey(t, "key-b")
+	land := func() {
+		if _, err := keys.Key(context.Background(), "key-b", testAlgorithm); err != nil {
+			t.Errorf("another caller's read of the set that holds key-b: %v", err)
+		}
+	}
+	landing.Store(&land)
+	key, err := keys.Key(context.Background(), "key-b", testAlgorithm)
+	if landing.Load() != nil {
+		t.Fatal("Key never read its clock, so no read landed between its read of the cached set and its miss check")
+	}
+	if fetches := issuer.JWKSFetches(); fetches != 2 {
+		t.Fatalf("the key set was read %d times, want 2: the cached set's read, and the other caller's that landed", fetches)
+	}
+	if err != nil {
+		t.Fatalf("Key(key-b) once a read that holds key-b landed after it read the older set: %v, want the key", err)
+	}
+	if !signs(t, issuer.Mint(t, rotated, issuer.Claims("system:serviceaccount:example-ns:example-worker", "broker")), key) {
+		t.Fatal("Key(key-b) answered a key the rotated key's token does not verify against")
 	}
 }
 
@@ -555,13 +604,15 @@ func hungUpCaller(t *testing.T, issuer *oidctest.Issuer, jwksURI string, readEnd
 func TestAWaitThatEndedBeforeItBeganIsErrKeySetThoughItsReadHasEnded(t *testing.T) {
 	hungUp, cancel := context.WithCancel(context.Background())
 	cancel()
+	passed, cancelPassed := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelPassed()
 	for _, ended := range []struct {
 		name   string
 		caller context.Context
 		cause  error
 	}{
 		{"a caller that hung up", hungUp, context.Canceled},
-		{"a live caller whose keys deadline has passed", WithKeysDeadline(context.Background(), time.Now().Add(-time.Second)), context.DeadlineExceeded},
+		{"a live caller whose keys deadline has passed", WithKeysDeadline(context.Background(), passed), context.DeadlineExceeded},
 	} {
 		t.Run(ended.name, func(t *testing.T) {
 			keys := NewKeysAt("https://keys.example/keys")
@@ -760,7 +811,9 @@ func TestAKeysDeadlineEndsTheWaitAsUnavailable(t *testing.T) {
 	sound := issuer.Mint(t, signing, issuer.Claims(testSubject, testAudience))
 	issuer.DelayKeys(3 * time.Second)
 
-	ctx := WithKeysDeadline(context.Background(), time.Now().Add(200*time.Millisecond))
+	deadline, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	ctx := WithKeysDeadline(context.Background(), deadline)
 	start := time.Now()
 	_, err := verifier.Verify(ctx, sound)
 	elapsed := time.Since(start)

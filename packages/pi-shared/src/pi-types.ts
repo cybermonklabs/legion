@@ -284,7 +284,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261130-161159, `.omp-pin`) answers undefined only before its runner is
+ * build (18.18.6-sami.20261201-121057, `.omp-pin`) answers undefined only before its runner is
  * initialised, and `contextWindow: 0` for a model with no window or for no model at all.
  * `percent` is nullable because the older build's status-line startup wiring answered
  * `{tokens: 0, contextWindow, percent: null}`: a reader of these figures handles a host that
@@ -365,7 +365,7 @@ export interface AgentEndMessage {
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
    * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1545-1546` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261130-161159`). The host copies this
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261201-121057`). The host copies this
    * field into its `prompt_result`'s `httpStatus`
    * (`packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:236` at that tag), and the
    * turn-outcome report carries it as its own `httpStatus` (`packages/pi-legion/src/turn-outcome.ts`). */
@@ -798,7 +798,11 @@ export interface PiApi {
    * Sends a user prompt, exactly as Enter at the terminal does: idle, it starts a turn; streaming,
    * it steers. `deliverAs: "aside"` lands it at the next step without interrupting the running
    * tool batch; `deliverAs: "followUp"` queues it behind the running turn without starting one.
-   * The host queues the send, so the prompt's `message_start` comes after this returns.
+   * The host queues the send, so the prompt's `message_start` comes after this returns. Oh My Pi
+   * answers a promise that rejects when it drops the message before a turn begins (its 18.18.2
+   * changelog; `PromptDroppedError`, "Prompt dropped before provider dispatch."): an abort while
+   * it sets the prompt up, the one a compaction makes first among them. A follow-up's settles once
+   * the host has queued it. A stand-in host answers nothing.
    */
   readonly sendUserMessage: (
     content: string | readonly ContentBlock[],
@@ -812,7 +816,7 @@ export interface PiApi {
        *  ignores it. */
       readonly origin?: "outside" | "inside";
     }
-  ) => void;
+  ) => void | Promise<void>;
   /**
    * Runs text as if typed at the session's own terminal: a built-in its host can run headless, an
    * extension or custom command, a file command or prompt template, and `/skill:<name>`; any other

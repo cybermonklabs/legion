@@ -149,7 +149,10 @@ func TestHTTPPublisherSendsPayloadAndOutboxDedupeKey(t *testing.T) {
 // 200 names (listenerwire.PublishResponse.Holder), which is the one evidence a sender has of who
 // was told at the write (the listener's roleSend.delivered). An answer that names no holder, a
 // 200 with no body, and one whose body is not the listener's JSON are a publish taken for a
-// recipient nobody named: no error, and no holder.
+// recipient nobody named: no error, and no holder. A hand-off's recipient
+// (listenerwire.PublishResponse.Recipient) is a stopped session for which the listener queued the
+// hand-off, not a named live holder. The publisher returns no holder for it, including in an answer
+// to a repeat; the daemon's publishes opt out of the hand-off.
 func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -157,6 +160,8 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 		holder string
 	}{
 		{"the listener names the holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live"}`, "ses_fresh"},
+		{"a hand-off's recipient is no holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","recipient":"ses_handed"}`, ""},
+		{"a repeated hand-off's recipient is no holder", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","recipient":"ses_handed","duplicate":true}`, ""},
 		{"the listener names no holder", `{"event_id":"evt-1","topic":"notifications.legion.LEGION.LEGION-208"}`, ""},
 		{"a 200 with no body", ``, ""},
 		{"a 200 whose body is not the listener's JSON", `stored`, ""},
