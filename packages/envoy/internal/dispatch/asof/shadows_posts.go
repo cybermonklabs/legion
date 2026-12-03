@@ -52,7 +52,7 @@ var (
 // leaves the body out. A deleted comment is not such a comment: its body is empty at all times
 // (decision 14). The statement names each table by its schema, so the store's binding at a cut
 // does not read a shadow in its place (Bind). It reads the events as they are now, under its own
-// bound $2.
+// bound $2, each comment's through events_comment_state (rewriteAfterCut).
 //
 // No message is such a post. post_body_history began with the edit and the delete of a message
 // (migration 20261110224508), so each edit of a message after the cut has its history row.
@@ -64,10 +64,8 @@ var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 				and e.created_at <= $2::timestamptz
 			order by e.id desc limit 1), false)
 		and (
-			select f.created_at from public.events f
-			where f.payload->>'id' = c.id::text and f.type in ` + commentRewriteList + `
-				and f.created_at > $2::timestamptz
-			order by f.id limit 1) < ` + postHistoryBegan
+			select f.created_at from (` + rewriteAfterCut("c", commentStateList, commentRewriteList, "$2::timestamptz") + `) f
+		) < ` + postHistoryBegan
 
 // CommentAnchorsOrphanedNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the
 // id of each comment whose anchor at the cut $2 (timestamptz) the comments shadow gives as not
@@ -172,8 +170,8 @@ func anchorBlocksNotGiven(table, types string) string {
 // began wrote no row, and it does not count. The expression reads the events by their bare name,
 // so the binding at the cut reads the events at the cut (the events shadow).
 var (
-	CommentHistoryRowsAtCut = historyEventsCount("events", "p", commentRewriteList, "")
-	MessageHistoryRowsAtCut = historyEventsCount("events", "p", messageRewriteList, "")
+	CommentHistoryRowsAtCut = historyEventsCount("events", "p", commentStateList, commentRewriteList, "")
+	MessageHistoryRowsAtCut = historyEventsCount("events", "p", messageStateList, messageRewriteList, "")
 )
 
 // commentsShadow is decision 2's comments: each comment whose creating event (comment.created, or
@@ -195,10 +193,11 @@ var (
 //   - search: what the comments_search trigger computes, from the body at the cut.
 //
 // Each read of the comment's events is a lateral join of one row, by the comment's id in their
-// payload, so it reads events_comment_state for that comment. PostgreSQL keeps no statistics of
-// payload->>'id' (a partial index's expression gives the table none), so it takes a comment to
-// have hundreds of events; an EXISTS of the creating event, which it plans as a semi-join, it
-// then read as a hash of every comment.created.
+// payload, so it reads events_comment_state for that comment; the read of its first edit after
+// the cut names the state types alone inside a subquery of its own (rewriteAfterCut). PostgreSQL
+// keeps no statistics of payload->>'id' (a partial index's expression gives the table none), so
+// it takes a comment to have hundreds of events; an EXISTS of the creating event, which it plans
+// as a semi-join, it then read as a hash of every comment.created.
 func commentsShadow(cut string) string {
 	return `select c.id as id,
 		c.issue_key as issue_key,
@@ -238,13 +237,8 @@ func commentsShadow(cut string) string {
 			and e.created_at <= ` + cut + `
 		order by e.id desc limit 1
 	) p
-	left join lateral (
-		select e.id, e.created_at from public.events e
-		where e.payload->>'id' = c.id::text and e.type in ` + commentRewriteList + `
-			and e.created_at > ` + cut + `
-		order by e.id limit 1
-	) f on true
-	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentRewriteList, cut) + ` as body) b`
+	left join lateral (` + rewriteAfterCut("c", commentStateList, commentRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentStateList, commentRewriteList, cut) + ` as body) b`
 }
 
 // CommentUnchangedAfter is the SQL test that nothing the comments shadow reads from the events of
@@ -265,10 +259,10 @@ func commentsShadow(cut string) string {
 // column it takes is the newest payload's (api's searchAsOfRowThen).
 //
 // It reads the comment's state events through events_comment_state alone, one probe of the
-// comment's id, where the shadow reads that index three times and, for the edit after the cut, a
-// bitmap of events_post_text_changes. It tests each event's time with bool_and, never as
-// max(created_at) against the cut: PostgreSQL answers a max alone from events_created_at, read
-// from the newest event of the whole log down until one of the post's, which for the asks of
+// comment's id, where the shadow reads that index three times, and once more for the body that an
+// edit after the cut replaced. It tests each event's time with bool_and, never as max(created_at)
+// against the cut: PostgreSQL answers a max alone from events_created_at, read from the newest
+// event of the whole log down until one of the post's, which for the asks of
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327 blocks for each ask.
 func CommentUnchangedAfter(comment, cut string) string {
 	return `coalesce((select bool_and(e.created_at <= ` + cut + `) and bool_or(e.type in ` + commentCreatedList + `)
@@ -283,7 +277,8 @@ func CommentUnchangedAfter(comment, cut string) string {
 // the row's created_at is that event's.
 //   - body: the body at the cut by the one-clock rule (postBodyAtCut). Only an issue message is
 //     edited or deleted (lockedMessageForCorrection). Its events are read by the message's id in
-//     their payload, through events_message_state, as a comment's are through events_comment_state.
+//     their payload, through events_message_state, as a comment's are through events_comment_state
+//     (rewriteAfterCut).
 //   - edited_at: the newest payload at the cut; a payload written before the field existed
 //     carries none, as no message was edited then.
 //   - deleted_at and deleted_by: the present values (decision 14).
@@ -315,13 +310,8 @@ func messagesShadow(cut string) string {
 			and e.type in ` + messageStateList + ` and e.created_at <= ` + cut + `
 		order by e.id desc limit 1
 	) p on true
-	left join lateral (
-		select e.id, e.created_at from public.events e
-		where e.payload->>'id' = m.id::text
-			and e.type in ` + messageRewriteList + ` and e.created_at > ` + cut + `
-		order by e.id limit 1
-	) f on true
-	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageRewriteList, cut) + ` as body) b
+	left join lateral (` + rewriteAfterCut("m", messageStateList, messageRewriteList, cut) + `) f on true
+	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b
 	where m.created_at <= ` + cut
 }
 

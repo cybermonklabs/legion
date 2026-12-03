@@ -36,12 +36,12 @@ import (
 // the shape of production's: two projects, with windows of every kind the meaning arms read
 // spread over their items, and the project searched holding more windows of each kind than the
 // arm takes (contracts.SearchKindDepth issue windows, searchWindowCandidates of each other kind),
-// as INFRA did on 2026-12-03 (7,597 issue windows, 13,406 ask windows and 43,297 message windows,
-// which the present's arms read whole, and the comment and document windows production walks
-// through embeddings_cosine). The other project's windows lie among them at every distance, so a
-// walk that reads every project's windows passes over them as production's does. The project of
-// each issue is the synthetic corpus's skewed pick (busyProject): about seven in ten are the
-// busier project's, the one the test searches.
+// as INFRA did (7,597 issue windows, 13,406 ask windows and 43,297 message windows, which the
+// present's arms read whole, and the comment and document windows production walks through
+// embeddings_cosine). The other project's windows lie among them at every distance, so a walk that
+// reads every project's windows passes over them as production's does. The project of each issue
+// is the synthetic corpus's skewed pick (busyProject): about seven in ten are the busier project's,
+// the one the test searches.
 var cutReadsCounts = asOfSyntheticCounts{
 	projects: 2, issues: 1_600,
 	documents: 1_400, files: 1, images: 1, versions: 1, versionedDocuments: 1,
@@ -65,17 +65,16 @@ const cutReadsBound = 1.5
 // of a block a window on this corpus, and on production's every window of INFRA, 13 and 43 times
 // as many windows as the arm takes; this corpus cannot hold that shape at a size this test can
 // build, so a ratio with the present measures the corpus, and the bound is the cut's own reads
-// instead, as INFRA-3786's owner decided (dispatch://INFRA-3786/comment/4362edbd-4927-4ede-81b6-ac754de8a048).
-// Each window the test checks reads about three blocks of each of: the post's present row by its
-// primary key, its issue's present row by its primary key, its node's visibility in graph_nodes,
-// and its version at the cut by one probe of search_text_versions_item_start
+// instead. Each window the test checks reads about three blocks of each of: the post's present
+// row by its primary key, its issue's present row by its primary key, its node's visibility in
+// graph_nodes, and its version at the cut by one probe of search_text_versions_item_start
 // (searchAsOfVersionThen); two of events_ask_state or events_message_state and one or so of the
 // events heap, for the post's test of a change (asof.AskUnchangedAfter,
-// asof.MessageUnchangedAfter); and, for an ask, one of projects. Measured on this corpus on
-// 2026-12-03, in two runs: 16.34 and 15.34 blocks a window for the ask arm, and 15.00 in both for
-// the message arm. Each bound is the arm's larger measure with at most 20% on it. With every
-// window's post and issue read from their shadows (the present rows' path off), the same arms
-// read 34.79 and 34.44 blocks a window.
+// asof.MessageUnchangedAfter); and, for an ask, one of projects. Measured on this corpus, in two
+// runs: 16.34 and 15.34 blocks a window for the ask arm, and 15.00 in both for the message arm.
+// Each bound is the arm's larger measure with at most 20% on it. With every window's post and
+// issue read from their shadows (the present rows' path off), the same arms read 31.02 and 32.00
+// blocks a window.
 var cutReadsPerWindow = map[string]float64{"ask": 19.5, "message": 18}
 
 // cutReadsWindowStream is the second seed of the random stream the windows' vectors take, apart
@@ -186,9 +185,9 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 }
 
 // cutReadsSharedIssuesCounts is cutReadsCounts with few issues, so that each issue of the project
-// searched holds many comment and document windows: on 2026-12-03 the project searched held 52 of
-// the 80 issues, with 1,741 comment windows and 1,794 document windows, about 34 of each kind for
-// each issue, against about two at cutReadsCounts.
+// searched holds many comment and document windows: the project searched holds 52 of the 80
+// issues, with 1,741 comment windows and 1,794 document windows, about 34 of each kind for each
+// issue, against about two at cutReadsCounts.
 var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 	counts := cutReadsCounts
 	counts.issues, counts.issueWindows = 80, 80
@@ -201,10 +200,9 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 // stood at the cut once, and not once for each window of it the arm checks, and so to
 // cutReadsBound times the same arm at the present.
 //
-// On production at search 2's cut (INFRA-3786), most of the comment and document arms' windows
-// belonged to an issue whose updated_at is after the cut, so asof.IssueUnchangedAfter failed and
-// each window's test read the issues shadow, about 22 to 28 blocks: the comment arm read 1.90
-// times the present arm and the document arm 1.54. The corpus is
+// On production most of the comment and document arms' windows belong to an issue whose
+// updated_at is after the cut, so asof.IssueUnchangedAfter fails for it and each read of such an
+// issue at the cut goes to the issues shadow, about 22 to 28 blocks. The corpus is
 // TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's, built the same way, with few issues
 // (cutReadsSharedIssuesCounts), and every issue's updated_at set after the cut, which sends each
 // issue's read to the shadow (the shadow reads the events, none of which is after the cut, so the

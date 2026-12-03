@@ -54,8 +54,8 @@ func (item cutItem) owner() string {
 }
 
 // TestAMeaningSearchAtACutReadsEachItemAsItStoodThen writes, in one project, three issues, three
-// project documents, and comments, messages and asks, and changes some of them after the cut in
-// each way the shadows tell apart.
+// project documents and a document of an issue, and comments, messages and asks, and changes some
+// of them after the cut in each way the shadows tell apart.
 //
 //   - The posts: of each kind, one that does not change, one edited between the test's
 //     updated_since and the cut, and, after the cut, one whose text an edit changes, one an edit
@@ -64,8 +64,9 @@ func (item cutItem) owner() string {
 //     one ask are on an issue that does not change, and two comments are on a project document.
 //   - The issues: the one most posts are on is retitled and moved to backlog after the cut, one
 //     does not change, and one is moved to backlog after the cut and keeps its title.
-//   - The documents: one does not change, one is renamed after the cut (the one the two comments
-//     are on), and one is given a new version after the cut.
+//   - The documents: of the project's, one does not change, one is renamed after the cut (the one
+//     the two comments are on), and one is given a new version after the cut; the issue's
+//     document, which does not change, is a document of the issue retitled after the cut.
 //
 // Every window is embedded before the cut. A meaning search at the cut keeps each window whose
 // item at the cut passes the arm's test - a post whose text at the cut is its present text, an
@@ -77,11 +78,16 @@ func (item cutItem) owner() string {
 // the cut alone, and so not the ones whose only edit after the cut kept their text; narrowed to
 // the status every issue had at the cut, it keeps every kept item of an issue, and to the status
 // two of them took after the cut, none; narrowed to the author, it keeps every kept item, and to
-// another author none. A read of a present row in place of a shadow's, for a post or an issue that
-// changed after the cut, answers otherwise in each of these, and so does a document arm that took
-// the present newest version for a document versioned after the cut. Each search runs naming the
-// project, so the walk reads its windows alone (searchAsOfMeaningScopedQuery, with the fill
-// recorded done), and naming none (searchAsOfMeaningQuery).
+// another author none. A read of a present row in place of a shadow's, for an item or an issue
+// that changed after the cut, answers otherwise in at least one of these: the edit time, for a
+// comment or a message an edit after the cut left its text, and updated_since, for such a post or
+// ask; the title and the status of the issue, and the two status filters, for the hits of the
+// issue moved to backlog after the cut and of the posts and the document of the one retitled; and
+// the name, for the document renamed after the cut and its comments. A document arm that took the
+// present newest version for a document versioned after the cut keeps that document, which the
+// test drops. Each search runs naming the project, so the walk reads its windows alone
+// (searchAsOfMeaningScopedQuery, with the fill recorded done), and naming none
+// (searchAsOfMeaningQuery).
 func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	const project, title = "ASPT", "Chart the reef passages"
@@ -92,8 +98,8 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	text := func(word string) string { return "The " + word + " is charted on the reef." }
 	question := func(word string) string { return "Do we chart the " + word + "?" }
 	names := map[string]string{}
-	document := func(name, word string) string {
-		made := asOfUpload(t, w.handler, "/api/v1/projects/"+project, name, "# Notes\n\n"+text(word)+"\n")
+	document := func(owner, name, word string) string {
+		made := asOfUpload(t, w.handler, owner, name, "# Notes\n\n"+text(word)+"\n")
 		names[made.ID] = made.Name
 		return made.ID
 	}
@@ -104,6 +110,7 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		{name: "the document that does not change", kind: "document", word: "soundingline", kept: true},
 		{name: "the document renamed after the cut", kind: "document", word: "pilotline", kept: true, renamed: true},
 		{name: "the document versioned after the cut", kind: "document", word: "tideline"},
+		{name: "the document of the issue retitled after the cut", kind: "document", word: "beaconline", issue: w.issue, kept: true},
 		{name: "the comment that does not change", kind: "comment", word: "lagoonward", kept: true},
 		{name: "the comment edited before the cut", kind: "comment", word: "atollside", kept: true, since: true},
 		{name: "the comment edited after the cut", kind: "comment", word: "breakerline", changedText: true},
@@ -140,7 +147,11 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		switch {
 		case item.kind == "issue":
 		case item.kind == "document":
-			item.id = document(item.word+".md", item.word)
+			owner := "/api/v1/projects/" + project
+			if item.issue != "" {
+				owner = "/api/v1/issues/" + item.issue
+			}
+			item.id = document(owner, item.word+".md", item.word)
 			if item.renamed {
 				handbook = item.id
 			}
@@ -228,8 +239,8 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	// that keeps the text moved the post's edit time; and each post whose text an edit or an answer
 	// changed after the cut has a newest version in the keyword table that holds its present text,
 	// as its version at the cut does not. So such a post is dropped only by a test that takes its
-	// version at the cut, and a test that took its newest version, as the read of a post that did
-	// not change does (searchAsOfVersionThen), would keep it.
+	// version at the cut (searchAsOfVersionThen), and a test that took its newest version would keep
+	// it.
 	for _, item := range items {
 		var embedded, editedAfter, newestIsPresent, thenIsPresent bool
 		if err := w.database.Pool.QueryRow(t.Context(), `

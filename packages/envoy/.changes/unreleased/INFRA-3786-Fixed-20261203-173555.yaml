@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A read at a past time (`as_of`) of a comment or an issue message, and of a post's body
+  history, finds the post's edits and deletes through the post's own events, a few blocks for
+  each post. Before, the database could read every post's edits and deletes to find that one
+  post's: on production, about 13,000 blocks for each comment hit on the page of a search at a
+  past time. The answer is the one a read at that time gave before.
+time: 2026-12-03T17:35:55Z
+custom:
+    Issue: INFRA-3786

@@ -187,10 +187,7 @@ func issuesShadow(cut string) string {
 // it, a patch whose clock_timestamp() is later than its event's start, is read from the shadow,
 // which answers it the same. Before release 21.0.0 a claim or a release could move an issue's
 // updated_at back (CHANGELOG.md: those writes "now" keep the later value), so a row written then
-// could hold an updated_at before its newest event. Production was read for that on 2026-12-03
-// at 12:54Z: every one of its 17,695 issues had an updated_at at or after the newest created_at
-// of its own events, none behind (dispatch://INFRA-3786/comment/e90b79c3-0cd0-466b-bd54-10f8029261ff),
-// so the test is exact on the rows it serves.
+// could hold an updated_at before its newest event.
 //
 // Where it holds, the newest whole-issue event at the cut (s) is the issue's newest of all, and
 // it carries the issue as its write read the row back (model.IssueEventPayload), so the shadow's

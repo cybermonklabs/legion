@@ -546,12 +546,12 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // the columns the arm projects of each window it keeps, so no item is read twice. The comment and
 // document arms' tests carry their issue's present columns in place of its columns at the cut,
 // and the arm reads the issue at the cut after the walk, once for each distinct issue of the
-// windows it keeps (searchAsOfKeptIssues). searchAsOfWindows says why it walks so and what that
-// costs. scope is the projects whose windows each walk reads (searchAsOfWindows).
+// windows it keeps (searchAsOfKeptIssues). searchAsOfWindows says why it walks so. scope is the
+// projects whose windows each walk reads (searchAsOfWindows).
 //
-// Each test reads the item and the issue it belongs to from their present rows where neither
-// changed after the cut, and from their shadows where one did (searchAsOfRowThen): a comment, an
-// ask or a message through its kind's asof test, and an issue, an arm's own or a post's or a
+// Each test reads the item, and the issue it belongs to, each from its present row where its own
+// test of a change holds, and from its shadow where it does not (searchAsOfRowThen): a comment,
+// an ask or a message through its kind's asof test, and an issue, an arm's own or a post's or a
 // document's, through asof.IssueUnchangedAfter. The comment and document arms make that choice
 // for the issue after their walk, and their tests read the issue's status at the cut for the
 // status filter alone (searchAsOfIssueStatus); their tests read a document's project from the
@@ -694,17 +694,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 // reaches before limit of them pass, whichever way the planner reads the kind: through
 // embeddings_cosine, or, for a kind of few windows, by reading them all through
 // embeddings_kind_project and sorting them by distance. With the test beside the scan in one
-// level, a plan of the second kind tested every window of the kind before it sorted them. On
-// TestAsOfMeaningCostOnASyntheticCorpus's corpus at production's counts, with jit off as Cloud
-// SQL runs, at its newest event, where nearly every window was embedded before the cut, the
-// search with meaning so took 6.1 s and its first run after a restart of PostgreSQL ended at
-// searchStatementBound; walked in two levels, the test in the outer one's where clause, 0.86 s, and
-// 1.1 s on its first run, against 1.9 s for the same search at the present. At the two earlier
-// cuts, where few windows were embedded before the cut, the walk planned for its first rows reads
-// more of the kind: 0.95 s and 1.5 s against 0.43 s and 0.58 s with the test beside the scan, and
-// 3.7 s at most on a first run, inside the bound. Each level above the inner one has the one
-// subquery for its table and no ORDER BY, so the planner passes the LIMIT down through both and
-// plans the walk for its first rows.
+// level, a plan of the second kind tested every window of the kind before it sorted them. Each
+// level above the inner one has the one subquery for its table and no ORDER BY, so the planner
+// passes the LIMIT down through both and plans the walk for its first rows.
 //
 // The test is a scalar subquery of the middle level's select list, so no plan can read the item
 // side first and the windows again for each item, whatever the planner estimates of a join: the
@@ -751,12 +743,12 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, kept, 
 // public.projects narrowed to the projects created at or before the cut, and each column it reads
 // from events is a scalar subquery of its select list, which a read of the key alone drops. Joined
 // in each test, the shadow was planned as a Seq Scan of projects for each window the test checked:
-// at search 2's cut on production (INFRA-3786), 3,922 blocks of the comment arm, 24 rows for each
-// window, and 2,000 of the document arm, where the same arms at the present read projects_pkey's
-// index alone, in 2 blocks. MATERIALIZED reads the shadow once, and each test reads the member's
-// rows, which are no table's blocks. The member holds the shadow's keys, so each test keeps and
-// carries what it did. A statement whose kinds leave out both arms reads the member nowhere, and
-// PostgreSQL plans no member that the statement does not read.
+// at a search's cut on production, 3,922 blocks of the comment arm, 24 rows for each window, and
+// 2,000 of the document arm, where the same arms at the present read projects_pkey's index alone,
+// in 2 blocks. MATERIALIZED reads the shadow once, and each test reads the member's rows, which
+// are no table's blocks. The member holds the shadow's keys, so each test keeps and carries what
+// it did. A statement whose kinds leave out both arms reads the member nowhere, and PostgreSQL
+// plans no member that the statement does not read.
 const searchAsOfProjects = `meaning_projects as materialized (select p.key from projects p),
 `
 
@@ -804,11 +796,10 @@ func searchAsOfIssueStatus(present, cut string) string {
 // the candidates' own list, not the statement's, so their plans are under the arm's, where a
 // reading of the arm's plan (TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent) counts them.
 //
-// On production at search 2's cut (INFRA-3786), 720 of the 759 windows of the comment arm whose
-// test read an issue, and 808 of the document arm's 819, were of an issue whose updated_at is after
-// the cut, and many of them shared an issue. Each of those tests read the issues shadow, about 22
-// to 28 blocks, 20,331 blocks of the comment arm, which read 77,652 blocks against the present
-// arm's 40,936; the document arm read 68,817 against 44,802.
+// On production most windows these arms keep belong to an issue whose updated_at is after the cut
+// (at a search's cut, 720 of the 759 windows of the comment arm whose test read an issue, and 808
+// of the document arm's 819), many of them share an issue, and each read of an issue at the cut,
+// from the issues shadow, costs about 22 to 28 blocks.
 func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
 	walked, issues := "meaning_"+arm+"_walk", "meaning_"+arm+"_issues"
 	return `meaning_` + arm + `_candidates as (
@@ -834,18 +825,21 @@ func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
 // searchAsOfRowThen is the joins that give a meaning arm's test at the cut a row under the alias
 // as, after the test's read of that row's present row (public.<table>) under the alias present by
 // its key: a cross join for a row the test requires, and, where optional, a left join for one it
-// may lack (a post's issue, a document's). The first joins unchanged once for the present row,
-// under searchAsOfUnchanged's alias: an asof test that no input the row's shadow reads changed
-// after the cut (asof.CommentUnchangedAfter, asof.AskUnchangedAfter, asof.MessageUnchangedAfter,
-// asof.IssueUnchangedAfter). The second gives the row's columns: the present row's where the test
-// holds, and the shadow's at the cut (table, which the store binds to its shadow) where it does
-// not. Each arm of its union is gated by the first join's column alone, which PostgreSQL holds as
-// a one-time filter of that arm, so the shadow is read for a row that changed after the cut and
-// for no other; OFFSET 0 keeps the first join a subquery of its own, so the test is not pulled up
-// into both arms and made twice. Where the present row is missing, as for a comment of no issue,
-// unchanged is null, neither arm answers, and a left join gives the row as null. Every comparison
-// the arm makes with the present row is made either way; only where the row's columns come from
-// moves.
+// may lack. The ask arm's issue is the one such row: an ask of a document has no issue. The first
+// joins unchanged once for the present row, under the alias <as>_unchanged: an asof test that no
+// input the row's shadow reads changed after the cut (asof.CommentUnchangedAfter,
+// asof.AskUnchangedAfter, asof.MessageUnchangedAfter, asof.IssueUnchangedAfter). The second gives
+// the row's columns: the present row's where the test holds, and the shadow's at the cut (table,
+// which the store binds to its shadow) where it does not. Each arm of its union is gated by the
+// first join's column alone, which PostgreSQL holds as a one-time filter of that arm, so the
+// shadow is read for a row that changed after the cut and for no other; OFFSET 0 keeps the first
+// join a subquery of its own, so the test is not pulled up into both arms and made twice. Where
+// the present row is missing, as for the issue of an ask of no issue, unchanged is null, neither
+// arm answers, and the left join gives the row as null. The comment and document arms read their
+// issue after their walk with a cross join (searchAsOfKeptIssues), over the issue columns each
+// kept window carries, and that function's own left join gives a window of no issue a null issue.
+// Every comparison the arm makes with the present row is made either way; only where the row's
+// columns come from moves.
 //
 // columns are the columns the arm reads of the row. Where the test holds, each of them is the same
 // in the present row as in the shadow:
@@ -875,7 +869,8 @@ func searchAsOfRowThen(optional bool, table, present, as, key, unchanged string,
 		now[index] = present + "." + column
 		then[index] = "x." + column
 	}
-	alias, held := searchAsOfUnchanged(as)
+	alias := as + "_unchanged"
+	held := alias + ".unchanged"
 	join, on := "cross join", ""
 	if optional {
 		join, on = "left join", " on true"
@@ -889,40 +884,22 @@ func searchAsOfRowThen(optional bool, table, present, as, key, unchanged string,
                 ) ` + as + on
 }
 
-// searchAsOfUnchanged is the alias of the select that searchAsOfRowThen joins its test of a change
-// under, for the row it gives under the alias as, and column, that select's one column, which
-// holds the test.
-func searchAsOfUnchanged(as string) (alias, column string) {
-	alias = as + "_unchanged"
-	return alias, alias + ".unchanged"
-}
-
 // searchAsOfVersionThen is the lateral select that gives a meaning arm's test at the cut, a
 // timestamptz literal, the body of the version that the post aliased post of kind had at the cut
-// in the keyword table, under the alias v, after searchAsOfRowThen has joined the post and its
-// test of a change (searchAsOfUnchanged). The test compares that body with the present text on
-// either path, as R8 has it.
+// in the keyword table, under the alias v, whether the post changed after the cut or not. The
+// test compares that body with the present text, as R8 has it.
 //
-// Where the post's asof test holds (searchAsOfRowThen), no state event of the post began after
-// the cut, and every event that starts a version of a comment, a message or an ask is one of its
-// state events (textversions' rules), so its newest version is its version at the cut. It reads
-// that version by one probe of search_text_versions_item_start: the versions that started at or
-// before the cut, the one of the highest event_seq first. That is the version at the cut as
-// store.TextVersions.SQL defines it (no later version, in seq order, started at or before the
-// cut), and it is read by the seq and never by started_at: two edits whose transactions overlap
-// commit in seq order, and the later of them can have started first. Where the test does not
-// hold, it reads the version at the cut from text_versions, its row and the anti-join of a later
-// version. Each arm of the union is gated by the test's column alone, as searchAsOfRowThen's
-// arms are, so each window reads one of the two.
+// It reads that version by one probe of search_text_versions_item_start: the post's versions that
+// started at or before the cut, the one of the highest event_seq first. That is the version at the
+// cut as store.TextVersions.SQL defines it, the version that started at or before the cut with no
+// later version, in seq order, that did; the table's key, (kind, id, event_seq), leaves one such
+// version at most. It is read by the seq and never by started_at: two edits whose transactions
+// overlap commit in seq order, and the later of them can have started first.
 func searchAsOfVersionThen(kind, post, cut string) string {
-	_, held := searchAsOfUnchanged(post)
 	return `lateral (
-                  (select n.body from public.search_text_versions n
-                    where ` + held + ` and n.kind = '` + kind + `' and n.id = ` + post + `.id::text and n.started_at <= ` + cut + `
-                    order by n.event_seq desc limit 1)
-                  union all
-                  select tv.body from text_versions tv
-                   where not ` + held + ` and tv.kind = '` + kind + `' and tv.id = ` + post + `.id::text
+                  select n.body from public.search_text_versions n
+                   where n.kind = '` + kind + `' and n.id = ` + post + `.id::text and n.started_at <= ` + cut + `
+                   order by n.event_seq desc limit 1
                 ) v`
 }
 

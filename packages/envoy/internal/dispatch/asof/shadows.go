@@ -140,26 +140,51 @@ const postHistoryMigration = "20261110224508"
 // post's history rows with its edit and delete events from this time on.
 const postHistoryBegan = `(select m.applied_at from public.schema_migrations m where m.version = ` + postHistoryMigration + `)`
 
-// historyEventsCount is the number of the edit and delete events (types, a SQL list) of the post
-// whose row the alias post names that began at or after post_body_history began and that bound
-// holds (a further condition on e, or empty), read from events (public.events, or events, the
-// events shadow under a cut) by the post's id in their payload (events_comment_state,
-// events_message_state). The transaction of each such event wrote one history row, and the rows
-// of a post in edited_at, id order are the rows of those events in their order. An edit's
-// transaction begins before it takes the post's lock, so a row's edited_at does not pair it with
-// its event: two edits can overlap, and the first then writes its row after the second began.
-func historyEventsCount(events, post, types, bound string) string {
-	return `(select count(*) from ` + events + ` e
-		where e.payload->>'id' = ` + post + `.id::text and e.type in ` + types + `
+// historyEventsCount is the number of the edit and delete events (rewrites, a SQL list) of the
+// post whose row the alias post names that began at or after post_body_history began and that
+// bound holds (a further condition on e, or empty), read from events (public.events, or events,
+// the events shadow under a cut) by the post's id in their payload. Its where clause names the
+// post's state types (states, a SQL list that holds rewrites) and the count's filter the edit and
+// delete types, so only the post's own index serves the read (rewriteAfterCut says why). The
+// transaction of each such event wrote one history row, and the rows of a post in edited_at, id
+// order are the rows of those events in their order. An edit's transaction begins before it takes
+// the post's lock, so a row's edited_at does not pair it with its event: two edits can overlap,
+// and the first then writes its row after the second began.
+func historyEventsCount(events, post, states, rewrites, bound string) string {
+	return `(select count(*) filter (where e.type in ` + rewrites + `) from ` + events + ` e
+		where e.payload->>'id' = ` + post + `.id::text and e.type in ` + states + `
 			and e.created_at >= ` + postHistoryBegan + bound + `)`
+}
+
+// rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
+// (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) of the post whose
+// row the alias post names; it answers no row where the post has none. It reads the post's state
+// events after the cut (states, a SQL list that holds rewrites) by the post's id in their payload,
+// in a subquery that OFFSET 0 keeps its own, and tests the type, orders and limits outside it. A
+// read of one post's events by its id takes the post's own index, events_comment_state or
+// events_message_state, whose predicate the state types imply. The edit and delete types imply
+// the predicate of events_post_text_changes too, the index of every post's text changes in event
+// id order. A read that named them beside the order by id and the limit could be planned on that
+// index in id order, testing each event for the post's id and expecting the limit to stop the
+// scan early; for a post with no edit after the cut, that read walks the whole index. Inside the
+// subquery the read names the state types alone, which do not imply that index's predicate.
+func rewriteAfterCut(post, states, rewrites, cut string) string {
+	return `select r.id, r.created_at from (
+			select e.id, e.type, e.created_at from public.events e
+			where e.payload->>'id' = ` + post + `.id::text and e.type in ` + states + `
+				and e.created_at > ` + cut + `
+			offset 0
+		) r
+		where r.type in ` + rewrites + `
+		order by r.id limit 1`
 }
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,
 // the events'. post is the row's alias and column post_body_history's column that names it;
 // newest is the alias of its newest state event at the cut and later the alias of its first
-// edit or delete event after the cut (each with no row when there is none); types are the post's
-// edit and delete types (a SQL list). A post deleted at any time reads with no body (decision
-// 14), as the present read gives it.
+// edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
+// states and rewrites are the post's state types and its edit and delete types (SQL lists). A
+// post deleted at any time reads with no body (decision 14), as the present read gives it.
 //
 //   - No edit or delete after the cut: the row's body.
 //   - The first such event began at or after post_body_history did: the body that event
@@ -169,7 +194,7 @@ func historyEventsCount(events, post, types, bound string) string {
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later, types, cut string) string {
+func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
 			when ` + later + `.id is null then ` + post + `.body
@@ -177,7 +202,7 @@ func postBodyAtCut(post, column, newest, later, types, cut string) string {
 				select h.body from public.post_body_history h
 				where h.` + column + ` = ` + post + `.id
 				order by h.edited_at, h.id
-				offset ` + historyEventsCount("public.events", post, types, " and e.created_at <= "+cut) + ` limit 1), '')
+				offset ` + historyEventsCount("public.events", post, states, rewrites, " and e.created_at <= "+cut) + ` limit 1), '')
 			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
 			else coalesce(` + newest + `.payload->>'body', '')
 		end`
