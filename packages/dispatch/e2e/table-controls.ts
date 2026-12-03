@@ -429,8 +429,9 @@ async function expectPhoneHeight(locator: Locator, where: string): Promise<void>
 }
 
 /** The opened item's own box starts right under the 44 px bar over it (the reading strip, or the
- *  selection bar in its place), within 1 px: nothing stands between them. Its words start inside
- *  the item's own top, which its card draws (`AskCard`), so the box is what the bar holds to. */
+ *  selection bar in its place), within 1 px, and its first words start at most 56 px from the
+ *  window's top (R8): nothing stands between the bar and the item, and the item's own top is
+ *  short. The words are the card's first visible text, its header line above the question. */
 async function expectPhoneItemUnderBar(locator: Locator, where: string): Promise<void> {
   await expect(locator, where).toBeVisible();
   const top = await locator.evaluate((element) => element.getBoundingClientRect().top);
@@ -438,6 +439,7 @@ async function expectPhoneItemUnderBar(locator: Locator, where: string): Promise
     Math.abs(top - PHONE_BAR_HEIGHT),
     `${where}: the item starts at ${top}px`
   ).toBeLessThanOrEqual(1);
+  await expectPhoneWords(locator, where);
 }
 
 const PHONE_SELECTION_BUTTONS = [
@@ -559,8 +561,8 @@ export async function expectPhoneInboxOneRow(
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
-  // The opened question's card (`AskCard`) draws its own header line above the question since
-  // main's one ask card (#6310), so what the bar holds to is the card's box, right under it.
+  // The opened question's card (`AskCard`), whose header line stands above the question: the
+  // card's first words are the item's words.
   const openedItem = view.getByRole("article").first();
   await expect(openedItem).toContainText(scene.question);
   await expectPhoneItemUnderBar(openedItem, `${where}: opened question`);

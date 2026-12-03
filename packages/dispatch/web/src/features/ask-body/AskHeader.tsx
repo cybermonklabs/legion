@@ -506,19 +506,8 @@ const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
  *  its own takes its dot with it rather than leaving it at the end of the line above. */
 const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";
 
-/** The words that can wrap onto a second line inside the first line's end - the asker's name,
- *  and inside `NoTooltips` the time - on lines of their own height, the first of them centred on
- *  the copy control's height (`--copy-box`) as every other part of the line is. */
-const WRAPPING_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
-
-/** What leads the end, on lines of its own text's height, the first of them centred on the copy
- *  control's height: the room above it is the half of that height its line leaves, and the
- *  room under it is not taken, so who asked and when, where they wrap under the kind, start
- *  beside the copy control's lower half. */
-const LEADING_WORDS = "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)]";
-
-/** Each element's classes where something leads the ask body's first line (the kind), by the
- *  element each stands on; the end's own comment in `CardAskHeader` says what the layout is. At
+/** Outside the phone reading view, each element's classes when the kind leads the first line.
+ *  The end's own comment in `CardAskHeader` says what the layout is. At
  *  every width of the body each part of the row takes a line of its own, the end first, above
  *  the question's words, and the label and the copy control are drawn over a room as wide as
  *  they are, floated at the right of the end's first line. Under 20rem the kind and who asked
@@ -531,7 +520,7 @@ const LED = {
     "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:max-w-[calc(100%_-_0.75rem)] @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:min-w-min",
   asker: "grow basis-[min-content]",
   end: "relative block basis-full",
-  kind: "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:float-left @min-[20rem]/ask-body:mr-3 @min-[20rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]",
+  kind: "@max-[20rem]/ask-body:ml-3 @max-[20rem]/ask-body:inline-flex @max-[20rem]/ask-body:align-top @max-[20rem]/ask-body:whitespace-nowrap @min-[20rem]/ask-body:float-left @min-[20rem]/ask-body:mr-3",
   label: "absolute top-0 right-0",
   left: "flow-root @max-[20rem]/ask-body:-ml-3 @max-[20rem]/ask-body:whitespace-normal @max-[20rem]/ask-body:[clip-path:inset(-64px_-64px_-64px_10px)]",
   name: "@max-[20rem]/ask-body:line-clamp-2",
@@ -550,6 +539,55 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
   left: "flex min-w-0 flex-wrap items-start gap-x-3",
   nameAndTime: "@max-[32rem]/ask-body:flex-wrap",
   row: "flex flex-wrap items-baseline justify-end gap-x-3 @max-[32rem]/ask-body:justify-start",
+};
+
+/** The card header's first line, by the part each class stands on, outside the phone reading
+ *  view: every part on a line as tall as the copy control's box (`--copy-box`), and the words
+ *  that can wrap - the asker's name, and inside `NoTooltips` the time - on lines of their own
+ *  text's height, the first of them centred on that box (`wrappingWords`), as the kind is. */
+const CARD_LINE = {
+  controls: "",
+  copy: "shrink-0",
+  kind: "leading-6 mt-[calc((var(--copy-box)_-_1.5rem)/2)] @min-[20rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]",
+  label: "",
+  labelGap: "gap-x-1",
+  led: LED,
+  lineHeight: "leading-(--copy-box)",
+  separator: SEPARATOR,
+  session: "min-h-(--copy-box)",
+  slot: "float-right ml-1 h-(--copy-box)",
+  timeGap: "gap-x-3",
+  wrappingWords: "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]",
+};
+
+/** The same line in the phone reading view, where the item's words start right under the
+ *  view's strip: one 24 px line that never wraps, the asker's name cut before anything else
+ *  gives up width, and every control's 44 px touch box kept below the line. */
+const READING_VIEW_CARD_LINE = {
+  // Keep the controls' touch boxes. The negative margin fits each into the 24 px line,
+  // and bottom padding aligns its content with the line.
+  controls: "[&_:is(button,a)]:-mb-5 [&_:is(button,a)]:pb-5",
+  copy: "shrink-0 -mb-5 pb-5",
+  kind: "leading-6",
+  label: "h-6",
+  labelGap: "gap-x-0.5",
+  led: {
+    ...LED,
+    asked: "ml-1",
+    asker: "min-w-0 grow basis-[min-content]",
+    // Use the gap beside the bullet and the card's right padding for the header.
+    end: "relative -mr-3 -ml-2 block basis-[calc(100%+1.25rem)]",
+    kind: "shrink-0",
+    left: "flex min-w-0 items-start whitespace-nowrap",
+    name: "",
+    nameAndTime: "",
+  },
+  lineHeight: "leading-6",
+  separator: "-ml-1 w-1 shrink-0 text-center",
+  session: "min-h-6 [&>a]:ml-0 [&>[role=img]]:mr-0",
+  slot: "order-last h-6 shrink-0",
+  timeGap: "gap-x-1",
+  wrappingWords: "leading-6",
 };
 
 /**
@@ -579,14 +617,17 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
  * each dot between two parts, carries the mark of the body's words on its own element
  * (`AskHeaderProps.marks`); the line itself carries none.
  *
- * Every part of the end centres the words of its first line on the height of the copy control's
- * box (`--copy-box`, 32 px on a desktop and the 44 px touch box under 1280 px): the label and the
- * copy control stand on a line that tall, who asked and when take it as their own line's height,
- * and the kind leaves above its words half of what it leaves of that height. So the kind, who
- * asked, the time and the label stand on one baseline beside the box: a 24 px line beside a
- * 32 px box put the label's words 4 px under the name's, 10 px beside a 44 px box. Each dot
- * between two parts belongs to the part after it (`SEPARATOR`), so a part that moves to a line
- * of its own never leaves a bare dot behind it or starts its line with one.
+ * Outside the phone reading view, every part of the end centres the words of its first line on
+ * the height of the copy control's box (`--copy-box`, 32 px on a desktop and the 44 px touch box
+ * under 1280 px): the label and the copy control stand on a line that tall, who asked and when
+ * take it as their own line's height, and the kind leaves above its words half of what it leaves
+ * of that height. So the kind, who asked, the time and the label stand on one baseline beside the
+ * box: a 24 px line beside a 32 px box put the label's words 4 px under the name's, 10 px beside
+ * a 44 px box. In the phone reading view (`READING_VIEW_CARD_LINE`) the first line is 24 px tall
+ * and its words take no centring margin, so they start right under the view's strip; each
+ * control there keeps its 44 px touch box below the line through a negative bottom margin. Each
+ * dot between two parts belongs to the part after it (`SEPARATOR`), so a part that moves to a
+ * line of its own never leaves a bare dot behind it or starts its line with one.
  */
 function CardAskHeader({
   agentNames = "live",
@@ -600,16 +641,18 @@ function CardAskHeader({
   tooltips,
 }: PlaceProps): ReactNode {
   const agentText = useAgentText();
+  const line = useContext(ReadingViewSlotsContext) === null ? CARD_LINE : READING_VIEW_CARD_LINE;
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);
-  const separator = <span className={SEPARATOR}>{dot}</span>;
+  const separator = <span className={line.separator}>{dot}</span>;
   // Whether something leads the end: the kind, where a document's ask block does not draw it.
   // Only then do who asked and when take a line of their own under the kind where they do not
-  // fit beside it (the end's own comment below says how), since where nothing leads, who asked
-  // is the end's first part and holds the copy control's line.
+  // fit beside it (the end's own comment below says how) - outside the phone reading view,
+  // which keeps them beside it - since where nothing leads, who asked is the end's first part
+  // and holds the copy control's line.
   const leads = leading !== null && leading !== undefined;
-  const layout = (part: keyof typeof LED) => (leads ? LED[part] : (UNLED[part] ?? ""));
+  const layout = (part: keyof typeof LED) => (leads ? line.led[part] : (UNLED[part] ?? ""));
   // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing. It is
   // one line clamped at its end (`line-clamp-1`) rather than a line that never breaks, so beside
   // the kind it asks for no more than its floor (`min-w-4`, a letter or two and the ellipsis) of
@@ -618,15 +661,15 @@ function CardAskHeader({
   // control over the live link beside it. Where who asked and when stand on a line of their own
   // under the kind, it wraps onto a second line before it is cut (`line-clamp-2`), so a name two
   // lines hold stays whole. Inside `NoTooltips`, where no tooltip gives back what an ellipsis
-  // cut, it is a value that breaks anywhere instead. Either way its lines are the text's own
-  // height and the first of them is centred on the copy control's (`WRAPPING_WORDS`). Each of
-  // its lines starts at the start of the line (`text-start`), as every other text of the header
+  // cut, it is a value that breaks anywhere instead. Its lines are 24 px tall. Outside the
+  // phone reading view, margins centre the first line on the copy box. Each of its lines
+  // starts at the start of the line (`text-start`), as every other text of the header
   // does: the host's control is a button, which centres its words, and a name wrapped inside it
   // stood centred under its first line.
   // The asker's part takes no more of the line than its least, and grows to what it holds
   // (`basis-[min-content]`, `max-w-max`) - where something leads at every width, and where
-  // nothing does under 32rem - so the time moves under it only where even that least and the
-  // time do not fit.
+  // nothing does under 32rem. The phone reading view lets it shrink further (`min-w-0`), so
+  // the time stays beside the name rather than wrapping.
   const askerPart = `max-w-max ${layout("asker")}`;
   const askerName = (name: ReactNode, part = "") =>
     tooltips ? (
@@ -634,14 +677,14 @@ function CardAskHeader({
       // asks the line for the whole name. The clamp draws the same ellipsis as the flex item of
       // the control it stands in.
       <span
-        className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS} ${layout("name")} ${part}`}
+        className={`min-w-4 line-clamp-1 whitespace-normal text-start [overflow-wrap:anywhere] ${line.wrappingWords} ${layout("name")} ${part}`}
         data-ask-asker-name=""
         title={asker?.title ?? ASK_LINE_WORDS.asked}
       >
         {name}
       </span>
     ) : (
-      <span className={`min-w-0 text-start [overflow-wrap:anywhere] ${WRAPPING_WORDS}`}>
+      <span className={`min-w-0 text-start [overflow-wrap:anywhere] ${line.wrappingWords}`}>
         {name}
       </span>
     );
@@ -652,8 +695,8 @@ function CardAskHeader({
   // would drop; inside `NoTooltips` `whitespace-pre-wrap` keeps it too, and lets the name wrap.
   // Outside `NoTooltips` a session's name stands in a box of its own with no `min-w-0`
   // (`AgentName` draws one on its own root), so the control and the live link keep the least
-  // they take, side by side. That root is the copy control's height, and centres the control,
-  // the state mark and the live link on it.
+  // they take, side by side. That root centres the control, state mark and live link on the
+  // header line.
   const sessionName = (name: ReactNode) =>
     tooltips ? <span className={`flex items-center ${askerPart}`}>{name}</span> : name;
   const named =
@@ -672,7 +715,7 @@ function CardAskHeader({
           ? sessionName(
               <AgentName
                 actor={session}
-                className={`flex min-h-(--copy-box) min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
+                className={`flex ${line.session} min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
                 control={(name) => control(askerName(name))}
                 kind="control"
               />
@@ -686,20 +729,20 @@ function CardAskHeader({
   // over the question's words where the row draws them: the row wraps at every width, and the
   // line is out of the layout while it is empty, so the row's other lines are the ones it draws
   // without them.
-  const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1 basis-full");
+  const { copy, failureLine } = useCopyControl(facts, line.copy, "mt-1 basis-full");
   return (
     <div className={layout("row")} data-ask-card-row="" {...facts.attributes}>
       {/* The end is two parts: what leads and who asked and when, and the label with the copy
           control, which holds the end of the first line at every width. So the copy control is
           on the line of the kind and who asked wherever the header is drawn, and the label never
-          pushes it down. Its gaps are 4 px, 12 px where a dot stands in them, and the label's
-          padding 4 px, so a margin card's 297 px holds the whole line with any time its short
-          form says in its first year ("45m ago", "23h ago", "1d ago", "1mo ago"). Who asked and
-          when are laid out from the least they take (`basis-[min-content]`) and grown to what
-          they hold (`max-w-max`): the asker's name gives up width first, down to its floor, and
-          only then does the time move under the name. The asker's part has no `min-w-0`: it
-          never shrinks below what its name's floor, its control and its live link take, so none
-          of them is drawn over another.
+          pushes it down. Outside the phone reading view the gaps are 4 px, 12 px where a dot
+          stands in them, and the label has 4 px of padding. A margin card's 297 px holds any
+          time its short form says in the first year ("45m ago", "23h ago", "1d ago", "1mo ago").
+          Who asked and when are laid out from the least they take (`basis-[min-content]`)
+          and grown to what they hold (`max-w-max`): the asker's name gives up width first,
+          down to its floor. Only then can the time move under the name outside the phone
+          reading view. The asker's part there has no `min-w-0`: it never shrinks below what
+          its name's floor, its control and its live link take, so none overlap.
 
           Where something leads, the end is the row's first line at every width of the body
           (`basis-full`), and the question's words stand under it across the row's whole width
@@ -707,6 +750,10 @@ function CardAskHeader({
           are drawn over an empty box at the right of the end's first line, as wide as they are
           (`aria-hidden`, its words drawn by CSS and hidden; the label and the copy control
           `absolute` over it), one line tall, so the line under it is the header's whole width.
+          In the phone reading view, the space for the label and copy control is a flex item
+          after the kind, asker and time. The name truncates without moving to a second line.
+          Elsewhere the space is a float, and the kind and asker can wrap as described below.
+
           From 20rem the kind floats at the left of the first line, one line tall, and who asked
           and when are one block between the kind and that box, which takes the width they leave
           it. It is no narrower than the least it takes (`min-w-min`), so where that least does
@@ -731,15 +778,15 @@ function CardAskHeader({
           (`max-w-[75%]`), and under 32rem it takes the row's width, the label following who
           asked and when where they fit beside it (`justify-start`).
 
-          20rem is the one width for both, and each side of it is a measure. Under it a phone's
-          44 px touch boxes leave a short name no room beside the kind, the label and the copy
-          control on the line the asker's name gives up width on: an iPhone 13's Inbox card,
-          310 px of body, cut "Planner" to 29 of its 45 px there. The margin card's body, 323 px
-          at every window from 1280 px, stands above it, where the desktop's boxes hold the
-          whole line. The order a screen reader reads is the page's: the kind, who asked, when,
-          the label, the copy control, then the question's words. */}
+          Outside the phone reading view, 20rem is the one width for both, and each side of it
+          is a measure. Under it a phone's 44 px touch boxes leave a short name no room beside
+          the kind, the label and the copy control on the line the asker's name gives up width
+          on: an iPhone 13's Inbox card, 310 px of body, cut "Planner" to 29 of its 45 px there.
+          The margin card's body, 323 px at every window from 1280 px, stands above it, where the
+          desktop's boxes hold the whole line. The order a screen reader reads is the page's: the
+          kind, who asked, when, the label, the copy control, then the question's words. */}
       <div
-        className={`min-w-0 text-xs leading-(--copy-box) ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
+        className={`min-w-0 text-xs ${line.lineHeight} ${layout("end")} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
       >
         <span className={`${CLIPPED_START} ${layout("left")}`}>
@@ -751,7 +798,7 @@ function CardAskHeader({
             // CSS's, so it holds no text of its own to read or to find.
             <span
               aria-hidden="true"
-              className="invisible float-right ml-1 flex h-(--copy-box) items-center gap-x-1"
+              className={`invisible flex items-center ${line.labelGap} ${line.slot}`}
             >
               {label === null ? null : (
                 <>
@@ -766,24 +813,24 @@ function CardAskHeader({
             </span>
           ) : null}
           {leads ? (
-            <span className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind}`}>
+            <span className={`flex flex-wrap items-center gap-x-1 ${line.kind} ${layout("kind")}`}>
               {leading}
             </span>
           ) : null}
           {!facts.provenance || ask === undefined ? null : (
             <span
-              className={`flex min-w-0 items-start ${tooltips ? "max-w-max grow basis-[min-content]" : ""} ${layout("asked")}`}
+              className={`flex min-w-0 items-start ${tooltips ? "max-w-max grow basis-[min-content]" : ""} ${layout("asked")} ${line.controls}`}
               data-ask-card-asked=""
             >
               {leads ? separator : null}
               {/* Outside `NoTooltips` the asker's name and the time stand centred on each other:
                   where the name wraps onto two lines, on a line of its own under the kind, the
                   time stands beside both lines, as `main`'s card draws it (`e2e/inbox.e2e.ts`'s
-                  "an ask card's time stays with its author"). On one line both are the copy
-                  control's height, so the two alignments draw the same. Inside it the time is a
-                  value that wraps, so each stands at the top of its own first line. */}
+                  "an ask card's time stays with its author"). On one line both take the header
+                  line's height. Inside `NoTooltips` the time is a value that wraps, so each
+                  stands at the top of its own first line. */}
               <span
-                className={`flex min-w-0 grow gap-x-3 ${CLIPPED_START} ${tooltips ? `items-center ${layout("nameAndTime")}` : "items-start"}`}
+                className={`flex min-w-0 grow ${line.timeGap} ${CLIPPED_START} ${tooltips ? `items-center ${layout("nameAndTime")}` : "items-start"}`}
               >
                 {named}
                 {/* The time and the dot before it go together: where the time moves under the
@@ -795,7 +842,7 @@ function CardAskHeader({
                   {tooltips ? (
                     <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
                   ) : (
-                    <Timestamp at={ask.created_at} className={WRAPPING_WORDS} />
+                    <Timestamp at={ask.created_at} className={line.wrappingWords} />
                   )}
                 </span>
               </span>
@@ -803,7 +850,9 @@ function CardAskHeader({
           )}
         </span>
         {!labelled ? null : (
-          <span className={`flex shrink-0 items-center gap-x-1 ${layout("label")}`}>
+          <span
+            className={`flex shrink-0 items-center ${line.labelGap} ${line.label} ${layout("label")}`}
+          >
             {label === null ? null : (
               <>
                 {dot}
