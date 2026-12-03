@@ -3,6 +3,11 @@
 # Sourced by share-volumes-kind.sh, shared-clone-kind.sh, issue-pod-start-kind.sh and
 # multi-repo-acceptance.sh.
 #
+# These programs are for a gVisor issue pod's roles alone: role_shim_sh finds a role's shim as a
+# child of its PID namespace's PID 1 (PPid 1), and role_enter_sh enters role-init's PID namespace.
+# A microVM pod's role-init has no PID namespace of its own: it runs in the container's, as the
+# child subreaper of the role's processes, so neither finds a role there. No e2e runs a microVM pod.
+#
 # An issue pod has one container, `roles`, whose PID 1 is the launcher of every role; each role's
 # generation runs in Linux user, mount, PID and IPC namespaces of its own, whose init is that
 # generation's `legion launcher role-init --role <role> …` (internal/launcher/roleinit.go), which

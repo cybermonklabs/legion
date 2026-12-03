@@ -150,9 +150,10 @@ def gate(filter, job, runs=(), reads=(), step="", exact=(), workflow=""):
     job_file names, where the steps it runs are, and its own file of .github/ci-gates, which its
     filter is computed from (ci_filter_sources.load_gate_files adds that one). The first two are
     appended here rather than written out on each gate, so a gate's own `reads` say only what is
-    its own. The gates that name a file - docs, dispatch_browser and dispatch_browser_pr, whose
-    called workflows carry job ids of their own - declare what they read themselves, CI_SELF among
-    it."""
+    its own. The eight gates that name a file - docs, dispatch_browser and dispatch_browser_pr,
+    and the five whose jobs run in legs (daemon_go_tests, envoy_go, envoy_go_race,
+    envoy_go_race_api and envoy_go_race_docs), whose called workflows carry job ids of their
+    own - declare what they read themselves, CI_SELF among it."""
     if not workflow:
         reads = list(reads) + CI_SELF + job_self(job)
     return gate_in(filter, job, runs, reads, step, exact, workflow or job_file(job))
@@ -169,7 +170,6 @@ def step_run(job, step, text, workdir, pkgs, workflow="", **options):
 
 
 def script_run(source, text, started_by, workdir, pkgs, **options):
-    """A go command a script starts, pinned to the script and its text."""
     return run(workdir, pkgs, f"{source} ({started_by}): {text}", source=source, text=text, **options)
 
 
@@ -217,8 +217,6 @@ def darwin_vet(job, step, workdir):
 
 
 def darwin_vet_reads(job, step, workdir):
-    """What darwin_vet's step reads beside its go command's closure: the script that prints its
-    tag sets, and the .go files whose build constraints that script reads."""
     return reads(
         (BUILD_TAGS, f"{at(job, step)} runs it for the vet's tag sets"),
         (f"{workdir}/**/*.go", f"{at(job, step)}: {BUILD_TAGS} reads the build constraint of each"),
@@ -323,7 +321,6 @@ def envoy_import_closure(*directories):
 
 # ---------------------------------------------------------------- shared step reads
 def root_workspaces():
-    """Every workspace the root manifest's `workspaces` lists, relative to the repository root."""
     return [workspace.removesuffix("/") for workspace in targets("package.json", "workspaces")]
 
 
@@ -372,8 +369,6 @@ BUN_TEST_RECORD = ".github/scripts/bun_test_record.py"
 
 
 def bun_test_step(job, step, workflow=""):
-    """What `step`, a bun test step of `job`, reads to run its bun test: the wrapper and the
-    record's module it imports."""
     return reads(
         (BUN_TEST_WRAPPER, f"{at(job, step, workflow)} runs its bun test under it, which writes the report"),
         (BUN_TEST_RECORD, f"{BUN_TEST_WRAPPER} imports the record's names and its rule from it"),
@@ -501,8 +496,9 @@ TEST_FIXTURES_SRC = "packages/test-fixtures/src/**"
 # The test job's run of the live proofs' libraries, cited by its step id: the root package.json's
 # test:e2e-lib (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), which every runner
 # uses, under bun_test_run.py, which keeps its JUnit report. It leaves out
-# scripts/e2e/lib/nats-image.test.ts, whose one run is lint's (no filter gates lint), so the
-# natsfloor build that file starts is no read of this job.
+# scripts/e2e/lib/nats-image.test.ts and scripts/e2e/lib/worker-tar.test.ts: lint runs both on
+# every run (no filter gates lint), so the natsfloor build nats-image.test.ts starts is not a
+# read of this job.
 E2E_LIB_TESTS = "e2e-lib-tests"
 
 
@@ -886,15 +882,11 @@ CEILING_GO_RUN = 'server=$(cd -- "$repo_root/packages/envoy" && go run ./interna
 
 
 def ceiling_run(job, workflow=""):
-    """The go run pg-connection-ceiling.sh starts in `job`'s ceiling step, in `workflow` when the
-    job's steps are not in its own called file (daemon-go-race's, in ci-job-daemon-go.yaml;
-    dispatch-two-builds-same's, in ci-job-dispatch-two-builds.yaml)."""
     return script_run(CEILING, CEILING_GO_RUN, f"run by {at(job, CEILING_STEP, workflow)}", ENVOY,
                       ["./internal/dispatch/store/cmd/connections"], mode="build")
 
 
 def ceiling_reads(job, workflow=""):
-    """pg-connection-ceiling.sh itself, which `job`'s ceiling step runs."""
     return reads((CEILING, f"{at(job, CEILING_STEP, workflow)} runs it"))
 
 
@@ -926,16 +918,19 @@ FORCED_ORDER_GO_TEST = (
     "-run '^TestForcedOrder' \"$@\"")
 # The envoy steps, one per key, each with the packages it runs: one on the nats-server the
 # workspace links ("", no -server, so a go.mod that moves to a version with no hooks fails the
-# step), and one on 2.10.29. cmd/listener's forced-order row holds a point v2.10.29 has not
+# step), one on 2.15.3, which the clustered hub runs, and one on 2.10.29. cmd/listener's
+# forced-order row holds dedupe.reset, which v2.15.1 and v2.15.3 hook and v2.10.29 has not
 # (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
 # cannot happen there), where it would skip, and a package whose every forced-order test skipped
-# fails forced-order.sh, so that package runs on the linked server alone.
+# fails forced-order.sh. So that package runs on the linked server and on 2.15.3, not on 2.10.29.
 ENVOY_FORCED_ORDER_PKGS = {
     "": ["./internal/testnats/hooktest/", "./cmd/listener/"],
+    "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/"],
 }
-DAEMON_FORCED_ORDER_STEP = "Forced-order tests of the daemon on the hooked nats-server the module links"
-DAEMON_FORCED_ORDER_PKGS = ["./internal/testnats/"]
+# The daemon steps: one on the linked version and one on 2.15.3, which the clustered hub runs; the
+# daemon refuses 2.10.29 (natsversion.Refusal).
+DAEMON_FORCED_ORDER_PKGS = {"": ["./internal/testnats/"], "2.15.3": ["./internal/testnats/"]}
 # The harness runs nine cases before envoy-go-race's forced-order steps: five refusals, a summary
 # case, and three interleaved streams. The summary case runs go test -race in a temporary module
 # against hooked nats-server v2.15.1 and checks that the log has no gotestsum summary.
@@ -945,11 +940,10 @@ ENVOY_FORCED_ORDER_TEST_STEP = "Test forced-order.sh's refusals"
 ENVOY_FORCED_ORDER_TEST_PKGS = ["./internal/testnats/hooktest/skiponly/"]
 
 
-def envoy_forced_order_step(server):
-    """The envoy-go-race step that runs the forced-order tests on nats-server `server`, or, for "",
-    on the version the workspace links."""
-    return f"Forced-order tests on the hooked nats-server v{server}" if server else \
-        "Forced-order tests on the hooked nats-server the module links"
+def forced_order_step(server, of=""):
+    """The step that runs the forced-order tests on nats-server `server`, or, for "", on the
+    version the workspace links: envoy-go-race's, or daemon-go's with `of` "of the daemon "."""
+    return f"Forced-order tests {of}on the hooked nats-server " + (f"v{server}" if server else "the module links")
 
 
 def forced_order_run(job, step, workdir, pkgs, workflow=""):
@@ -961,9 +955,17 @@ def forced_order_run(job, step, workdir, pkgs, workflow=""):
 
 
 def forced_order_reads(job, step, workflow=""):
-    """forced-order.sh itself and the hooks it applies, which `job`'s `step` reads."""
     return reads((FORCED_ORDER, f"{at(job, step, workflow)} runs it"),
                  (FORCED_ORDER_HOOKS, f"{FORCED_ORDER}, run by {at(job, step, workflow)}, patches nats-server with them"))
+
+
+def forced_order_steps(job, pkgs_by_server, workdir, of="", workflow=""):
+    """The runs and the reads of `job`'s forced-order steps, one per nats-server key of
+    `pkgs_by_server` (forced_order_step, with `of`), each over that key's packages of the module
+    at `workdir`, in `workflow` when the job's steps are not in its own called file."""
+    steps = {forced_order_step(server, of): pkgs for server, pkgs in pkgs_by_server.items()}
+    return ([forced_order_run(job, step, workdir, pkgs, workflow) for step, pkgs in steps.items()],
+            [read for step in steps for read in forced_order_reads(job, step, workflow)])
 
 
 def two_builds_go_step():
@@ -976,8 +978,6 @@ def two_builds_go_step():
 
 
 def two_builds_same_step():
-    """The same-build job's Go step, pinned whole for the Go step's reason, in both of the Go
-    step's gates for the same reason."""
     return pinned_step(TWO_BUILDS_SAME_JOB, TWO_BUILDS_SAME_STEP, ENVOY, TWO_BUILDS_SCRIPT, [
         (ENVOY, ["./cmd/dispatch"], "go test -tags twobuild ./cmd/dispatch", {"tags": "twobuild"}),
     ], workflow=job_file(TWO_BUILDS_JOB))
@@ -1224,9 +1224,9 @@ DAEMON_PLAIN_STEP = "Test the Go daemon"
 # `go list ./...`: every package of the module in exactly one leg, or in `elsewhere`, the text
 # checks. The legs of a kind are one matrix job of ci-job-daemon-go.yaml, daemon-go-legs for the
 # plain step and daemon-go-race-legs for the race step, every leg with that step's one text, so
-# the mode (-race, -skip, -timeout) is the step's and no leg's own. The jobs daemon-go and
-# daemon-go-race keep the check-run names the steps had before, and pass only when every leg of
-# their kind passed.
+# the mode (-race, -skip, -timeout) is the step's and no leg's own. DAEMON_PLAIN_JOB and
+# DAEMON_RACE_JOB name the two kinds' keys in go-legs.yaml; ci-ok reads every leg through
+# ci.yaml's daemon-go.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 DAEMON_PLAIN_JOB = "daemon-go"
 DAEMON_RACE_JOB = "daemon-go-race"
@@ -1633,16 +1633,12 @@ hold_supervise_table_tests()
 # so a package added to the lane reaches all of them or the check goes red. internal/dispatch/pmdoc
 # is not in the lane: it runs plain only.
 class RacePackage(NamedTuple):
-    """A package of the lane, named under packages/envoy. A `tree` package is the one a step names
-    as `./<name>/...`, that directory and every package under it; any other is `./<name>/`, the
-    package alone."""
 
     name: str
     tree: bool = False
 
 
 class RaceJob(NamedTuple):
-    """One job of the lane: the ci.yaml job, its race step's name and -timeout, and its packages."""
 
     job: str
     step: str
@@ -1666,7 +1662,6 @@ RACE_JOBS = {job.job: job for job in ENVOY_RACE_LANE}
 
 
 def race_pkgs(job):
-    """The package arguments of a race job's step, in the order it names them."""
     return [f"./{p.name}/..." if p.tree else f"./{p.name}/" for p in job.packages]
 
 
@@ -1852,9 +1847,8 @@ hold_database_skips_packages()
 # runner nothing else loads; envoy-go-race-impossible the rest of the plain run the race build
 # cannot make; envoy-go-skips the skip counter's test, the store-form count and the two vets; and
 # envoy-go-natslive the container-backed matrix, the integration suite and the callout check. The
-# race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. The jobs envoy-go and
-# envoy-go-race keep the check-run names the one jobs had before, and pass only when every job
-# they wait for passed.
+# race step's legs are envoy-go-race-legs, of ci-job-envoy-go-race.yaml. ci-ok reads the jobs of
+# each file through ci.yaml's envoy-go and envoy-go-race, which call them.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 ENVOY_PLAIN_JOB = "envoy-go"
 ENVOY_RACE_JOB = "envoy-go-race"
@@ -1873,15 +1867,10 @@ UNIT_TEST_STEP = "Unit test envoy Go package"
 
 
 def within(package, lane_package):
-    """Whether a package (a directory under packages/envoy) is a race lane package: that package,
-    or for a tree any package under it."""
     return package == lane_package.name or (lane_package.tree and package.startswith(f"{lane_package.name}/"))
 
 
 def database_skips_table():
-    """The packages whose skips the unit legs count, as directories under packages/envoy: the
-    broker's command, DATABASE_SKIPS_PACKAGES and every directory of the broker's tree that holds a
-    .go file, less DATABASE_SKIPS_RACE_ONLY's, which database-skips.sh's DEFAULT_EXCEPT takes out."""
     found = [DATABASE_SKIPS_COMMAND] + DATABASE_SKIPS_PACKAGES
     for current, subdirs, names in os.walk(Path(ENVOY) / DATABASE_SKIPS_TREE):
         subdirs[:] = sorted(s for s in subdirs if not go_skips_dir(Path(current), s))
@@ -2356,12 +2345,10 @@ BY_NAME_TESTS = {**TEXT_CHECK_TESTS, **CLAIM_MODEL_TESTS}
 
 
 def by_name_list(path: Path) -> str:
-    """The name of the list of BY_NAME_TESTS that holds `path`'s row."""
     return "CLAIM_MODEL_TESTS" if path.as_posix() in CLAIM_MODEL_TESTS else "TEXT_CHECK_TESTS"
 
 
 def by_name_job(path: Path) -> str:
-    """The job that runs the tests of `path`'s BY_NAME_TESTS row by name."""
     return "the envoy-go-claim-model job" if path.as_posix() in CLAIM_MODEL_TESTS else "the text-check job"
 
 
@@ -2398,8 +2385,6 @@ PG_STAT_STATEMENTS_URL = "postgres://postgres:ci@localhost:5433/postgres?sslmode
 
 
 def pg_stat_statements_packages() -> dict:
-    """PG_STAT_STATEMENTS_TESTS by package, as race_impossible_tests() keys a package: its
-    directory under packages/envoy, and the names of its tests the row of each of its files holds."""
     packages = {}
     for path, names in PG_STAT_STATEMENTS_TESTS.items():
         under = Path(path).parent.relative_to(ENVOY).as_posix()
@@ -2453,7 +2438,7 @@ def race_impossible_tests_of(path: Path) -> set:
     tests = [] if constraint == "race" else [(m.start(), m.group(1)) for m in GO_TEST_FUNC.finditer(code)
                                              if m.group(1) != "TestMain"]
     names = {name for _, name in tests} if constraint == "!race" else set()
-    enclosing = dict(tests)  # the start of a top-level test -> its name
+    enclosing = dict(tests)
     spans = go_top_level_spans(code, path)
     # Each declaration's own line, read from the declaration rather than from the use, so a file
     # that declares the constant and also reads it in a test has that read attributed, not passed
@@ -2551,7 +2536,8 @@ def race_impossible_script(packages, preloaded=None) -> str:
 # the thread clocks those gaps come from; the API's 200 ms bound on the issue list
 # (TestAPriorityListAnswersWithinItsBoundOnEveryPlan); and the auth service's restart storm, whose
 # five hundred connections must all be admitted within the callout's deadline. The rest, the bus's
-# allocation count, the priorities read's tests (PG_STAT_STATEMENTS_TESTS) and the documents
+# allocation count, the priorities read's tests (PG_STAT_STATEMENTS_TESTS), the API's two counts
+# of the work of the walks of the list of terms (spec_form_terms_work_test.go) and the documents
 # package's memory bounds and render storms, measure no time and run in envoy-go-race-impossible,
 # those on the Postgres that job's step before this one starts (PG_STAT_STATEMENTS_STEP).
 RACE_IMPOSSIBLE_STEP = "Test what the race build cannot run at all or at full size"
@@ -2565,8 +2551,6 @@ RACE_IMPOSSIBLE_ALONE_TESTS = {
 
 
 def race_impossible_alone(under, name):
-    """Whether a test of the plain run the race build cannot make runs alone (the step's comment
-    above says which and why)."""
     return (name.startswith(RACE_IMPOSSIBLE_ALONE_PREFIX) or under in RACE_IMPOSSIBLE_ALONE_PACKAGES
             or name in RACE_IMPOSSIBLE_ALONE_TESTS.get(under, ()))
 
@@ -2591,8 +2575,6 @@ RACE_IMPOSSIBLE_ALONE_SCRIPT = race_impossible_script(RACE_IMPOSSIBLE_ALONE_RUN)
 
 
 def daemon_race_packages() -> list:
-    """daemon-go's race step's packages (DAEMON_RACE_PACKAGES), in its order, as
-    race_impossible_tests() reads them: each (path under DAEMON, directory)."""
     found = []
     for under in DAEMON_RACE_PACKAGES:
         directory = Path(DAEMON) / under
@@ -2768,6 +2750,22 @@ SCAN_TESTS_STEP = "Scan tests of approve-check's session (bun; a stand-in Dispat
 # The step that waits for the script harnesses a job queued through .github/scripts/harness-pool.sh
 # and is the verdict on them; envoy-go-checks, the test job and envoy-session-stall each have one.
 HARNESS_POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+# The two steps that open and close a job's CPU record, in each Go job of ENVOY_GO_FILE and in
+# envoy-go-checks (.github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary).
+GO_CPU_START = "Record the runner's facts and start its CPU sample"
+GO_CPU_REPORT = "Report the CPU time of each test binary"
+
+
+def go_cpu_reads(job, workflow=""):
+    """The CPU record's two actions, and the script both run, in `job`'s two steps of them."""
+    start, report = at(job, GO_CPU_START, workflow), at(job, GO_CPU_REPORT, workflow)
+    return reads(
+        (".github/actions/go-cpu-start/**", start),
+        (".github/actions/go-cpu-report/**", report),
+        (".github/scripts/go-cpu-runner.py", f"{start} and {report} run it through their actions"),
+    )
+
+
 # The check that no migration a database may have run is edited without its replaces line: a
 # script that builds the command with `go build` and runs the binary, so pinned whole, and the Run
 # stands for the command it compiles. EDITED_MIGRATIONS_BASE, which the step runs first, picks the
@@ -2871,6 +2869,7 @@ GUIDE_LAYOUT_READS = reads(
     ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
     ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the root guide, the contributing guide, the e2e README and the Kubernetes doc keep the layout` and `scripts/semantic-line-breaks.guides.test.ts#GUIDES` runs the checker over GUIDES"),
+    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
     ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
     ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
 )
@@ -3075,14 +3074,10 @@ def browser_gate(filter, job):
 
 # ---------------------------------------------------------------- the gates and the rules
 def with_reads(gate_, extra):
-    """`gate_` reading `extra` too: how a file of .github/ci-gates adds reads after its gate."""
     return dataclasses.replace(gate_, reads=tuple(gate_.reads) + tuple(extra))
 
 
 def refgen_api_reads(why):
-    """The non-test .go files of every package broker-refgen's readAPI and apiPage can parse
-    (REFGEN_API), read when the table is: a route that names one more package's error or type is
-    read with no edit anywhere."""
     return [Read(path, why) for directory in REFGEN_API for path in files_but_tests(directory)]
 
 

@@ -404,12 +404,12 @@ func forkBundle(t *testing.T, dflt string, owners ...string) (root, defaultDir s
 	return root, ghconfig.Dir(root, dflt)
 }
 
-// forkReadFixture is the absolute path of testdata/fork-read/<name>: one of GitHub's own answers
-// to `GET /repos/<owner>/<name>`, as `curl --include` prints it, with the outside names replaced
-// (that directory's README names each capture).
+// forkReadFixture is the absolute path of ../../internal/leakguard/testdata/fork-read/<name>.
+// The directory's README describes each capture of GitHub's `GET /repos/<owner>/<name>` answer
+// as `curl --include` prints it, with the outside names replaced.
 func forkReadFixture(t *testing.T, name string) string {
 	t.Helper()
-	path, err := filepath.Abs(filepath.Join("testdata", "fork-read", name))
+	path, err := filepath.Abs(filepath.Join("..", "..", "internal", "leakguard", "testdata", "fork-read", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -596,10 +596,10 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 		// root is the bundle, configDir the directory of it GH_CONFIG_DIR names, and readToken
 		// that directory's token, the one the fake GitHub takes.
 		root, configDir, readToken string
-		path                       string // the path git asks for
-		answer                     string // the file the fake GitHub prints
-		viaGh                      bool   // asked through `legion gh auth git-credential get`
-		token                      string // the token answered
+		path                       string
+		answer                     string
+		viaGh                      bool
+		token                      string
 	}{
 		{
 			name: "a fork of a served repository", root: root, configDir: acme, readToken: "ghs_acme_write",
@@ -796,10 +796,9 @@ func TestGitCredentialsForkReadLeavesTheAirlocksProxyOut(t *testing.T) {
 // https_proxy that name the airlock, where GH_CONFIG_DIR's token is such a placeholder, the fork
 // read (leakguard.DirectoryToken) sends it to curl, which keeps both proxies, the caller's
 // ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which curl verifies the
-// airlock; it keeps no other trust store and no TLS key log. Where that token is no placeholder,
-// curl keeps neither the airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE. Both keep NO_PROXY and
-// no_proxy as they are, and the helper answers the fork's parent's token, acme's, here
-// GH_CONFIG_DIR's own directory.
+// airlock; it keeps no TLS key log. Where that token is no placeholder, curl keeps neither the
+// airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE. Both keep NO_PROXY and no_proxy as they are,
+// and the helper answers the fork's parent's token, acme's, here GH_CONFIG_DIR's own directory.
 func TestGitCredentialsForkReadKeepsTheAirlockAndItsBundleForAPlaceholderToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"

@@ -401,7 +401,7 @@ unset -f kill
 echo "stopped: $g" $kids
 if [ -s "$scratch/kills" ]; then echo "the record: holds the right parent's stop"; else echo "the record: empty after the right parent's stop"; fi
 [ "$(proc_parent $$) $(proc_group $$)" = "$PPID $leader" ] && echo "proc_parent and proc_group: this shell's" || echo "proc_parent and proc_group: $(proc_parent $$) $(proc_group $$)"
-echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)]"
+echo "a pid that runs nothing: [$(proc_parent 999999999)$(proc_group 999999999)$(proc_children 999999999)$(proc_describe 999999999)]"
 calls=$(cat "$scratch/calls" 2>/dev/null || :)
 echo "calls: [\${calls//$'\\n'/;}]"
 `);
@@ -447,6 +447,7 @@ strace -f -qq -z -y -e trace=openat,getdents64 -e signal=none -o "$scratch/trace
   proc_parent "$g" >/dev/null
   proc_group "$g" >/dev/null
   proc_children "$g" >/dev/null
+  proc_describe "$g" "$@" 999999999 >/dev/null
   signalable "$g"
   stop_tree "$g" "$asker"' traced "$root" "$g" $$ $kids || st=$?
 { wait "$g"; } 2>/dev/null || :
@@ -469,11 +470,18 @@ echo "scratch: $scratch"
       const others = [
         ...new Set(paths.flatMap((p) => /^\/proc\/(\d+)(\/|$)/.exec(p)?.[1] ?? [])),
       ].filter((pid) => !asked.includes(pid));
-      const globals = paths.filter((p) => !/^\/proc\/\d+\//.test(p) && p !== "/proc/self/maps");
+      const globals = paths.filter(
+        (p) => !/^\/proc\/\d+\//.test(p) && p !== "/proc/stat" && p !== "/proc/self/maps"
+      );
       const listed = [
         ...new Set([...trace.matchAll(/getdents64\(\d+<([^>]*)>/g)].map((m) => m[1] ?? "")),
       ].filter((p) => !asked.some((pid) => p === `/proc/${pid}/task`));
-      expect({ others, globals, listed }).toEqual({ others: [], globals: [], listed: [] });
+      expect({ others, globals, listed, readsStat: paths.includes("/proc/stat") }).toEqual({
+        others: [],
+        globals: [],
+        listed: [],
+        readsStat: true,
+      });
       for (const pid of asked.slice(0, 3)) {
         await untilGone(Number(pid), "a process of the tree the traced shell stopped", waits.end());
       }

@@ -27,6 +27,12 @@ import (
 // OutboxKind names one durable side effect.
 type OutboxKind string
 
+// The kinds the outbox's rows carry. The store holds each in the table outbox_kinds, which the
+// outbox's foreign key refers to, so a row of a kind the table does not hold is refused (store
+// migration 20261203030347_outbox_kinds). A new kind's payload type and that type's OutboxKind
+// method go in a file of their own, record/outbox_<kind>.go, rather than after the last type of
+// this file, and its migration inserts its one row into outbox_kinds and rewrites no list. Its
+// constant, its lane's line in laneKinds and its decode case still join the lists in this file.
 const (
 	OutboxKindDispatchStatus   OutboxKind = "dispatch_status"
 	OutboxKindDispatchMessage  OutboxKind = "dispatch_message"
@@ -38,6 +44,7 @@ const (
 	OutboxKindIssueSuspend     OutboxKind = "issue_suspend"
 	OutboxKindWorkspaceRemove  OutboxKind = "workspace_remove"
 	OutboxKindIssueBranch      OutboxKind = "issue_branch"
+	OutboxKindTaskBranch       OutboxKind = "task_branch"
 	OutboxKindCheckWake        OutboxKind = "check_wake"
 	OutboxKindCheckLook        OutboxKind = "check_look"
 	OutboxKindCheckBound       OutboxKind = "check_bound"
@@ -55,10 +62,11 @@ const (
 	// migration of the outbox's kind check and no row left that one release cannot run.
 	OutboxKindIssueBundle  OutboxKind = "issue_bundle"
 	OutboxKindIssueRelease OutboxKind = "issue_release"
-	// OutboxKindGatedStepsPublish is the one kind whose row belongs to no issue: its issue column
-	// holds the bare project key (GatedStepsPublish).
+	// OutboxKindGatedStepsPublish uses the bare project key in the issue column (GatedStepsPublish).
 	OutboxKindGatedStepsPublish OutboxKind = "gated_steps_publish"
-	OutboxKindClaimRelease      OutboxKind = "claim_release"
+	// OutboxKindProjectControllerPublish also uses the bare project key (ProjectControllerPublish).
+	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
+	OutboxKindClaimRelease             OutboxKind = "claim_release"
 	// OutboxKindDesignGatesPublish publishes one issue's design-gate documents onto its Dispatch
 	// row (DesignGatesPublish). Unlike the gated_steps_publish above it, this row's issue column
 	// is an issue key like every other kind's.
@@ -178,8 +186,8 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
+	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges},
@@ -1365,7 +1373,15 @@ type SuperviseRequest struct {
 	Op   SuperviseOp `json:"op"`
 	Tree string      `json:"tree"`
 	Role claim.Role  `json:"role"`
-	Task string      `json:"task,omitempty"`
+	// Claim is the claim the request stands for where its producer names one that is not Role's
+	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
+	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
+	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
+	// key, and with no plan that names a key no row carries one. The executor of this release
+	// reads Role alone, and acts on that role's own token. A release before this field refuses a
+	// row that carries it (DisallowUnknownFields).
+	Claim claim.Token `json:"claim,omitempty"`
+	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them
@@ -1481,9 +1497,12 @@ type SuperviseRequest struct {
 	// RoundNamed is the typed fact that Task ends with the daemon's two sentences of the reviewer's
 	// review round (reviewround.Sentences). The queue sets it on each start of the reviewer that
 	// carries a task, once it has named that task (workflow's queuedRow, namingTheReviewRound), and
-	// three starts set it before the queue, since what they send is the task enter stored with the
-	// sentences already in it (workflow's startMarks.stored), so the queue adds none. The outbox's
-	// start carries it into the claim's delivery (supervise.RequestDeliver.RoundNamed), and the one
+	// the starts whose task holds the sentences already set it before the queue, so the queue adds
+	// none: the three that send the task enter stored with the sentences in it (workflow's
+	// startMarks.roundNamed), and the reviewer's resume task a ready worker's catch-up and the send
+	// of an owed entry whose row stores no task name from the reviewer's row (workflow's
+	// readyWorkerTask and sendOwedEntry). The outbox's start carries it into the claim's delivery
+	// (supervise.RequestDeliver.RoundNamed), and the one
 	// place each prompt of a delivery is composed reads it there (supervise's Delivery.message): a
 	// reviewer's task with no such fact, which only a row the release before this one queued can
 	// be, is given the daemon's sentences naming no commit and no entry at its end, so no text a
@@ -1650,6 +1669,31 @@ type SuperviseRequest struct {
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
+
+// SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
+// stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
+// claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
+// claim carries no claim key, and token otherwise. project is the project's token.
+func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
+	own, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		return "", err
+	}
+	if token == own {
+		return "", nil
+	}
+	return token, nil
+}
+
+// ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
+// role's own token (claim.NewToken), which a row of a role's own claim names none of
+// (SuperviseClaimNamed). It is the one reading of a row's claim. project is the project's token.
+func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
+	if r.Claim != "" {
+		return r.Claim, nil
+	}
+	return claim.NewToken(project, issue, r.Role)
+}
 
 // GateSeed records the design document version that starts a gate, and the step whose row it
 // starts: the seed reads that document from Dispatch and applies what it finds there.
@@ -2008,6 +2052,12 @@ type GatedStepsPublish struct {
 
 func (GatedStepsPublish) OutboxKind() OutboxKind { return OutboxKindGatedStepsPublish }
 
+// ProjectControllerPublish queues a read of the current registration, not a copy of the session.
+// The row's issue column is the Dispatch project this publication updates.
+type ProjectControllerPublish struct{}
+
+func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProjectControllerPublish }
+
 // DesignGatesPublish is the document each of an issue's design-gate steps records, written onto
 // the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
 // its CLI can name the document a step holds without reading the daemon's record. Issue is the
@@ -2079,13 +2129,14 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The five fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them.
 const (
 	StateFieldPhase     = stateevent.FieldPhase
 	StateFieldTree      = stateevent.FieldTree
 	StateFieldSlot      = stateevent.FieldSlot
 	StateFieldWaitingOn = stateevent.FieldWaitingOn
 	StateFieldClaim     = stateevent.FieldClaim
+	StateFieldStepRole  = stateevent.FieldStepRole
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
@@ -2244,6 +2295,122 @@ type IssueBranch struct {
 }
 
 func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
+
+// TaskBranch makes on GitHub the branch of a task of the plan of the row's issue
+// (PlanTask.BranchOf, Postgres.AssignTaskBranch) from the work of the tasks it needs: at the
+// repository's default branch for a task with no needs, at the head of its one need, and at its
+// first need with a merge of each other need for a task with several, writing on the task's row
+// each need whose merge conflicted (Postgres.SetJoinConflicts). The workflow queues one for a task
+// that does not take the issue's own branch, and for a task on the issue's own branch that has
+// needs, whose work IssueBranch's branch at the default branch lacks (workflow's startTaskCopy); a
+// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
+// so the one task of a plan of one queues none. No start of the issue waits for a row of this
+// kind, as one waits for IssueBranch (outboxInOrder), so a branch GitHub keeps refusing holds back
+// no role of the issue.
+type TaskBranch struct {
+	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
+	// one of an earlier generation among them, finishes without acting.
+	Generation uint64 `json:"generation"`
+	// Task is the id of the task, as the plan's rows name it.
+	Task string `json:"task"`
+}
+
+func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
+// The stages of a merge read, in the order the census runs them (MergeReadProgress.Stage). The
+// empty stage is a read not started.
+const (
+	MergeReadStageLinks      = "links"
+	MergeReadStageResults    = "results"
+	MergeReadStageBases      = "bases"
+	MergeReadStageCandidates = "candidates"
+)
+
+// The states of a merge read beside the stage it stands at (MergeReadProgress.State). The empty
+// state is a read still reading.
+const (
+	// MergeReadStateUnread is a search that completed and found no candidate that answers.
+	MergeReadStateUnread = "unread"
+	// MergeReadStateStopped is a stage whose third attempt failed: no automatic attempt follows.
+	MergeReadStateStopped = "stopped"
+)
+
+// MergeReadMaxFailures is the failed attempts one stage of a merge read may count: after the third
+// it stops (MergeReadStateStopped).
+const MergeReadMaxFailures = 3
+
+// MergeReadProgress is the saved stage of one merge read, which a later turn resumes from. Each
+// field is optional and its zero value is a read not started. Stage is the stage the read stands
+// at, State whether it reads, ended unread or stopped. Cursor is the next page, or the deferred
+// redirect, of the current base's commits/{sha}/pulls listing, empty for its first page. Resolved
+// is the repository Dispatch resolves the issue to, read at the links stage and kept so the results
+// stage filters its bases and candidates by the links' own rule (linkOfIssue), empty where Dispatch
+// names none. Bases are the merge commits whose pull requests the read lists, and Candidates the
+// pull requests it reads. Attempts counts every GET attempt reserved, retries and redirects
+// included, and Failures the failed attempts of the current stage, with Cause the last failure's
+// text and RetryAt the stage's next attempt after it. Reserved is an attempt reserved whose answer
+// is not saved yet, and Uncertain counts such attempts a crash left. No token or credential is kept
+// here.
+type MergeReadProgress struct {
+	Stage      string               `json:"stage,omitempty"`
+	State      string               `json:"state,omitempty"`
+	Cursor     string               `json:"cursor,omitempty"`
+	Resolved   string               `json:"resolved,omitempty"`
+	Bases      []MergeReadBase      `json:"bases,omitempty"`
+	Candidates []MergeReadCandidate `json:"candidates,omitempty"`
+	Attempts   int                  `json:"attempts,omitempty"`
+	Failures   int                  `json:"failures,omitempty"`
+	Cause      string               `json:"cause,omitempty"`
+	RetryAt    time.Time            `json:"retryAt,omitzero"`
+	Reserved   bool                 `json:"reserved,omitempty"`
+	Uncertain  int                  `json:"uncertain,omitempty"`
+}
+
+// The sources of a merge read's base (MergeReadBase.Source): Dispatch's results read, or the
+// issue's production check.
+const (
+	MergeReadSourceResults    = "results"
+	MergeReadSourceProduction = "production"
+)
+
+// The sources of a merge read's candidate beside those two (MergeReadCandidate.Source): an
+// external link of the issue, a clock a clear kept, and the issue's retained pull request row.
+const (
+	MergeReadSourceLink     = "link"
+	MergeReadSourceCleared  = "cleared"
+	MergeReadSourceRetained = "retained"
+)
+
+// MergeReadBase is one merge commit whose pull requests a merge read lists
+// (GET /repos/{repo}/commits/{sha}/pulls): its repository, its commit, where it was found, and
+// whether every page of its listing was read.
+type MergeReadBase struct {
+	Repo   string `json:"repo"`
+	SHA    string `json:"sha"`
+	Source string `json:"source"`
+	Done   bool   `json:"done,omitempty"`
+}
+
+// MergeReadCandidate is one pull request a merge read reads (GET /repos/{repo}/pulls/{n}): its
+// repository and number, where it was found, and its answer, nil until that read answered.
+type MergeReadCandidate struct {
+	Repo   string           `json:"repo"`
+	Number int              `json:"number"`
+	Source string           `json:"source"`
+	Answer *MergeReadAnswer `json:"answer,omitempty"`
+}
+
+// MergeReadAnswer is what GitHub answered of one candidate: whether it merged, whether it names
+// the issue (its branch or its body), so it may answer the read, and its final head, merge commit,
+// base and merged_at where it merged.
+type MergeReadAnswer struct {
+	Merged   bool      `json:"merged"`
+	Names    bool      `json:"names"`
+	Head     string    `json:"head,omitempty"`
+	SHA      string    `json:"sha,omitempty"`
+	Base     string    `json:"base,omitempty"`
+	MergedAt time.Time `json:"mergedAt,omitzero"`
+}
 
 // CheckWakeDue is the one row that can start a production check's next look beside the check's
 // own bound (CheckBound): the wake the checking agent named for itself on a pending report
@@ -3136,6 +3303,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindProjectControllerPublish:
+		value := ProjectControllerPublish{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindDesignGatesPublish:
 		value := DesignGatesPublish{}
 		if err := decoder.Decode(&value); err != nil {
@@ -3168,6 +3341,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindIssueBranch:
 		value := IssueBranch{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindTaskBranch:
+		value := TaskBranch{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
@@ -3328,6 +3507,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case TaskBranch:
+		if value.Task == "" {
+			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
@@ -3470,6 +3653,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
+		if err := namedClaim(value.Claim); err != nil {
+			return err
+		}
 		if value.Op == "start" && value.Tree == "" {
 			return fmt.Errorf("supervise start requires tree")
 		}
@@ -3581,6 +3767,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			if !step.Valid() {
 				return fmt.Errorf("a gated-steps publish names %q, which is no design-gate step", step)
 			}
+		}
+	case ProjectControllerPublish:
+		if !claim.IsProjectKey(issue) {
+			return fmt.Errorf("a project controller publication requires a bare project key, got %q", issue)
 		}
 	// Dispatch refuses each of these as 400 INVALID_ISSUE, which the executor's rule retries
 	// rather than ends, so a row carrying one would be sent for as long as the issue lives:
@@ -3944,6 +4134,13 @@ func designReview(decision DecisionKind) bool {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
+// `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
+// into a non-default branch recorded as the head of another issue's pull request
+// in the same project and repository. It closes no issue and moves no phase. The notice tells the architect
+// above a child, or a root's own architect, what the merge means for the issue and its production
+// check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
+// of migration 20261130100000 deletes its unsent rows before rollback.
+//
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
 // replacement that still took a disk that may hold work.
@@ -3983,7 +4180,7 @@ func designReview(decision DecisionKind) bool {
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
-	"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested", "resting-root",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -3995,6 +4192,11 @@ var validNoticeKinds = []NoticeKind{
 	HookPromptUndeliveredNotice,
 	OwnerStepNotice, BaseMergedNotice,
 }
+
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
+// recorded as the head of another issue's pull request in the same project and repository
+// (validNoticeKinds says when it is written).
+const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // OwnerStepNotice is the notice of the owner's acceptance, told to the owner by rule (OwnerClaim),
 // the issue's own architect, and to no architect above it (validNoticeKinds says when it is
@@ -4160,6 +4362,18 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 	default:
 		return false
 	}
+}
+
+// namedClaim refuses a claim a row names that is no agent's claim token on an issue
+// (claim.Token.Cut), so such a row is never written. A row that names none passes.
+func namedClaim(named claim.Token) error {
+	if named == "" {
+		return nil
+	}
+	if _, _, ok := named.Cut(); !ok {
+		return fmt.Errorf("a row names the claim it acts on by an agent's claim token on an issue; %q is none", named)
+	}
+	return nil
 }
 
 func validSuperviseOp(op SuperviseOp) bool {

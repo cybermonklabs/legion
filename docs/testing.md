@@ -42,6 +42,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
   A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
   A fake a test builds inline, in its own body rather than in a function of its own, is the same skeleton and takes the helper the same way; it is no shared copy, though, so nothing counts it, and most of the two modules' inline fakes still write it out.
+  `GitRepository` is a fake repository whose refs and commits are a real bare git repository's, for a test that reads with git what the code under test made on GitHub.
+  Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
+  `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
+  `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
@@ -59,6 +63,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A server that takes neither and can listen on a unix socket listens on one in a directory of the test's own (`testtmp.Dir`), and on no TCP port, as `internal/ompsessions`' PgBouncer does in a directory docker mounts into its container.
   A daemon a test boots in its own process (`packages/daemon/internal/daemon`) takes its API listener from a socket the test holds (`heldListen`, through `overrides.listen`), and a test whose daemons must listen on one port across a restart, as the controller sandbox rig's worker stream must, hands each boot a descriptor of a socket it holds for its whole run (`heldSocketListen`, through `overrides.listen` and `overrides.streamListen`).
   A port a test holds so that another bind of it fails is held at the address that bind names: a wildcard listener from `net.Listen` (`0.0.0.0` or `[::]`, which sets `SO_REUSEADDR`) keeps a bind of one address off its port under Linux but not under gVisor, whose netstack lets a second socket that sets `SO_REUSEADDR` bind that address beside it (`internal/testnats`'s `TestAServerThatLoggedAFatalErrorFailsItsStartEvenOnceReady` holds its server's profiler port at the server's own host for this reason).
+
+- A peer that takes a TLS client's connection and never answers its handshake is `packages/envoy/tlstimeout/tlstimeouttest`'s `Silent(t)`, one body for both modules as `clitest` is: a listener at a loopback address of its own (`testport.ListenLoopback`) that reads and drops what the client sends and writes nothing, until the test ends.
+  A transport's own `TLSHandshakeTimeout` then ends the handshake with net/http's `net/http: TLS handshake timeout`, which no other peer gives without a network, and `curl` waits for its `--max-time`.
+  A test of a TLS handshake timeout's record (`tlstimeout.Recorder`) points the record's probes at it, or at a proxy that is one (`HTTPS_PROXY`), so no probe reaches a host on the network; `cmd/legion`'s TestMain keeps the record of every run that names no stamps directory from probing at all (`testTLSStampsEnv`).
+  It answers no byte, so a test of a handshake that ends, or of an HTTP answer, keeps a server of its own (`httptest.NewTLSServer`), and a test of a dial that is refused takes `testport.Refused`.
 
 - A listener a client dials — a test NATS server, a relay, proxy or fake in front of one — listens on `testport.ListenLoopback()` in `packages/envoy` and on `testnats.ListenLoopback()` in `packages/daemon`: a port the kernel chooses at a loopback address of its own, one of `127.0.0.0/8` chosen at random on Linux (`LoopbackIP`), and `127.0.0.1` elsewhere.
   A client a test leaves behind keeps dialing its server's address (a bus client reconnects forever), and the kernel or Docker gives a freed port to the next listener that asks, in the same test binary or in another one `go test` runs beside it; on `127.0.0.1` that listener's test takes the stranger's connections for its own.
@@ -491,8 +500,8 @@ itself, whose tests import its sources by relative path.
 A test, and each script library that a test runs, reads one process by its pid: its command line
 from `/proc/<pid>/cmdline`, its parent, process group and session from `/proc/<pid>/stat`, and its
 children from `/proc/<pid>/task/*/children`. `scripts/e2e/lib/process-tree.sh`, which
-`scripts/e2e/lib/rig.sh` sources, has `proc_parent`, `proc_group` and
-`proc_children`. Each of them asks `ps` or `pgrep` only on a host with no `/proc`, but for
+`scripts/e2e/lib/rig.sh` sources, has `proc_parent`, `proc_group`, `proc_children` and
+`proc_describe`. Each of them asks `ps` or `pgrep` only on a host with no `/proc`, but for
 `proc_children`, which also asks `pgrep -P` where a process's `task/<tid>/children` file is
 missing (a kernel built without `CONFIG_PROC_CHILDREN`).
 
@@ -728,11 +737,13 @@ the limit, as on a dev box whose `TMPDIR` is on a data disk.
   directories a package's `TestMain` owns (the build directories of `internal/daemon`,
   `internal/stream` and `internal/runtime/tmux`, the jj configuration directory of
   `cmd/legion/main_test.go` and the home of `internal/workspace/workspace_test.go` in the daemon
-  module; the sign-in secret directory of `internal/cipher/config`, the certificate directory
-  of `infra/seed/main_test.go` and the counted build directory of
-  `internal/dispatch/pmdoc/heavy_bodies_test.go` in the envoy module) bind no socket, so they need no byte budget,
-  and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a removal in that
-  `TestMain`.
+  module; the sign-in secret directory of `internal/cipher/config`, the overlay directory of the
+  exec rows' hooked `agent-secrets` build in `cmd/cipher` (`exec_wait_test.go`), the certificate
+  directory of `infra/seed/main_test.go`, the counted build directory of
+  `internal/dispatch/pmdoc/heavy_bodies_test.go` and the untouched initdb data directory of
+  `internal/cipher/store/storetest/main_test.go` in the envoy module) bind no socket, so they need
+  no byte budget, and no `*testing.T` outlives them, so they keep `os.MkdirTemp("", …)` and a
+  removal in that `TestMain`.
 - A test changes a process variable, `TMPDIR` above all, only through `t.Setenv`, and a test
   that must unset one calls the module's `fixtureenv.Unset`, which goes through `t.Setenv`,
   never a bare `os.Setenv` or `os.Unsetenv`. `t.Setenv` puts back what the process held when the
@@ -756,15 +767,15 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`, `internal/bus`,
   `cmd/listener`, the broker's `internal/cipher/requests`, `internal/cipher/api` and
-  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, and the 20 smaller packages
-  of "A test in Dispatch's smaller packages runs beside the others" below, with
-  `internal/dispatch/refs`;
+  `cmd/cipherd`, the agent-secrets client's `internal/cipherclient`, the agent-secrets helper's
+  `internal/cipher/helper`, and the 20 smaller packages of "A test in Dispatch's smaller packages
+  runs beside the others" below, with `internal/dispatch/refs`;
 - in `packages/daemon`: `internal/intake`, and `internal/daemon`, `internal/workflow`,
   `internal/store`, `internal/runtime/sandbox`, `internal/workspace`, `cmd/legion` and
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
-`t.Setenv`, `` `took >= time.Second` ``, `JudgeRowReserve`'s one second), never a line of a file
+`t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
 (`logtest.go:36`, `logtest.go#L36`, `:85`, `line 85`), which the next edit above that line makes
 false; an address goes in with its host (`127.0.0.1:8080`), since a bare `:8080` reads as a line.
 A test that says it is not parallel and then calls `t.Parallel()` in its own code breaks the rule
@@ -874,12 +885,25 @@ Each of `packages/envoy/internal/cipher/requests`, `packages/envoy/internal/ciph
 database of its own (`storetest.URL`), so its migration and its brokers' advisory locks wait on no
 other test.
 
-A test stays serial when it, or a helper it calls, changes or reads back something the whole test
-process shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
+A test in `requests` reads the lines the request machine writes through a logger of its own (the
+machine's `Log`, and a sweeper's `Log`) and runs beside the others; only a test of a line another
+package writes to the default logger, such as the `policy` package's, captures that logger. A test
+stays serial when it, or a helper it calls, changes or reads back something the whole test process
+shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
 `policytest.CaptureLog`'s `log.SetFlags`), the environment (`t.Setenv`), or a package variable. It
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
-could push past, or to a product latency carried by a context's deadline, as the judge's
-`JudgeRowReserve` and the half of what is left that `LogJudged`'s read of a landed approval spends.
+could push past, or to a product latency carried by a context's deadline on the wall clock. The
+judge's bound on Dispatch runs on the machine's `Clock` and reads the run's end from its context's
+deadline (`judgeRunEnd`), which the `judge` package's `Consider` sets on the run's clock, the wall
+clock in a broker, not from the `Clock`:
+a clock holds no end and only measures how much of the run is left, and a `clocktest.Fake`'s
+deadline context reports its parent's deadline, never its own. So its test gives the run a real
+deadline an hour ahead on the wall clock (`judgeRun`), sets the fake the run's length before it,
+and runs beside the others. It makes the pending request (`pendingJudgeable`) before it sets
+`m.Clock` to the fake, since `Create` stamps the request's expiry from `m.clock().Now()` and the
+fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its length from the
+machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
+so moving the fake ends nothing.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
@@ -1279,6 +1303,15 @@ A test that needs one of envoy's binaries takes it from
 `packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
 process and removes the directory when `testbuild.Main` ends the run.
 
+A test that needs the Envoy listener production runs, rather than the checkout's, takes
+`packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
+the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
+`PinnedBinary` refuses a binary whose Go build information names another commit or a modified
+tree, and skips the test where the script named none. The package's own tests run the
+checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper
+and not a release. `packages/daemon/internal/daemon/RIG.md` says how a live proof runs on the
+rig that starts it.
+
 A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): the server
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
@@ -1357,42 +1390,48 @@ Either way, read what the code says it did (`kvwatch.Watcher.End` logs `<name> w
 A NATS that falls silent for a few seconds loses the client's connection, and the code then meets none of the consumers the test arranged: a drain finds the connection reconnecting, or a reconnect makes every watcher again first. Read which from a record independent of the code under test: the bus's `envoy nats disconnected` and `envoy nats reconnected` lines, in order (`mainConnection` in the same file). Still lost at the drain (a disconnect with its error after the last reconnect), require only what the code says of a lost connection. A disconnect with no error is a close, which leaves a lost connection lost: nats.go reports one whenever the connection has a socket, and a reconnect to a frozen server has one, since the kernel still accepts the dial. Made again before the drain, require what any run requires, the end of each watcher and the buckets empty, and drop only the outcomes of the arrangement the reconnect replaced: a test that reads any earlier disconnect as "lost" lets a real leak after a reconnect pass.
 A count of what is left reads a listing that reports its own failure (jetstream's `ListConsumers` or `ConsumerNames` and their `Err`), never nats.go's older listing, whose channel closes on a failed request as on an empty stream.
 
-## A test that reads `GET /api/v1/references?since=` reads again
+## A test that reads `GET /api/v1/references?since=` waits for the horizon
 
 A since read answers only the edges at or below the event log's safe horizon (`getReferences` and
 `sinceHorizon` in `packages/envoy/internal/dispatch/api/references.go`), and waits at most
-`referencesSinceWait`, one second, for a horizon above the events committed before the read. Past
-that wait it answers at the horizon it has and leaves the rest to a later read: the route defers,
-it never loses an edge. Only an event write of Dispatch's own database holds the horizon back
-(`packages/envoy/internal/dispatch/events/horizon.go`, "Costs"): a transaction in another database
-on the server, or one of Dispatch's database that writes no event, holds nothing. In
-`packages/envoy/internal/dispatch/api` the holders are the test's own event writes and those of
-the server under test, which a loaded machine can keep open past that second.
+`referencesSinceWait`, one second on the server's clock (`s.clock()`), for a horizon above the
+events committed before the read. Past that wait it answers at the horizon it has and leaves the
+rest to a later read: the route defers, it never loses an edge. Only an event write of Dispatch's
+own database holds the horizon back (`packages/envoy/internal/dispatch/events/horizon.go`,
+"Costs"): a transaction in another database on the server, or one of Dispatch's database that
+writes no event, holds nothing. In `packages/envoy/internal/dispatch/api` the holders are the
+test's own event writes and those of the server under test, which a loaded machine can keep open
+past that second.
 
-So a read that answered within `referencesSinceWait` was not held back: what it listed is what it
-owed, and a wrong answer fails the test at once. Only a read held past that wait is read again,
-until the answer is whole (the wait of the next section, run as a watch in the test's own process,
-`horizontest.NewWatchInProcess`). The helper is `awaitHorizonRead`, with `awaitSinceRead` for a
-since read (`packages/envoy/internal/dispatch/api/references_test.go`); it takes the read as a
-function, so each call site keeps its own reader. The event log route answers through the same
-horizon (`sinceHorizon`), and its tests read it with the same helper (`events_log_test.go`).
+So a test whose server runs on a `clocktest` fake (`testServerOptions.clock`) that it does not move
+while the read runs reads once: the read is never cut at `referencesSinceWait`, so it waits until
+the horizon passes every event committed before it, what it lists is every edge it owes, and a
+wrong answer fails the test at once (`wholeSinceRead`,
+`packages/envoy/internal/dispatch/api/references_test.go`). A test that needs a read cut at that
+wait, such as one that proves the route defers a mention above an open event, moves the fake to
+the wait's end once the read has armed it (`cutSinceRead`). A test whose server runs on the real
+clock reads again until the answer is whole (`awaitHorizonRead`), under the shared wait alone
+(`testwait.Until`), with no bound of its own: it ends at a whole answer or at the shared wait's
+give-up, and that failure names the database's oldest event writer (`horizonReadReading`,
+`oldestEventWriter`). It does not judge which of its reads the horizon held back, because only
+the wall clock could tell that, and no verdict reads the wall clock. `wholeSinceRead` and
+`awaitHorizonRead` take the read as a function, so each call site keeps its own reader. The event
+log route answers through the same horizon (`sinceHorizon`), and `events_log_test.go` reads its
+page again with `awaitHorizonRead`.
 
-A test that takes one read as final fails under an event write held past that second:
-`TestAnAnsweredAsksPartEdgesAreListedSince` failed about one run in six on main, 7 of 40 measured
-for dispatch://INFRA-592, and in this repository's own pod on 2026-11-02 it failed 15 of 40 runs
-with a transaction held 2 s of every 2.5 s; under that same pulse, reading again, it passed 40 of
-40. Those runs were measured while any transaction on the server held the horizon back.
+A test on the real clock that takes one read as final fails under an event write held past that
+second. `TestAnAnsweredAsksPartEdgesAreListedSince` runs on a held fake and reads once
+(`wholeSinceRead`).
 
 Prove such a test with the horizon held: hold an event write of the test's own database open with
 `holdEventWrite` (`packages/envoy/internal/dispatch/api/event_horizon_helpers_test.go`), and call
-the `release` it returns on a timer longer than `referencesSinceWait` and shorter than
-`horizontest.OwnHoldBound`, 5 s. `holdEventWrite` ends the hold only on that release, at the
-test's first failure or at its end, never on a clock of its own. A transaction in another
-database, such as a `psql` loop that runs `select pg_current_xact_id(), pg_sleep(2)`, no longer
-holds the horizon, so it proves nothing. The re-read's wait (`horizontest.NewWatchInProcess`)
-fails on a hold of the test's own database that has stood `OwnHoldBound`, as an own-database hold,
-and names it; a hold past `referencesSinceWait` that the timer releases inside that bound is one
-the re-read waits out.
+the `release` it returns on a timer longer than `referencesSinceWait`. `holdEventWrite` ends the
+hold only on that release, at the test's first failure or at its end, never on a clock of its
+own. A transaction in another database, such as a `psql` loop that runs
+`select pg_current_xact_id(), pg_sleep(2)`, holds nothing, so it proves nothing.
+The re-read (`awaitHorizonRead`) waits out a hold past `referencesSinceWait` that the timer
+releases; a hold the release does not end holds the re-read until the shared wait's give-up,
+whose failure names the holder.
 
 ## A test that waits for the event feed's first frame
 
@@ -1418,7 +1457,7 @@ Such a wait still ends in a named failure, rather than holding the run until the
 It fails when no warning at all has arrived within a base bound, when no new warning has arrived within an extension window, when a warning names the test's own database for a holder that has held the horizon back at least `horizontest.OwnHoldBound` — a client of Dispatch's own database holding its readers back that long is the defect, not a stall to wait out — and a drain margin before the run's own deadline, so the failure prints rather than being cut off by the package timeout.
 Silence alone does not fail it: the warnings come from a goroutine of the horizon's that a loaded machine can put off while an event write still holds the horizon, so at the base bound or the end of an extension window the wait reads the database's oldest event writer itself, with the query the diagnosis runs (`events.StallHolderSQL`), through a connection of its own (`horizontest.Dialed`), and fails only when no event write holds the horizon; a holder it finds counts as a warning.
 
-The tests in `internal/dispatch/api` run their servers in the test's own process and wait with `horizontest.WaitInProcess`, `PollInProcess`, `AwaitPersisted` and `NewWatchInProcess`, which read no warning.
+The tests in `internal/dispatch/api` run their servers in the test's own process and wait with `horizontest.WaitInProcess`, `PollInProcess` and `AwaitPersisted`, which read no warning.
 Such a server's horizon logs to `slog.Default`, which every test of the process shares, and a test that changes the default logger cannot run beside the others (the rule above, "A test in `internal/dispatch/api` runs beside the others").
 Nor does silence end such a wait: when the machine is merely slow to run the server, nothing holds the horizon — a relay the CPU has not run yet has no observation pending on an event write, so the horizon logs nothing and the database shows no event writer — and beside seven other tests that silence outlasted the base bound (dispatch://INFRA-3904): `TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent`'s next event did not arrive in 3.251 s, the horizon having stopped warning 3 s before, and the replaced-log row of `live_events_horizon_test.go` failed at the base bound on a box at load 650-860.
 So the wait reads the database's oldest event writer itself, through the server's own pool, from the base bound on, again an extension window after each holder it found, and no more often than every `horizontest.Poll`.
@@ -1569,6 +1608,7 @@ A test that let git or jj inherit them read and pushed the pod's own work: the s
 
 - A fixture command runs under `fixtureenv.Isolated(home)`: the same variables dropped, a home of the test's with its config and state homes (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`) under it, and an identity.
   The state home is the test's because the leak guard caches public visibility answers there, and a test on the runner's would read answers other tests cached.
+  The guard keeps private and internal answers, and `legion gh` its copies of gh's help, in the role's own volume (`leakguard.RoleStateBase`) instead, so `internal/leakguard`'s and `cmd/legion`'s `TestMain` point that place at a temporary directory, and a test that runs `legion gh` as a child gives it a directory of its own (`LEGION_TEST_ROLE_STATE`): no test reaches a pod's live `/var/run/legion/state`.
   A package whose code under test reads the process's home sets `fixtureenv.Home` on the process and gives its fixtures that same home (`packages/daemon/internal/workspace`'s `setupEnvironment`).
   Isolated keeps no test input either, so a fixture that needs one appends it after.
 
@@ -1712,6 +1752,8 @@ gotestsum makes the file new, so `<name>` is a name that no other go test run of
 The scripts that run go test themselves (`packages/envoy/scripts/database-skips.sh`, `backend-count.sh` and `forced-order.sh`, `packages/envoy/infra/scripts/race-unit.sh` and `natslive.sh`, and `.github/scripts/race_memory.py`) write each run's events to a file of their own in the same directory when `RUNNER_TEMP` is set, and to a temporary file that they delete when it is not.
 The job's step "Upload the go test events" (`.github/actions/go-test-events-upload`) runs after its last go test step, under `if: always()`, or under `always() &&` the conditions of its go test steps where each of them has one, so a failed, timed-out or cancelled job keeps the events written before it ended.
 A job whose go test ran and that kept no file, or whose upload failed, fails at that step, so a run whose record was lost never reads as green.
+The Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) also keep their CPU record in the artifact's directory `cpu/` (the next section), so their upload finds a file in every job that reaches their step "Report the CPU time of each test binary" (`.github/actions/go-cpu-report`), which runs under `if: always()` and saves the record's `cpu/runner/stat-end.txt` whether or not the record's start step ran.
+In those jobs the step "Check the job kept go test events", right before the upload and under the upload's own `if:`, is the one that fails a job that kept no `*.jsonl` file.
 
 A new `go test` step of ci.yaml's run keeps its events in the same way: its job has the install step (`.github/actions/install-gotestsum`) before it and the upload step after it.
 No check refuses a step that does not; the reviewer of the pull request holds that line.
@@ -1723,6 +1765,53 @@ Only if the digest matches, extract the `gotestsum` member into a directory on y
 
 Anyone can download this repository's artifacts for 90 days, its default retention, and GitHub's log masking does not reach them: the events hold every test's output, the `t.Log` lines of a passing test among them.
 So a `go test` step gives its tests no secret, whether through the workflow's, the job's or the step's `env`, through `$GITHUB_ENV`, or in a file that an earlier step writes.
+
+## The CPU time of each test binary
+
+Each `go test` and `go run` of the Go jobs of `envoy-go` (`.github/workflows/ci-job-envoy-go.yaml`) runs its binary through `.github/scripts/go-cpu-exec.py`, which the workflow's `GOFLAGS` names as go's `-exec`.
+The wrapper runs the binary unchanged and exits as it did, and then writes one JSON row for it.
+The job keeps the rows in its artifact `go-test-events-<job id>`, in the directory `cpu/`, and the runner's facts in `cpu/runner/`.
+So a reader of the test events reads only the artifact's top-level `*.jsonl` files, and a reader of the CPU record reads only `cpu/`.
+
+A row holds the job's id (`job`) and the step's (`step`), the binary's directory (`cwd`, relative to the workspace), its base name and arguments (`binary`, `args`), its wall seconds, and its user and system CPU seconds (`user_s`, `sys_s`).
+Those CPU seconds are the binary's own and those of every process it started and waited for: the `go build` that a test runs, a database it starts, a `go run` it makes.
+`self_user_s` and `self_sys_s` hold the binary's own CPU alone, and `children_user_s` and `children_sys_s` that of its children.
+`go_pid` names the `go` process that started the wrapper, so the rows of one `go test` call share it.
+A test binary's environment carries `GO_CPU_PARENT`, so a wrapper that a test starts below it writes `parent`, the id of the row above it.
+
+A row is in one class, tested in this order:
+
+- `nested`: it has a `parent`; its CPU is already in its parent's;
+
+- `outside`: its `cwd` is outside the workspace, such as the temporary checkout of `packages/envoy/scripts/database-skips.test.sh`;
+
+- `list`: its arguments hold `-test.list`, the listing `packages/envoy/scripts/database-skips.sh` makes;
+
+- `run`: its binary does not end in `.test`: a program that `go run` started;
+
+- `test`: every other row.
+
+A package's CPU seconds in a job are the sum of its `test` rows.
+The job's CPU seconds are the sum over its `test`, `list` and `outside` rows; a `run` row is not in it, since a launcher's row would count its test binaries twice.
+The job's log prints that sum on its `go-cpu job:` line, with the runner's facts on `go-cpu runner:` and the whole machine's CPU between the two steps on `go-cpu usage:`.
+The whole machine's CPU holds the compiles too, which no row counts.
+
+To read one run:
+
+```sh
+python3 .github/scripts/go_cpu_record.py cpu --run <run id>
+python3 .github/scripts/go_cpu_record.py coverage --run <run id>
+```
+
+`cpu` prints each package's CPU seconds, its own and its children's apart, and each job's total, and fails when a job's total differs from its log's `go-cpu job:` line or its artifact holds no row.
+`coverage` fails, naming the job and the package, when the events show a package that ran a test binary and the rows hold none for it.
+`python3 .github/scripts/go_cpu_record.py spread --runs <id> <id> <id> <id> <id>` gives each job's minimum, median and maximum wall time over five or more runs of one commit, and `factors --runs` gives the factors weighed against it.
+
+The rows hold each binary's arguments, directory, times and exit status, and not its output.
+Of the environment, a row holds three values: `job` from `GITHUB_JOB`, `step` from `GITHUB_ACTION` (the step's `id`, or a name such as `__run_2` for a step with none) and `parent` from `GO_CPU_PARENT`.
+The artifact keeps each binary's whole argument list, anyone can download it for 90 days, and GitHub's log masking does not reach it, so a secret given to a binary as an argument would be published.
+So no binary of these jobs takes a secret in its arguments.
+`.github/workflows/ci-job-envoy-go.yaml` uses no `secrets.` context.
 
 ## A test asserts no count of work a broker may repeat
 

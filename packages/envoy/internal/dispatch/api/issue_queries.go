@@ -234,7 +234,7 @@ func issueListFilteredAtCut(filters, columns, pinnedJoin string) string {
 // `filtered` once and reads them there (issueSummaryQuery), so a column the select or the walk
 // comes to read is added here, or the unpaged text fails to prepare.
 const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
 		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
 
 // issueListFilters are the eleven filters a listing request carries, written as sixteen
@@ -661,6 +661,7 @@ func issueSummaryColumns(advances string) string {
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
 	       ` + refs.IssueRepoColumns + `,
+	       to_char(i.due_date, 'YYYY-MM-DD'),
 	       i.closed_at`
 }
 
@@ -1223,7 +1224,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
 }
 
 // resolve turns the scanned row into the summary the response carries, refusing an issue whose
@@ -1739,7 +1740,7 @@ func issueRowSelect(subjects, links, where, advances, components string) string 
 		       i.last_seq, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
 		from issues i
 		` + issueProgressLateral + `
 		` + issueAdvancesJoin + `
@@ -1827,6 +1828,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
+	targets = append(targets, &issue.DueDate)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

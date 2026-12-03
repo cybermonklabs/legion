@@ -41,6 +41,10 @@ type blockTreeSource struct {
 // those it does not, are taken out of the tree before it is set (withoutStandInDefinitions); a
 // block with none registers its markdown as it stands.
 //
+// mode is the reading of the text the markdown is cut from (texttrees.ModeOfKind): the latest one
+// for a document's block, and the body mode for a block of a comment's or a message's body or a
+// cut of one, which the batched reference read and the reference graph read draw too.
+//
 // A markdown can leave open a block that its document closes: an edge's excerpt, read as its cut
 // stands, cut before the end of a fenced code block, or cut from one in a list item, whose stored
 // text carries the item's indentation on each line but its first, so that, read alone, its closing
@@ -49,21 +53,24 @@ type blockTreeSource struct {
 // the fence closes. The stand-ins read after such a markdown then stand inside the block it leaves
 // open, so its tree does not end in them and they cannot be taken out. Such a block keeps the tree
 // of its markdown alone, whatever its source, as a block with no labels does and as a block whose
-// document cannot be read does: the reading of that markdown in trees' mode, taken from the
+// document cannot be read does: the reading of that markdown in mode, taken from the
 // process's display cache or built where the cache holds none (builtDisplayTree), once resolve has
 // the tree with the stand-ins and so knows the block needs it. The shape is the block's own and no
 // fault of the read, so nothing is logged for it.
-func registerBlockTree(trees *displayTreeReader, field *model.DisplayTree, markdown string, source blockTreeSource) {
-	if len(source.labels) == 0 || markdown == "" {
-		trees.text(field, markdown)
+func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *model.DisplayTree, markdown string, source blockTreeSource) {
+	if trees == nil || markdown == "" {
 		return
 	}
-	trees.textInto(func(tree json.RawMessage) {
+	if len(source.labels) == 0 {
+		trees.textIn(mode, field, markdown)
+		return
+	}
+	trees.into(mode, func(tree json.RawMessage) {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
 			*field = model.DisplayTree(shown)
 			return
 		}
-		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, trees.mode))
+		*field = model.DisplayTree(builtDisplayTree(pmdoc.TextSum(markdown), markdown, mode))
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
 }
 

@@ -66,16 +66,16 @@ const airlockPlaceholder = cipheraddr.PlaceholderPrefix + "invented-not-a-secret
 // A daemon run inside `agent-secrets NAME -- command` hands its roles gh directories whose token is
 // the airlock's placeholder, which only the airlock swaps for the real token. Under HTTPS_PROXY and
 // https_proxy that name the airlock, gh run with such a directory keeps both, the caller's
-// ALL_PROXY and all_proxy, and SSL_CERT_FILE, the airlock's bundle, by which gh verifies the
-// airlock; no other trust store reaches it. The directory read is the one gh is handed
-// (GH_CONFIG_DIR of ghChildEnviron's set, as runGh hands it), never the caller's GH_CONFIG_DIR.
-// Every other token (leakguard.TokenChildKeeps): a directory's token that is no placeholder keeps
-// neither the airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE, as the directory's row of
-// TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone does, and so does such a directory beside a
-// caller's GH_CONFIG_DIR that holds a placeholder; a placeholder under a proxy that is not the
-// airlock keeps the caller's proxies and no trust store; and the caller's own GH_TOKEN, a
-// placeholder too here, keeps the airlock's proxy and ALL_PROXY and no trust store. Each keeps
-// NO_PROXY and no_proxy as they are.
+// ALL_PROXY and all_proxy, and SSL_CERT_FILE and GIT_SSL_CAINFO, the airlock's bundle, by which gh
+// and the git it starts verify the airlock; no other trust store reaches it. The directory read is
+// the one gh is handed (GH_CONFIG_DIR of ghChildEnviron's set, as runGh hands it), never the
+// caller's GH_CONFIG_DIR. Every other token (leakguard.TokenChildKeeps): a directory's token that
+// is no placeholder keeps neither the airlock's proxy, nor ALL_PROXY, nor SSL_CERT_FILE, nor
+// GIT_SSL_CAINFO, as the directory's row of TestGhKeepsTheAirlocksProxyForTheCallersTokenAlone
+// does, and so does such a directory beside a caller's GH_CONFIG_DIR that holds a placeholder; a
+// placeholder under a proxy that is not the airlock keeps the caller's proxies and no trust store;
+// and the caller's own GH_TOKEN, a placeholder too here, keeps the airlock's proxy and ALL_PROXY
+// and no trust store. Each keeps NO_PROXY and no_proxy as they are.
 func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testing.T) {
 	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
@@ -94,14 +94,14 @@ func TestGhKeepsTheAirlocksProxyAndBundleForAPlaceholderDirectoryToken(t *testin
 	}
 	always := map[string]string{
 		"NO_PROXY": "localhost,.internal", "no_proxy": "localhost,.svc",
-		"SSL_CERT_DIR": "unset", "CURL_CA_BUNDLE": "unset", "GIT_SSL_CAINFO": "unset",
+		"SSL_CERT_DIR": "unset", "CURL_CA_BUNDLE": "unset",
 	}
 	// proxies is gh's proxies, HTTPS_PROXY and https_proxy naming https, the caller's ALL_PROXY
-	// and all_proxy, and its SSL_CERT_FILE, certFile.
+	// and all_proxy, and its SSL_CERT_FILE and GIT_SSL_CAINFO, certFile.
 	proxies := func(https, certFile string) map[string]string {
-		return map[string]string{"HTTPS_PROXY": https, "https_proxy": https, "ALL_PROXY": "http://127.0.0.1:1", "all_proxy": "http://127.0.0.1:2", "SSL_CERT_FILE": certFile}
+		return map[string]string{"HTTPS_PROXY": https, "https_proxy": https, "ALL_PROXY": "http://127.0.0.1:1", "all_proxy": "http://127.0.0.1:2", "SSL_CERT_FILE": certFile, "GIT_SSL_CAINFO": certFile}
 	}
-	direct := map[string]string{"HTTPS_PROXY": "unset", "https_proxy": "unset", "ALL_PROXY": "unset", "all_proxy": "unset", "SSL_CERT_FILE": "unset"}
+	direct := map[string]string{"HTTPS_PROXY": "unset", "https_proxy": "unset", "ALL_PROXY": "unset", "all_proxy": "unset", "SSL_CERT_FILE": "unset", "GIT_SSL_CAINFO": "unset"}
 	for _, tc := range []struct {
 		name string
 		// proxy is what HTTPS_PROXY and https_proxy name, and dir the directory gh is handed.
