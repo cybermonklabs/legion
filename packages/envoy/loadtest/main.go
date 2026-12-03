@@ -75,6 +75,15 @@ commands:
                    write a replay seed's documents and comments with every uuid and timestamp masked
   replay-plan      print, without a stack, the actions and requests a replay run would send (run's
                    -replay-* flags and -rng-seed), as JSON counts
+  issue-reads-redact
+                   redact production access lines into a committed fixture: every issue key, project,
+                   session, document reference, artifact id, caller, credential, host, address and
+                   person's user agent replaced by its placeholder (-map keeps one placeholder a name)
+  issue-reads-rates
+                   the issue-read run's rates, cohort and placeholder map from the capture's sample,
+                   slow and 5xx lines and the census; writes the workload file
+  issue-reads      the issue-read run's driver: every variant of the workload file open-loop at its
+                   rate on the stack in stack.json; writes issue-reads-driver.json and meta.json
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -156,6 +165,12 @@ func main() {
 		err = runReplayLogicalDump(os.Args[2:])
 	case "replay-plan":
 		err = runReplayPlan(os.Args[2:])
+	case "issue-reads-redact":
+		err = runIssueReadsRedact(os.Args[2:])
+	case "issue-reads-rates":
+		err = runIssueReadsRates(os.Args[2:])
+	case "issue-reads":
+		err = runIssueReads(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":

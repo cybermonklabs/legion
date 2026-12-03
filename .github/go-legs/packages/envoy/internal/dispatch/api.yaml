@@ -1810,6 +1810,7 @@
   - TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly  # 0.4 s
   - TestTheGoingCatalogueIsMountedOnTheServedTable  # 0.2 s
   - TestTheGraphNodeOfADeletedPostSaysItIsDeleted  # 0.8 s
+  - TestTheIssueReadsWorkloadNamesEveryRouteOfR1  # 0.0 s
   - TestTheKeywordTableHoldsEachVersionOfEachItem  # 9.2 s
   - TestTheLegionBoardOfAProjectWithNoDaemonIsRefused  # 0.9 s
   - TestTheLegionBoardPutsEachIssueInOneColumn  # 0.4 s
@@ -2467,6 +2468,7 @@
   - TestEveryEnumSitsWhereItsGoFieldPutsIt  # 3.4 s
   - TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview  # 1.2 s
   - TestEveryGETRowHasADrive  # 0.0 s
+  - TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery  # 0.0 s
   - TestEveryIDRouteIsNamed  # 0.0 s
   - TestEveryKeyedAnswerThatCanHoldAReplyBlockIsReadAfresh  # 0.0 s
   - TestEveryKeyedRouteTableNamesARoute  # 0.0 s

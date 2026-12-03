@@ -1,0 +1,627 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// issueReadsFixtures is the directory of the issue-read run's committed fixtures.
+const issueReadsFixtures = "testdata/issue-reads"
+
+// The placeholders a committed file may name (the contract's table), by what they stand for.
+var (
+	placeholderIssue    = regexp.MustCompile(`^PRJ[A-Z]+-[0-9]+$`)
+	placeholderProject  = regexp.MustCompile(`^PRJ[A-Z]+$`)
+	placeholderSession  = regexp.MustCompile(`^session-[0-9]+$`)
+	placeholderRef      = regexp.MustCompile(`^(doc|file)-[0-9]+(\.[a-z0-9]+)?$`)
+	placeholderUUID     = regexp.MustCompile(`^00000000-0000-4000-8000-[0-9]{12}$`)
+	placeholderBlock    = regexp.MustCompile(`^block-[0-9]+$`)
+	placeholderAnyValue = regexp.MustCompile(`^(PRJ[A-Z]+(-[0-9]+)?|session-[0-9]+|(doc|file)-[0-9]+(\.[a-z0-9]+)?|00000000-0000-4000-8000-[0-9]{12})$`)
+)
+
+// Anywhere in a committed file: a key is what Dispatch's keys look like, and a uuid any uuid.
+var (
+	anyKey  = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
+	anyUUID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+)
+
+// copiedUnchanged is what the census's own files, copied unchanged from the census the controller
+// ran, hold that the rules below would otherwise refuse, each exact text with why it names no
+// production identity: census.sql's header names the issue of this tooling, which the repository's
+// history names; its usage line's example keys; the nil uuid a keyset starts after; and
+// census.sh's two bash expansions of an array and of its arguments.
+var copiedUnchanged = map[string][]string{
+	"census.sql": {"the INFRA-7290 load test", `keys='["KEY-1","KEY-2"]'`, `'00000000-0000-0000-0000-000000000000'::uuid`},
+	"census.sh":  {`"${connection[@]}"`, `"$@"`},
+}
+
+// fixtureHeaderSource is the one name a fixture's header line may hold: the Dispatch document
+// that holds the capture's commands.
+const fixtureHeaderSource = "dispatch://INFRA-7290/artifact/commands-md"
+
+// fieldGrammar is what each field of a redacted access line may hold: a placeholder, or a value
+// that names no caller, place or object. path is judged segment by segment (pathRefusal).
+var fieldGrammar = map[string]*regexp.Regexp{
+	"time":           regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$`),
+	"level":          regexp.MustCompile(`^(DEBUG|INFO|WARN|ERROR)$`),
+	"msg":            regexp.MustCompile(`^dispatch: request$`),
+	"method":         regexp.MustCompile(`^[A-Z]+$`),
+	"route":          regexp.MustCompile(`^(/[a-z0-9{}_.-]+)+$`),
+	"caller_kind":    regexp.MustCompile(`^(user|session|token|service|broker-token|shared-token|anonymous)$`),
+	"caller":         regexp.MustCompile(`^(caller-[0-9]+)?$`),
+	"host":           regexp.MustCompile(`^dispatch\.example\.invalid$`),
+	"address":        regexp.MustCompile(`^192\.0\.2\.[0-9]+$`),
+	"peer":           regexp.MustCompile(`^192\.0\.2\.[0-9]+$`),
+	"status":         regexp.MustCompile(`^[0-9]+$`),
+	"elapsed_ms":     regexp.MustCompile(`^[0-9]+$`),
+	"bytes":          regexp.MustCompile(`^[0-9]+$`),
+	"db_ms":          regexp.MustCompile(`^[0-9]+$`),
+	"db_calls":       regexp.MustCompile(`^[0-9]+$`),
+	"db_wait_ms":     regexp.MustCompile(`^[0-9]+$`),
+	"roster_wait_ms": regexp.MustCompile(`^[0-9]+$`),
+	"read_shape":     regexp.MustCompile(`^[a-z_=;,0-9]*$`),
+	"credential":     regexp.MustCompile(`^(shared-token|token:owner-[0-9]+|service:subject-[0-9]+|broker-token:person-[0-9]+|broker-token:service:subject-[0-9]+)$`),
+}
+
+// fieldRefusal says why one field of a redacted line holds more than a placeholder, "" when it
+// does not.
+func fieldRefusal(l accessLine, f accessField) string {
+	switch f.key {
+	case "path":
+		return pathRefusal(l.get("route"), f.value)
+	case "user_agent":
+		if f.value == "" || regexp.MustCompile(`^user-agent-[0-9]+$`).MatchString(f.value) {
+			return ""
+		}
+		name, version, ok := strings.Cut(f.value, "/")
+		if ok && keptUserAgentProducts[name] && userAgentVersion.MatchString(version) {
+			return ""
+		}
+		return "user_agent holds more than a program and its version"
+	}
+	grammar, ok := fieldGrammar[f.key]
+	if !ok {
+		return "a field no fixture may hold: " + f.key
+	}
+	if !grammar.MatchString(f.value) {
+		return f.key + " holds a value outside its placeholders"
+	}
+	return ""
+}
+
+// pathRefusal says why a path holds more than its route's literals and placeholders.
+func pathRefusal(route, escaped string) string {
+	rs := strings.Split(strings.Trim(route, "/"), "/")
+	ps := strings.Split(strings.Trim(escaped, "/"), "/")
+	if len(rs) != len(ps) {
+		return "path does not align with its route"
+	}
+	for i, r := range rs {
+		seg, err := url.PathUnescape(ps[i])
+		if err != nil {
+			return "path holds a segment that does not decode"
+		}
+		prev := ""
+		if i > 0 {
+			prev = rs[i-1]
+		}
+		var grammar *regexp.Regexp
+		switch {
+		case !strings.HasPrefix(r, "{"):
+			if seg != r {
+				return "path does not align with its route"
+			}
+			continue
+		case r == "{key}" && prev == "issues":
+			grammar = placeholderIssue
+		case r == "{key}" && prev == "projects":
+			grammar = placeholderProject
+		case r == "{session_id}":
+			grammar = placeholderSession
+		case r == "{slug}":
+			grammar = placeholderRef
+		case r == "{id}":
+			grammar = placeholderUUID
+		case r == "{number}":
+			grammar = regexp.MustCompile(`^[0-9]+$`)
+		case r == "{block_id}":
+			grammar = placeholderBlock
+		default:
+			return "path holds a wildcard no fixture may hold: " + r
+		}
+		if !grammar.MatchString(seg) {
+			return "path segment " + r + " holds a value outside its placeholders"
+		}
+	}
+	return ""
+}
+
+// lineRefusals is every field of a redacted line that holds more than a placeholder.
+func lineRefusals(l accessLine) []string {
+	var out []string
+	for _, f := range l.fields {
+		if why := fieldRefusal(l, f); why != "" {
+			out = append(out, why)
+		}
+	}
+	return out
+}
+
+// textRefusals is every way text holds a name: an @, a key that is no placeholder, a uuid that is
+// no placeholder uuid.
+func textRefusals(text string) []string {
+	var out []string
+	if strings.Contains(text, "@") {
+		out = append(out, "an @")
+	}
+	for _, key := range anyKey.FindAllString(text, -1) {
+		if !placeholderIssue.MatchString(key) {
+			out = append(out, "a key that is no placeholder ("+strings.Repeat("X", len(key))+")")
+		}
+	}
+	for _, id := range anyUUID.FindAllString(text, -1) {
+		if !placeholderUUID.MatchString(id) {
+			out = append(out, "a uuid that is no placeholder")
+		}
+	}
+	return out
+}
+
+// censusIdentityMembers are the members of a census line that name an issue, a project, a session,
+// a document or an artifact.
+var censusIdentityMembers = map[string]bool{
+	"key": true, "owner": true, "owner_key": true, "project": true, "project_key": true, "session": true,
+	"ref": true, "slug": true, "filename": true, "id": true, "segment": true,
+}
+
+// jsonRefusals is every identity member of a decoded JSON value that holds no placeholder.
+func jsonRefusals(v any, member string) []string {
+	var out []string
+	switch x := v.(type) {
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			out = append(out, jsonRefusals(x[k], k)...)
+		}
+	case []any:
+		for _, e := range x {
+			out = append(out, jsonRefusals(e, member)...)
+		}
+	case string:
+		if censusIdentityMembers[member] && !placeholderAnyValue.MatchString(x) {
+			out = append(out, member+" holds a value outside the placeholders")
+		}
+	}
+	return out
+}
+
+// TestTheFixturesHoldNoProductionIdentity holds the redaction of the issue-read run (plan task 6
+// step 1) and every committed file it made. A session line under a token names an identity in its
+// caller (the session) and another in its credential (the token's owner or subject), besides its
+// host, address, peer, user agent and path: the redaction leaves only placeholders, each identity
+// its own number. And every file under testdata/issue-reads holds no @, no key that is no
+// placeholder, no uuid but the placeholder uuids, and, line by line and member by member, no field
+// value outside the placeholders.
+func TestTheFixturesHoldNoProductionIdentity(t *testing.T) {
+	t.Run("redaction", func(t *testing.T) {
+		names := []string{"someone@example.com", "0f0e0d0c-0b0a-4909-8807-060504030201", "ZZTOP-418", "ZZTOP", "design-notes-md", "Design Notes.md", "proxy.corp.example", "10.9.8.7", "10.9.8.6", "laptop of someone", "a7f00000-1111-4222-8333-444455556666", "robot-subject"}
+		for _, row := range []struct {
+			name, route, path, credential, wantCredential string
+		}{
+			{"a session's file under a personal token", "/api/v1/agents/{session_id}/artifacts/{slug}", "/api/v1/agents/0f0e0d0c-0b0a-4909-8807-060504030201/artifacts/design-notes-md", "token:someone@example.com", "token:owner-2"},
+			{"an issue's document by filename under a service token", "/api/v1/issues/{key}/artifacts/{slug}", "/api/v1/issues/ZZTOP-418/artifacts/Design%20Notes.md", "service:robot-subject", "service:subject-2"},
+			{"an artifact's version under a broker token", "/api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/a7f00000-1111-4222-8333-444455556666/versions/3", "broker-token:someone@example.com", "broker-token:person-2"},
+			{"a project's list under a broker token of a service", "/api/v1/projects/{key}/artifacts", "/api/v1/projects/ZZTOP/artifacts", "broker-token:service:robot-subject", "broker-token:service:subject-2"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				raw := `time=2026-12-01T06:00:43.859Z level=INFO msg="dispatch: request" method=GET route=` + row.route +
+					` path=` + row.path + ` caller_kind=session caller=0f0e0d0c-0b0a-4909-8807-060504030201 host=proxy.corp.example address=10.9.8.7 peer=10.9.8.6` +
+					` user_agent="omp/18.16.0 (laptop of someone)" status=200 elapsed_ms=4 bytes=731 db_ms=3 db_calls=4 db_wait_ms=0 roster_wait_ms=0 credential=` + row.credential
+				l, err := parseAccessLine(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := newPlaceholders(nil)
+				redacted, err := p.redactLine(l)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := redacted.String()
+				for _, why := range append(lineRefusals(redacted), textRefusals(text)...) {
+					t.Errorf("the redacted line holds %s: %s", why, text)
+				}
+				for _, name := range names {
+					if strings.Contains(text, name) || strings.Contains(text, url.PathEscape(name)) {
+						t.Errorf("the redacted line still names %q: %s", name, text)
+					}
+				}
+				if got := redacted.get("credential"); got != row.wantCredential {
+					t.Errorf("credential = %q, want %q: the token's owner is a second identity after the caller", got, row.wantCredential)
+				}
+				if got := redacted.get("caller"); got != "caller-1" {
+					t.Errorf("caller = %q, want caller-1", got)
+				}
+			})
+		}
+	})
+
+	t.Run("files", func(t *testing.T) {
+		entries, err := os.ReadDir(issueReadsFixtures)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 {
+			t.Fatal("no committed fixture to judge")
+		}
+		for _, e := range entries {
+			name := e.Name()
+			t.Run(name, func(t *testing.T) {
+				b, err := os.ReadFile(filepath.Join(issueReadsFixtures, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				text := string(b)
+				for _, allowed := range copiedUnchanged[name] {
+					if !strings.Contains(text, allowed) {
+						t.Errorf("%s no longer holds %q, which this test allows it: drop it from copiedUnchanged", name, allowed)
+					}
+					text = strings.ReplaceAll(text, allowed, "")
+				}
+				for n, line := range strings.Split(text, "\n") {
+					if strings.HasPrefix(line, "#") && strings.HasSuffix(name, ".log") {
+						line = strings.ReplaceAll(line, fixtureHeaderSource, "")
+					}
+					for _, why := range textRefusals(line) {
+						t.Errorf("%s line %d holds %s", name, n+1, why)
+					}
+					if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
+						continue
+					}
+					switch filepath.Ext(name) {
+					case ".log":
+						l, err := parseAccessLine(line)
+						if err != nil {
+							t.Errorf("%s line %d: %v", name, n+1, err)
+							continue
+						}
+						for _, why := range lineRefusals(l) {
+							t.Errorf("%s line %d: %s", name, n+1, why)
+						}
+					case ".json":
+						var v any
+						if err := json.Unmarshal([]byte(line), &v); err != nil {
+							t.Errorf("%s line %d: %v", name, n+1, err)
+							continue
+						}
+						for _, why := range jsonRefusals(v, "") {
+							t.Errorf("%s line %d: %s", name, n+1, why)
+						}
+					}
+				}
+			})
+		}
+	})
+}
+
+// sourceOf is the capture's source a production line came from: the 5xx scan for a 5xx line, the
+// slow scan for a line of 1 s or more, the sample for any other.
+func sourceOf(t *testing.T, l accessLine) string {
+	t.Helper()
+	elapsed, err := l.intField("elapsed_ms")
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case status5xx.MatchString(l.get("status")):
+		return source5xx
+	case elapsed >= slowElapsedMs:
+		return sourceSlow
+	}
+	return sourceSample
+}
+
+// fixtureLine is the first line of a fixture whose route and path are these.
+func fixtureLine(t *testing.T, lines []accessLine, route, path string) accessLine {
+	t.Helper()
+	for _, l := range lines {
+		if l.get("route") == route && l.get("path") == path {
+			return l
+		}
+	}
+	t.Fatalf("no fixture line of %s at %s", route, path)
+	return accessLine{}
+}
+
+// withPath is a copy of a fixture line read at another path of its route, and with another
+// status where status is not "": a row the fixture holds no line of, made from a line it does.
+func withPath(l accessLine, path, status string) accessLine {
+	c := l.clone()
+	c.set("path", path)
+	if status != "" {
+		c.set("status", status)
+	}
+	return c
+}
+
+// buildRates builds the rates of lines over census, each line at the weight of the source it
+// came from, with no published count to hold a route to (the fixture is a few lines of the day).
+func buildRates(t *testing.T, census *issueCensus, lines []accessLine) (*placeholders, issueReadsWorkload, error) {
+	t.Helper()
+	ph := newPlaceholders(census)
+	b := newRatesBuild(census, ph)
+	b.published = nil
+	for _, l := range lines {
+		source := sourceOf(t, l)
+		weight, err := lineWeight(l, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.add(l, weight, source); err != nil {
+			return ph, issueReadsWorkload{}, err
+		}
+	}
+	w, _, err := b.finish(10, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC), cohortInput{})
+	return ph, w, err
+}
+
+// TestTheRatesReachEachSeededTarget holds the rates' build (plan task 6 step 1, P3, P10) over the
+// committed production lines and a census of their placeholders: each line of each document
+// target kind (an owner's list, an owner and a slug, a filename, an artifact id, and a version
+// number), for an issue, a project and a session owner, reaches the one target the census names
+// for it, at its line's weight. A filename line of an issue's or a project's document is a target
+// apart from a slug line of the same document; a session's line reaches its file by slug, and a
+// session line whose segment is a filename, which loadAgentArtifact does not read, is a recorded
+// miss, a variant of its own at its line's weight expected to answer 404, apart from the file's
+// reads; a v2 project list line and a v2 issue read line, whose queries the log hid, are
+// hidden-query traffic of their target; and a line whose target the census lacks stops the build,
+// naming the target, rather than being dropped. The fixture holds no slug line of the project
+// document it holds filename lines of, no filename line of an issue's document and no session
+// line of a filename, so those rows read a fixture line at another path of its route (withPath).
+func TestTheRatesReachEachSeededTarget(t *testing.T) {
+	census, err := readIssueCensus(filepath.Join(issueReadsFixtures, "census-sample.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := readAccessLines(filepath.Join(issueReadsFixtures, "rates-lines.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	production, err := readAccessLines(filepath.Join(issueReadsFixtures, "access-production.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		issueRow   = "/api/v1/issues/{key}/artifacts/{slug}"
+		projectRow = "/api/v1/projects/{key}/artifacts/{slug}"
+		sessionRow = "/api/v1/agents/{session_id}/artifacts/{slug}"
+	)
+	derived := []accessLine{
+		withPath(fixtureLine(t, lines, issueRow, "/api/v1/issues/PRJC-2/artifacts/doc-18"), "/api/v1/issues/PRJC-2/artifacts/doc-18.md", ""),
+		withPath(fixtureLine(t, lines, projectRow, "/api/v1/projects/PRJC/artifacts/doc-24.md"), "/api/v1/projects/PRJC/artifacts/doc-24", ""),
+		withPath(fixtureLine(t, lines, sessionRow, "/api/v1/agents/session-3/artifacts/file-1"), "/api/v1/agents/session-3/artifacts/file-1.png", "404"),
+		fixtureLine(t, production, "/api/v2/issues/{key}", "/api/v2/issues/PRJB-6"),
+	}
+	ph, w, err := buildRates(t, census, append(slices.Clone(lines), derived...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The census's names are the fixtures' placeholders, and the build names each by the
+	// placeholder it gives it in turn, as it names a production key: these read that map.
+	issue := func(key string) readTarget { return readTarget{Issue: ph.Issues[key]} }
+	owner := func(kind, key string) readTarget {
+		return readTarget{OwnerKind: kind, Owner: ph.ownerPlaceholder(ownerRef{ownerKind: kind, owner: key})}
+	}
+	byID := func(n int) artifactPlaceholder { return ph.Artifacts[fmt.Sprintf(placeholderUUIDForm, n)] }
+	ref := func(kind, key string, n int, spelling string, number int) readTarget {
+		r := owner(kind, key)
+		r.Ref, r.Spelling, r.Number = byID(n).Name, spelling, number
+		if spelling == "filename" {
+			r.Ref = byID(n).Filename
+		}
+		return r
+	}
+	artifact := func(n, number int) readTarget { return readTarget{Artifact: byID(n).Name, Number: number} }
+	missed := owner("project", "PRJB")
+	missed.Ref, missed.Spelling = ph.Refs["project/PRJB/doc-26.md"], "filename"
+	type want struct {
+		target readTarget
+		weight float64
+	}
+	rows := []struct {
+		variant string
+		status  int
+		hidden  bool
+		want    []want
+	}{
+		{"v1-issue-artifacts", 200, true, []want{{owner("issue", "PRJA-1"), 180}, {owner("issue", "PRJA-2"), 180}}},
+		{"v1-project-artifacts", 200, true, []want{{owner("project", "PRJB"), 2}}},
+		{"v1-session-artifacts", 200, false, []want{{owner("session", "session-1"), 180}, {owner("session", "session-2"), 180}}},
+		{"v2-issue-artifacts", 200, true, []want{{owner("issue", "PRJB-1"), 360}}},
+		{"v2-project-artifacts", 200, true, []want{{owner("project", "PRJB"), 360}}},
+		{"v1-issue-artifact", 200, true, []want{{ref("issue", "PRJC-1", 17, "slug", 0), 180}, {ref("issue", "PRJC-2", 18, "slug", 0), 180}, {ref("issue", "PRJC-2", 18, "filename", 0), 180}}},
+		{"v1-project-artifact", 200, true, []want{{ref("project", "PRJC", 24, "filename", 0), 360}, {ref("project", "PRJB", 4, "slug", 0), 180}, {ref("project", "PRJC", 24, "slug", 0), 180}}},
+		{"v1-project-artifact-miss", 404, false, []want{{missed, 180}}},
+		{"v1-session-artifact", 200, true, []want{{ref("session", "session-3", 1, "slug", 0), 180}}},
+		{"v1-session-artifact-miss", 404, false, []want{{ref("session", "session-3", 1, "filename", 0), 180}}},
+		{"v1-session-artifact-version", 200, true, []want{{ref("session", "session-3", 1, "slug", 1), 180}}},
+		{"v1-issue-artifact-text", 200, true, []want{{ref("issue", "PRJE-1", 21, "slug", 0), 180}, {ref("issue", "PRJE-2", 22, "slug", 0), 180}}},
+		{"v1-issue-artifact-version", 200, true, []want{{ref("issue", "PRJC-1", 17, "slug", 1), 180}, {ref("issue", "PRJC-2", 23, "slug", 27), 180}}},
+		{"v1-artifact", 200, true, []want{{artifact(2, 0), 180}, {artifact(3, 0), 180}}},
+		{"v1-artifact-text", 200, true, []want{{artifact(2, 0), 180}, {artifact(11, 0), 180}}},
+		{"v1-artifact-version", 200, true, []want{{artifact(12, 6), 180}, {artifact(12, 7), 180}}},
+		{"v2-artifact-versions", 200, true, []want{{artifact(14, 0), 180}, {artifact(16, 0), 180}}},
+		{"v2-artifact-version", 200, true, []want{{artifact(14, 24), 180}, {artifact(16, 35), 180}}},
+		{"v2-issue-read", 200, true, []want{{issue("PRJB-6"), 180}}},
+	}
+	variants := map[string]workloadVariant{}
+	for _, v := range w.Variants {
+		variants[v.Name] = v
+	}
+	judged := map[string]bool{}
+	for _, row := range rows {
+		judged[row.variant] = true
+		t.Run(row.variant, func(t *testing.T) {
+			v, ok := variants[row.variant]
+			if !ok {
+				t.Fatalf("the workload holds no variant %s", row.variant)
+			}
+			if v.ExpectedStatus != row.status || v.HiddenQuery != row.hidden {
+				t.Errorf("expected status %d, hidden query %t; want %d, %t", v.ExpectedStatus, v.HiddenQuery, row.status, row.hidden)
+			}
+			got := map[string]float64{}
+			total := 0.0
+			for _, tw := range v.Weights {
+				got[targetText(tw.Target)] += tw.Weight
+				total += tw.Weight
+			}
+			wanted := map[string]float64{}
+			for _, wt := range row.want {
+				wanted[targetText(wt.target)] += wt.weight
+			}
+			if !maps.Equal(got, wanted) {
+				t.Errorf("weights by target:\n got %v\nwant %v", got, wanted)
+			}
+			if rate := 10 * total / 86400; math.Abs(v.RatePerSecond-rate) > 1e-9 {
+				t.Errorf("rate %g/s, want ten times %g a day, %g/s", v.RatePerSecond, total, rate)
+			}
+			if row.hidden && len(v.Forms) < 2 {
+				t.Errorf("a hidden-query variant with forms %q: the dry pass has no form to choose between", v.Forms)
+			}
+		})
+	}
+	t.Run("no other variant takes a line", func(t *testing.T) {
+		for _, v := range w.Variants {
+			if !judged[v.Name] && len(v.Weights) > 0 {
+				t.Errorf("%s takes %d targets the fixture's lines should not reach", v.Name, len(v.Weights))
+			}
+		}
+	})
+	t.Run("a line whose target the census lacks stops the build", func(t *testing.T) {
+		lacking := withPath(fixtureLine(t, lines, "/api/v1/issues/{key}/artifacts", "/api/v1/issues/PRJA-1/artifacts"), "/api/v1/issues/PRJZ-1/artifacts", "")
+		_, _, err := buildRates(t, census, append(slices.Clone(lines), lacking))
+		if err == nil || !strings.Contains(err.Error(), "the census holds no issue PRJZ-1") {
+			t.Fatalf("build = %v, want the refusal naming PRJZ-1", err)
+		}
+	})
+}
+
+// driverTargets is the targets file of TestTheDriverSpreadsEachVariantByItsWeights: one file of
+// three versions, newest 5, seeded at its own stack id.
+var driverTargets = issueReadsTargets{Artifacts: map[string]seededArtifact{
+	"file-4": {ID: "11111111-2222-4333-8444-555555555555", OwnerKind: "issue", Owner: "PRJA-1", Slug: "file-4", Filename: "file-4.pdf", Newest: 5, Kind: "file"},
+}}
+
+// TestTheDriverSpreadsEachVariantByItsWeights holds the driver's draw of each request's target
+// (plan task 6 step 3): over the planned schedule of a seeded random source, each target of each
+// variant takes its weight's share of the variant's requests within 2%, and each request's path
+// names the target its weight is for. Rows: issues; projects' and sessions' lists; one issue
+// document and one project document each read by its slug and by its filename at different
+// weights, each path naming its spelling; a session's files read by their slugs; and two older
+// versions of one file, of different byte sizes in the census, at different weights, each path
+// naming its number. The v1 issue read is a hidden-query variant, sent in each target's form.
+func TestTheDriverSpreadsEachVariantByItsWeights(t *testing.T) {
+	weights := func(pairs ...any) []targetWeight {
+		var out []targetWeight
+		for i := 0; i < len(pairs); i += 2 {
+			out = append(out, targetWeight{Target: pairs[i].(readTarget), Weight: pairs[i+1].(float64)})
+		}
+		return out
+	}
+	variant := func(name, path, kind string, ws []targetWeight) workloadVariant {
+		return workloadVariant{Name: name, Method: "GET", Path: path, TargetKind: kind, Credential: credentialAgent,
+			UserAgent: issueReadsAgentProduct + "/" + name, RatePerSecond: 1000, ExpectedStatus: 200, Weights: ws}
+	}
+	issueRead := variant("v1-issue-read", "/api/v1/issues/{key}", targetIssue, weights(
+		readTarget{Issue: "PRJA-1"}, 5.0, readTarget{Issue: "PRJA-2"}, 3.0, readTarget{Issue: "PRJB-1"}, 2.0))
+	issueRead.HiddenQuery, issueRead.Forms = true, []string{"", "as_of=" + cutPlaceholder}
+	w := issueReadsWorkload{Variants: []workloadVariant{
+		issueRead,
+		variant("v1-project-artifacts", "/api/v1/projects/{project}/artifacts", targetOwnerList, weights(
+			readTarget{OwnerKind: "project", Owner: "PRJA"}, 3.0, readTarget{OwnerKind: "project", Owner: "PRJB"}, 1.0)),
+		variant("v1-session-artifacts", "/api/v1/agents/{session}/artifacts", targetOwnerList, weights(
+			readTarget{OwnerKind: "session", Owner: "session-1"}, 1.0, readTarget{OwnerKind: "session", Owner: "session-2"}, 1.0)),
+		variant("v1-issue-artifact", "/api/v1/issues/{key}/artifacts/{doc}", targetOwnerRef, weights(
+			readTarget{OwnerKind: "issue", Owner: "PRJA-1", Ref: "doc-1", Spelling: "slug"}, 7.0,
+			readTarget{OwnerKind: "issue", Owner: "PRJA-1", Ref: "doc-1.md", Spelling: "filename"}, 3.0)),
+		variant("v1-project-artifact", "/api/v1/projects/{project}/artifacts/{doc}", targetOwnerRef, weights(
+			readTarget{OwnerKind: "project", Owner: "PRJB", Ref: "doc-2", Spelling: "slug"}, 2.0,
+			readTarget{OwnerKind: "project", Owner: "PRJB", Ref: "doc-2.md", Spelling: "filename"}, 6.0)),
+		variant("v1-session-artifact", "/api/v1/agents/{session}/artifacts/{doc}", targetOwnerRef, weights(
+			readTarget{OwnerKind: "session", Owner: "session-1", Ref: "file-3", Spelling: "slug"}, 4.0,
+			readTarget{OwnerKind: "session", Owner: "session-1", Ref: "file-5", Spelling: "slug"}, 1.0)),
+		variant("v1-artifact-version", "/api/v1/artifacts/{id}/versions/{number}", targetArtifact, weights(
+			readTarget{Artifact: "file-4", Number: 2}, 5.0, readTarget{Artifact: "file-4", Number: 3}, 2.0)),
+	}, Cohort: []string{"PRJA-1", "PRJC-9"}}
+	forms := issueReadsForms{Choices: []formChoice{
+		{Variant: "v1-issue-read", Target: readTarget{Issue: "PRJA-1"}, Query: "as_of=2026-12-01T00:00:00Z"},
+		{Variant: "v1-issue-read", Target: readTarget{Issue: "PRJA-2"}, Query: ""},
+		{Variant: "v1-issue-read", Target: readTarget{Issue: "PRJB-1"}, Query: ""},
+	}}
+	// The path each weight's target is sent to, in the variants' order and their weights' order.
+	wantPaths := [][]string{
+		{"/api/v1/issues/PRJA-1?as_of=2026-12-01T00:00:00Z", "/api/v1/issues/PRJA-2", "/api/v1/issues/PRJB-1"},
+		{"/api/v1/projects/PRJA/artifacts", "/api/v1/projects/PRJB/artifacts"},
+		{"/api/v1/agents/session-1/artifacts", "/api/v1/agents/session-2/artifacts"},
+		{"/api/v1/issues/PRJA-1/artifacts/doc-1", "/api/v1/issues/PRJA-1/artifacts/doc-1.md"},
+		{"/api/v1/projects/PRJB/artifacts/doc-2", "/api/v1/projects/PRJB/artifacts/doc-2.md"},
+		{"/api/v1/agents/session-1/artifacts/file-3", "/api/v1/agents/session-1/artifacts/file-5"},
+		{"/api/v1/artifacts/11111111-2222-4333-8444-555555555555/versions/2", "/api/v1/artifacts/11111111-2222-4333-8444-555555555555/versions/3"},
+	}
+	variants, err := prepareIssueReads(w, driverTargets, forms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plans := planIssueReads(variants, 20261203, 300*time.Second)
+	for i, v := range variants {
+		t.Run(v.Name, func(t *testing.T) {
+			if !slices.Equal(v.requests, wantPaths[i]) {
+				t.Fatalf("requests = %q, want %q", v.requests, wantPaths[i])
+			}
+			picks := make([]int, len(v.requests))
+			for _, a := range plans[i] {
+				picks[a.target]++
+			}
+			if len(plans[i]) < 250000 {
+				t.Fatalf("%d arrivals planned at 1,000/s over 300 s", len(plans[i]))
+			}
+			total := 0.0
+			for _, tw := range v.Weights {
+				total += tw.Weight
+			}
+			for j, tw := range v.Weights {
+				want := tw.Weight / total
+				got := float64(picks[j]) / float64(len(plans[i]))
+				if math.Abs(got/want-1) > 0.02 {
+					t.Errorf("%s took %.4f of the requests, want its weight's %.4f within 2%%", v.requests[j], got, want)
+				}
+			}
+		})
+	}
+	t.Run("a hidden-query target with no chosen form is refused", func(t *testing.T) {
+		_, err := prepareIssueReads(w, driverTargets, issueReadsForms{Choices: forms.Choices[1:]})
+		if err == nil || !strings.Contains(err.Error(), "forms.json chose no form") {
+			t.Fatalf("prepareIssueReads = %v, want a refusal naming the target forms.json chose no form for", err)
+		}
+	})
+	t.Run("an artifact targets.json does not hold is refused", func(t *testing.T) {
+		_, err := prepareIssueReads(w, issueReadsTargets{}, forms)
+		if err == nil || !strings.Contains(err.Error(), "targets.json holds no artifact file-4") {
+			t.Fatalf("prepareIssueReads = %v, want a refusal naming file-4", err)
+		}
+	})
+	t.Run("a cohort issue planned fewer than 30 v1 issue reads is named", func(t *testing.T) {
+		short := cohortShortfall(w, variants, plans)
+		if !slices.Equal(short, []string{"PRJC-9: 0"}) {
+			t.Fatalf("cohortShortfall = %q, want only PRJC-9, which no target of the v1 issue read names", short)
+		}
+	})
+}

@@ -1,0 +1,1211 @@
+{
+  "baseline": {
+    "from": "2026-11-30T04:00:00Z",
+    "to": "2026-12-01T04:00:00Z",
+    "source": "pending: written from the census by loadgen issue-reads-rates"
+  },
+  "factor": 10,
+  "cohort": [
+    "PRJA-1",
+    "PRJB-1"
+  ],
+  "variants": [
+    {
+      "name": "v1-issue-read",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}",
+      "path": "/api/v1/issues/{key}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-read",
+      "rate_per_second": 77.60150462962963,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 268190.8
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 201143.1
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 134095.4
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 67047.7
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-summary",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/summary",
+      "path": "/api/v1/issues/{key}/summary",
+      "query": "",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-summary",
+      "rate_per_second": 88.12037037037037,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 304544
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 228408
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 152272
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 76136
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-steps",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/steps",
+      "path": "/api/v1/issues/{key}/steps",
+      "query": "",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-steps",
+      "rate_per_second": 52.625,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 181872
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 136404
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 90936
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 45468
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-coverage",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/coverage",
+      "path": "/api/v1/issues/{key}/coverage",
+      "query": "",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-coverage",
+      "rate_per_second": 14.155555555555555,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 48921.6
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 36691.2
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 24460.8
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 12230.4
+        }
+      ]
+    },
+    {
+      "name": "v2-issue-read",
+      "method": "GET",
+      "route": "/api/v2/issues/{key}",
+      "path": "/api/v2/issues/{key}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "include=blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion",
+        "exclude=artifacts",
+        "exclude=artifacts\u0026include=blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-issue-read",
+      "rate_per_second": 0.03391203703703704,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 117.2
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 87.9
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 58.6
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 29.3
+        }
+      ]
+    },
+    {
+      "name": "v2-boot-read",
+      "method": "GET",
+      "route": "/api/v2/issues/{key}",
+      "path": "/api/v2/issues/{key}",
+      "query": "exclude=artifacts",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-boot-read",
+      "rate_per_second": 0.8635416666666667,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 2984.4
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 2238.3
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 1492.2
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 746.1
+        }
+      ]
+    },
+    {
+      "name": "v2-children-read",
+      "method": "GET",
+      "route": "/api/v2/issues/{key}",
+      "path": "/api/v2/issues/{key}",
+      "query": "exclude=artifacts\u0026include=children",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-children-read",
+      "rate_per_second": 0.8635416666666667,
+      "expected_status": 200,
+      "target_kind": "issue",
+      "weights": [
+        {
+          "target": {
+            "issue": "PRJA-1"
+          },
+          "weight": 2984.4
+        },
+        {
+          "target": {
+            "issue": "PRJA-2"
+          },
+          "weight": 2238.3
+        },
+        {
+          "target": {
+            "issue": "PRJA-3"
+          },
+          "weight": 1492.2
+        },
+        {
+          "target": {
+            "issue": "PRJB-1"
+          },
+          "weight": 746.1
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-artifacts",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/artifacts",
+      "path": "/api/v1/issues/{key}/artifacts",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-artifacts",
+      "rate_per_second": 5.605902777777778,
+      "expected_status": 200,
+      "target_kind": "owner_list",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1"
+          },
+          "weight": 29061
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-2"
+          },
+          "weight": 19374
+        }
+      ]
+    },
+    {
+      "name": "v1-project-artifacts",
+      "method": "GET",
+      "route": "/api/v1/projects/{key}/artifacts",
+      "path": "/api/v1/projects/{project}/artifacts",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [
+        "unlinked"
+      ],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-project-artifacts",
+      "rate_per_second": 0.13055555555555556,
+      "expected_status": 200,
+      "target_kind": "owner_list",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA"
+          },
+          "weight": 789.6
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJB"
+          },
+          "weight": 338.4
+        }
+      ]
+    },
+    {
+      "name": "v1-session-artifacts",
+      "method": "GET",
+      "route": "/api/v1/agents/{session_id}/artifacts",
+      "path": "/api/v1/agents/{session}/artifacts",
+      "query": "",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "person",
+      "user_agent": "loadgen-issue-reads/v1-session-artifacts",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "owner_list",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-1"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-2"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v2-issue-artifacts",
+      "method": "GET",
+      "route": "/api/v2/issues/{key}/artifacts",
+      "path": "/api/v2/issues/{key}/artifacts",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "limit=200",
+        "limit=200\u0026offset=200",
+        "include=text\u0026limit=20",
+        "include=blocks\u0026limit=20",
+        "include=text,blocks\u0026limit=20"
+      ],
+      "narrowing_filters": [
+        "slug"
+      ],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-issue-artifacts",
+      "rate_per_second": 0.10416666666666667,
+      "expected_status": 200,
+      "target_kind": "owner_list",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1"
+          },
+          "weight": 540
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-2"
+          },
+          "weight": 360
+        }
+      ]
+    },
+    {
+      "name": "v2-project-artifacts",
+      "method": "GET",
+      "route": "/api/v2/projects/{key}/artifacts",
+      "path": "/api/v2/projects/{project}/artifacts",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "limit=200",
+        "limit=200\u0026offset=200",
+        "include=text\u0026limit=20",
+        "include=blocks\u0026limit=20",
+        "include=text,blocks\u0026limit=20"
+      ],
+      "narrowing_filters": [
+        "issue",
+        "slug"
+      ],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-project-artifacts",
+      "rate_per_second": 0.041666666666666664,
+      "expected_status": 200,
+      "target_kind": "owner_list",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA"
+          },
+          "weight": 252
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJB"
+          },
+          "weight": 108
+        }
+      ]
+    },
+    {
+      "name": "v2-session-artifacts",
+      "method": "GET",
+      "route": "/api/v2/agents/{session_id}/artifacts",
+      "path": "/api/v2/agents/{session}/artifacts",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "limit=200",
+        "limit=200\u0026offset=200"
+      ],
+      "narrowing_filters": [
+        "slug"
+      ],
+      "credential": "person",
+      "user_agent": "loadgen-issue-reads/v2-session-artifacts",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "owner_list",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-1"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-2"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-artifact",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/artifacts/{slug}",
+      "path": "/api/v1/issues/{key}/artifacts/{doc}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-artifact",
+      "rate_per_second": 7.3125,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "doc-1",
+            "spelling": "slug"
+          },
+          "weight": 31590
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-2",
+            "ref": "doc-2",
+            "spelling": "slug"
+          },
+          "weight": 18954
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "doc-1.md",
+            "spelling": "filename"
+          },
+          "weight": 6318
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "file-3",
+            "spelling": "slug"
+          },
+          "weight": 6318
+        }
+      ]
+    },
+    {
+      "name": "v1-project-artifact",
+      "method": "GET",
+      "route": "/api/v1/projects/{key}/artifacts/{slug}",
+      "path": "/api/v1/projects/{project}/artifacts/{doc}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-project-artifact",
+      "rate_per_second": 0.8752314814814814,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA",
+            "ref": "doc-4",
+            "spelling": "slug"
+          },
+          "weight": 4537.2
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA",
+            "ref": "doc-4.md",
+            "spelling": "filename"
+          },
+          "weight": 1512.4
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJB",
+            "ref": "doc-5",
+            "spelling": "slug"
+          },
+          "weight": 1512.4
+        }
+      ]
+    },
+    {
+      "name": "v1-session-artifact",
+      "method": "GET",
+      "route": "/api/v1/agents/{session_id}/artifacts/{slug}",
+      "path": "/api/v1/agents/{session}/artifacts/{doc}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-session-artifact",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-1",
+            "ref": "file-6",
+            "spelling": "slug"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-2",
+            "ref": "file-7",
+            "spelling": "slug"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v1-session-artifact-miss",
+      "method": "GET",
+      "route": "/api/v1/agents/{session_id}/artifacts/{slug}",
+      "path": "/api/v1/agents/{session}/artifacts/{doc}",
+      "query": "",
+      "hidden_query": false,
+      "forms": [],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-session-artifact-miss",
+      "rate_per_second": 0,
+      "expected_status": 404,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-1",
+            "ref": "file-6.png",
+            "spelling": "filename"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-artifact-text",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/artifacts/{slug}/text",
+      "path": "/api/v1/issues/{key}/artifacts/{doc}/text",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-artifact-text",
+      "rate_per_second": 7.708449074074074,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "doc-1",
+            "spelling": "slug"
+          },
+          "weight": 39960.6
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-2",
+            "ref": "doc-2",
+            "spelling": "slug"
+          },
+          "weight": 19980.3
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "doc-1.md",
+            "spelling": "filename"
+          },
+          "weight": 6660.1
+        }
+      ]
+    },
+    {
+      "name": "v1-project-artifact-text",
+      "method": "GET",
+      "route": "/api/v1/projects/{key}/artifacts/{slug}/text",
+      "path": "/api/v1/projects/{project}/artifacts/{doc}/text",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-project-artifact-text",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA",
+            "ref": "doc-4",
+            "spelling": "slug"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA",
+            "ref": "doc-4.md",
+            "spelling": "filename"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJB",
+            "ref": "doc-5",
+            "spelling": "slug"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v1-issue-artifact-version",
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}",
+      "path": "/api/v1/issues/{key}/artifacts/{doc}/versions/{number}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true",
+        "download=true"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-issue-artifact-version",
+      "rate_per_second": 16.04212962962963,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "doc-1",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 41581.2
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "doc-1",
+            "spelling": "slug",
+            "number": 2
+          },
+          "weight": 41581.2
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-1",
+            "ref": "file-3",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 27720.8
+        },
+        {
+          "target": {
+            "owner_kind": "issue",
+            "owner": "PRJA-2",
+            "ref": "doc-2",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 27720.8
+        }
+      ]
+    },
+    {
+      "name": "v1-project-artifact-version",
+      "method": "GET",
+      "route": "/api/v1/projects/{key}/artifacts/{slug}/versions/{number}",
+      "path": "/api/v1/projects/{project}/artifacts/{doc}/versions/{number}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true",
+        "download=true"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-project-artifact-version",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA",
+            "ref": "doc-4",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJA",
+            "ref": "doc-4",
+            "spelling": "slug",
+            "number": 2
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "project",
+            "owner": "PRJB",
+            "ref": "doc-5",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v1-session-artifact-version",
+      "method": "GET",
+      "route": "/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}",
+      "path": "/api/v1/agents/{session}/artifacts/{doc}/versions/{number}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true",
+        "download=true"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-session-artifact-version",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "owner_ref",
+      "weights": [
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-1",
+            "ref": "file-6",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-1",
+            "ref": "file-6",
+            "spelling": "slug",
+            "number": 2
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "owner_kind": "session",
+            "owner": "session-2",
+            "ref": "file-7",
+            "spelling": "slug",
+            "number": 1
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v1-artifact",
+      "method": "GET",
+      "route": "/api/v1/artifacts/{id}",
+      "path": "/api/v1/artifacts/{id}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-artifact",
+      "rate_per_second": 7.9378472222222225,
+      "expected_status": 200,
+      "target_kind": "artifact",
+      "weights": [
+        {
+          "target": {
+            "artifact": "doc-1"
+          },
+          "weight": 27433.2
+        },
+        {
+          "target": {
+            "artifact": "doc-4"
+          },
+          "weight": 20574.9
+        },
+        {
+          "target": {
+            "artifact": "file-3"
+          },
+          "weight": 13716.6
+        },
+        {
+          "target": {
+            "artifact": "file-6"
+          },
+          "weight": 6858.3
+        }
+      ]
+    },
+    {
+      "name": "v1-artifact-text",
+      "method": "GET",
+      "route": "/api/v1/artifacts/{id}/text",
+      "path": "/api/v1/artifacts/{id}/text",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true",
+        "as_of={cut}",
+        "blocks=true\u0026as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-artifact-text",
+      "rate_per_second": 11.967824074074073,
+      "expected_status": 200,
+      "target_kind": "artifact",
+      "weights": [
+        {
+          "target": {
+            "artifact": "doc-1"
+          },
+          "weight": 62041.2
+        },
+        {
+          "target": {
+            "artifact": "doc-4"
+          },
+          "weight": 41360.8
+        }
+      ]
+    },
+    {
+      "name": "v1-artifact-version",
+      "method": "GET",
+      "route": "/api/v1/artifacts/{id}/versions/{number}",
+      "path": "/api/v1/artifacts/{id}/versions/{number}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "blocks=true",
+        "download=true",
+        "as_of={cut}",
+        "blocks=true\u0026as_of={cut}",
+        "download=true\u0026as_of={cut}"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v1-artifact-version",
+      "rate_per_second": 25.086111111111112,
+      "expected_status": 200,
+      "target_kind": "artifact",
+      "weights": [
+        {
+          "target": {
+            "artifact": "doc-1",
+            "number": 1
+          },
+          "weight": 65023.2
+        },
+        {
+          "target": {
+            "artifact": "doc-1",
+            "number": 2
+          },
+          "weight": 65023.2
+        },
+        {
+          "target": {
+            "artifact": "file-3",
+            "number": 1
+          },
+          "weight": 43348.8
+        },
+        {
+          "target": {
+            "artifact": "file-6",
+            "number": 2
+          },
+          "weight": 43348.8
+        }
+      ]
+    },
+    {
+      "name": "v2-artifact",
+      "method": "GET",
+      "route": "/api/v2/artifacts/{id}",
+      "path": "/api/v2/artifacts/{id}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "include=text",
+        "include=blocks",
+        "include=text,blocks"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-artifact",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "artifact",
+      "weights": [
+        {
+          "target": {
+            "artifact": "doc-1"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "doc-4"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "file-3"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "file-6"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v2-artifact-versions",
+      "method": "GET",
+      "route": "/api/v2/artifacts/{id}/versions",
+      "path": "/api/v2/artifacts/{id}/versions",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "limit=200",
+        "limit=200\u0026offset=200",
+        "sort=number"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-artifact-versions",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "artifact",
+      "weights": [
+        {
+          "target": {
+            "artifact": "doc-1"
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "doc-4"
+          },
+          "weight": 0
+        }
+      ]
+    },
+    {
+      "name": "v2-artifact-version",
+      "method": "GET",
+      "route": "/api/v2/artifacts/{id}/versions/{number}",
+      "path": "/api/v2/artifacts/{id}/versions/{number}",
+      "query": "",
+      "hidden_query": true,
+      "forms": [
+        "",
+        "include=blocks",
+        "download=true"
+      ],
+      "narrowing_filters": [],
+      "credential": "agent",
+      "user_agent": "loadgen-issue-reads/v2-artifact-version",
+      "rate_per_second": 0,
+      "expected_status": 200,
+      "target_kind": "artifact",
+      "weights": [
+        {
+          "target": {
+            "artifact": "doc-1",
+            "number": 1
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "doc-1",
+            "number": 2
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "file-3",
+            "number": 1
+          },
+          "weight": 0
+        },
+        {
+          "target": {
+            "artifact": "file-6",
+            "number": 2
+          },
+          "weight": 0
+        }
+      ]
+    }
+  ]
+}

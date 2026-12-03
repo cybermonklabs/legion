@@ -15,7 +15,7 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan`, `issue-reads-redact`, `issue-reads-rates`, `issue-reads` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
@@ -90,6 +90,7 @@ same step before and after its change, and compares the two rows.
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation) and `meta.json` `replay` |
 | `replay-seed-len16.patch` | The allocation-free `len16` that `stack.sh replay-seed` applies to Dispatch at 35efd326 for the seed, with its tests (The replay, below) |
 | `zz_loadtest_pprof.go.txt` | The pprof listener a Dispatch tree without `cmd/dispatch/pprof.go` gets when `stack.sh` builds it from another commit |
+| `accessline.go`, `issue_reads_redact.go`, `issue_reads_census.go`, `issue_reads_rates.go`, `issue_reads.go`, `issue-reads-workload.json`, `testdata/issue-reads/` | The issue-read run: the access-line parser, the redaction, the census reader, the rates and workload builder, the driver, the workload file and the run's fixtures (The issue-read run, below) |
 | `commit-trigger.sql` | The commit-time trigger for the delivery latency from commit |
 | `refs-sample-2026-10-27.json` | The reference seed's input: for each of 160 production issues sampled on 2026-10-27, the version count of every member of its references answer. 160 arrays of numbers, no issue key and no name. |
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
@@ -3115,6 +3116,111 @@ One row per step that replayed (`-source replay`); the table is absent otherwise
 | `saturated` | yes (reasons) or no | The saturation rule (The replay, above). | `replay.saturated`, `.saturated_reasons` |
 | `writes sent / planned`, `failures` | count | Over every write kind. | `replay.writes` |
 | `substitutes quote / edit` | count | Substituted anchor quotes and version contents. | `replay.substitutes` |
+
+## The issue-read run
+
+The issue-read run measures Dispatch's issue reads at ten times production's rates of one
+baseline day, over a seeded copy of the production issues those reads went to. Its reads are the
+v1 and v2 issue reads, the daemon's boot read (`GET /api/v2/issues/{key}?exclude=artifacts`) and
+children read (`?exclude=artifacts&include=children`), the row, list, version and text reads of
+a document in v1 and v2, for each owner (an issue, a project, a session), and the summary, steps
+and coverage reads. Each read is judged by the server's own time, the access line's `elapsed_ms`.
+
+This repository is public, and the run reads production's lines and sizes. Each production name
+therefore takes a placeholder wherever the run carries it, the same one every time:
+
+| Production | Placeholder |
+| --- | --- |
+| project key | `PRJA`, `PRJB`, ... in order of first appearance |
+| issue key | its project's placeholder and a number from 1 in that project (`PRJA-7`) |
+| session id | `session-<n>` |
+| document slug and filename | `doc-<n>` and `doc-<n>.md`; a file's or an image's `file-<n>` and `file-<n>.<its extension>` |
+| artifact id | in a committed fixture, `00000000-0000-4000-8000-<n, 12 digits>`; on the stack, its own id (`targets.json`) |
+| block id | `block-<n>` |
+| caller, credential | `caller-<n>`; `token:owner-<n>`, `service:subject-<n>`, `broker-token:person-<n>`, `broker-token:service:subject-<n>` (`shared-token` is kept) |
+| host, address, peer | `dispatch.example.invalid`; `192.0.2.<n>` |
+| user agent | its product and version (`curl/8.5.0`, `Mozilla/5.0`) for a known client, else `user-agent-<n>` |
+
+The map from each production name to its placeholder (`map.json`) is a run input and is never
+committed. The run inputs (the capture's lines and commands, the census, the map, the rates)
+are documents of the issue the run belongs to; a committed fixture's header line names the one
+that holds the capture's commands.
+
+### Its files
+
+| File | What it is |
+| --- | --- |
+| `accessline.go` | The one parser of Dispatch's access line (`msg="dispatch: request"`, logfmt, a value with a space, a quote or `=` quoted as `strconv.Quote` quotes it), for production's lines and the stack's `dispatch.log` alike, `read_shape` included; it writes a line back as the server wrote it |
+| `issue_reads_redact.go` | The placeholders and the one redaction (`redactLine`), and `loadgen issue-reads-redact`, which writes a committed fixture from production's lines |
+| `issue_reads_census.go` | The reader of the census's JSON lines: each issue, project and session it found, and the artifact each document reference and artifact id resolves to |
+| `issue_reads_rates.go` | The workload file's form, R1's variants (`issueReadVariants`) with their forms, and `loadgen issue-reads-rates` |
+| `issue_reads.go` | `loadgen issue-reads`, the driver |
+| `issue-reads-workload.json` | The workload file the driver sends. Until the census and the day's rates are read it holds every variant at its rate from the capture's route totals over a small placeholder population, and its `baseline.source` says `pending` |
+| `testdata/issue-reads/rates-lines.log`, `access-production.log` | Production's lines of each document target kind, and of each route of R1 by status, redacted by `issue-reads-redact` |
+| `testdata/issue-reads/census-sample.json` | A synthetic census of the placeholders the reads of R1 in `rates-lines.log` name, and of the v2 issue read's issue in `access-production.log`, in the census's line form (one JSON object a line) |
+| `testdata/issue-reads/.gitignore` | Keeps the `*.log` fixtures, which the repository's root `.gitignore` leaves out |
+| `testdata/issue-reads/census.sql`, `census.sh` | The census, which an operator with the database's read-only login runs; its keys, references and ids are its parameters, so it names none |
+
+### The workload file
+
+`issue-reads-workload.json` holds the baseline day (`baseline.from`, `baseline.to`, and
+`baseline.source`, the rates' document at its version), the `factor` (10), the `cohort` (the
+largest issues, each judged on its own reads) and the `variants`. Each variant names its
+`method`, `route`, the `path` it fills from a target (`{key}`, `{project}`, `{session}`, `{doc}`
+in its target's spelling, `{id}`, `{number}`), its `query`, its `credential` (`agent`, the
+stack's shared token; `person`, the stack's header sign-in, for a read that needs a person), its
+`user_agent` (`loadgen-issue-reads/<variant>`, which tells its lines apart in the access log),
+its `rate_per_second` (the factor times its day's count over the day), its `expected_status` and
+its `target_kind` with the `weights` of its targets. An access line holds the path and not the
+query, so a route whose query production's lines did not keep is `hidden_query`: its `forms` are
+the forms of its declared query (each `include=` combination, a page at its default and its
+largest, `blocks=true`, `download=true`, a read at a cut `as_of={cut}`), measured on each target
+before the clock, and each target's traffic is sent in the form that measured slowest there
+(`forms.json`). `narrowing_filters` are the members left out because they only narrow the read
+(`slug`, `issue`, `unlinked`). A production line whose target the census found does not resolve
+(a session's file read by a filename, which the session's routes do not read) is a recorded miss:
+a variant of its own (`<variant>-miss`), sent at its line's weight and expected to answer 404.
+
+### The commands
+
+```bash
+# A committed fixture from production's lines; -map keeps one placeholder a name across fixtures.
+loadgen issue-reads-redact -in <lines> -out loadtest/testdata/issue-reads/<fixture>.log \
+  -census <census.jsonl> -map <map.json> -header '<what the fixture is, and where its capture is>'
+# The rates, the placeholder map and the workload, from the capture's three reads of the day
+# (<timestamp>\t<window>\t<line>): a sampled line under 1 s and not 5xx weighs 180 (one 5 s window
+# in each 15 minutes), a line of the exact scans of lines of 1 s or more and of 5xx lines weighs 1.
+loadgen issue-reads-rates -sample sample.log.gz -slow slow.log.gz -5xx 5xx.log.gz \
+  -census census.jsonl -ranking ranking.json -named <issue,...> -source <rates document> \
+  -map-out map.json -rates-out rates.json -workload-out loadtest/issue-reads-workload.json
+# The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json).
+loadgen issue-reads -workload loadtest/issue-reads-workload.json -targets targets.json \
+  -forms forms.json -duration 30m -out <step dir> [-rng-seed N] [-max-in-flight N]
+```
+
+`issue-reads-rates` holds each route the baseline publishes a count of to that count: a total
+within the sample's error (0.85 to 1.15 of it) is scaled to it, and one outside it stops the
+build as a finding. A line whose target the census does not hold stops the build and names the
+target, since a dropped line would take its weight from the run. The cohort is the ranking's
+issues, the census's largest issue of each dimension and the issues `-named` names; each gets at
+least 60 v1 issue reads in 30 minutes on average.
+
+`issue-reads` plans each variant's open-loop Poisson schedule from `-rng-seed` before it sends,
+and refuses a plan that gives a cohort issue fewer than 30 v1 issue reads. It writes
+`issue-reads-driver.json` (per variant, and per cohort issue and variant, the requests offered,
+sent, answered, dropped at `-max-in-flight` and failed on transport, and each variant's answer
+statuses) and `meta.json` (`window_start`, `window_end`) into the step directory.
+
+### Its tests
+
+`TestTheFixturesHoldNoProductionIdentity` holds the redaction and every committed file under
+`testdata/issue-reads/`: no `@`, no key that is no placeholder, no uuid but the placeholder uuids,
+and no field outside its placeholders. `TestTheRatesReachEachSeededTarget` builds the rates of
+`rates-lines.log` over `census-sample.json`. `TestTheDriverSpreadsEachVariantByItsWeights` holds
+the driver's draw to the weights. In `internal/dispatch/api`, which holds the route table,
+`TestTheIssueReadsWorkloadNamesEveryRouteOfR1` holds the workload to the inventory of R1's routes,
+and `TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's forms to its
+declared query.
 
 ## The guard
 

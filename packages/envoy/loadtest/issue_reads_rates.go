@@ -1,0 +1,926 @@
+package main
+
+import (
+	"bufio"
+	"cmp"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The issue-read run (dispatch://INFRA-7290, plan task 6) drives Dispatch's issue reads at ten
+// times production's rates of the baseline day over a copy of production's issues. Its workload
+// file (issue-reads-workload.json) names each variant of R1's reads, its rate, and the targets its
+// requests go to with their weights; loadgen issue-reads-rates writes it from the capture's
+// access lines and the census (P3, P4, P2), and loadgen issue-reads sends it (issue_reads.go).
+
+// issueReadsWorkload is the workload file.
+type issueReadsWorkload struct {
+	Baseline struct {
+		From   string `json:"from"`
+		To     string `json:"to"`
+		Source string `json:"source"`
+	} `json:"baseline"`
+	Factor   float64           `json:"factor"`
+	Cohort   []string          `json:"cohort"`
+	Variants []workloadVariant `json:"variants"`
+}
+
+// workloadVariant is one variant of a read: one route sent in one way. Path holds the
+// placeholders {key}, {project}, {session}, {doc} (the document's reference as its weight's target
+// spells it, its slug or its filename), {id} and {number}, each filled from a weight's target. A
+// variant whose HiddenQuery is true is a route whose logged lines kept no query, so each target's
+// traffic is sent in the one of Forms that the dry pass measured slowest there (P10, forms.json);
+// a form's {cut} is the cut the dry pass chose for the target. NarrowingFilters are the members
+// of the route's query that only narrow what the unfiltered form reads, which no form takes. A
+// variant whose HiddenQuery is false is sent with Query as it is.
+type workloadVariant struct {
+	Name             string         `json:"name"`
+	Method           string         `json:"method"`
+	Route            string         `json:"route"`
+	Path             string         `json:"path"`
+	Query            string         `json:"query"`
+	HiddenQuery      bool           `json:"hidden_query"`
+	Forms            []string       `json:"forms"`
+	NarrowingFilters []string       `json:"narrowing_filters"`
+	Credential       string         `json:"credential"`
+	UserAgent        string         `json:"user_agent"`
+	RatePerSecond    float64        `json:"rate_per_second"`
+	ExpectedStatus   int            `json:"expected_status"`
+	TargetKind       string         `json:"target_kind"`
+	Weights          []targetWeight `json:"weights"`
+}
+
+// targetWeight is one target of a variant and its weighted count.
+type targetWeight struct {
+	Target readTarget `json:"target"`
+	Weight float64    `json:"weight"`
+}
+
+// readTarget is what a request reads, by its variant's target kind: an issue; an owner's list
+// (OwnerKind issue, project or session, and the owner); an owner's document by reference (Ref, in
+// the Spelling its line used, slug or filename, and the version Number where the route names one);
+// or an artifact by its placeholder (resolved to the stack's uuid through targets.json). Every
+// value is a placeholder.
+type readTarget struct {
+	Issue     string `json:"issue,omitempty"`
+	OwnerKind string `json:"owner_kind,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	Spelling  string `json:"spelling,omitempty"`
+	Artifact  string `json:"artifact,omitempty"`
+	Number    int    `json:"number,omitempty"`
+}
+
+// The target kinds.
+const (
+	targetIssue     = "issue"
+	targetOwnerList = "owner_list"
+	targetOwnerRef  = "owner_ref"
+	targetArtifact  = "artifact"
+)
+
+// The credentials a variant is sent under: the stack's agent token, as the shared token
+// production's callers send, or the stack's header sign-in as a person, for the routes whose read
+// needs a person's scope.
+const (
+	credentialAgent  = "agent"
+	credentialPerson = "person"
+)
+
+// issueReadsAgentProduct is the product of every user agent the driver sends, so each variant's
+// lines are told apart by theirs (P5): loadgen-issue-reads/<variant>.
+const issueReadsAgentProduct = "loadgen-issue-reads"
+
+// cutPlaceholder is a form's cut, which the dry pass fills for each target (P10).
+const cutPlaceholder = "{cut}"
+
+// issueReadV2Includes is every include= member of GET /api/v2/issues/{key} (issueReadV2Query): a
+// member that only adds a part to the answer, taken all together and none (P10).
+const issueReadV2Includes = "blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"
+
+// variantSpec is one variant as the builder knows it, before the lines give it a rate and
+// targets.
+type variantSpec struct {
+	name, route, path, query string
+	forms, narrowing         []string
+	credential, kind         string
+	// daemon marks a variant fed by the lines of GET /api/v1/issues/{key} whose user agent starts
+	// legion-daemon/: the daemon's boot read and children read, which did not exist on the
+	// baseline day and take the reads #6661 moved to them (P3).
+	daemon bool
+}
+
+// The forms of P10, by the members each route declares: a cut of a route that answers one; the
+// v1 text and version reads' blocks=true and a version's download; the v2 rows' include= members
+// in each combination; a page at its default, at its largest, and the page after its largest (a
+// deep offset is read and passed over before the page); a versions list in its one sort.
+var (
+	formsAtACut       = []string{"", "as_of=" + cutPlaceholder}
+	formsTextV1       = []string{"", "blocks=true"}
+	formsVersionV1    = []string{"", "blocks=true", "download=true"}
+	formsV2Page       = []string{"", "limit=200", "limit=200&offset=200", "include=text&limit=20", "include=blocks&limit=20", "include=text,blocks&limit=20"}
+	formsV2PlainPage  = []string{"", "limit=200", "limit=200&offset=200"}
+	formsV2Versions   = []string{"", "limit=200", "limit=200&offset=200", "sort=number"}
+	formsTextV1AtACut = []string{"", "blocks=true", "as_of=" + cutPlaceholder, "blocks=true&as_of=" + cutPlaceholder}
+	formsVersionAtCut = []string{"", "blocks=true", "download=true", "as_of=" + cutPlaceholder,
+		"blocks=true&as_of=" + cutPlaceholder, "download=true&as_of=" + cutPlaceholder}
+)
+
+// issueReadVariants are R1's reads (dispatch://INFRA-7290/spec#b-r-issue-read-limits): the v1 and
+// v2 issue reads, the daemon's boot and children reads, the document row, list, version and text
+// reads in v1 and v2 for each owner, and the summary, steps and coverage reads. Each route's lines
+// feed its one variant; a line whose target the census answers as no artifact or no version feeds
+// that variant's recorded miss (<name>-miss). The v2 row's forms carry include=text, the v2 text
+// read, which is the v1 text route's successor.
+var issueReadVariants = []variantSpec{
+	{name: "v1-issue-read", route: "/api/v1/issues/{key}", path: "/api/v1/issues/{key}", forms: formsAtACut, kind: targetIssue},
+	{name: "v1-issue-summary", route: "/api/v1/issues/{key}/summary", path: "/api/v1/issues/{key}/summary", kind: targetIssue},
+	{name: "v1-issue-steps", route: "/api/v1/issues/{key}/steps", path: "/api/v1/issues/{key}/steps", kind: targetIssue},
+	{name: "v1-issue-coverage", route: "/api/v1/issues/{key}/coverage", path: "/api/v1/issues/{key}/coverage", kind: targetIssue},
+	{name: "v2-issue-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", kind: targetIssue,
+		forms: []string{"", "include=" + issueReadV2Includes, "exclude=artifacts", "exclude=artifacts&include=" + issueReadV2Includes}},
+	{name: "v2-boot-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", query: "exclude=artifacts", kind: targetIssue, daemon: true},
+	{name: "v2-children-read", route: "/api/v2/issues/{key}", path: "/api/v2/issues/{key}", query: "exclude=artifacts&include=children", kind: targetIssue, daemon: true},
+
+	{name: "v1-issue-artifacts", route: "/api/v1/issues/{key}/artifacts", path: "/api/v1/issues/{key}/artifacts", forms: formsAtACut, kind: targetOwnerList},
+	{name: "v1-project-artifacts", route: "/api/v1/projects/{key}/artifacts", path: "/api/v1/projects/{project}/artifacts", forms: formsAtACut, narrowing: []string{"unlinked"}, kind: targetOwnerList},
+	{name: "v1-session-artifacts", route: "/api/v1/agents/{session_id}/artifacts", path: "/api/v1/agents/{session}/artifacts", credential: credentialPerson, kind: targetOwnerList},
+	{name: "v2-issue-artifacts", route: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/{key}/artifacts", forms: formsV2Page, narrowing: []string{"slug"}, kind: targetOwnerList},
+	{name: "v2-project-artifacts", route: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/{project}/artifacts", forms: formsV2Page, narrowing: []string{"issue", "slug"}, kind: targetOwnerList},
+	{name: "v2-session-artifacts", route: "/api/v2/agents/{session_id}/artifacts", path: "/api/v2/agents/{session}/artifacts", forms: formsV2PlainPage, narrowing: []string{"slug"}, credential: credentialPerson, kind: targetOwnerList},
+
+	{name: "v1-issue-artifact", route: "/api/v1/issues/{key}/artifacts/{slug}", path: "/api/v1/issues/{key}/artifacts/{doc}", forms: formsAtACut, kind: targetOwnerRef},
+	{name: "v1-project-artifact", route: "/api/v1/projects/{key}/artifacts/{slug}", path: "/api/v1/projects/{project}/artifacts/{doc}", forms: formsAtACut, kind: targetOwnerRef},
+	{name: "v1-session-artifact", route: "/api/v1/agents/{session_id}/artifacts/{slug}", path: "/api/v1/agents/{session}/artifacts/{doc}", forms: formsAtACut, kind: targetOwnerRef},
+	{name: "v1-issue-artifact-text", route: "/api/v1/issues/{key}/artifacts/{slug}/text", path: "/api/v1/issues/{key}/artifacts/{doc}/text", forms: formsTextV1, kind: targetOwnerRef},
+	{name: "v1-project-artifact-text", route: "/api/v1/projects/{key}/artifacts/{slug}/text", path: "/api/v1/projects/{project}/artifacts/{doc}/text", forms: formsTextV1, kind: targetOwnerRef},
+	{name: "v1-issue-artifact-version", route: "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}", path: "/api/v1/issues/{key}/artifacts/{doc}/versions/{number}", forms: formsVersionV1, kind: targetOwnerRef},
+	{name: "v1-project-artifact-version", route: "/api/v1/projects/{key}/artifacts/{slug}/versions/{number}", path: "/api/v1/projects/{project}/artifacts/{doc}/versions/{number}", forms: formsVersionV1, kind: targetOwnerRef},
+	{name: "v1-session-artifact-version", route: "/api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}", path: "/api/v1/agents/{session}/artifacts/{doc}/versions/{number}", forms: formsVersionV1, kind: targetOwnerRef},
+
+	{name: "v1-artifact", route: "/api/v1/artifacts/{id}", path: "/api/v1/artifacts/{id}", forms: formsAtACut, kind: targetArtifact},
+	{name: "v1-artifact-text", route: "/api/v1/artifacts/{id}/text", path: "/api/v1/artifacts/{id}/text", forms: formsTextV1AtACut, kind: targetArtifact},
+	{name: "v1-artifact-version", route: "/api/v1/artifacts/{id}/versions/{number}", path: "/api/v1/artifacts/{id}/versions/{number}", forms: formsVersionAtCut, kind: targetArtifact},
+	{name: "v2-artifact", route: "/api/v2/artifacts/{id}", path: "/api/v2/artifacts/{id}", kind: targetArtifact,
+		forms: []string{"", "include=text", "include=blocks", "include=text,blocks"}},
+	{name: "v2-artifact-versions", route: "/api/v2/artifacts/{id}/versions", path: "/api/v2/artifacts/{id}/versions", forms: formsV2Versions, kind: targetArtifact},
+	{name: "v2-artifact-version", route: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/{id}/versions/{number}", kind: targetArtifact,
+		forms: []string{"", "include=blocks", "download=true"}},
+}
+
+// publishedDayCounts are the baseline's published counts of the routes of R1 it publishes, per
+// day (dispatch://INFRA-6722/artifact/baseline-md, "Main routes"; summary and steps from its
+// "Other" row). A route's recomputed total within the sample's measured error (publishedBand: its
+// controls were 10% low on the lines of 1 s or more and 8% high on the 5xx) is scaled to the
+// published count; one outside it is a finding for the architect, and the build stops (P3).
+var publishedDayCounts = map[string]float64{
+	"GET /api/v1/issues/{key}":         670477,
+	"GET /api/v1/issues/{key}/summary": 761360,
+	"GET /api/v1/issues/{key}/steps":   454680,
+	"GET /api/v1/artifacts/{id}/text":  103402,
+}
+
+var publishedBand = [2]float64{0.85, 1.15}
+
+// The sample's weights (dispatch://INFRA-6722/artifact/baseline-md, "Requests, latency and
+// errors"): one random 5 s window in each 15 minutes of the day, so a sampled line under 1 s that is
+// not 5xx stands for 180; the exact scans give every line of 1 s or more and every 5xx line, each
+// standing for itself, so no line is counted twice.
+const (
+	sampleWeight   = 180
+	slowElapsedMs  = 1000
+	cohortMinReads = 30
+	// cohortFloorReads is the expected count of v1 issue reads the builder gives each cohort issue
+	// in cohortWindow at least, so that the seeded schedule's draw holds cohortMinReads for every
+	// one of them (issue-reads refuses a schedule that does not): P(Poisson(60) < 30) is 2e-5.
+	cohortFloorReads = 60
+	cohortWindow     = 30 * time.Minute
+)
+
+// The capture's three sources of lines, each line <timestamp>\t<window index or ->\t<line> (or
+// <timestamp>\t<line>).
+const (
+	sourceSample = "sample"
+	sourceSlow   = "slow"
+	source5xx    = "5xx"
+)
+
+var status5xx = regexp.MustCompile(`^5[0-9][0-9]$`)
+
+// lineWeight is what one line of source counts for: a sampled line under 1 s that is not 5xx
+// weighs 180 and every other sampled line 0; a slow-scan line that is not 5xx weighs 1 (its 5xx
+// lines are the 5xx scan's); a 5xx-scan line weighs 1 when it is 5xx.
+func lineWeight(l accessLine, source string) (float64, error) {
+	is5xx := status5xx.MatchString(l.get("status"))
+	switch source {
+	case sourceSample:
+		elapsed, err := l.intField("elapsed_ms")
+		if err != nil {
+			return 0, err
+		}
+		if is5xx || elapsed >= slowElapsedMs {
+			return 0, nil
+		}
+		return sampleWeight, nil
+	case sourceSlow:
+		if is5xx {
+			return 0, nil
+		}
+		return 1, nil
+	case source5xx:
+		if !is5xx {
+			return 0, nil
+		}
+		return 1, nil
+	}
+	return 0, fmt.Errorf("unknown source %q", source)
+}
+
+// userAgentClass is the user-agent class the rates name (the capture's accessline.ua_class):
+// legion-daemon for a user agent that starts legion-daemon/, browser for a signed-in person, else
+// the user agent's product before its first / or space, (none) for none.
+func userAgentClass(userAgent, callerKind string) string {
+	switch {
+	case strings.HasPrefix(userAgent, "legion-daemon/"):
+		return "legion-daemon"
+	case callerKind == "user":
+		return "browser"
+	}
+	if token := strings.FieldsFunc(userAgent, func(r rune) bool { return r == '/' || r == ' ' }); len(token) > 0 {
+		return token[0]
+	}
+	return "(none)"
+}
+
+// routeCount is one route's weighted total, by source.
+type routeCount struct {
+	Method     string  `json:"method"`
+	Route      string  `json:"route"`
+	Total      float64 `json:"weighted_total"`
+	FromSample float64 `json:"from_sample"`
+	FromSlow   float64 `json:"from_slow"`
+	From5xx    float64 `json:"from_5xx"`
+	Published  float64 `json:"published,omitempty"`
+	Ratio      float64 `json:"ratio,omitempty"`
+	Scale      float64 `json:"scale,omitempty"`
+}
+
+// rateKey is one variant's weighted count of one target by one user-agent class.
+type rateKey struct {
+	variant, uaClass string
+	target           readTarget
+}
+
+// ratesBuild is the build of the rates from the capture's lines: each line's route, variant and
+// target, read through the census and named by its placeholders.
+type ratesBuild struct {
+	census *issueCensus
+	ph     *placeholders
+	specs  map[string]variantSpec
+	daemon []variantSpec
+	routes map[string]*routeCount
+	counts map[rateKey]float64
+	// misses are the recorded-miss variants the lines made, each with its parent and status.
+	misses map[string]missVariant
+	// skipped is each GET route the workload does not read, by its weighted total.
+	skipped map[string]float64
+	// published are the counts each route's total is held to (publishedDayCounts).
+	published map[string]float64
+}
+
+type missVariant struct {
+	parent variantSpec
+	status int
+}
+
+func newRatesBuild(census *issueCensus, ph *placeholders) *ratesBuild {
+	b := &ratesBuild{census: census, ph: ph, specs: map[string]variantSpec{}, routes: map[string]*routeCount{},
+		counts: map[rateKey]float64{}, misses: map[string]missVariant{}, skipped: map[string]float64{},
+		published: publishedDayCounts}
+	for _, s := range issueReadVariants {
+		if s.daemon {
+			b.daemon = append(b.daemon, s)
+		} else {
+			b.specs[s.route] = s
+		}
+	}
+	return b
+}
+
+// add counts one line of source at weight. A GET line of a route of the workload reaches its
+// variant and its target; one whose target the census does not hold stops the build, naming the
+// target, since a dropped line would take its weight from the run.
+func (b *ratesBuild) add(l accessLine, weight float64, source string) error {
+	if weight == 0 {
+		return nil
+	}
+	method, route := l.get("method"), l.get("route")
+	rc := b.routes[method+" "+route]
+	if rc == nil {
+		rc = &routeCount{Method: method, Route: route}
+		b.routes[method+" "+route] = rc
+	}
+	rc.Total += weight
+	switch source {
+	case sourceSample:
+		rc.FromSample += weight
+	case sourceSlow:
+		rc.FromSlow += weight
+	case source5xx:
+		rc.From5xx += weight
+	}
+	if method != "GET" {
+		return nil
+	}
+	spec, ok := b.specs[route]
+	if !ok {
+		b.skipped[route] += weight
+		return nil
+	}
+	target, miss, err := b.target(spec, l.get("path"))
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", method, route, err)
+	}
+	class := userAgentClass(l.get("user_agent"), l.get("caller_kind"))
+	fed := []variantSpec{spec}
+	if spec.name == "v1-issue-read" && class == "legion-daemon" {
+		fed = append(fed, b.daemon...)
+	}
+	for _, s := range fed {
+		name := s.name
+		if miss {
+			status, err := l.intField("status")
+			if err != nil {
+				return err
+			}
+			if status < 400 {
+				return fmt.Errorf("%s %s: the census answers no target for %s, and production answered it %d", method, route, targetText(target), status)
+			}
+			name = missName(s.name, status)
+			b.misses[name] = missVariant{parent: s, status: status}
+		}
+		b.counts[rateKey{variant: name, uaClass: class, target: target}] += weight
+	}
+	return nil
+}
+
+// missName is the name of a variant's recorded miss of status: <name>-miss for a 404, the one
+// P10 names, and <name>-miss-<status> for another refusal.
+func missName(name string, status int) string {
+	if status == 404 {
+		return name + "-miss"
+	}
+	return name + "-miss-" + strconv.Itoa(status)
+}
+
+// target is what a line of spec's route reads, through the census: an issue, an owner, an owner's
+// document or an artifact, each named by its placeholder. miss is true where the census answers
+// that the target does not resolve (an issue it does not find, a reference or an id no artifact
+// holds, a version number the artifact does not hold): such a line is a recorded miss, a target of
+// its own sent to answer what production answered. A target the census holds no answer for at
+// all is an error naming it.
+func (b *ratesBuild) target(spec variantSpec, escaped string) (readTarget, bool, error) {
+	vals, ok := routeValues(spec.route, escaped)
+	if !ok {
+		return readTarget{}, false, fmt.Errorf("path %s does not align with its route", escaped)
+	}
+	for k, v := range vals {
+		raw, err := url.PathUnescape(v)
+		if err != nil {
+			return readTarget{}, false, fmt.Errorf("path %s: %w", escaped, err)
+		}
+		vals[k] = raw
+	}
+	number := 0
+	if v, has := vals["number"]; has {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return readTarget{}, false, fmt.Errorf("path %s: a version number that is no number", escaped)
+		}
+		number = n
+	}
+	switch spec.kind {
+	case targetIssue:
+		found, held := b.census.issues[vals["key"]]
+		if !held {
+			return readTarget{}, false, fmt.Errorf("the census holds no issue %s", vals["key"])
+		}
+		return readTarget{Issue: b.ph.issue(vals["key"])}, !found, nil
+	case targetOwnerList:
+		owner := ownerOf(spec.route, vals)
+		found, held := b.ownerFound(owner)
+		if !held {
+			return readTarget{}, false, fmt.Errorf("the census holds no %s %s", owner.ownerKind, owner.owner)
+		}
+		return readTarget{OwnerKind: owner.ownerKind, Owner: b.ph.ownerPlaceholder(owner)}, !found, nil
+	case targetOwnerRef:
+		r := ownerOf(spec.route, vals)
+		r.ref = vals["slug"]
+		answer, held := b.census.refs[r]
+		if !held {
+			return readTarget{}, false, fmt.Errorf("the census holds no answer for the reference %q of %s %s", r.ref, r.ownerKind, r.owner)
+		}
+		t := readTarget{OwnerKind: r.ownerKind, Owner: b.ph.ownerPlaceholder(r), Number: number}
+		if answer.id == "" {
+			t.Ref, t.Spelling = b.ph.ref(r), spellingOf(r.ref)
+			return t, true, nil
+		}
+		ph := b.ph.artifact(answer.id)
+		t.Ref, t.Spelling = ph.Name, "slug"
+		if answer.by == "filename" {
+			t.Ref, t.Spelling = ph.Filename, "filename"
+		}
+		miss, err := versionMiss(answer, number, spec)
+		if err != nil {
+			err = fmt.Errorf("the reference %q of %s %s: %w", r.ref, r.ownerKind, r.owner, err)
+		}
+		return t, miss, err
+	case targetArtifact:
+		answer, held := b.census.ids[vals["id"]]
+		if !held {
+			return readTarget{}, false, fmt.Errorf("the census holds no answer for the artifact id %s", vals["id"])
+		}
+		if answer.id == "" {
+			return readTarget{}, false, fmt.Errorf("the census finds no artifact of the id %s: a recorded miss of an id names no artifact the driver can send it to", vals["id"])
+		}
+		miss, err := versionMiss(answer, number, spec)
+		if err != nil {
+			err = fmt.Errorf("the artifact id %s: %w", vals["id"], err)
+		}
+		return readTarget{Artifact: b.ph.artifact(answer.id).Name, Number: number}, miss, err
+	}
+	return readTarget{}, false, fmt.Errorf("variant %s: unknown target kind %q", spec.name, spec.kind)
+}
+
+// versionMiss is whether a route's version number is one its artifact does not hold (a miss), for
+// a route that names one: a number below 1, which no version holds (versions are numbered from 1),
+// or one the census found the artifact does not hold. A number the census was not asked for is an
+// error.
+func versionMiss(answer censusAnswer, number int, spec variantSpec) (bool, error) {
+	if !strings.Contains(spec.route, "{number}") {
+		return false, nil
+	}
+	if number < 1 {
+		return true, nil
+	}
+	exists, asked := answer.versions[number]
+	if !asked {
+		return false, fmt.Errorf("the census holds no answer for its version %d", number)
+	}
+	return !exists, nil
+}
+
+// spellingOf is how a reference names its document: by its slug, or else by its filename.
+func spellingOf(ref string) string {
+	if slugGrammar.MatchString(ref) {
+		return "slug"
+	}
+	return "filename"
+}
+
+// ownerOf is the owner a route's values name: a session's {session_id}, a project's {key} under
+// /projects/, else an issue's {key}.
+func ownerOf(route string, vals map[string]string) ownerRef {
+	if s, ok := vals["session_id"]; ok {
+		return ownerRef{ownerKind: "session", owner: s}
+	}
+	if strings.Contains(route, "/projects/{key}") {
+		return ownerRef{ownerKind: "project", owner: vals["key"]}
+	}
+	return ownerRef{ownerKind: "issue", owner: vals["key"]}
+}
+
+func (b *ratesBuild) ownerFound(o ownerRef) (found, held bool) {
+	switch o.ownerKind {
+	case "issue":
+		found, held = b.census.issues[o.owner]
+	case "project":
+		found, held = b.census.projects[o.owner]
+	case "session":
+		found, held = b.census.sessions[o.owner]
+	}
+	return found, held
+}
+
+// ownerPlaceholder is an owner's placeholder.
+func (p *placeholders) ownerPlaceholder(o ownerRef) string {
+	switch o.ownerKind {
+	case "project":
+		return p.project(o.owner)
+	case "session":
+		return p.session(o.owner)
+	}
+	return p.issue(o.owner)
+}
+
+// targetText names a target for a message.
+func targetText(t readTarget) string {
+	b, _ := json.Marshal(t)
+	return string(b)
+}
+
+// ratesFile is rates-2026-11-30.json: each route's weighted total beside the baseline's published
+// count and the scale that holds it there, and each variant's weighted counts by user-agent class
+// and target, every target a placeholder.
+type ratesFile struct {
+	Day struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	} `json:"day"`
+	Method  string       `json:"method"`
+	Routes  []routeCount `json:"routes"`
+	Skipped []routeCount `json:"skipped_get_routes"`
+	Entries []rateEntry  `json:"entries"`
+}
+
+type rateEntry struct {
+	Variant string     `json:"variant"`
+	UAClass string     `json:"ua_class"`
+	Target  readTarget `json:"target"`
+	Weight  float64    `json:"weight"`
+}
+
+// cohortInput is where the cohort of P2 comes from: ranking.json's 20 issues of the most server
+// time of the v1 issue read over the 24 hours before the capture, the census's largest issue of each
+// of R1's dimensions, and the issues the spec names.
+type cohortInput struct {
+	ranking []string
+	named   []string
+}
+
+// finish scales each published route, builds the cohort and the workload: each variant of
+// issueReadVariants in its order, each recorded miss after its parent, each rate the factor times
+// its day's count over the day's length.
+func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInput) (issueReadsWorkload, ratesFile, error) {
+	var w issueReadsWorkload
+	var rates ratesFile
+	w.Baseline.From, w.Baseline.To = from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
+	rates.Day.From, rates.Day.To = w.Baseline.From, w.Baseline.To
+	rates.Method = "GET lines of the routes of R1 by variant, user-agent class and target: a sampled line under 1 s and not 5xx weighs 180, a slow-scan line not 5xx 1, a 5xx-scan line 1; each published route's total scaled to its published count"
+	w.Factor = factor
+	day := to.Sub(from).Seconds()
+	if day <= 0 {
+		return w, rates, errors.New("the baseline day ends before it starts")
+	}
+	scale := map[string]float64{}
+	var findings []string
+	for _, rc := range sortedRoutes(b.routes) {
+		if pub, ok := b.published[rc.Method+" "+rc.Route]; ok {
+			rc.Published, rc.Ratio = pub, rc.Total/pub
+			if rc.Ratio < publishedBand[0] || rc.Ratio > publishedBand[1] {
+				findings = append(findings, fmt.Sprintf("%s %s: recomputed %.0f against the published %.0f (ratio %.4f), outside the sample's error %.2f to %.2f", rc.Method, rc.Route, rc.Total, pub, rc.Ratio, publishedBand[0], publishedBand[1]))
+			} else {
+				rc.Scale = pub / rc.Total
+				scale[rc.Route] = rc.Scale
+			}
+		}
+		if _, ok := b.skipped[rc.Route]; ok && rc.Method == "GET" {
+			rates.Skipped = append(rates.Skipped, *rc)
+		} else {
+			rates.Routes = append(rates.Routes, *rc)
+		}
+	}
+	for _, pub := range slices.Sorted(maps.Keys(b.published)) {
+		if b.routes[pub] == nil {
+			findings = append(findings, pub+": no line of it, against a published count of "+strconv.FormatFloat(b.published[pub], 'f', 0, 64))
+		}
+	}
+	byVariant := map[string]map[readTarget]float64{}
+	for k, weight := range b.counts {
+		s := b.parentOf(k.variant)
+		weight *= cmp.Or(scale[linesRoute(s)], 1)
+		rates.Entries = append(rates.Entries, rateEntry{Variant: k.variant, UAClass: k.uaClass, Target: k.target, Weight: weight})
+		if byVariant[k.variant] == nil {
+			byVariant[k.variant] = map[readTarget]float64{}
+		}
+		byVariant[k.variant][k.target] += weight
+	}
+	slices.SortFunc(rates.Entries, func(a, c rateEntry) int {
+		return cmp.Or(cmp.Compare(a.Variant, c.Variant), cmp.Compare(c.Weight, a.Weight), cmp.Compare(targetText(a.Target), targetText(c.Target)), cmp.Compare(a.UAClass, c.UAClass))
+	})
+	if len(findings) > 0 {
+		return w, rates, fmt.Errorf("findings for the architect before any run (P3):\n  %s", strings.Join(findings, "\n  "))
+	}
+	var err error
+	if w.Cohort, err = b.cohort(cohort); err != nil {
+		return w, rates, err
+	}
+	for _, s := range issueReadVariants {
+		v := variantOf(s, byVariant[s.name], factor, day)
+		if s.name == "v1-issue-read" {
+			if v.Weights, err = floorCohort(v.Weights, w.Cohort, v.RatePerSecond); err != nil {
+				return w, rates, err
+			}
+		}
+		w.Variants = append(w.Variants, v)
+		for _, name := range slices.Sorted(maps.Keys(b.misses)) {
+			if m := b.misses[name]; m.parent.name == s.name {
+				// A miss is no form (P10): it is sent as its parent's plain read.
+				miss := s
+				miss.name, miss.forms, miss.narrowing = name, nil, nil
+				v := variantOf(miss, byVariant[name], factor, day)
+				v.ExpectedStatus = m.status
+				w.Variants = append(w.Variants, v)
+			}
+		}
+	}
+	return w, rates, nil
+}
+
+// parentOf is the spec a variant name of the counts belongs to: its own, or its miss's parent.
+func (b *ratesBuild) parentOf(name string) variantSpec {
+	if m, ok := b.misses[name]; ok {
+		return m.parent
+	}
+	for _, s := range issueReadVariants {
+		if s.name == name {
+			return s
+		}
+	}
+	return variantSpec{}
+}
+
+// linesRoute is the route whose lines feed a spec: the v1 issue read's for the daemon's variants.
+func linesRoute(s variantSpec) string {
+	if s.daemon {
+		return "/api/v1/issues/{key}"
+	}
+	return s.route
+}
+
+func variantOf(s variantSpec, weights map[readTarget]float64, factor, day float64) workloadVariant {
+	v := workloadVariant{
+		Name: s.name, Method: "GET", Route: s.route, Path: s.path, Query: s.query,
+		HiddenQuery: len(s.forms) > 0, Forms: s.forms, NarrowingFilters: s.narrowing,
+		Credential: cmp.Or(s.credential, credentialAgent), UserAgent: issueReadsAgentProduct + "/" + s.name,
+		ExpectedStatus: 200, TargetKind: s.kind, Weights: []targetWeight{},
+	}
+	if v.Forms == nil {
+		v.Forms = []string{}
+	}
+	if v.NarrowingFilters == nil {
+		v.NarrowingFilters = []string{}
+	}
+	total := 0.0
+	for t, weight := range weights {
+		v.Weights = append(v.Weights, targetWeight{Target: t, Weight: math.Round(weight*1000) / 1000})
+		total += weight
+	}
+	sortWeights(v.Weights)
+	v.RatePerSecond = factor * total / day
+	return v
+}
+
+func sortWeights(ws []targetWeight) {
+	slices.SortFunc(ws, func(a, c targetWeight) int {
+		return cmp.Or(cmp.Compare(c.Weight, a.Weight), cmp.Compare(targetText(a.Target), targetText(c.Target)))
+	})
+}
+
+// cohort is P2's cohort, each issue's placeholder in the order its source names it: the ranking's
+// issues, then each dimension's largest issue, then the named issues, each once. A cohort issue the
+// census does not find stops the build: the run would seed no copy of it.
+func (b *ratesBuild) cohort(in cohortInput) ([]string, error) {
+	var keys []string
+	keys = append(keys, in.ranking...)
+	for _, d := range largestDimensions {
+		if ranked := b.census.largest[d]; len(ranked) > 0 {
+			keys = append(keys, ranked[0])
+		}
+	}
+	keys = append(keys, in.named...)
+	var out []string
+	seen := map[string]bool{}
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if !b.census.issues[key] {
+			return nil, fmt.Errorf("the cohort's issue %s: the census does not find it", key)
+		}
+		out = append(out, b.ph.issue(key))
+	}
+	return out, nil
+}
+
+// floorCohort gives each cohort issue at least cohortFloorReads expected v1 issue reads in
+// cohortWindow at the variant's rate, taking the share it adds from the other targets in
+// proportion to theirs, so the variant's rate stays its day's and the cohort issues take the
+// reads P3 holds them to.
+func floorCohort(ws []targetWeight, cohort []string, rate float64) ([]targetWeight, error) {
+	if len(cohort) == 0 {
+		return ws, nil
+	}
+	if rate <= 0 {
+		return nil, errors.New("the cohort's issues take v1 issue reads, and the v1 issue read has no rate")
+	}
+	total := 0.0
+	for _, w := range ws {
+		total += w.Weight
+	}
+	floor := cohortFloorReads / (rate * cohortWindow.Seconds())
+	in := map[string]bool{}
+	for _, key := range cohort {
+		in[key] = true
+	}
+	held := map[string]bool{}
+	cohortShare, otherShare := 0.0, 0.0
+	for i := range ws {
+		share := ws[i].Weight / total
+		if in[ws[i].Target.Issue] {
+			held[ws[i].Target.Issue] = true
+			share = max(share, floor)
+			cohortShare += share
+		} else {
+			otherShare += share
+		}
+		ws[i].Weight = share
+	}
+	for _, key := range cohort {
+		if !held[key] {
+			ws = append(ws, targetWeight{Target: readTarget{Issue: key}, Weight: floor})
+			cohortShare += floor
+		}
+	}
+	if cohortShare > 1 {
+		return nil, fmt.Errorf("the cohort's %d issues need %.3f of the v1 issue read's requests to take %d each in %s", len(cohort), cohortShare, cohortFloorReads, cohortWindow)
+	}
+	for i := range ws {
+		if !in[ws[i].Target.Issue] && otherShare > 0 {
+			ws[i].Weight *= (1 - cohortShare) / otherShare
+		}
+		ws[i].Weight = math.Round(ws[i].Weight*total*1000) / 1000
+	}
+	sortWeights(ws)
+	return ws, nil
+}
+
+func sortedRoutes(m map[string]*routeCount) []*routeCount {
+	out := make([]*routeCount, 0, len(m))
+	for _, rc := range m {
+		out = append(out, rc)
+	}
+	slices.SortFunc(out, func(a, c *routeCount) int {
+		return cmp.Or(cmp.Compare(c.Total, a.Total), cmp.Compare(a.Route, c.Route), cmp.Compare(a.Method, c.Method))
+	})
+	return out
+}
+
+// addCaptureFile counts every line of one of the capture's files (gzip where its name ends .gz),
+// each line <timestamp>\t<window index or ->\t<access line> or <timestamp>\t<access line>.
+func (b *ratesBuild) addCaptureFile(file, source string) (lines int, err error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if strings.HasSuffix(file, ".gz") {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", file, err)
+		}
+		defer gz.Close()
+		r = gz
+	}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 1<<20), 1<<24)
+	for n := 1; sc.Scan(); n++ {
+		text := sc.Text()
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		fields := strings.SplitN(text, "\t", 3)
+		l, err := parseAccessLine(fields[len(fields)-1])
+		if err != nil {
+			return lines, fmt.Errorf("%s line %d: %w", file, n, err)
+		}
+		weight, err := lineWeight(l, source)
+		if err != nil {
+			return lines, fmt.Errorf("%s line %d: %w", file, n, err)
+		}
+		if err := b.add(l, weight, source); err != nil {
+			return lines, fmt.Errorf("%s line %d: %w", file, n, err)
+		}
+		lines++
+	}
+	return lines, sc.Err()
+}
+
+// writeJSONOut writes v to path as indented JSON.
+func writeJSONOut(path string, v any, mode os.FileMode) error {
+	out, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(out, '\n'), mode)
+}
+
+// runIssueReadsRates is loadgen issue-reads-rates: the rates of P3, the population of P4 and the
+// cohort of P2 from the capture's three files and the census, written as the run's rates, its map
+// of placeholders and its workload file.
+func runIssueReadsRates(args []string) error {
+	fs := flag.NewFlagSet("issue-reads-rates", flag.ExitOnError)
+	sample := fs.String("sample", "", "the sample's lines (sample.log.gz): every line of the 96 random 5 s windows of the baseline day")
+	slow := fs.String("slow", "", "the exact scan of every line of 1 s or more of the day (slow.log.gz)")
+	fivexx := fs.String("5xx", "", "the exact scan of every 5xx line of the day (5xx.log.gz)")
+	censusFile := fs.String("census", "", "the census's JSON lines (census.sh's census.jsonl)")
+	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder (never committed)")
+	ratesOut := fs.String("rates-out", "", "the rates: each route's total and each variant's counts by user-agent class and target")
+	workloadOut := fs.String("workload-out", "", "the workload file (issue-reads-workload.json)")
+	ranking := fs.String("ranking", "", "ranking.json: the 20 issues of the most v1 issue-read server time (P2)")
+	named := fs.String("named", "", "comma-separated issue keys the cohort also takes (the issues the spec names)")
+	source := fs.String("source", "", "the workload's baseline.source: the dispatch:// link of the rates at their version")
+	factor := fs.Float64("factor", 10, "the rates' multiple of the baseline day's")
+	from := fs.String("from", "2026-11-30T04:00:00Z", "the baseline day's start (RFC 3339)")
+	to := fs.String("to", "2026-12-01T04:00:00Z", "the baseline day's end (RFC 3339)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	for flagName, v := range map[string]string{"-sample": *sample, "-slow": *slow, "-5xx": *fivexx, "-census": *censusFile, "-map-out": *mapOut, "-rates-out": *ratesOut, "-workload-out": *workloadOut, "-source": *source} {
+		if v == "" {
+			return fmt.Errorf("%s is required", flagName)
+		}
+	}
+	dayFrom, err := time.Parse(time.RFC3339, *from)
+	if err != nil {
+		return fmt.Errorf("-from: %w", err)
+	}
+	dayTo, err := time.Parse(time.RFC3339, *to)
+	if err != nil {
+		return fmt.Errorf("-to: %w", err)
+	}
+	census, err := readIssueCensus(*censusFile)
+	if err != nil {
+		return err
+	}
+	if census.failed > 0 {
+		return fmt.Errorf("%s: %d batches answered an error, so their targets have no answer", *censusFile, census.failed)
+	}
+	var in cohortInput
+	if *ranking != "" {
+		var r struct {
+			Top []struct {
+				Key string `json:"key"`
+			} `json:"top20_by_sum_elapsed_ms"`
+		}
+		if err := readJSONFile(*ranking, &r); err != nil {
+			return err
+		}
+		for _, t := range r.Top {
+			in.ranking = append(in.ranking, t.Key)
+		}
+	}
+	if *named != "" {
+		in.named = strings.Split(*named, ",")
+	}
+	ph := newPlaceholders(census)
+	b := newRatesBuild(census, ph)
+	for _, f := range []struct{ file, source string }{{*sample, sourceSample}, {*slow, sourceSlow}, {*fivexx, source5xx}} {
+		n, err := b.addCaptureFile(f.file, f.source)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s: %d lines (%s)\n", f.file, n, f.source)
+	}
+	w, rates, err := b.finish(*factor, dayFrom, dayTo, in)
+	if werr := writeJSONOut(*ratesOut, rates, 0o644); werr != nil {
+		return werr
+	}
+	if werr := writeJSONOut(*mapOut, ph, 0o600); werr != nil {
+		return werr
+	}
+	if err != nil {
+		return err
+	}
+	w.Baseline.Source = *source
+	if err := writeJSONOut(*workloadOut, w, 0o644); err != nil {
+		return err
+	}
+	for _, v := range w.Variants {
+		note := ""
+		if v.RatePerSecond == 0 {
+			note = "  (no line of the baseline day: no rate)"
+		}
+		fmt.Printf("%-34s %9.4f/s  %5d targets%s\n", v.Name, v.RatePerSecond, len(v.Weights), note)
+	}
+	fmt.Printf("cohort: %d issues\n", len(w.Cohort))
+	return nil
+}
