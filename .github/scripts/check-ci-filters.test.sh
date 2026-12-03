@@ -6708,7 +6708,7 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+        run: go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -6725,7 +6725,7 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+        run: go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -6925,8 +6925,8 @@ results_refused "an upload not pinned by a commit SHA" \
   "$refused_at job go-checks step upload has \`uses: actions/upload-artifact@v7\`, where it uses actions/upload-artifact pinned by a full commit SHA: rule 27 (j)" \
   "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "actions/upload-artifact@v7"
 results_refused "a -v in go-checks' tests line" \
-  "$refused_at job go-checks step tests runs \`go -C \"[$]dir\" test -json -count=1 -v -run .*\`, which is not a line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
-  'go -C "$dir" test -json -count=1 -run' 'go -C "$dir" test -json -count=1 -v -run'
+  "$refused_at job go-checks step tests runs \`go -C \"[$]dir\" test -tags testhooks -json -count=1 -v -run .*\`, which is not a line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
+  'go -C "$dir" test -tags testhooks -json -count=1 -run' 'go -C "$dir" test -tags testhooks -json -count=1 -v -run'
 results_refused "a reporting job that runs no listed go test line" \
   "$refused_at job go-checks runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
   "$(results_step tests)" $'      - id: tests\n        if: ${{ steps.checks.outputs.count != \'0\' }}\n        run: go run ./tools/make-report'
@@ -7106,7 +7106,7 @@ jobs:
           status=0
           for dir in mod; do
             names=TestA
-            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+            go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
           done
           exit "$status"
       - uses: ./.github/actions/dispatch-results
@@ -7118,7 +7118,7 @@ jobs:
     steps:
       - run: go test -json -v ./mod/... | xargs echo
 YAML
-command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
+command='go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" .'
 tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
 list="may run go test with: \`$command$tail\`"
 run_check "$root"
@@ -7129,9 +7129,9 @@ check "and says what it read" \
 check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
 # The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
 # test that is not on the list. Each is refused, naming the line and the list.
-for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
-  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
-  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
+for row in 'go -C "$dir" test -tags testhooks -json -count=1 -v -run "^($names)\$" .' \
+  'go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" . -v' \
+  'go -C "$dir" test -tags testhooks -json -count=1 -run "^($names)\$" . -args -test.v=true' \
   'go test -json -count=1 ./mod/...'; do
   replace "$root/.github/workflows/results.yaml" "$command$tail" "$row$tail"
   run_check "$root"
