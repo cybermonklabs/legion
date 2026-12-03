@@ -464,7 +464,7 @@ func (t lazyTableRows) transform(node *ast.Paragraph, rows tableRows, reader gmt
 		placed.SetPos(start)
 		table = placed
 	}
-	markRows(table, rowStarts, lazyStarts, rowSegments, reader.Source())
+	markRows(table, rowStarts, lazyStarts, rowSegments, reader.Source(), pc.Get(displayParseKey) != nil)
 }
 
 // textBeforeTable leaves the lines before the table's header row a paragraph of their own, where
@@ -516,12 +516,75 @@ func firstDelimiterRow(lines *gmtext.Segments, source []byte) int {
 	return -1
 }
 
-func markRows(table *extensionast.Table, starts, lazy []int, lines []gmtext.Segment, source []byte) {
+// markRows marks what the refusal walk reads of table and splits its cells as the browser editor's
+// parser splits them. A display read (display) keeps the cells past the table's width that parser
+// keeps (keepWideCells) where the write parse refuses them (markWideRows).
+func markRows(table *extensionast.Table, starts, lazy []int, lines []gmtext.Segment, source []byte, display bool) {
 	markLazyRows(table, starts, lazy)
 	markBlockRows(table, lines, source)
-	markWideRows(table, lines, source)
+	if !display {
+		markWideRows(table, lines, source)
+	}
 	splitAtEvenEscapedPipes(table, source)
 	keepEscapedClosingPipes(table, lines, source)
+	if display && !keepWideCells(table, lines, source) {
+		markWideRows(table, lines, source)
+	}
+}
+
+// keepWideCells gives each body row of table the cells past the table's width that the browser
+// editor's parser keeps and goldmark drops, where one of its rows holds text there, which the
+// write parse refuses (markWideRows): the display read shows the table that parser draws, every
+// written cell of every row, blank ones too. Each kept cell is the text between its pipes split
+// as that parser splits a row (rowCells) and trimmed as goldmark trims a cell, and a row's last
+// `|` that an odd run of backslashes escapes is the last cell's text there, as that parser reads
+// it (keepEscapedClosingPipes). The rows' lines follow the table's rows, its header row and
+// delimiter row first. It keeps nothing and reports false where a row's line holds padding, whose
+// columns no offset of the source names.
+func keepWideCells(table *extensionast.Table, lines []gmtext.Segment, source []byte) bool {
+	width := len(table.Alignments)
+	kept := make([][]gmtext.Segment, len(lines))
+	wide := false
+	for index := 2; index < len(lines); index++ {
+		line := tabExpandedLine(lines[index], source)
+		line = line.TrimLeftSpace(source)
+		line = line.TrimRightSpace(source)
+		if line.Padding != 0 {
+			return false
+		}
+		value := source[line.Start:line.Stop]
+		position, limit := 0, len(value)
+		if limit > 0 && value[0] == '|' {
+			position++
+		}
+		if limit > 0 && value[limit-1] == '|' && !escapedByBackslashes(value, limit-1) {
+			limit--
+		}
+		for cell := 0; position < limit; cell++ {
+			closure := position
+			for closure < limit && (value[closure] != '|' || escapedByBackslashes(value, closure)) {
+				closure++
+			}
+			if cell >= width {
+				kept[index] = append(kept[index], tableCellSegment(line.Start+position, line.Start+closure, source))
+				wide = wide || !util.IsBlank(value[position:closure])
+			}
+			position = closure + 1
+		}
+	}
+	if !wide {
+		return true
+	}
+	index := 2
+	for row := table.FirstChild().NextSibling(); row != nil && index < len(lines); row, index = row.NextSibling(), index+1 {
+		for _, segment := range kept[index] {
+			cell := extensionast.NewTableCell()
+			cell.SetPos(segment.Start)
+			cell.Lines().Append(segment)
+			row.AppendChild(row, cell)
+		}
+	}
+	return true
 }
 
 // splitAtEvenEscapedPipes splits a cell of table at each `|` an even run of backslashes stands
