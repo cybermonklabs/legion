@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -69,7 +70,7 @@ func TestTaskNumberSurvivesAStoreRestartWithEveryColumn(t *testing.T) {
 func TestMigrationTaskNumbersAddsTheTakeColumnsAndFillsOnlyTurnStarted(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateAllBut(t, st, taskNumbersVersion)
+	migrateAllButTaskNumbers(t, st)
 	execTaskNumbersSQL(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('confirmed', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, 'ses_done', '', 'working', 1, 0, 0, 0, 0),
@@ -101,7 +102,7 @@ func TestMigrationTaskNumbersWayBackLetsTheReleaseBeforeReadAndReArmsTheFill(t *
 	t.Parallel()
 	ctx := t.Context()
 	st := emptyStore(t)
-	migrateAllBut(t, st, taskNumbersVersion)
+	migrateAllButTaskNumbers(t, st)
 	execTaskNumbersSQL(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, failure_cause, pending_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('failed', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, 'ses_failed', '', 'failed', 'never_registered', '', 0, 0, 0, 0),
@@ -159,6 +160,35 @@ func TestMigrationTaskNumbersWayBackLetsTheReleaseBeforeReadAndReArmsTheFill(t *
 	applyTaskNumbers(t, st)
 	if got, want := rowsAsText(t, st, `select row(number, origin, turn_started)::text from pending_task_deliveries`), []string{`(0,"",t)`}; !slices.Equal(got, want) {
 		t.Errorf("delivery after roll forward = %v, want %v", got, want)
+	}
+}
+
+// migrateAllButTaskNumbers applies every embedded migration but 20261202105859_task_numbers, in
+// version order: the schema a database holds in the release before this one, whose migrations
+// above it (main's later ones) it already holds.
+func migrateAllButTaskNumbers(t *testing.T, st *Store) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version == taskNumbersVersion {
+			continue
+		}
+		if _, err := st.apply(t.Context(), migration); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
+}
+
+// runTheTaskNumbersWayBack runs the way back of 20261202105859_task_numbers on conn, as a rollback
+// to a release below it runs it after the ways back of the migrations above it and before those
+// below it.
+func runTheTaskNumbersWayBack(t *testing.T, conn *wayBackConn) {
+	t.Helper()
+	if _, err := conn.run(t, wayBackOf(t, taskNumbersVersion, taskNumbersRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", taskNumbersRelease, err)
 	}
 }
 

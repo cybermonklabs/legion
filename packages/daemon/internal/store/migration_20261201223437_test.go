@@ -364,9 +364,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 	}
-	if _, err := conn.run(t, wayBackOf(t, taskNumbersVersion, taskNumbersRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", taskNumbersRelease, err)
-	}
+	runTheTaskNumbersWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
 	}
@@ -430,6 +428,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", branchRefusalsRelease, err)
 		}
+		runTheTaskNumbersWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, pullRequestsByTaskVersion, pullRequestsByTaskRelease), ""); err != nil {
 			t.Fatalf("run the way back of %s, which runs before this one: %v", pullRequestsByTaskRelease, err)
 		}
