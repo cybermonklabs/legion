@@ -73,7 +73,7 @@ func createSuggestionProject(t *testing.T, handler http.Handler, key string) {
 // with its status and a link.
 func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	createSuggestionProject(t, handler, "SUGG")
 
 	existing := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -85,6 +85,7 @@ func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 		t.Fatalf("create existing issue: status=%d body=%s", existing.Code, existing.Body.String())
 	}
 	existingIssue := decodeBody[testIssueWithSuggestions](t, existing)
+	indexRelatedItems(t, database)
 
 	// force bypasses the create-time near-copy gate (duplicates.go), which this test
 	// does not exercise: LEGION-550's suggestions are a separate, non-blocking signal that
@@ -176,7 +177,7 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 // the ask nowhere. A change that offers it again fails here, and that is what this case is for.
 func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	createSuggestionProject(t, handler, "NOOFFER")
 	const question = "Should the billing service public API use REST or GraphQL?"
 
@@ -210,6 +211,7 @@ func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 	} {
 		open = append(open, createSearchIssue(t, handler, "NOOFFER", title, ""))
 	}
+	indexRelatedItems(t, database)
 
 	withoutTheThree := getRelated(t, handler, "NOOFFER", url.Values{
 		"title": {question}, "exclude_issues": open,
@@ -405,6 +407,7 @@ func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("answer the seeded ask: status=%d body=%s", response.Code, response.Body.String())
 		}
+		indexRelatedItems(t, database)
 
 		targetSpec := ""
 		target := createAdviceIssue(t, handler, "ADVFAIL", "Pick a transport for the notifications service", &targetSpec)
@@ -520,7 +523,7 @@ func relatedIndex(related []testSuggestionItem, issueKey string) int {
 // above the open issue it was closed into. The open issue is the one to act on, so it comes first.
 func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	createSuggestionProject(t, handler, "SURV")
 	survivor := createSuggestionIssue(t, handler, map[string]any{
 		"project": "SURV", "title": "CSV export hangs for billing accounts with many invoices",
@@ -530,6 +533,7 @@ func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close %s: status=%d body=%s", closed, response.Code, response.Body.String())
 	}
+	indexRelatedItems(t, database)
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "SURV", "title": restated, "force": true,
@@ -562,6 +566,7 @@ func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 		"project": "OWN", "title": "Billing invoices render slowly", "force": true,
 	})
 	refreshTermStats(t, database, "OWN")
+	indexRelatedItems(t, database)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+own+"/asks", map[string]any{
 		"question": "Should the billing service public API use REST or GraphQL?",
 	}, "alice")
@@ -586,7 +591,7 @@ func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 // too, searched within that document's project.
 func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	createSuggestionProject(t, handler, "PDOC")
 	match := createSuggestionIssue(t, handler, map[string]any{
 		"project": "PDOC", "title": "Pick a transport for the billing service public API",
@@ -602,6 +607,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded)
+	indexRelatedItems(t, database)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/asks", map[string]any{
 		"question": "Should the billing service public API use REST or GraphQL?",
 	}, "alice")

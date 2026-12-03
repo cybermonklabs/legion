@@ -162,7 +162,8 @@ func issueNumber(t *testing.T, key string) int {
 // runs compared on the "every pair" line differ in the ranking alone.
 // recallStagePair sets a pair's two issues as they stood at its query's filing. Then it
 // refreshes the project's term statistics, as the leased pass would have, and answers how long
-// that took.
+// that took; the search table and its statistics, which the check's keyword legs read, are
+// brought up to every write first (indexRelatedItems).
 func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store, time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -208,6 +209,7 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 		}
 	}
 
+	indexRelatedItems(t, database)
 	started := time.Now()
 	refresh, err := refreshSearchTermStats(ctx, database.Pool, corpus.project)
 	if err != nil {
@@ -222,9 +224,11 @@ func loadRecallCorpus(t *testing.T, corpus recallCorpus) (*server, *store.Store,
 // check reads it, and answers what puts it back as loadRecallCorpus left it. The target takes its
 // title and spec as of that filing, so an issue that is the target of several queries filed at
 // different times holds, for each, its text at that query's filing. The query is taken out of
-// the search, its issue's and its spec's vectors emptied: it is not a competitor of its own text.
-// Every other issue stays as it is now. The term statistics are refreshed after, as each pair's
-// picker would have read them over that state.
+// the old query's search, its issue's and its spec's vectors emptied: it is not a competitor of its
+// own text. The check's keyword statement reads the search table, whose worker computes each
+// vector itself, so it leaves the query out as the check of a create leaves its own issue out
+// (recallNewSearch). Every other issue stays as it is now. The search table and both term
+// statistics are brought up to that state after, as each pair's picker would have read them.
 func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, pair recallRecord) (restore func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -258,6 +262,7 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 	if _, err := refreshSearchTermStats(ctx, database.Pool, corpus.project); err != nil {
 		t.Fatalf("refresh the term statistics for %s: %v", pair.Query, err)
 	}
+	indexRelatedItems(t, database)
 	return func() {
 		t.Helper()
 		exec("restore the target's title", setTitle, pair.Target, title)
@@ -266,6 +271,7 @@ func recallStagePair(t *testing.T, database *store.Store, corpus recallCorpus, p
 		exec("refill the query's spec vectors", `
 			update artifact_versions v set markdown = v.markdown
 			  from artifacts a where a.id = v.artifact_id and a.issue_key = $1 and a.is_primary`, pair.Query)
+		indexRelatedItems(t, database)
 	}
 }
 
@@ -309,19 +315,26 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	return response.Results, err
 }
 
-// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words.
+// recallPick is the check's term selection (runRelatedCheck's stage 1): the text's rarest words,
+// weighed as the check weighs them (relatedCheckTerms).
 func recallPick(ctx context.Context, srv *server, project, text, title, exclude string) (relatedTerms, error) {
-	return srv.pickRelatedTerms(ctx, srv.deps.Store.Pool, project, text, title, relatedExclusion{issueKey: exclude}, probeUnknownTerms)
+	return srv.relatedCheckTerms(ctx, srv.deps.Store.Pool, project, relatedInput{text: text, title: title},
+		relatedExclusion{issueKey: exclude})
 }
 
 // recallNewSearch runs the check's keyword statement (relatedKeywordQuery) over the picked
-// terms, leaving nothing out, since the rank of every item is what is measured; nothing when no
-// term was picked.
-func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms) ([]model.SearchResult, error) {
+// terms, leaving out the issue exclude names (none where it is empty), as the check of that
+// issue's create leaves its own issue out, and nothing else, since the rank of every other item is
+// what is measured; nothing when no term was picked.
+func recallNewSearch(ctx context.Context, srv *server, project string, picked relatedTerms, exclude string) ([]model.SearchResult, error) {
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, picked, nil)
+	var excluded []string
+	if exclude != "" {
+		excluded = []string{"issue:" + exclude}
+	}
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, picked, excluded)
 	return response.Results, err
 }
 
@@ -414,7 +427,7 @@ func TestRelatedRecallOnDuplicates(t *testing.T) {
 		if searches[0], err = recallOldSearch(ctx, srv, corpus.project, text); err != nil {
 			t.Fatalf("old query for %s: %v", pair.Query, err)
 		}
-		if searches[1], err = recallNewSearch(ctx, srv, corpus.project, picked); err != nil {
+		if searches[1], err = recallNewSearch(ctx, srv, corpus.project, picked, pair.Query); err != nil {
 			t.Fatalf("the check's keyword query for %s: %v", pair.Query, err)
 		}
 		counted := corpus.issues[pair.Target].Status != "done"
@@ -557,7 +570,7 @@ func TestRelatedCheckLatencyOnRecallCorpus(t *testing.T) {
 			if err != nil {
 				return nil, picked, err
 			}
-			results, err := recallNewSearch(ctx, srv, corpus.project, picked)
+			results, err := recallNewSearch(ctx, srv, corpus.project, picked, run.exclude)
 			return results, picked, err
 		}
 		results, picked, err := stageOne()

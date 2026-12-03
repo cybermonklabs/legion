@@ -94,6 +94,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 	commented := func(t *testing.T, match, phrase string) func(*httptest.ResponseRecorder) {
 		comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 		refreshTermStats(t, database, "TEST")
+		indexRelatedItems(t, database)
 		return func(*httptest.ResponseRecorder) { deleteThreadComment(t, handler, comment.ID, "alice") }
 	}
 	// withdrawCreated deletes the post the first answer is.
@@ -130,6 +131,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 		{route: "POST /api/v1/projects/{key}/related, a message it finds", write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			message := createIssueMessage(t, handler, holder.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 			refreshTermStats(t, database, "TEST")
+			indexRelatedItems(t, database)
 			return keyedSend(t, handler, http.MethodPost, "/api/v1/projects/TEST/related", map[string]any{"title": match + " calibration", "keywords_only": true}),
 				func(*httptest.ResponseRecorder) { deleteIssueMessage(t, handler, message.ID, "alice") }
 		}},
@@ -289,6 +291,7 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			match := "quokkabackdated" + letter
 			comment := createThreadComment(t, handler, holder.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 			refreshTermStats(t, database, "TEST")
+			indexRelatedItems(t, database)
 			return related(t, match), func() (string, string) {
 				deleteThreadComment(t, handler, comment.ID, "alice")
 				return "comments", comment.ID
@@ -298,6 +301,7 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 			match := "quokkabackdated" + letter
 			message := createIssueMessage(t, handler, holder.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 			refreshTermStats(t, database, "TEST")
+			indexRelatedItems(t, database)
 			return related(t, match), func() (string, string) {
 				deleteIssueMessage(t, handler, message.ID, "alice")
 				return "messages", message.ID
@@ -656,6 +660,7 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 			match := "quokkasentence" + letter
 			comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
 			refreshTermStats(t, database, "TEST")
+			indexRelatedItems(t, database)
 			return func(key string) *httptest.ResponseRecorder {
 					return keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related",
 						map[string]any{"title": match + " calibration", "keywords_only": true}, "alice", key)

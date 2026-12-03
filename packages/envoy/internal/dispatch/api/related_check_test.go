@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,6 +36,19 @@ func relatedOwnerKeys(related []model.WriteSuggestion) []string {
 		keys[index] = item.Owner.Key
 	}
 	return keys
+}
+
+// indexRelatedItems brings the search table and its term statistics up to date with every write
+// committed so far, by the worker's own batches run to the horizon (store.IndexToHorizon). The
+// related-item check's keyword legs read search_items and weigh their words by its statistics,
+// and no test server runs the worker (drainSearchItems says why), so a test whose check is to
+// find an item by its words calls this once the item is written: a row a test seeded by SQL is
+// taken through the queue row its insert left, and a write of a route through its event.
+func indexRelatedItems(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := database.IndexToHorizon(testwait.Context(t), events.NewHorizon(database.Pool)); err != nil {
+		t.Fatalf("run the search table's worker to the horizon: %v", err)
+	}
 }
 
 // issueSuggestions reads a write response's advice.suggestions, failing when it has none.
@@ -157,6 +171,7 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 	keys := seedRelatedTitles(t, database, "RARE", append(titles, "Dashboard ledger for zymurgy batches"))
 	common, target := keys[:len(titles)], keys[len(titles)]
 	refreshTermStats(t, database, "RARE")
+	indexRelatedItems(t, database)
 
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "RARE", "title": "Zymurgy ledger totals are wrong on the dashboard", "force": true,
@@ -193,6 +208,7 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	keys := seedRelatedTitles(t, database, "COORD", titles)
 	repeater, holder := keys[0], keys[1]
 	refreshTermStats(t, database, "COORD")
+	indexRelatedItems(t, database)
 	// Neither check records anything, so both can read the same corpus and statistics.
 	for _, stage := range []struct {
 		name     string
@@ -387,6 +403,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	seedRelatedVectors(t, database, embedder, crowd, vectors)
 	key := createSearchIssue(t, handler, "CROWD", title, spec)
 	refreshTermStats(t, database, "CROWD")
+	indexRelatedItems(t, database)
 	processAllPending(t, database, embedder)
 
 	crowded := awaitRelatedCheck(t, srv, relatedInput{project: "CROWD", text: text, keywordsOnly: true})
@@ -449,9 +466,10 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{err: errors.New("model service throttled")}
-	handler, _, srv := meaningServer(t, embedder)
+	handler, database, srv := meaningServer(t, embedder)
 	createSuggestionProject(t, handler, "MFAIL")
 	key := createSearchIssue(t, handler, "MFAIL", "Nightly backups overrun their window", "")
+	indexRelatedItems(t, database)
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv), relatedInput{project: "MFAIL", text: "Nightly snapshots finish late"})
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -467,9 +485,10 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 // The fake clock exposes all three timers and the embedder exposes its context.
 func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "MSLOW")
 	key := createSearchIssue(t, handler, "MSLOW", "Nightly backups overrun their window", "")
+	indexRelatedItems(t, database)
 	srv := directServer(deps)
 	embedder := &heldQueryEmbedder{fakeEmbedder: &fakeEmbedder{}, called: make(chan context.Context, 1)}
 	srv.deps.Embedder = embedder
@@ -607,6 +626,7 @@ func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
 	createSuggestionProject(t, handler, "SLOW")
 	key := seedRelatedTitles(t, database, "SLOW", []string{"Quarterly zymurgy ledger drifts"})[0]
 	refreshTermStats(t, database, "SLOW")
+	indexRelatedItems(t, database)
 	clk := clocktest.New(fakeClockEpoch)
 	deps.Clock = clk
 	srv := directServer(deps)
@@ -1032,10 +1052,11 @@ func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 // An issue create whose write-advice read fails still answers its check, on advice of its own.
 func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
-	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
+	handler, database := newFailingAdviceHandler(t, "session_writes_since_human", 0)
 	createAdviceProject(t, handler, "ADVISSUE")
 	spec := ""
 	existing := createAdviceIssue(t, handler, "ADVISSUE", "CSV export hangs for billing accounts", &spec)
+	indexRelatedItems(t, database)
 
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "ADVISSUE", "title": "Billing account CSV export never finishes", "force": true,
@@ -1075,6 +1096,7 @@ func newAskStateFixture(t *testing.T, project string) askStateFixture {
 		titles[i], questions[i] = ask.title, ask.question
 	}
 	ids := openRelatedFixtureAsks(t, handler, seedRelatedTitles(t, database, project, titles), questions)
+	indexRelatedItems(t, database)
 	for i, ask := range asks {
 		fixture.asks[ask.name] = ids[i]
 	}
@@ -1311,9 +1333,10 @@ func TestRelatedCheckCarriesNoAskStateWhenTheAnswersCannotBeRead(t *testing.T) {
 // to other owners.
 func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "OWNER")
 	key := createSearchIssue(t, handler, "OWNER", "Zymurgy ledger drifts", "The zymurgy ledger drifts every quarter.")
+	indexRelatedItems(t, database)
 
 	suggestions := awaitRelatedCheck(t, directServer(deps), relatedInput{project: "OWNER", text: "zymurgy ledger drift"})
 	if keys := relatedOwnerKeys(suggestions.Related); !slices.Equal(keys, []string{key}) {
@@ -1327,6 +1350,7 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
 	createSuggestionProject(t, handler, "REC")
 	existing := createSearchIssue(t, handler, "REC", "Zymurgy ledger drifts", "")
+	indexRelatedItems(t, database)
 
 	createRecorded := func(title string) (string, testSuggestions) {
 		t.Helper()
@@ -1426,6 +1450,7 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	createSuggestionProject(t, handler, "OWNROW")
 	key := createSearchIssue(t, handler, "OWNROW", title, spec)
 	refreshTermStats(t, database, "OWNROW")
+	indexRelatedItems(t, database)
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
 		relatedInput{project: "OWNROW", text: text, keywordsOnly: true})
@@ -1480,6 +1505,7 @@ func TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt(t *testing.T) {
 	key := createSearchIssue(t, handler, "ASKROW", title, spec)
 	askID := openRelatedAsk(t, handler, key, question)
 	refreshTermStats(t, database, "ASKROW")
+	indexRelatedItems(t, database)
 
 	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
 		relatedInput{project: "ASKROW", text: text, keywordsOnly: true})
@@ -1557,12 +1583,13 @@ func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
 	openRelatedAsk(t, handler, host, decoyQuestion)
 	askID := openRelatedAsk(t, handler, key, question)
 	refreshTermStats(t, database, "DOCROW")
+	indexRelatedItems(t, database)
 
 	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
 	if err != nil {
 		t.Fatalf("pick the check's terms: %v", err)
 	}
-	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked)
+	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked, "")
 	if err != nil {
 		t.Fatalf("run the check's keyword statement: %v", err)
 	}
@@ -1649,12 +1676,13 @@ func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
 	wider := addRelatedDocument(t, handler, key, "wider.md", widerDocument)
 	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
 	refreshTermStats(t, database, "TWODOC")
+	indexRelatedItems(t, database)
 
 	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
 	if err != nil {
 		t.Fatalf("pick the check's terms: %v", err)
 	}
-	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked)
+	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked, "")
 	if err != nil {
 		t.Fatalf("run the check's keyword statement: %v", err)
 	}

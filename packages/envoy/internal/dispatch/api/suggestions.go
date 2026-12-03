@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -356,13 +357,14 @@ type relatedPick struct {
 // not do, it says in the result. It waits at most relatedAllowance.
 //
 // It resolves the project when the input does not name it, then starts two things at once: stage
-// 1, which picks the text's rarest words (pickRelatedTerms) and runs search's keyword query over
-// them, and, when an embedder is configured and keywords alone were not asked for, the text's
-// embedding followed by stage 2, search's meaning query, which fuses the same keyword arms with
-// the nearest vectors. Stage 2's answer within relatedMeaningAllowance is the result, searched by
-// meaning and keywords; otherwise stage 1's is, searched by keywords only, with the reason. If
-// stage 1 has not answered when the allowance ends, the check was not made, for time; if the
-// request that ran it goes away first, it was not made, cancelled.
+// 1, which picks the text's rarest words and weighs them (relatedCheckTerms) and runs the check's
+// keyword query over them (relatedKeywordStatement), whose legs read the search table; and, when
+// an embedder is configured and keywords alone were not asked for, the text's embedding followed
+// by stage 2, the meaning query, which fuses the same keyword legs with search's meaning arms
+// over the nearest vectors. Stage 2's answer within relatedMeaningAllowance is the result,
+// searched by meaning and keywords; otherwise stage 1's is, searched by keywords only, with the
+// reason. If stage 1 has not answered when the allowance ends, the check was not made, for time;
+// if the request that ran it goes away first, it was not made, cancelled.
 //
 // The source's own items are left out, each owner keeps its best-ranked item, open owners come
 // before done issues, and the best three are Related. A check whose write is a question
@@ -467,7 +469,7 @@ func (s *server) runRelatedCheck(
 	pick := &relatedPick{ready: make(chan struct{})}
 	keyword := make(chan relatedStage, 1)
 	s.goReadWorker(func() {
-		pick.terms, pick.err = s.pickRelatedTerms(keywordCtx, s.deps.Store.Pool, project, input.text, input.title, exclusion, probeUnknownTerms)
+		pick.terms, pick.err = s.relatedCheckTerms(keywordCtx, s.deps.Store.Pool, project, input, exclusion)
 		close(pick.ready)
 		stage := relatedStage{err: pick.err}
 		switch {
@@ -640,6 +642,81 @@ func (s *server) runRelatedCheck(
 		suggestions.Outcome = relatedFound
 	}
 	return suggestions, record
+}
+
+// relatedCheckTerms is stage 1's term selection: the text's rarest words (pickRelatedTerms),
+// each then given the weight it carries into the check's keyword rank (weighRelatedTerms). A
+// text that yields no term is answered as the picker answered it, with nothing to weigh.
+func (s *server) relatedCheckTerms(
+	ctx context.Context, q queryer, project string, input relatedInput, exclusion relatedExclusion,
+) (relatedTerms, error) {
+	picked, err := s.pickRelatedTerms(ctx, q, project, input.text, input.title, exclusion, probeUnknownTerms)
+	if err != nil || len(picked.Terms) == 0 {
+		return picked, err
+	}
+	if err := weighRelatedTerms(ctx, q, project, input.text, picked.Terms); err != nil {
+		return relatedTerms{}, fmt.Errorf("weigh the related-item check's terms: %w", err)
+	}
+	return picked, nil
+}
+
+// weighRelatedTerms sets the IDF of each of terms, the words the picker chose from text, to its
+// weight in the check's keyword rank (relatedCoordinationRank, which reads it through
+// relatedTermWeights): relatedIDF of the lexeme's df and the project's item count as the search
+// table's term statistics hold them (search_items_terms and search_items_term_totals,
+// 20261202123349). It reads them with the near-copy gate's term statement (nearCopyTermsSQL),
+// which answers the df of every lexeme of a text from those statistics less the counted items
+// whose node is reserved for its author now. The statistics count no item reserved for its
+// author, so no row a reader may not read moves a weight, and with it the order of the rows the
+// check offers; the statistics the picker chose the words by (relatedTermsSQL) count every item.
+// The statement excludes no owner, so the weights count the items of the check's own source that
+// the worker has taken, which the picker's df leaves out.
+//
+// A lexeme the statistics do not hold is weighed at df 1: the picker chose it because some item
+// holds it, one the worker has yet to take, and a word one item holds is as rare as a held word
+// gets. A project with no totals row has statistics no build has made (the worker builds them in
+// the first pass that finds the project without them, store's RebuildUnbuiltSearchItemsTerms), and
+// the statement answers none of them: every term is then weighed at df 1 of 0 items, so all
+// weigh the same and the rank counts the chosen words an item holds. That is what the check
+// ranked by in a project with no statistics before it read the search table, where the picker's
+// probe took each word at df 1 of 0 items; the check starts no build of them, since the worker's
+// next pass makes one.
+func weighRelatedTerms(ctx context.Context, q queryer, project, text string, terms []relatedTerm) error {
+	rows, err := q.Query(ctx, nearCopyTermsSQL, project, text)
+	if err != nil {
+		return err
+	}
+	counted := make(map[string]int, len(terms))
+	var items *int
+	var (
+		lexeme, quoted, surface string
+		tf                      int
+		df                      *int
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&lexeme, &tf, &quoted, &df, &surface, &items}, func() error {
+		if df != nil {
+			counted[lexeme] = *df
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	held := 0
+	if items != nil {
+		held = *items
+	}
+	for index := range terms {
+		terms[index].IDF = relatedIDF(held, max(counted[terms[index].Lexeme], 1))
+	}
+	return nil
+}
+
+// relatedIDF is the idf the check weighs a lexeme by, Lucene's BM25 idf as the picker computes it
+// (pickRelatedTerms): ln(1 + (N - df + 0.5)/(df + 0.5)) for a lexeme df of a project's items
+// items hold, with N floored at df so that no idf is below zero.
+func relatedIDF(items, df int) float64 {
+	n, holders := float64(max(items, df)), float64(df)
+	return math.Log(1 + (n-holders+0.5)/(holders+0.5))
 }
 
 // relatedMeaningStage is stage 2: the text's embedding, started at once, then, once stage 1 has

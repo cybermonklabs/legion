@@ -561,6 +561,9 @@ func newMeaningDocumentDateFixture(t *testing.T) meaningDocumentDateFixture {
 			t.Fatalf("write %s: %v", step.what, err)
 		}
 	}
+	// The related-item check's keyword legs read the search table, which the queue rows the
+	// writes above left fill.
+	indexRelatedItems(t, database)
 
 	rows, err := database.Pool.Query(ctx, `
 		select a.id::text, a.project_key, i.updated_at, array_agg(v.created_at order by v.number)

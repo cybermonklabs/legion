@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,11 @@ import (
 // version through a lateral join over artifact_versions, whose search column has no index and
 // can have none.
 const documentSearchIndex = "document_search_vector"
+
+// searchItemsSearchIndex is the GIN index over search_items.search (migration 20261202203343),
+// which the related-item check's keyword legs read in place of each table's own index
+// (relatedKeywordMatches): the check's statements reach the documents through it.
+const searchItemsSearchIndex = "search_items_search"
 
 const (
 	// documentSearchWord is in the latest version of two of the project's documents, and in its
@@ -67,6 +73,16 @@ type documentSearchStatement struct {
 	unscored bool
 	holds    []string
 	lacks    []string
+	// index is the GIN index the plan assertion holds the statement's keyword match to:
+	// document_search's (documentSearchIndex) where it is empty, and the search table's
+	// (searchItemsSearchIndex) for the related-item check's statements, whose keyword legs read
+	// that table.
+	index string
+}
+
+// matchIndex is the index the plan assertion holds the statement to (documentSearchStatement.index).
+func (s documentSearchStatement) matchIndex() string {
+	return cmp.Or(s.index, documentSearchIndex)
 }
 
 // oracleArgs is the arguments this statement's oracle is run with.
@@ -176,8 +192,10 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
-
 	processAllPending(t, database, embedder)
+	// The related-item check's keyword legs read the search table, which no test server's worker
+	// keeps: the writes above, the bulk's included, are taken into it here.
+	indexRelatedItems(t, database)
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
@@ -238,6 +256,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			arguments:       slices.Concat(relatedKeyword, documentSearchSeen()),
 			oracleArguments: relatedKeyword,
 			holds:           documents,
+			index:           searchItemsSearchIndex,
 		},
 		{
 			name:      "the related-item check's meaning stage",
@@ -245,6 +264,7 @@ func (f documentSearchFixture) statements() []documentSearchStatement {
 			oracle:    mainAt4975RelatedMeaningScopedQuery,
 			arguments: slices.Concat(relatedMeaning, documentSearchSeen()),
 			holds:     documents,
+			index:     searchItemsSearchIndex,
 		},
 		{
 			name:      "the related-terms probe",
@@ -301,6 +321,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 			name:      "the related-item check's keyword stage, excluding its own issue",
 			statement: relatedKeywordExcludingQuery,
 			arguments: slices.Concat(keyword, owners, documentSearchSeen()),
+			index:     searchItemsSearchIndex,
 		},
 		{
 			// The scoped shape, as the plain pair above is: these arguments bind the fixture's
@@ -308,18 +329,21 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 			name:      "the related-item check's meaning stage, excluding its own issue",
 			statement: relatedMeaningScopedExcludingQuery,
 			arguments: slices.Concat(meaning, owners, documentSearchSeen()),
+			index:     searchItemsSearchIndex,
 		},
 	}
 }
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
 // read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
+// to move off a table no index can serve. The related-item check's statements match their
+// keywords against the search table instead (relatedKeywordMatches), so they are held to its GIN
+// index (searchItemsSearchIndex) in the same way. Naming the index is the assertion, not merely
+// the absence of a sequential scan - a scan can carry an index condition on a column its index
+// does not lead with and still read the whole index - so the scan's condition is held to the
+// index's own first key column too. Sequential scans are off for the plan: a fixture this small
+// is read faster whole than through any index, so this says the statement's shape permits the
+// index scan, which is the claim under test.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
@@ -332,7 +356,7 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	for _, statement := range slices.Concat(fixture.statements(), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
-			firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+			firstKeys.RequireIndexKeyed(t, plan, statement.matchIndex(), statement.name, explaintest.CondRequired)
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
 				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
 					statement.name, strings.Join(matched, ", "), plan)

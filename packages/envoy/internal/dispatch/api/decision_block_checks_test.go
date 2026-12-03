@@ -109,6 +109,7 @@ func TestDecisionBlockCheckAnswersTheEditsNewBlock(t *testing.T) {
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "DBLK", "Quarterly planning", &spec)
 	refreshTermStats(t, database, "DBLK")
+	indexRelatedItems(t, database)
 
 	const question = "Should zymurgy ledger totals round down?"
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, issue.PrimaryArtifactID,
@@ -292,6 +293,7 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 		} `json:"artifact"`
 	}](t, upload).Artifact.ID
 	refreshTermStats(t, database, "PDBL")
+	indexRelatedItems(t, database)
 
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, document,
 		insertAtEnd(":::ask{#rounding}\nShould zymurgy ledger totals round down?\n:::")))
@@ -352,6 +354,7 @@ func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "RACE", "Fleet decisions", &spec)
 	refreshTermStats(t, database, "RACE")
+	indexRelatedItems(t, database)
 
 	var markdown []string
 	for _, block := range blocks {

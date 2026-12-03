@@ -1,0 +1,214 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+)
+
+// keptResultOf is the bytes of the related-item check's result in body, a keyed write's answer,
+// at path: each step names a member of an object, or, as a number, the place of an element of a
+// list. No step is the answer itself.
+func keptResultOf(t *testing.T, body []byte, path ...string) json.RawMessage {
+	t.Helper()
+	value := json.RawMessage(body)
+	for _, step := range path {
+		if place, err := strconv.Atoi(step); err == nil {
+			var list []json.RawMessage
+			if err := json.Unmarshal(value, &list); err != nil || place >= len(list) {
+				t.Fatalf("the answer holds no element %d at %v (%v): %s", place, path, err, body)
+			}
+			value = list[place]
+			continue
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(value, &object); err != nil || object[step] == nil {
+			t.Fatalf("the answer holds no member %q at %v (%v): %s", step, path, err, body)
+		}
+		value = object[step]
+	}
+	return value
+}
+
+// keptRelatedOf is the related items of result, a check's result as an answer holds it: each as
+// "kind id", and each one's own bytes in that answer.
+func keptRelatedOf(t *testing.T, result json.RawMessage) (items []string, raw []json.RawMessage) {
+	t.Helper()
+	var held struct {
+		Related []json.RawMessage `json:"related"`
+	}
+	if err := json.Unmarshal(result, &held); err != nil {
+		t.Fatalf("decode the check's result %s: %v", result, err)
+	}
+	for _, offer := range held.Related {
+		var item struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		}
+		if err := json.Unmarshal(offer, &item); err != nil {
+			t.Fatalf("decode the offer %s: %v", offer, err)
+		}
+		items = append(items, item.Kind+" "+item.ID)
+	}
+	return items, held.Related
+}
+
+// TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers: a repeat of a
+// keyed write whose kept answer holds a related-item check's result is answered from the kept
+// bytes less each item the check offered that a reader may not read now (D6 of
+// dispatch://INFRA-7302, answerLessUnreadableOffers).
+//
+// Each row is one write that answers a check, in each place an answer holds the result: a
+// create's advice (an issue create on /api/v1 and on /api/v2, and an ask create), a document
+// edit's decision-block checks, and the whole answer of the two related routes that write nothing.
+// The project holds two issues the write's text shares its rare words with, so the first answer
+// offers both. The row repeats the write under its key three times:
+//
+//   - at once, and is answered the first answer byte for byte, so the layer changes nothing of an
+//     answer whose every offer is still readable;
+//   - after one offered issue's node is reserved for its author through the store's writer, as
+//     seedPrivateNode reserves one: the replay offers the other issue and not that one, under
+//     the first answer's status, and its bytes are the first answer's with that one offer and
+//     the comma beside it cut out, so nothing else of the answer moved and it keeps its shape;
+//   - after the other is reserved too: the list is empty and still a list.
+//
+// The caller is bob, who wrote neither issue. The check reads as a reader that proves no author,
+// so the same replay is what the reserved issue's own author would be answered.
+//
+// Negative control, run once and not kept: with replayAnswer's call of answerLessUnreadableOffers
+// taken out, so that a replay answers the stored body byte for byte, every row fails at its
+// second repeat: "the replay offers [issue KEPT-2 issue KEPT-1], want [issue KEPT-1]".
+func TestAKeyedCreateReplayedAfterTheCallerLosesAccessToOneOfferAnswersTheOthers(t *testing.T) {
+	t.Parallel()
+	const project = "KEPT"
+	const question = "Should the zymurgy ledger totals round down?"
+	type write struct {
+		method, target string
+		body           map[string]any
+		status         int
+		result         []string
+	}
+	for _, row := range []struct {
+		name string
+		// write is the keyed write, given the issue an ask may be opened on and that issue's
+		// primary document.
+		write func(host, document string) write
+	}{
+		{"an issue create on /api/v1", func(string, string) write {
+			return write{http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": project, "title": "Zymurgy ledger totals are wrong", "force": true},
+				http.StatusCreated, []string{"advice", "suggestions"}}
+		}},
+		{"an issue create on /api/v2", func(string, string) write {
+			return write{http.MethodPost, "/api/v2/issues",
+				map[string]any{"project": project, "title": "Zymurgy ledger totals are wrong", "force": true},
+				http.StatusCreated, []string{"advice", "suggestions"}}
+		}},
+		{"an ask create", func(host, _ string) write {
+			return write{http.MethodPost, "/api/v1/issues/" + host + "/asks",
+				map[string]any{"question": question},
+				http.StatusCreated, []string{"advice", "suggestions"}}
+		}},
+		{"a document edit that adds a decision block", func(_, document string) write {
+			return write{http.MethodPost, "/api/v1/artifacts/" + document + "/edits",
+				insertAtEnd(":::ask{#rounding}\n" + question + "\n:::"),
+				http.StatusOK, []string{"advice", "decision_block_checks", "0", "suggestions"}}
+		}},
+		{"POST /api/v1/projects/{key}/related", func(string, string) write {
+			return write{http.MethodPost, "/api/v1/projects/" + project + "/related",
+				map[string]any{"title": "Zymurgy ledger totals are wrong"},
+				http.StatusOK, nil}
+		}},
+		{"POST /api/v2/projects/{key}/related-searches", func(string, string) write {
+			return write{http.MethodPost, "/api/v2/projects/" + project + "/related-searches",
+				map[string]any{"title": "Zymurgy ledger totals are wrong"},
+				http.StatusOK, nil}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := newTestHandlerWithStore(t)
+			createSuggestionProject(t, handler, project)
+			stays := createSearchIssue(t, handler, project, "Zymurgy ledger totals drift each quarter", "")
+			goes := createSearchIssue(t, handler, project, "Zymurgy ledger totals lose a batch", "")
+			spec := "# Spec\n\nPlanning notes.\n"
+			host := createAdviceIssue(t, handler, project, "Quarterly planning", &spec)
+			indexRelatedItems(t, database)
+
+			sent := row.write(host.Key, host.PrimaryArtifactID)
+			const key = "kept-offers-replay"
+			send := func(what string) *httptest.ResponseRecorder {
+				t.Helper()
+				response := keyedRequest(t, handler, sent.method, sent.target, sent.body, "bob", key)
+				if response.Code != sent.status {
+					t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), sent.status)
+				}
+				return response
+			}
+			first := send("the first request")
+			if replayed(first) {
+				t.Fatalf("the first request was answered as a replay: %s", first.Body.String())
+			}
+			kept := first.Body.Bytes()
+			offered, offers := keptRelatedOf(t, keptResultOf(t, kept, sent.result...))
+			if want := []string{"issue " + stays, "issue " + goes}; !slices.Equal(slices.Sorted(slices.Values(offered)), want) {
+				t.Fatalf("the first answer offers %v, want the two issues %v: a replay that leaves one out proves nothing without both", offered, want)
+			}
+
+			again := send("the repeat with nothing reserved")
+			if !replayed(again) || !bytes.Equal(again.Body.Bytes(), kept) {
+				t.Fatalf("the repeat with nothing reserved (replayed %t) answers\n  %s\nwant the first answer byte for byte\n  %s",
+					replayed(again), again.Body.String(), kept)
+			}
+
+			// The first answer less the offer of goes: its own bytes and the one comma that
+			// separates it from the offer beside it.
+			at := slices.Index(offered, "issue "+goes)
+			cut := append([]byte(","), offers[at]...)
+			if at == 0 {
+				cut = append(slices.Clone([]byte(offers[at])), ',')
+			}
+			if bytes.Count(kept, cut) != 1 {
+				t.Fatalf("the first answer holds the offer of %s %d times, want once: %s", goes, bytes.Count(kept, cut), kept)
+			}
+			less := bytes.Replace(kept, cut, nil, 1)
+
+			reserveNodeForAuthor(t, database, graphstore.KindIssue, goes)
+			replay := send("the repeat once " + goes + " is reserved for its author")
+			if !replayed(replay) {
+				t.Fatalf("the repeat once %s is reserved ran the write again: %s", goes, replay.Body.String())
+			}
+			if got, _ := keptRelatedOf(t, keptResultOf(t, replay.Body.Bytes(), sent.result...)); !slices.Equal(got, []string{"issue " + stays}) {
+				t.Fatalf("the replay offers %v, want %v: the first answer's offers %v less %s, which is reserved for its author now",
+					got, []string{"issue " + stays}, offered, goes)
+			}
+			if !bytes.Equal(replay.Body.Bytes(), less) {
+				t.Fatalf("the replay answers\n  %s\nwant the first answer with the offer of %s cut out and nothing else moved\n  %s",
+					replay.Body.String(), goes, less)
+			}
+			if replay.Header().Get("Content-Type") != first.Header().Get("Content-Type") {
+				t.Fatalf("the replay's Content-Type = %q, want the first answer's %q",
+					replay.Header().Get("Content-Type"), first.Header().Get("Content-Type"))
+			}
+
+			reserveNodeForAuthor(t, database, graphstore.KindIssue, stays)
+			empty := send("the repeat once both are reserved")
+			var none struct {
+				Related json.RawMessage `json:"related"`
+			}
+			if err := json.Unmarshal(keptResultOf(t, empty.Body.Bytes(), sent.result...), &none); err != nil || string(none.Related) != "[]" {
+				t.Fatalf("the replay once both are reserved holds related %s (%v), want the empty list []", none.Related, err)
+			}
+			if want := bytes.Replace(less, offers[1-at], nil, 1); !bytes.Equal(empty.Body.Bytes(), want) {
+				t.Fatalf("the replay once both are reserved answers\n  %s\nwant the first answer with both offers cut out and nothing else moved\n  %s",
+					empty.Body.String(), want)
+			}
+		})
+	}
+}

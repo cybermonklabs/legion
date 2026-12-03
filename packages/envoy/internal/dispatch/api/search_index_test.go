@@ -137,8 +137,9 @@ func planTreeOf(
 // statement is the cross-project leg of the related-item check (relatedOtherProjects): it reads
 // the ask_part windows of the other projects, ordered by the cosine distance to the check's own
 // vector and cut to searchWindowCandidates. Every test of its filters (`e.model`, `k.kind`,
-// `k.state`, `k.answer` and the project) names a joined table or a column the HNSW index does
-// not hold. The joins and those filters stand inside the ordered, limited candidate select,
+// `k.state`, `k.answer`, the project and the ask's node in graph_nodes) names a joined table, a
+// table read by its key or a column the HNSW index does not hold. The joins and those filters
+// stand inside the ordered, limited candidate select,
 // between the index scan and the limit, as they do in search's own ask arm
 // (meaning_ask_candidates), so what keeps the index is the order alone: the windows are taken
 // from embeddings by the cosine distance, which embeddings_cosine serves.
@@ -179,11 +180,12 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		t.Fatalf("the answered question %s of XPLOT holds no embedded window, so the statement has nothing to plan for", offered)
 	}
 
-	// The five parameters relatedOtherProjects binds, in its own order: the question's vector,
-	// the project that asks, the embedder's identity, the floor and the depth.
-	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL, []any{
+	// The six parameters relatedOtherProjects binds, in its own order: the question's vector,
+	// the project that asks, the embedder's identity, the floor, the depth and the credential of
+	// a reader that proves no author.
+	root, planJSON := planTreeOf(t, database, relatedOtherProjectsSQL, slices.Concat([]any{
 		embed.Literal(queryVector()), "XPLAN", embedder.Identity(), searchMeaningFloor, contracts.SearchKindDepth,
-	}, "set local enable_seqscan = off", "set local enable_sort = off")
+	}, documentSearchSeen()), "set local enable_seqscan = off", "set local enable_sort = off")
 
 	if scan := root.find(func(node planNode) bool { return node.NodeType == "Seq Scan" }); scan != nil {
 		t.Errorf("the cross-project statement's plan reads %s with a Seq Scan, want every table read through an index:\n%s",

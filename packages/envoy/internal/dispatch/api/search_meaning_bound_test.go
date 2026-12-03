@@ -507,6 +507,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	createSuggestionProject(t, handler, "MBOUND")
 	key := createSearchIssue(t, handler, "MBOUND", title, spec)
 	processAllPending(t, database, embedder)
+	indexRelatedItems(t, database)
 	srv.meaningBound, srv.suggestionTimeout = pastTheRun, pastTheRun
 
 	// The check searched by meaning on this server, before the bound on its statement was

@@ -654,6 +654,7 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		"When the backlog grows, which store do we empty first?",
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
 	refreshTermStats(t, database, "XQUIET")
+	indexRelatedItems(t, database)
 	processAllPending(t, database, embedder)
 	// Proof the corpus is reachable while the embedder answers, so the silent run below is the
 	// embedder's doing and not an empty corpus.
@@ -965,4 +966,70 @@ func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *
 		"which the leg still offers; the statement asks for %d rows (contracts.SearchKindDepth) and filters those two "+
 		"inside its candidate window rather than paging past them",
 		offered, contracts.SearchKindDepth)
+}
+
+// TestTheRelatedCheckOffersNoAuthorOnlyAnsweredQuestionOfAnotherProject: an answered question of
+// another project whose node is reserved for its author is offered to nobody. The check reads as
+// a reader that proves no author on its cross-project leg, as on its own project's
+// (relatedOtherProjectsSQL binds refs.VisibleKind over the ask), so neither the POST form of the
+// related route nor /api/v2's related search with include=other_projects answers it, to a second
+// person or to the author herself.
+//
+// The other project holds two answered questions. The nearer one is reserved through the store's
+// own writer, as seedPrivateNode reserves a node, since no route asks for `author` yet. The
+// further one nobody reserves, and every answer offers it, so an answer without the reserved one
+// is the rule's doing and never a leg that found nothing. Both are offered before the node is
+// reserved, the nearer first.
+//
+// The control (D5 of dispatch://INFRA-7302) is the same ask made readable to every reader again:
+// both forms offer it first once more.
+func TestTheRelatedCheckOffersNoAuthorOnlyAnsweredQuestionOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	embedder := newCrossProjectEmbedder()
+	for _, text := range crossProjectQueryTexts() {
+		embedder.vectors[text] = queryVector()
+	}
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t)})
+	createSuggestionProject(t, handler, "XREADS")
+	createSuggestionProject(t, handler, "XHOLDS")
+	owner := createSearchIssue(t, handler, "XHOLDS", "Backlog runbook", "What to do when the backlog grows.")
+	reserved := seedAnsweredQuestion(t, handler, database, embedder, owner,
+		"When the backlog grows, which store do we empty first?",
+		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
+	readable := seedAnsweredQuestion(t, handler, database, embedder, owner,
+		"Which queue do we pause while the backlog drains?",
+		"Pause the import queue; the export queue keeps running.", 0.8, 3)
+	processAllPending(t, database, embedder)
+
+	forms := []struct{ name, target string }{
+		{"POST /api/v1/projects/{key}/related", "/api/v1/projects/XREADS/related"},
+		{"POST /api/v2/projects/{key}/related-searches?include=other_projects",
+			"/api/v2/projects/XREADS/related-searches?include=other_projects"},
+	}
+	// requireOffered holds each form's answer, read as each of the two people, to offer exactly
+	// want among the other projects' answered questions, in that order.
+	requireOffered := func(when string, want ...string) {
+		t.Helper()
+		for _, form := range forms {
+			for _, login := range []string{"bob", "alice"} {
+				answer := crossRouteSuggestions(t, form.name, dispatchRequest(t, handler, http.MethodPost, form.target,
+					map[string]any{"title": crossProjectQuestion}, login))
+				if answer.Search != relatedMeaningAndKeywords {
+					t.Fatalf("%s as %s, %s = %+v, want it searched by meaning and keywords: the leg runs on the meaning stage's vector",
+						form.name, login, when, answer)
+				}
+				if ids := crossProjectItemIDs(answer.OtherProjects); !slices.Equal(ids, want) {
+					t.Errorf("%s as %s, %s, offered other_projects %v, want %v", form.name, login, when, ids, want)
+				}
+			}
+		}
+	}
+	requireOffered("before either is reserved", reserved, readable)
+
+	reserveNodeForAuthor(t, database, graphstore.KindAsk, reserved)
+	requireOffered("with the nearer ask reserved for its author", readable)
+
+	world := &hiddenStepsWorld{database: database}
+	world.writeVisibility(t, graphstore.KindAsk, reserved, graphstore.VisibilityProject, "", "")
+	requireOffered("control: with that ask readable to every reader again", reserved, readable)
 }

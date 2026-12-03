@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -57,7 +59,12 @@ import (
 //     answer is a success holding a comment or a message that is deleted now, or a document
 //     version a delete renamed (answerEndedByDelete), whenever the delete began, and is then
 //     never replayed: a delete is timed from before it waited for the lock a keyed write may
-//     hold, so no time says which of the two read the post first. A repeat that arrives while its
+//     hold, so no time says which of the two read the post first. A stored success that holds
+//     a related-item check's result - a create's advice, a document edit's decision-block
+//     checks, the related routes' own answer - is answered less each item the check offered that
+//     a reader may not read now, and otherwise as the key kept it, byte for byte
+//     (answerLessUnreadableOffers): the check offered the item to whoever could read it then,
+//     and a replay answers its caller as a read does now. A repeat that arrives while its
 //     first request still runs is never spooled (requestKeyInFlight): its body is read off the
 //     connection and discarded, and the repeat is judged by its digest once that body has
 //     arrived, by what the key holds then (answerDrainedRepeat). A refusal the layer answers
@@ -1323,7 +1330,9 @@ func (s *server) writeKeyCommitted(w http.ResponseWriter, r *http.Request, route
 
 // replayAnswer answers a repeat whose key holds its first request's answer (keyAnswered). A kept
 // success that is a post is answered by the route's reread, as the post stands now, with the
-// original status and successor values. Otherwise the kept answer is used unless a delete ended it.
+// original status and successor values. Otherwise the kept answer is used unless a delete ended
+// it, less each item a related-item check offered in it that a reader may not read now
+// (answerLessUnreadableOffers).
 func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey) {
 	if route.reread != nil {
 		if id := keyedAnswerPost(held.storedSuccess()); id != "" {
@@ -1338,6 +1347,19 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
 		return
+	}
+	if !ended {
+		answer, changed, err := s.answerLessUnreadableOffers(r.Context(), held)
+		if err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
+		if changed {
+			// The kept headers describe the kept bytes: a length a handler set names a body
+			// this answer no longer is.
+			held.response, held.headers = answer, held.headers.Clone()
+			held.headers.Del("Content-Length")
+		}
 	}
 	s.replayStoredAnswer(w, r, route, held, ended)
 }
@@ -1525,6 +1547,208 @@ func versionNumber(version any) (int64, bool) {
 	}
 	value, err := number.Int64()
 	return value, err == nil
+}
+
+// offersReadableQuery answers which of the items a kept answer's related-item checks offered a
+// reader may read now. $1 and $2 are each offer's kind and id, pairwise, as the check answered
+// them (model.WriteSuggestion), and $3 the acting credential (refs.VisibilityArg). It answers the
+// place in those lists, from 1, of each offer that passes the test the check's own statements
+// bind over the rows they rank (searchKindsCTE): the registry's predicate over the item's node
+// (refs.VisibleEnd), a search row's kind being the reader's word for it, and `document` the node
+// kind `artifact`. Each offer reads graph_nodes by its primary key.
+var offersReadableQuery = `
+	select offered.place
+	  from unnest($1::text[], $2::text[]) with ordinality as offered (kind, id, place)
+	 where ` + refs.VisibleEnd(`case offered.kind when 'document' then 'artifact' else offered.kind end`, `offered.id`, false, "$3")
+
+// answerLessUnreadableOffers is the answer held's key kept, less each item a related-item check
+// offered in it that a reader may not read now, and whether it left any out.
+//
+// A check's result (model.Suggestions) rides in the kept answer of every keyed write that ran
+// one: in the advice of an issue create and of an ask create, on /api/v1 and /api/v2
+// (advice.suggestions); in a document edit's decision-block checks, one result a block
+// (advice.decision_block_checks); and as the whole answer of the two related routes that write
+// nothing (POST /api/v1/projects/{key}/related, POST /api/v2/projects/{key}/related-searches).
+// Each of those routes answers a repeat from its stored bytes (replayAnswer), so this is the one
+// place a replay reads them. A result is found by its shape wherever it sits (keptOffersOf), as
+// what a delete withdraws is (answerHoldingsOf), so a route that comes to answer a check needs
+// no entry of its own here.
+//
+// The check offered each item to whoever could read it when the first request ran. A replay
+// answers its caller as a read does now, so it holds an offer to the rule the check applied when
+// it offered it: the item's node is one a reader who proves no author may see
+// (offersReadableQuery; relatedSearch says why the check reads as nobody). An item reserved for
+// its author since is therefore offered to no caller of the replay, exactly as a check run now
+// offers it to none. The check binds no project access of its caller's, and neither does this.
+//
+// Nothing else of the answer changes. The result's outcome, its search_query and the write's own
+// members stand as the first answer gave them, a list every offer of which is left out stays an
+// empty list, and every byte outside the lists it shortens is the kept one (answerWithoutOffers):
+// the answer keeps its shape, and a caller that compares a replay with its first answer finds
+// the offers gone and nothing else moved.
+func (s *server) answerLessUnreadableOffers(ctx context.Context, held heldRequestKey) (answer []byte, changed bool, err error) {
+	lists := keptOffersOf(held.storedSuccess())
+	if len(lists) == 0 {
+		return held.response, false, nil
+	}
+	var kinds, ids []string
+	for _, list := range lists {
+		for _, offer := range list {
+			kinds, ids = append(kinds, offer.kind), append(ids, offer.id)
+		}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, offersReadableQuery, kinds, ids, refs.VisibilityArg(model.Actor{}))
+	if err != nil {
+		return nil, false, fmt.Errorf("read which offers of a kept answer may be read now: %w", err)
+	}
+	places, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, false, fmt.Errorf("read which offers of a kept answer may be read now: %w", err)
+	}
+	if len(places) == len(kinds) {
+		return held.response, false, nil
+	}
+	readable := make([]bool, len(kinds))
+	for _, place := range places {
+		readable[place-1] = true
+	}
+	return answerWithoutOffers(held.response, lists, readable), true, nil
+}
+
+// keptOffer is one item a related-item check offered in a kept answer: its kind and its id as
+// the check answered them (model.WriteSuggestion), and the bytes of the answer that hold it,
+// stored[start:end].
+type keptOffer struct {
+	kind, id   string
+	start, end int
+}
+
+// keptOffersOf is every list of offers stored, a kept answer's bytes, holds, in the order the
+// answer holds them: the related and the other_projects of each related-item check's result in
+// it, a list that holds no offer left out. An answer that is no JSON, none kept included, holds
+// none.
+func keptOffersOf(stored []byte) [][]keptOffer {
+	decoder := json.NewDecoder(bytes.NewReader(stored))
+	var lists [][]keptOffer
+	if err := holdKeptOffers(decoder, &lists); err != nil {
+		return nil
+	}
+	slices.SortFunc(lists, func(a, b []keptOffer) int { return a[0].start - b[0].start })
+	return lists
+}
+
+// holdKeptOffers reads the next value of decoder, a part of a kept answer, and adds to lists the
+// lists of offers of each related-item check's result in it. A result is an object that carries
+// an `outcome` text beside its lists, as every model.Suggestions does and no other object of an
+// answer: the lists of an object that carries none are no check's, and are left as they are.
+func holdKeptOffers(decoder *json.Decoder, lists *[][]keptOffer) error {
+	opened, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	switch opened {
+	case json.Delim('['):
+		for decoder.More() {
+			if err := holdKeptOffers(decoder, lists); err != nil {
+				return err
+			}
+		}
+	case json.Delim('{'):
+		var offered [][]keptOffer
+		result := false
+		for decoder.More() {
+			name, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			switch name {
+			case "outcome", "related", "other_projects":
+				var member json.RawMessage
+				if err := decoder.Decode(&member); err != nil {
+					return err
+				}
+				if name == "outcome" {
+					result = len(member) > 0 && member[0] == '"'
+					continue
+				}
+				// The decoder stands at the member's last byte, and member is its bytes exactly.
+				if list := keptOfferList(member, int(decoder.InputOffset())-len(member)); len(list) > 0 {
+					offered = append(offered, list)
+				}
+			default:
+				if err := holdKeptOffers(decoder, lists); err != nil {
+					return err
+				}
+			}
+		}
+		if result {
+			*lists = append(*lists, offered...)
+		}
+	default:
+		// A text, a number, a boolean or null: it holds nothing, and has no end to read.
+		return nil
+	}
+	_, err = decoder.Token()
+	return err
+}
+
+// keptOfferList is the offers of list, one member of a check's result that stands at byte at of
+// its answer: each element with its kind, its id and the bytes it takes there. A member that is
+// no list, or whose elements are not each an object naming a kind and an id, is no list of
+// offers and answers none, so nothing of it is ever left out.
+func keptOfferList(list []byte, at int) []keptOffer {
+	decoder := json.NewDecoder(bytes.NewReader(list))
+	if opened, err := decoder.Token(); err != nil || opened != json.Delim('[') {
+		return nil
+	}
+	var offers []keptOffer
+	for decoder.More() {
+		var element json.RawMessage
+		if err := decoder.Decode(&element); err != nil {
+			return nil
+		}
+		var item struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		}
+		if json.Unmarshal(element, &item) != nil || item.Kind == "" || item.ID == "" {
+			return nil
+		}
+		end := at + int(decoder.InputOffset())
+		offers = append(offers, keptOffer{kind: item.Kind, id: item.ID, start: end - len(element), end: end})
+	}
+	return offers
+}
+
+// answerWithoutOffers is stored, a kept answer's bytes, with each offer of lists (keptOffersOf)
+// whose place readable marks false left out; readable holds one mark an offer, in the lists'
+// order. A list that keeps every offer keeps its bytes. One that loses any is written again from
+// its first offer to its last as the offers it keeps, each its own kept bytes, with a comma
+// between two; the brackets around them and everything outside the lists is copied as it stands.
+func answerWithoutOffers(stored []byte, lists [][]keptOffer, readable []bool) []byte {
+	answer := make([]byte, 0, len(stored))
+	copied, place := 0, 0
+	for _, list := range lists {
+		marks := readable[place : place+len(list)]
+		place += len(list)
+		if !slices.Contains(marks, false) {
+			continue
+		}
+		answer = append(answer, stored[copied:list[0].start]...)
+		kept := 0
+		for index, offer := range list {
+			if !marks[index] {
+				continue
+			}
+			if kept > 0 {
+				answer = append(answer, ',')
+			}
+			answer = append(answer, stored[offer.start:offer.end]...)
+			kept++
+		}
+		copied = list[len(list)-1].end
+	}
+	return append(answer, stored[copied:]...)
 }
 
 // storedStatus reports whether an answer of this status is a key's answer. An outage
