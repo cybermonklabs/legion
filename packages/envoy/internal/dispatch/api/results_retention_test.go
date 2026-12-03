@@ -89,6 +89,8 @@ type retentionGitHub struct {
 	compareFails map[string]int
 	// pullReads counts the reads of each commit's pull requests.
 	pullReads map[string]int
+	// pullDelay makes a commit's pull-request read wait unless the caller cancels it first.
+	pullDelay map[string]time.Duration
 }
 
 func newRetentionGitHub(t *testing.T) *retentionGitHub {
@@ -147,9 +149,19 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 		{"GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, r *http.Request) {
 			g.mu.Lock()
 			sha := r.PathValue("sha")
+			delay := g.pullDelay[sha]
 			g.pullReads[sha]++
 			answer := g.pulls[sha]
 			g.mu.Unlock()
+			if delay > 0 {
+				timer := time.NewTimer(delay)
+				defer timer.Stop()
+				select {
+				case <-r.Context().Done():
+					return
+				case <-timer.C:
+				}
+			}
 			if answer == nil {
 				none.Serve(w)
 				return
@@ -984,7 +996,7 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 
 // retentionRepos is the repositories the retention's stand-in GitHub's App is installed on.
 func retentionRepos() map[string]bool {
-	return map[string]bool{retentionRepo: true, "acme/gadgets": true}
+	return map[string]bool{retentionRepo: true, "Acme/Widgets": true, "acme/gadgets": true}
 }
 
 // serverOn is a second Dispatch on database with the rig's GitHub: a restored database's, or the
@@ -1030,6 +1042,19 @@ func (r *retentionRig) heldReason(issue, repo, commit string) string {
 		r.t.Fatalf("read the held pair of %s at %s: %v", issue, commit, err)
 	}
 	return reason
+}
+
+func (r *retentionRig) requireUnreadHold(issue, repo, commit string) {
+	r.t.Helper()
+	var reason string
+	var unread bool
+	if err := r.database.Pool.QueryRow(context.Background(), `
+		select reason, read_at is null from check_results_retention_held
+		 where issue_key = $1 and repository = $2 and commit_sha = $3`, issue, repo, commit).Scan(&reason, &unread); err != nil {
+		r.t.Errorf("read the held pair of %s at %s: %v", issue, commit, err)
+	} else if reason != heldGitHubUnanswered || !unread {
+		r.t.Errorf("%s at %s is held for %q, unread=%t; want github_unanswered and no read_at", issue, commit, reason, unread)
+	}
 }
 
 // mustPass runs one pass and fails the test where it fails.
@@ -1221,6 +1246,50 @@ func TestTheResultRetentionKeepsAResultAtAMergedHeadOnlyGitHubNames(t *testing.T
 				heldOffReads, rig.isStored(heldOffOld))
 		}
 	})
+}
+
+func TestTheResultRetentionKeepsTheResolvedRepositoryName(t *testing.T) {
+	t.Parallel()
+	const repo = "Acme/Widgets"
+	const number = 301
+	rig := newRetentionRig(t, "RETC")
+	issue := rig.issue("A pull request in a mixed-case repository", "")
+	head := retentionCommit(301)
+	ctx := context.Background()
+	if _, err := rig.database.Pool.Exec(ctx, `update issues set repo = $1 where key = $2`, repo, issue); err != nil {
+		t.Fatalf("set the issue's repository: %v", err)
+	}
+	old, _ := rig.supersede(issue, head, retentionCommit(302))
+	rig.close(issue, "8 days")
+
+	// The stored closed head does not exempt the commit from a GitHub read. The pull request
+	// GitHub names is merged and still belongs to the same issue.
+	writeHead(t, rig.database, repo, number, head, "closed", issue)
+	pull := rig.github.pullRequest(repo, number, head, "merged", issue+" the work", retentionCommit(303))
+	pull["updated_at"] = time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	rig.github.names(head, pull)
+
+	rig.mustPass()
+	if !rig.isStored(old) {
+		t.Errorf("%s check k1: the result at the merged head was deleted", issue)
+	}
+	var names, states []string
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select array_agg(repo order by repo), array_agg(state order by repo)
+		  from pull_request_heads where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&names, &states); err != nil {
+		t.Fatalf("read the rows of %s#%d: %v", repo, number, err)
+	}
+	if !slices.Equal(names, []string{repo}) || !slices.Equal(states, []string{"merged"}) {
+		t.Errorf("%s#%d has repository keys %q and states %q; want one merged row under %q", repo, number, names, states, repo)
+	}
+	var changed int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from events where issue_key = $1 and type = $2`, issue, delivery.AttributionEventType).Scan(&changed); err != nil {
+		t.Fatalf("count attribution changes on %s: %v", issue, err)
+	}
+	if changed != 0 {
+		t.Errorf("%s has %d attribution change events; the pull request still belongs to that issue", issue, changed)
+	}
 }
 
 // The name a merged pull request's head row is stored under does not change what the pass
@@ -1817,6 +1886,166 @@ func TestTheResultRetentionPassDeletesOneBatchAndResumesFromItsCursor(t *testing
 		}
 		rig.sizesAfter()
 	})
+}
+
+func TestTheResultRetentionDefersACandidateOutsideItsOwnerLocks(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETO")
+	rig.served.retentionTestBounds.freshIssues = 2
+	commit := retentionCommit(901)
+	first := rig.issue("An earlier check at the same commit", "")
+	firstOld, _ := rig.supersede(first, commit, retentionCommit(902))
+	check := rig.issue("A check with a result not yet superseded", "")
+	olderRecorder := rig.issue("The older result's recording issue", check)
+	newerRecorder := rig.issue("The newer result's recording issue", check)
+	older := rig.record(olderRecorder, "k1", "implementer", commit)
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+check, "verification.md", retentionChecksReworded)
+	rig.close(first, "11 days")
+	rig.close(check, "10 days")
+	rig.close(olderRecorder, "9 days")
+	rig.close(newerRecorder, "8 days")
+
+	// The first issue makes the pass read the shared commit. The second issue's result becomes
+	// a candidate only after that read, and its recording issue is outside the fresh budget.
+	var newer string
+	rig.served.retentionBeforeJudge = func() {
+		newer = rig.record(newerRecorder, "k1", "implementer", retentionCommit(903))
+	}
+	rig.mustPass()
+	rig.served.retentionBeforeJudge = nil
+	if rig.isStored(firstOld) {
+		t.Errorf("%s check k1: the result with both owners locked was not deleted", first)
+	}
+	if !rig.isStored(older) || !rig.isStored(newer) {
+		t.Errorf("%s check k1: a result was deleted before the pass had its recording issue's lock", check)
+	}
+	if reason := rig.heldReason(check, retentionRepo, commit); reason != "" {
+		t.Errorf("%s check k1: a result outside the locks was held for %q", check, reason)
+	}
+	if cursor := rig.cursor(); cursor != first {
+		t.Errorf("cursor is %s; want %s, before the unfinished check issue %s", cursor, first, check)
+	}
+	rig.mustPass()
+	if rig.isStored(older) || !rig.isStored(newer) {
+		t.Errorf("%s check k1: after the next pass, stored older=%t newer=%t; want only the newer result",
+			check, rig.isStored(older), rig.isStored(newer))
+	}
+}
+
+func TestTheResultRetentionJudgesAnUnreadGitHubHoldBeforeOpenPullRequestHolds(t *testing.T) {
+	t.Parallel()
+	rig := newRetentionRig(t, "RETP")
+	rig.served.retentionTestBounds.heldIssues = 2
+	rig.served.retentionTestBounds.pairs = 1
+	for i := range rig.served.retentionTestBounds.heldIssues + 1 {
+		issue := rig.issue(fmt.Sprintf("Held behind open pull request %d", i), "")
+		head := retentionCommit(910 + 2*i)
+		rig.supersede(issue, head, retentionCommit(911+2*i))
+		writeHead(t, rig.database, retentionRepo, 910+i, head, "open", issue)
+		rig.close(issue, "9 days")
+	}
+	issue := rig.issue("Held because the GitHub budget ran out", "")
+	unread := retentionCommit(931)
+	rig.record(issue, "k1", "implementer", retentionCommit(930))
+	old := rig.record(issue, "k1", "implementer", unread)
+	rig.record(issue, "k1", "implementer", retentionCommit(932))
+	rig.close(issue, "8 days")
+	rig.mustPass()
+	rig.requireUnreadHold(issue, retentionRepo, unread)
+	if cursor := rig.cursor(); cursor != issue {
+		t.Fatalf("cursor is %s; want it past the candidates at %s so the next pass can reach it only as a held issue", cursor, issue)
+	}
+
+	rig.mustPass()
+	if rig.isStored(old) || rig.heldReason(issue, retentionRepo, unread) != "" {
+		t.Errorf("%s check k1: the next pass did not delete the result held for unread GitHub work ahead of the open pull requests", issue)
+	}
+}
+
+func TestTheResultRetentionStopsReadingGitHubAtItsDeadline(t *testing.T) {
+	// Not parallel: The test measures how long a pass waits for GitHub.
+	rig := newRetentionRig(t, "RETG")
+	const readTimeout = 400 * time.Millisecond
+	const passTimeout = 1500 * time.Millisecond
+	const slack = 3 * time.Second
+	rig.served.retentionTestBounds.readTimeout = readTimeout
+	rig.served.retentionTestBounds.passTimeout = passTimeout
+	issue := rig.issue("Two commits GitHub has not answered for", "")
+	slow, unreached := retentionCommit(941), retentionCommit(942)
+	slowOld := rig.record(issue, "k1", "implementer", slow)
+	unreachedOld := rig.record(issue, "k1", "implementer", unreached)
+	newest := rig.record(issue, "k1", "implementer", retentionCommit(943))
+	rig.close(issue, "8 days")
+	g := rig.github
+	g.mu.Lock()
+	g.pullDelay = map[string]time.Duration{slow: 10 * time.Second}
+	slowBefore, unreachedBefore := g.pullReads[slow], g.pullReads[unreached]
+	g.mu.Unlock()
+
+	start := time.Now()
+	rig.mustPass()
+	if elapsed := time.Since(start); elapsed > passTimeout+slack {
+		t.Errorf("the retention pass took %s; want at most %s plus %s of slack", elapsed, passTimeout, slack)
+	}
+	g.mu.Lock()
+	slowReads, unreachedReads := g.pullReads[slow]-slowBefore, g.pullReads[unreached]-unreachedBefore
+	g.pullDelay = nil
+	g.mu.Unlock()
+	if slowReads != 1 || unreachedReads != 0 {
+		t.Errorf("the pass tried the slow commit %d times and the next commit %d times; want 1 and 0", slowReads, unreachedReads)
+	}
+	rig.requireUnreadHold(issue, retentionRepo, slow)
+	rig.requireUnreadHold(issue, retentionRepo, unreached)
+	if count := rig.countStored(slowOld, unreachedOld, newest); count != 3 {
+		t.Errorf("%s check k1: the pass kept %d of 3 results; want all three until GitHub answers", issue, count)
+	}
+	var pairsRead int
+	var ended bool
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		select pairs_read, run_ended_at is not null from check_results_retention`).Scan(&pairsRead, &ended); err != nil {
+		t.Fatalf("read the run's progress: %v", err)
+	}
+	if pairsRead != 0 || ended {
+		t.Errorf("the run counted %d pairs read and ended=%t; want no pairs read and the run still open", pairsRead, ended)
+	}
+
+	rig.runToItsEnd(1)
+	if stored := rig.stored(); !slices.Equal(stored, []string{newest}) {
+		t.Errorf("%s check k1: the next pass left results %v; want only the newest result %s", issue, stored, newest)
+	}
+}
+
+func TestTheResultRetentionDeadlineIncludesItsTransaction(t *testing.T) {
+	// Not parallel: The test measures how long a pass waits for Postgres.
+	rig := newRetentionRig(t, "RETD")
+	const passTimeout = 1500 * time.Millisecond
+	const slack = 3 * time.Second
+	rig.served.retentionTestBounds.passTimeout = passTimeout
+	issue := rig.issue("A deletion whose transaction runs out of time", "")
+	old, _ := rig.supersede(issue, retentionCommit(951), retentionCommit(952))
+	rig.close(issue, "8 days")
+	rig.served.retentionBeforeCommit = func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_sleep(10)`)
+		return err
+	}
+
+	start := time.Now()
+	err := rig.pass(nil)
+	if elapsed := time.Since(start); elapsed > passTimeout+slack {
+		t.Errorf("the retention pass took %s; want at most %s plus %s of slack", elapsed, passTimeout, slack)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("pass error is %v; want the pass deadline to cancel its transaction", err)
+	}
+	if !rig.isStored(old) || rig.cursor() != "" {
+		t.Errorf("%s check k1: the timed-out transaction left older result stored=%t, cursor=%q; want it kept and no cursor advance",
+			issue, rig.isStored(old), rig.cursor())
+	}
+	rig.served.retentionBeforeCommit = nil
+	rig.mustPass()
+	if rig.isStored(old) {
+		t.Errorf("%s check k1: the next pass did not delete the superseded result", issue)
+	}
 }
 
 // retentionStatistics states relation's statistics as production's: rows of it, over the pages

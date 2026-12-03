@@ -41,10 +41,10 @@ const maintenanceLease = "suggestion-outcomes"
 // by the clock alone, an answer run passes its ends_at and a search record its 90 days by the
 // clock too, and a delivery is owed because the process that claimed it died, which commits
 // nothing for a notification to carry.
-// They share one loop rather than taking one each: a loop of its own would need a lease
-// connection of its own (store.LeasePoolSize, whose headroom is zero) for statements that cost
-// milliseconds. The check-result retention has no commit to wake it either: a result becomes
-// deletable as a week passes after its issues closed.
+// They share one loop so they need only one lease connection (store.LeasePoolSize).
+// The retention has no commit to wake it either: a result becomes deletable as a week passes
+// after its issues closed. Its GitHub reads and its whole pass have deadlines 30 and 45 seconds
+// after the retention starts, both below MaintenanceSweepInterval.
 //
 // Each pass runs under maintenanceLease for one interval, so one process sweeps per interval
 // however many serve the database and a second process's tick, which falls between the first's
@@ -77,10 +77,9 @@ func runMaintenanceSweepOn(
 // each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
 // record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil,
 // and last the check-result retention where retainCheckResults is not nil, logging to the default
-// logger. The retention comes last because it reads GitHub and deletes in batches, so a slow or
-// failed pass of it delays none of the others. Each sweep's failure is logged and the next still
-// runs. A test triggers one pass by calling it, rather than running the loop on an interval
-// shortened to bring a tick sooner.
+// logger. The retention runs after the other sweeps at each tick. Its deadline bounds how long
+// it can hold up a later tick. Each sweep's failure is logged and the next still runs. A test
+// triggers one pass by calling it rather than shortening the interval.
 func maintenancePass(
 	ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error,
 	retainCheckResults func(context.Context, *slog.Logger) error,

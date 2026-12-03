@@ -16,10 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// results_retention.go is the check-result retention (dispatch://INFRA-7337): the pass of the
-// maintenance loop (maintenancePass) that bounds check_results, a table every `dispatch result`
-// adds a row to and nothing else removed one from. It deletes a result when all of these hold, and
-// keeps it otherwise:
+// The check-result retention is the maintenance pass (maintenancePass) that bounds check_results.
+// Every `dispatch result` adds a row to that table. The pass deletes a result when all of these
+// hold, and keeps it otherwise:
 //
 //  1. its check's issue (check_issue_key) and its recording issue (issue_key) are both done, each
 //     closed at least retentionPeriod ago by the database's clock;
@@ -43,27 +42,26 @@ import (
 // row goes with it (check_result_retractions cascades), and the retraction route reads the result
 // again under the owner lock this pass deletes under (results_retract.go).
 //
-// Each pass has two parts. The first holds no transaction, since it calls GitHub
-// (packages/envoy/AGENTS.md): it picks the issues to judge, their candidate results (clauses 1, 2
-// and 4), and the (repository, commit) pair each candidate's read is made in, and reads GitHub for
-// at most retentionPairs pairs of at most retentionRepositories repositories. The second is one
-// transaction under a statement timeout that takes the owner locks of the judged issues and the
-// recording issues of their results, judges each candidate again as the rows then stand, deletes
-// at most retentionBatch results, writes the held pairs and moves the cursor.
+// Each pass has two parts. The first picks the issues to judge and their candidate results
+// (clauses 1, 2 and 4). It reads GitHub for at most retentionPairs pairs of at most
+// retentionRepositories repositories, outside the judging transaction and before
+// retentionReadTimeout. The second takes the owner locks in one call and judges candidates
+// again under those locks. It deletes at most retentionBatch results, writes the held pairs and
+// moves the cursor. Both parts share the retentionPassTimeout deadline.
 //
-// A pass judges at most retentionHeldIssues held issues (check_results_retention_held), oldest
-// held_at first and a never-read pair first among them, and then at most retentionFreshIssues done
-// issues after the cursor in (closed_at, key) order (issues_done_closed), so neither kind of work
-// starves the other. A candidate kept for a reason that can change, an open pull request's head
-// (open_pull_request) or a pair no read has answered whole yet (github_unanswered), holds its pair
-// so a later pass judges it again; every pair a pass leaves unread, the ones past its bounds
-// among them, is held, so no pair is lost between passes or across a restart. A pair whose
-// answer keeps its results for good is not held: a commit the default branch carries, and one
-// GitHub answered whole over more than one page, which proves no absence (GitHub numbers the
-// pages, so a pull request that closes between two page reads moves each one after it up a page)
-// and does not shrink back to one page; each later run reads it again within its bounds. A held pair goes
-// once its issue holds neither such a result nor one the rule deletes there. The cursor moves past
-// an issue once the pass has deleted all the rule deletes there, held or not.
+// A pass judges at most retentionHeldIssues held issues (check_results_retention_held). An
+// issue with a never-read github_unanswered pair comes first, then the oldest held_at. The pass
+// also judges at most retentionFreshIssues done issues after the cursor in (closed_at, key) order
+// (issues_done_closed), so neither kind of work starves the other. A candidate kept at an open
+// pull request's head (open_pull_request) or where GitHub has not answered whole yet
+// (github_unanswered) holds its pair so a later pass judges it again. A pair past the read budget
+// or cut off by the deadline stays unread. A pair whose answer keeps its results for good is
+// not held: the default branch carries the commit, or GitHub answered whole over more than one
+// page. Pagination proves no absence because a pull request that closes between two page reads
+// moves each one after it up a page. Each later run can read such pairs again within its bounds.
+// The pass releases a pair with no candidate left to judge unless the issue has a deferred
+// candidate. The cursor moves past an issue only after the pass has judged every candidate
+// and deleted all the rule deletes there. Held pairs can be judged again behind the cursor.
 //
 // A run walks the order from its start. It ends at the first pass at which the cursor has no done
 // issue left that closed retentionPeriod before, and every pair held for GitHub has had one read
@@ -96,6 +94,10 @@ const (
 	// retentionRepositories is the most repositories one pass reads: two reads of each one's
 	// default branch name, two of its tip and one compare read.
 	retentionRepositories = 3
+	// retentionReadTimeout leaves time for the judging transaction after GitHub reads stop.
+	retentionReadTimeout = 30 * time.Second
+	// retentionPassTimeout bounds the whole pass below the maintenance interval.
+	retentionPassTimeout = 45 * time.Second
 	// retentionStatementTimeout bounds each statement of the pass's transaction.
 	retentionStatementTimeout = 10 * time.Second
 )
@@ -159,8 +161,8 @@ type retentionCandidate struct {
 	commitRepo                             *string
 }
 
-// retentionPair is a (repository, commit) pair GitHub is read for: the repository under its
-// canonical name in lower case, "" where the result's repository resolves to none.
+// retentionPair is the comparison and hold key. The repository is lowercased, or empty where
+// the result's repository resolves to none.
 type retentionPair struct {
 	repo, commit string
 }
@@ -169,14 +171,6 @@ type retentionPair struct {
 type retentionIssue struct {
 	key      string
 	closedAt time.Time
-}
-
-// retentionRun is the cursor row as a pass reads it.
-type retentionRun struct {
-	cursor       *retentionIssue
-	startedAt    time.Time
-	ended        bool
-	firstRunDone bool
 }
 
 // retentionCounts are one pass's counts, which its line logs and the run's totals add up.
@@ -195,6 +189,7 @@ type retentionHold struct {
 // test's.
 type retentionBounds struct {
 	batch, heldIssues, freshIssues, pairs, repositories int
+	readTimeout, passTimeout                            time.Duration
 }
 
 func (s *server) retentionBoundsNow() retentionBounds {
@@ -204,6 +199,8 @@ func (s *server) retentionBoundsNow() retentionBounds {
 		freshIssues:  cmp.Or(s.retentionTestBounds.freshIssues, retentionFreshIssues),
 		pairs:        cmp.Or(s.retentionTestBounds.pairs, retentionPairs),
 		repositories: cmp.Or(s.retentionTestBounds.repositories, retentionRepositories),
+		readTimeout:  cmp.Or(s.retentionTestBounds.readTimeout, retentionReadTimeout),
+		passTimeout:  cmp.Or(s.retentionTestBounds.passTimeout, retentionPassTimeout),
 	}
 }
 
@@ -224,7 +221,11 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 	}
 	pool := s.deps.Store.Pool
 	bounds := s.retentionBoundsNow()
-	run, err := startRetentionRun(ctx, pool)
+	started := time.Now()
+	ctx, cancel := context.WithDeadline(ctx, started.Add(bounds.passTimeout))
+	defer cancel()
+
+	cursor, err := startRetentionRun(ctx, pool)
 	if err != nil {
 		return err
 	}
@@ -232,7 +233,7 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 	if err != nil {
 		return err
 	}
-	fresh, err := freshRetentionIssues(ctx, pool, run.cursor, bounds.freshIssues)
+	fresh, err := freshRetentionIssues(ctx, pool, cursor, bounds.freshIssues)
 	if err != nil {
 		return err
 	}
@@ -251,12 +252,12 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 			return err
 		}
 		repos := map[string]repositoryAnswer{}
-		seen := map[retentionPair]bool{}
+		readNames := map[retentionPair]string{}
 		var pairs []retentionPair
 		for _, candidate := range candidates {
-			pair := s.retentionPairOf(ctx, pool, repos, candidate)
-			if !seen[pair] {
-				seen[pair] = true
+			pair, repo := s.retentionPairOf(ctx, pool, repos, candidate)
+			if _, seen := readNames[pair]; !seen {
+				readNames[pair] = repo
 				pairs = append(pairs, pair)
 			}
 		}
@@ -264,7 +265,9 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 		if err != nil {
 			return err
 		}
-		answers = s.readRetentionPairs(ctx, pool, toRead, logger)
+		readCtx, stopReading := context.WithDeadline(ctx, started.Add(bounds.readTimeout))
+		answers = s.readRetentionPairs(readCtx, pool, toRead, readNames, logger)
+		stopReading()
 		for _, pair := range pairs {
 			// A pair whose repository resolves to no name was read by resolving it again, and so,
 			// on a server with no GitHub App, was every pair: nothing more can answer for it.
@@ -282,7 +285,10 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 	}
 
 	// Part two: one transaction.
-	end, err := s.judgeRetention(ctx, run, judged, fresh, candidates, answers, bounds, &counts)
+	if s.retentionBeforeJudge != nil {
+		s.retentionBeforeJudge()
+	}
+	end, err := s.judgeRetention(ctx, cursor, judged, fresh, candidates, answers, bounds, &counts)
 	if err != nil {
 		return err
 	}
@@ -304,36 +310,35 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 // startRetentionRun reads the cursor row, starting a run first where none has started, or where
 // the last one ended and started at least retentionRunInterval ago: the cursor goes back to the
 // start of the order and the run's totals to zero.
-func startRetentionRun(ctx context.Context, pool *store.Pool) (retentionRun, error) {
+func startRetentionRun(ctx context.Context, pool *store.Pool) (*retentionIssue, error) {
 	if _, err := pool.Exec(ctx, `
 		update public.check_results_retention
 		   set run_started_at = now(), run_ended_at = null, cursor_closed_at = null, cursor_issue_key = null,
 		       issues_judged = 0, results_deleted = 0, pairs_held = 0, pairs_read = 0, pairs_incomplete = 0
 		 where run_started_at is null
 		    or (run_ended_at is not null and run_started_at <= now() - interval '`+retentionRunInterval+`')`); err != nil {
-		return retentionRun{}, fmt.Errorf("start a check result retention run: %w", err)
+		return nil, fmt.Errorf("start a check result retention run: %w", err)
 	}
-	var run retentionRun
 	var closedAt *time.Time
 	var issueKey *string
 	if err := pool.QueryRow(ctx, `
-		select cursor_closed_at, cursor_issue_key, run_started_at, run_ended_at is not null, first_run_ended_at is not null
-		  from public.check_results_retention`).Scan(&closedAt, &issueKey, &run.startedAt, &run.ended, &run.firstRunDone); err != nil {
-		return retentionRun{}, fmt.Errorf("read the check result retention cursor: %w", err)
+		select cursor_closed_at, cursor_issue_key
+		  from public.check_results_retention`).Scan(&closedAt, &issueKey); err != nil {
+		return nil, fmt.Errorf("read the check result retention cursor: %w", err)
 	}
 	if closedAt != nil && issueKey != nil {
-		run.cursor = &retentionIssue{key: *issueKey, closedAt: *closedAt}
+		return &retentionIssue{key: *issueKey, closedAt: *closedAt}, nil
 	}
-	return run, nil
+	return nil, nil
 }
 
-// heldRetentionIssues is the held issues the pass judges again, at most limit: a never-read pair
-// first, then the oldest held_at.
+// heldRetentionIssues selects up to limit issues to judge again, first those with a never-read
+// github_unanswered pair, then those with the oldest held_at.
 func heldRetentionIssues(ctx context.Context, pool *store.Pool, limit int) ([]string, error) {
 	rows, err := pool.Query(ctx, `
 		select issue_key from public.check_results_retention_held
 		 group by issue_key
-		 order by bool_or(read_at is null) desc, min(held_at), issue_key
+		 order by bool_or(reason = '`+heldGitHubUnanswered+`' and read_at is null) desc, min(held_at), issue_key
 		 limit $1`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read the held issues of the check result retention: %w", err)
@@ -397,13 +402,12 @@ func readRetentionCandidates(ctx context.Context, q refs.Queryer, issues []strin
 	})
 }
 
-// retentionPairOf is the pair candidate's read is made in: the repository the results read takes
-// its commit to be of (resultRepository), whether or not the App can read it, in lower case; ""
-// where it resolves to none, or the resolve did not answer, which the next pass resolves again.
-// repos is the caller's memo of each check issue's resolve, which reads through q.
-func (s *server) retentionPairOf(ctx context.Context, q refs.Queryer, repos map[string]repositoryAnswer, candidate retentionCandidate) retentionPair {
+// retentionPairOf returns the comparison key and the resolved repository name for GitHub.
+// The repository is the same one the results read takes the commit to be of (resultRepository).
+// repos memoizes resolution by check issue.
+func (s *server) retentionPairOf(ctx context.Context, q refs.Queryer, repos map[string]repositoryAnswer, candidate retentionCandidate) (retentionPair, string) {
 	repo := s.resultRepository(ctx, q, repos, candidate.checkIssue, candidate.commitRepo)
-	return retentionPair{repo: strings.ToLower(repo), commit: candidate.commit}
+	return retentionPair{repo: strings.ToLower(repo), commit: candidate.commit}, repo
 }
 
 // retentionReadOrder is the pairs this pass reads GitHub for, in order, at most bounds.pairs of at
@@ -482,78 +486,101 @@ type retentionAnswers struct {
 // name and tip before the repository's first pull-request read and after its last
 // (delivery.DefaultBranchBracket), each pair's pull requests between them, stored as the results
 // read stores them (delivery.Attributor.ReadCommitPulls, StoreCommitPulls), and each pair's
-// compare read. Each read that fails is logged to logger, the pass's own.
-func (s *server) readRetentionPairs(ctx context.Context, pool *store.Pool, pairs []retentionPair, logger *slog.Logger) retentionAnswers {
+// compare read. Pairs whose reads the context cuts short or never reaches are left unread.
+func (s *server) readRetentionPairs(
+	ctx context.Context, pool *store.Pool, pairs []retentionPair, names map[retentionPair]string, logger *slog.Logger,
+) retentionAnswers {
 	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
 	byRepo := map[string][]retentionPair{}
-	var repos []string
+	var repoKeys []string
 	for _, pair := range pairs {
 		if _, seen := byRepo[pair.repo]; !seen {
-			repos = append(repos, pair.repo)
+			repoKeys = append(repoKeys, pair.repo)
 		}
 		byRepo[pair.repo] = append(byRepo[pair.repo], pair)
 	}
-	for _, repo := range repos {
+	for _, key := range repoKeys {
+		if ctx.Err() != nil {
+			break
+		}
+		group := byRepo[key]
+		repo := names[group[0]]
 		bracket := delivery.OpenDefaultBranchBracket(ctx, s.deps.GitHub, repo)
-		opened := bracket.Err() == nil
-		complete := map[retentionPair]bool{}
-		for _, pair := range byRepo[repo] {
-			answers.read[pair] = true
-			if !opened {
-				continue
+		if err := bracket.Err(); err != nil {
+			logger.Info("dispatch: the check result retention could not read a repository's default branch",
+				"repo", repo, "error", err)
+			if ctx.Err() != nil {
+				break
 			}
-			now := s.resultsNow()
-			pulls, err := s.deps.Attributor.ReadCommitPulls(ctx, pool, s.deps.GitHub, repo, pair.commit, now)
-			if _, storeErr := delivery.StoreCommitPulls(ctx, pool, s.deps.Events, pulls); err == nil {
-				err = storeErr
+			for _, pair := range group {
+				answers.read[pair] = true
+			}
+			continue
+		}
+		var complete []retentionPair
+		for _, pair := range group {
+			if ctx.Err() != nil {
+				return answers
+			}
+			pullRepo := names[pair]
+			pulls, err := s.deps.Attributor.ReadCommitPulls(ctx, pool, s.deps.GitHub, pullRepo, pair.commit, s.resultsNow())
+			if ctx.Err() == nil {
+				if _, storeErr := delivery.StoreCommitPulls(ctx, pool, s.deps.Events, pulls); err == nil {
+					err = storeErr
+				}
 			}
 			if err != nil {
 				logger.Info("dispatch: the check result retention read no whole answer for a commit",
-					"repo", repo, "commit", pair.commit, "error", err)
+					"repo", pullRepo, "commit", pair.commit, "error", err)
+			}
+			if ctx.Err() != nil {
+				return answers
+			}
+			if err == nil && pulls.Complete && pulls.Pages == 1 {
+				// This pair still needs the bracket's closing reads and its own comparison.
+				complete = append(complete, pair)
 				continue
 			}
-			if pulls.Complete && pulls.Pages > 1 {
+			answers.read[pair] = true
+			if err == nil && pulls.Complete && pulls.Pages > 1 {
 				answers.settled[pair] = true
-				continue
 			}
-			if pulls.Complete && pulls.Pages == 1 {
-				complete[pair] = true
-			}
-		}
-		if !opened {
-			logger.Info("dispatch: the check result retention could not read a repository's default branch",
-				"repo", repo, "error", bracket.Err())
-			continue
 		}
 		// Close's reads serve only the commits the loop below places against the default branch.
 		if len(complete) == 0 {
 			continue
 		}
 		bracket.Close(ctx)
-		for _, pair := range byRepo[repo] {
-			if !complete[pair] {
-				continue
+		for _, pair := range complete {
+			if ctx.Err() != nil {
+				return answers
 			}
 			answer, err := bracket.Commit(ctx, pair.commit)
 			if err != nil {
 				logger.Info("dispatch: the check result retention could not place a commit against the default branch",
 					"repo", repo, "commit", pair.commit, "error", err)
 			}
-			answers.off[pair] = answer == delivery.OffDefaultBranch
-			answers.settled[pair] = answer == delivery.OnDefaultBranch
+			if ctx.Err() != nil {
+				return answers
+			}
+			answers.read[pair] = true
+			switch answer {
+			case delivery.OffDefaultBranch:
+				answers.off[pair] = true
+			case delivery.OnDefaultBranch:
+				answers.settled[pair] = true
+			}
 		}
 	}
 	return answers
 }
 
-// judgeRetention is the pass's transaction: under the owner locks of the judged issues and the
-// recording issues of their candidates, read (part one's candidates) and read again under those
-// locks, it judges each candidate again as the rows then stand, deletes at most bounds.batch
-// results, writes and removes the held pairs, moves the cursor past each fresh issue it has
-// finished, adds counts to the run's totals, and ends the run where its invariant holds. It fills
-// counts in, and answers the first run's end where this pass ended it.
+// judgeRetention judges under the owner locks of the selected issues and the recording issues
+// from the first candidate read. It deletes at most bounds.batch results, updates holds, moves
+// the cursor past the fresh issues it finished, and adds the pass's counts to the run. It
+// returns the first run's end only if this transaction ended it.
 func (s *server) judgeRetention(
-	ctx context.Context, run retentionRun, judged []string, fresh []retentionIssue, read []retentionCandidate,
+	ctx context.Context, cursor *retentionIssue, judged []string, fresh []retentionIssue, read []retentionCandidate,
 	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
 ) (*retentionRunEnd, error) {
 	tx, err := s.begin(ctx)
@@ -565,7 +592,7 @@ func (s *server) judgeRetention(
 		return nil, fmt.Errorf("bound the check result retention's statements: %w", err)
 	}
 	if len(judged) > 0 {
-		if err := s.judgeRetentionIssues(ctx, tx, run, judged, fresh, read, answers, bounds, counts); err != nil {
+		if err := s.judgeRetentionIssues(ctx, tx, cursor, judged, fresh, read, answers, bounds, counts); err != nil {
 			return nil, err
 		}
 	}
@@ -594,43 +621,39 @@ func (s *server) judgeRetention(
 	return end, nil
 }
 
-// judgeRetentionIssues judges the issues in tx, as judgeRetention says: it locks the judged issues
-// and the recording issues of read, part one's candidates, and judges only the candidates it reads
-// under those locks.
+// judgeRetentionIssues rereads candidates under the owner locks. It defers any candidate whose
+// recording issue is not already locked, rather than breaking the order of the locks.
 func (s *server) judgeRetentionIssues(
-	ctx context.Context, tx pgx.Tx, run retentionRun, judged []string, fresh []retentionIssue, read []retentionCandidate,
+	ctx context.Context, tx pgx.Tx, before *retentionIssue, judged []string, fresh []retentionIssue, read []retentionCandidate,
 	answers retentionAnswers, bounds retentionBounds, counts *retentionCounts,
 ) error {
 	owners := make([]store.Owner, 0, len(judged)+len(read))
+	locked := make(map[string]bool, len(judged)+len(read))
 	for _, key := range judged {
 		owners = append(owners, store.IssueOwner(key))
+		locked[key] = true
 	}
 	for _, candidate := range read {
-		owners = append(owners, store.IssueOwner(candidate.recordingIssue))
+		if key := candidate.recordingIssue; !locked[key] {
+			owners = append(owners, store.IssueOwner(key))
+			locked[key] = true
+		}
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return fmt.Errorf("lock the owners the check result retention judges: %w", err)
 	}
-	// Read again under the locks: a result recorded or retracted since part one's read is judged as
-	// it now stands. A recording issue that first came in now is locked too.
 	candidates, err := readRetentionCandidates(ctx, tx, judged)
 	if err != nil {
 		return err
 	}
-	locked := make(map[store.Owner]bool, len(owners))
-	for _, owner := range owners {
-		locked[owner] = true
-	}
-	var late []store.Owner
-	for _, candidate := range candidates {
-		if owner := store.IssueOwner(candidate.recordingIssue); !locked[owner] {
-			locked[owner] = true
-			late = append(late, owner)
+	deferred := map[string]bool{}
+	candidates = slices.DeleteFunc(candidates, func(candidate retentionCandidate) bool {
+		if locked[candidate.recordingIssue] {
+			return false
 		}
-	}
-	if err := store.LockOwners(ctx, tx, late...); err != nil {
-		return fmt.Errorf("lock the owners the check result retention judges: %w", err)
-	}
+		deferred[candidate.checkIssue] = true
+		return true
+	})
 	heads, err := storedRetentionHeads(ctx, tx, candidates)
 	if err != nil {
 		return err
@@ -641,7 +664,7 @@ func (s *server) judgeRetentionIssues(
 	holds := map[retentionHeldKey]retentionHold{}
 	unfinished := map[string]bool{}
 	for _, candidate := range candidates {
-		pair := s.retentionPairOf(ctx, tx, repos, candidate)
+		pair, _ := s.retentionPairOf(ctx, tx, repos, candidate)
 		state := heads[candidate.commit]
 		if s.retentionDeletesMergedHeads && state == "merged" {
 			state = ""
@@ -692,24 +715,28 @@ func (s *server) judgeRetentionIssues(
 			return fmt.Errorf("hold the pairs of the judged issues: %w", err)
 		}
 	}
-	// Every other held pair of a judged issue holds no result left to judge again.
+	// Existing holds keep deferred issues eligible for the next pass even behind the cursor.
+	release := judged
+	if len(deferred) > 0 {
+		release = slices.DeleteFunc(slices.Clone(judged), func(issue string) bool { return deferred[issue] })
+	}
 	if _, err := tx.Exec(ctx, `
 		delete from public.check_results_retention_held h
 		 where h.issue_key = any($1::text[])
 		   and (h.issue_key, h.repository, h.commit_sha) not in (
 		         select * from unnest($2::text[], $3::text[], $4::text[]))`,
-		judged, issues, heldRepos, heldCommits); err != nil {
+		release, issues, heldRepos, heldCommits); err != nil {
 		return fmt.Errorf("release the held pairs of the judged issues: %w", err)
 	}
 
-	cursor := run.cursor
+	cursor := before
 	for _, issue := range fresh {
-		if unfinished[issue.key] {
+		if deferred[issue.key] || unfinished[issue.key] {
 			break
 		}
 		cursor = &issue
 	}
-	if cursor != run.cursor {
+	if cursor != before {
 		if _, err := tx.Exec(ctx, `update public.check_results_retention set cursor_closed_at = $1, cursor_issue_key = $2`,
 			cursor.closedAt, cursor.key); err != nil {
 			return fmt.Errorf("move the check result retention's cursor: %w", err)

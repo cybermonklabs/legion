@@ -751,6 +751,9 @@ type server struct {
 	// the negative control of the test that an old merged head still answers its result
 	// (TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore).
 	retentionDeletesMergedHeads bool
+	// retentionBeforeJudge lets a test record a result between the pass's first read and its
+	// locked read. It is nil on a deployed server.
+	retentionBeforeJudge func()
 	// retentionBeforeCommit runs in the check-result retention's transaction just before its
 	// commit, and its error stands in for the transaction failing; nil, which every server the
 	// deployment builds leaves it, runs nothing. Only a test sets it, to show that a pass whose
