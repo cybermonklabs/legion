@@ -1,5 +1,5 @@
-// The model a proof's agents reach: a stand-in on loopback for the three wire protocols the proofs'
-// providers speak, Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, so a run takes
+// The model a proof's agents reach: a stand-in on loopback for the two wire protocols the proofs'
+// providers speak, Anthropic Messages and OpenAI Responses, so a run takes
 // no model and no key from outside the runner. Every harness calls it: Oh My Pi through its
 // profile's provider, whose baseUrl names this server (or ANTHROPIC_BASE_URL, for its built-in
 // anthropic provider), Claude Code through ANTHROPIC_BASE_URL, and Codex CLI through a model
@@ -29,8 +29,6 @@
 //                                    streams, in the events `messageStream` of
 //                                    @legion/pi-shared/test/omp-harness writes for the plugins' own
 //                                    Oh My Pi tests, and as one message when it does not;
-//   POST …/chat/completions          an OpenAI Chat Completions turn: streamed as chunks when the
-//                                    request streams, and as one completion when it does not;
 //   POST …/responses                 an OpenAI Responses turn: streamed when the request streams,
 //                                    in the events lib/responses-stream.ts writes (Codex streams
 //                                    every turn), and as one response when it does not;
@@ -57,15 +55,14 @@ export interface TurnMessage {
   readonly text: string;
   /** The tools an assistant message called, in order. */
   readonly calls: readonly { readonly name: string; readonly input: unknown }[];
-  /** The text of each tool result a user message carries. OpenAI's `tool` messages and Responses'
-   *  `function_call_output` items are folded into one user message, as Anthropic's request
-   *  carries them. */
+  /** The text of each tool result a user message carries. Responses' `function_call_output`
+   *  items are folded into one user message, as Anthropic's request carries them. */
   readonly results: readonly string[];
 }
 
 /** What a reply reads of one request. */
 export interface Turn {
-  readonly api: "anthropic" | "openai" | "responses";
+  readonly api: "anthropic" | "responses";
   readonly model: string;
   /** The system prompt's text. */
   readonly system: string;
@@ -135,7 +132,14 @@ export function toolCall(
 // ---- reading a request ------------------------------------------------------------------------
 
 function record(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** A field read as a string: its value where it is one, and "" where it is missing or is not. */
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
 
 /** The text of a content value: a string, or the text of its `text` blocks joined. */
@@ -160,7 +164,7 @@ function anthropicTurn(body: Record<string, unknown>, request: Request): Turn {
       text: contentText(message.content),
       calls: blocks
         .filter((block) => block.type === "tool_use")
-        .map((block) => ({ name: String(block.name), input: block.input })),
+        .map((block) => ({ name: str(block.name), input: block.input })),
       results: blocks
         .filter((block) => block.type === "tool_result")
         .map((block) => contentText(block.content)),
@@ -168,7 +172,7 @@ function anthropicTurn(body: Record<string, unknown>, request: Request): Turn {
   });
   const tools = new Map(
     (Array.isArray(body.tools) ? body.tools.map(record) : []).map((tool) => [
-      String(tool.name),
+      str(tool.name),
       Object.keys(record(record(tool.input_schema).properties)),
     ])
   );
@@ -176,63 +180,6 @@ function anthropicTurn(body: Record<string, unknown>, request: Request): Turn {
     api: "anthropic",
     model: typeof body.model === "string" ? body.model : "",
     system: contentText(body.system),
-    messages,
-    tools,
-    request,
-  };
-}
-
-function openaiTurn(body: Record<string, unknown>, request: Request): Turn {
-  const system: string[] = [];
-  const messages: TurnMessage[] = [];
-  for (const raw of Array.isArray(body.messages) ? body.messages : []) {
-    const message = record(raw);
-    if (message.role === "system" || message.role === "developer") {
-      system.push(contentText(message.content));
-    } else if (message.role === "tool") {
-      const last = messages.at(-1);
-      const result = contentText(message.content);
-      if (
-        last !== undefined &&
-        last.role === "user" &&
-        last.text === "" &&
-        last.results.length > 0
-      ) {
-        messages[messages.length - 1] = { ...last, results: [...last.results, result] };
-      } else {
-        messages.push({ role: "user", text: "", calls: [], results: [result] });
-      }
-    } else {
-      const calls = (Array.isArray(message.tool_calls) ? message.tool_calls.map(record) : []).map(
-        (call) => {
-          const fn = record(call.function);
-          let input: unknown = {};
-          try {
-            input = JSON.parse(String(fn.arguments ?? "{}"));
-          } catch {
-            input = fn.arguments;
-          }
-          return { name: String(fn.name), input };
-        }
-      );
-      messages.push({
-        role: message.role === "assistant" ? "assistant" : "user",
-        text: contentText(message.content),
-        calls,
-        results: [],
-      });
-    }
-  }
-  const tools = new Map(
-    (Array.isArray(body.tools) ? body.tools.map(record) : []).map((tool) => {
-      const fn = record(tool.function);
-      return [String(fn.name), Object.keys(record(record(fn.parameters).properties))] as const;
-    })
-  );
-  return {
-    api: "openai",
-    model: typeof body.model === "string" ? body.model : "",
-    system: system.join("\n\n"),
     messages,
     tools,
     request,
@@ -281,7 +228,7 @@ function responsesTurn(body: Record<string, unknown>, request: Request): Turn {
       } catch {
         parsed = item.arguments;
       }
-      const call = { name: String(item.name), input: parsed };
+      const call = { name: str(item.name), input: parsed };
       if (last !== undefined && last.role === "assistant") {
         messages[messages.length - 1] = { ...last, calls: [...last.calls, call] };
       } else {
@@ -315,7 +262,7 @@ function responsesTurn(body: Record<string, unknown>, request: Request): Turn {
   const tools = new Map(
     (Array.isArray(body.tools) ? body.tools.map(record) : [])
       .filter((tool) => tool.type === "function")
-      .map((tool) => [String(tool.name), Object.keys(record(record(tool.parameters).properties))])
+      .map((tool) => [str(tool.name), Object.keys(record(record(tool.parameters).properties))])
   );
   return {
     api: "responses",
@@ -344,71 +291,6 @@ function anthropicMessage(blocks: readonly Block[], id: string, model: string): 
     stop_reason: toolUse ? "tool_use" : "end_turn",
     stop_sequence: null,
     usage: { input_tokens: 5, output_tokens: 1 },
-  });
-}
-
-/** The tool calls of `blocks` as Chat Completions writes them, each with its index among them. */
-function openaiCalls(blocks: readonly Block[], id: string) {
-  return blocks.flatMap((block, index) =>
-    block.type === "tool_use"
-      ? [
-          {
-            id: `call_${id}_${index}`,
-            type: "function",
-            function: { name: block.name, arguments: JSON.stringify(block.input) },
-          },
-        ]
-      : []
-  );
-}
-
-function openaiStream(blocks: readonly Block[], id: string, model: string): string {
-  const chunk = (delta: Record<string, unknown>, finish: string | null) => ({
-    id,
-    object: "chat.completion.chunk",
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [{ index: 0, delta, finish_reason: finish }],
-  });
-  const content = blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
-  const calls = openaiCalls(blocks, id);
-  const chunks: unknown[] = [chunk({ role: "assistant", content: "" }, null)];
-  if (content !== "") chunks.push(chunk({ content }, null));
-  calls.forEach((call, index) => {
-    chunks.push(chunk({ tool_calls: [{ index, ...call }] }, null));
-  });
-  chunks.push(chunk({}, calls.length > 0 ? "tool_calls" : "stop"));
-  chunks.push({
-    id,
-    object: "chat.completion.chunk",
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [],
-    usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
-  });
-  return `${chunks.map((each) => `data: ${JSON.stringify(each)}\n\n`).join("")}data: [DONE]\n\n`;
-}
-
-function openaiCompletion(blocks: readonly Block[], id: string, model: string): Response {
-  const content = blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
-  const calls = openaiCalls(blocks, id);
-  return Response.json({
-    id,
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: "assistant",
-          content: content === "" ? null : content,
-          ...(calls.length > 0 ? { tool_calls: calls } : {}),
-        },
-        finish_reason: calls.length > 0 ? "tool_calls" : "stop",
-      },
-    ],
-    usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
   });
 }
 
@@ -474,13 +356,10 @@ export function runStandin(reply: TurnReply, listed: readonly string[] = []): vo
       const carried =
         request.headers.get("x-api-key") === key ||
         request.headers.get("authorization") === `Bearer ${key}`;
-      const chat = url.pathname.endsWith("/chat/completions");
       const responses = url.pathname.endsWith("/responses");
-      const turn = chat
-        ? openaiTurn(body, { path: url.pathname, body })
-        : responses
-          ? responsesTurn(body, { path: url.pathname, body })
-          : anthropicTurn(body, { path: url.pathname, body });
+      const turn = responses
+        ? responsesTurn(body, { path: url.pathname, body })
+        : anthropicTurn(body, { path: url.pathname, body });
       const lastUser = turn.messages.findLast((message) => message.role === "user");
       const log = (answer: unknown) =>
         appendFileSync(
@@ -497,7 +376,7 @@ export function runStandin(reply: TurnReply, listed: readonly string[] = []): vo
         );
       if (!carried) {
         log("401");
-        return chat || responses
+        return responses
           ? Response.json(
               { error: { message: "invalid api key", type: "invalid_request_error" } },
               { status: 401 }
@@ -524,10 +403,7 @@ export function runStandin(reply: TurnReply, listed: readonly string[] = []): vo
         log("count");
         return Response.json({ input_tokens: 5 });
       }
-      if (
-        request.method !== "POST" ||
-        !(chat || responses || url.pathname.endsWith("/v1/messages"))
-      ) {
+      if (request.method !== "POST" || !(responses || url.pathname.endsWith("/v1/messages"))) {
         log("404");
         return refusal(404, "not_found_error", `no route ${url.pathname}`);
       }
@@ -542,13 +418,6 @@ export function runStandin(reply: TurnReply, listed: readonly string[] = []): vo
               headers: { "content-type": "text/event-stream" },
             })
           : responsesResponse(items, id, turn.model);
-      }
-      if (chat) {
-        return body.stream === true
-          ? new Response(openaiStream(blocks, id, turn.model), {
-              headers: { "content-type": "text/event-stream" },
-            })
-          : openaiCompletion(blocks, id, turn.model);
       }
       return body.stream === true
         ? new Response(messageStream(blocks, id), {
