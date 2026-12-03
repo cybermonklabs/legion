@@ -29,6 +29,15 @@ const kase = RebuildCase.parse({
   commit: "c".repeat(40),
   at: "2026-01-01T00:00:00Z",
   session: { path: "/sessions/example.jsonl", entry: "task" },
+  world: {
+    role: "reviewer",
+    moment: "reviewing",
+    steps: ["implementer", "reviewer", "acceptance:owner"],
+    pull: { number: 1, base: "main", baseCommit: "b".repeat(40), head: "example-branch" },
+    anchors: ["scripts/example.test.ts"],
+    github: [{ match: "^gh pr view 1 --json body$", stdout: { body: "Recorded body." } }],
+    input: { kind: "comment", body: "Please check the current result.", issue: "DEMO-20" },
+  },
 });
 const issuePath = `/api/v1/issues/${kase.issue.key}`;
 const commentsPath = `${issuePath}/comments`;
@@ -39,7 +48,7 @@ const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
 function fixture(task = "Decide the next action.") {
   const dir = fresh();
   const objects = new Map<string, string>();
-  const fetches: string[] = [];
+  const fetches: (readonly string[])[] = [];
   const uploads: string[] = [];
   return {
     dir,
@@ -47,8 +56,8 @@ function fixture(task = "Decide the next action.") {
     fetches,
     uploads,
     deps: {
-      async fetchCommit(commit: string, directory: string) {
-        fetches.push(commit);
+      async fetchCommits(commits: readonly string[], directory: string) {
+        fetches.push(commits);
         await mkdir(directory);
       },
       async dispatch(_: unknown, paths: readonly string[]) {
@@ -114,7 +123,7 @@ test("rebuild refuses a case of another repository", async () => {
 });
 
 test("rebuild reads Dispatch as of the case's time", async () => {
-  const { dir, deps, objects } = fixture();
+  const { dir, deps, objects, fetches } = fixture();
   const trades: URLSearchParams[] = [];
   const access = "fixture-access";
   const broker = listen(async (request) => {
@@ -156,8 +165,10 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     ...deps,
     dispatch: captureDispatch,
     async runJobs(object) {
+      const bundle = stagedObject(objects, object);
+      expect(JSON.parse(bundle).world).toEqual(kase.world);
       await runStagedCase(
-        stagedObject(objects, object),
+        bundle,
         path.join(dir, "run"),
         env,
         async (_cwd, agent) => {
@@ -170,6 +181,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     },
   });
   expect(comments).not.toContainEqual(later);
+  expect(fetches).toEqual([[kase.commit, kase.world.pull.baseCommit]]);
   expect(comments).toEqual([before]);
   expect(trades.map((trade) => [trade.get("scope"), trade.get("as_of")])).toEqual([
     ["read", kase.at],
@@ -235,8 +247,7 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
   ]);
 });
 
-test("rebuild stages no case that holds a credential shape", async () => {
-  const { dir, deps, uploads } = fixture(`ghp_${"m".repeat(36)}`);
+async function credentialScanner(dir: string): Promise<string> {
   const legion = path.join(dir, "legion");
   await writeFile(
     legion,
@@ -249,6 +260,12 @@ exec ${JSON.stringify(process.execPath)} -e '
 `,
     { mode: 0o700 }
   );
+  return legion;
+}
+
+test("rebuild stages no case that holds a credential shape", async () => {
+  const { dir, deps, uploads } = fixture(`ghp_${"m".repeat(36)}`);
+  const legion = await credentialScanner(dir);
   const result = await rebuild(
     kase,
     dir,
@@ -262,12 +279,35 @@ exec ${JSON.stringify(process.execPath)} -e '
   ]);
 });
 
+test("rebuild stages no case whose world holds a credential shape", async () => {
+  const { dir, deps, uploads } = fixture();
+  const legion = await credentialScanner(dir);
+  const input = RebuildCase.parse({
+    ...kase,
+    world: {
+      ...kase.world,
+      github: [{ match: "^gh pr view 1 --json body$", stdout: { body: `ghp_${"m".repeat(36)}` } }],
+    },
+  });
+  const result = await rebuild(
+    input,
+    dir,
+    {},
+    { ...deps, scan: (file) => scanWithLeakGuard(file, legion) }
+  ).catch((error: unknown) => error);
+  expect(uploads).toEqual([]);
+  expect(result).toEqual(new Error(`case ${input.id} refused by the credential scan`));
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: input.id, event: "scan", result: "refused" },
+  ]);
+});
+
 test("rebuild deletes each staged case when its runs end", async () => {
-  const { dir, deps, objects, uploads } = fixture();
+  const { dir, deps, objects, uploads, fetches } = fixture();
   const finished: number[] = [];
   const runError = new Error("the last run did not finish successfully");
   const result = await rebuild(
-    kase,
+    { ...kase, world: { ...kase.world, pull: { ...kase.world.pull, baseCommit: kase.commit } } },
     dir,
     {},
     {
@@ -303,6 +343,7 @@ test("rebuild deletes each staged case when its runs end", async () => {
     }
   ).catch((error: unknown) => error);
   expect(objects.size).toBe(0);
+  expect(fetches).toEqual([[kase.commit]]);
   expect(finished).toEqual([1, 2]);
   expect(result).toBe(runError);
   expect(uploads).toHaveLength(1);

@@ -9,7 +9,7 @@ import type { DispatchEnvironment } from "@legion/envoy-client/dispatch-config";
 import type { Server } from "bun";
 import { z } from "zod";
 import { parseInstant, resolveDispatch } from "./production-dispatch";
-import { commitId, issueKey } from "./scored-runs-contracts";
+import { commitId, GhRoute, issueKey, nonEmpty } from "./scored-runs-contracts";
 
 const REPOSITORY = "cybermonklabs/legion";
 const DISPATCH_READ = /^\/api\/v1\/[!-~]+$/;
@@ -22,6 +22,41 @@ const ReadPath = z
     const url = new URL(value, "http://localhost");
     return `${url.pathname}${url.search}` === value && url.hash === "";
   });
+
+export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
+export const CASE_MOMENTS = [
+  "retro",
+  "merging",
+  "notice",
+  "accepting",
+  "implementing",
+  "reviewing",
+  "retro-closed",
+  "retro-merged",
+  "child-status",
+] as const;
+
+export const CaseWorld = z.strictObject({
+  role: z.enum(CASE_ROLES),
+  moment: z.enum(CASE_MOMENTS),
+  steps: z.array(nonEmpty).nonempty(),
+  pull: z.strictObject({
+    number: z.number().int().positive(),
+    base: nonEmpty,
+    baseCommit: commitId,
+    head: nonEmpty,
+  }),
+  anchors: z.array(nonEmpty).nonempty(),
+  github: z.array(GhRoute),
+  input: z
+    .discriminatedUnion("kind", [
+      z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
+      z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
+    ])
+    .optional(),
+});
+export type CaseWorld = z.infer<typeof CaseWorld>;
+
 export const RebuildCase = z.strictObject({
   id: ScratchName,
   issue: z.strictObject({
@@ -32,6 +67,7 @@ export const RebuildCase = z.strictObject({
   at: z.iso.datetime(),
   session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
   dispatchReads: z.array(ReadPath).default([]),
+  world: CaseWorld,
 });
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
@@ -51,11 +87,12 @@ const StagedCase = z.strictObject({
   at: RebuildCase.shape.at,
   task: z.string().min(1),
   dispatch: z.array(RecordedRead),
+  world: CaseWorld,
 });
 type StagedCase = z.infer<typeof StagedCase>;
 
 type Environment = Readonly<Record<string, string | undefined>>;
-type PrepareCommit = (commit: string, directory: string) => Promise<void>;
+type Checkout = (commit: string, directory: string) => Promise<void>;
 type ScanResult = "clean" | "refused";
 type Staging = {
   put: (object: string, file: string) => Promise<void>;
@@ -63,7 +100,7 @@ type Staging = {
 };
 
 type RebuildDependencies = {
-  fetchCommit: PrepareCommit;
+  fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
   dispatch: (env: DispatchEnvironment, paths: readonly string[]) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
@@ -171,7 +208,9 @@ export async function rebuild(
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
-    await deps.fetchCommit(input.commit, path.join(scratch, "repository"));
+    const { baseCommit } = input.world.pull;
+    const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
+    await deps.fetchCommits(commits, path.join(scratch, "repository"));
     const issue = `/api/v1/issues/${input.issue.key}`;
     const dispatch = await deps.dispatch(
       {
@@ -202,6 +241,7 @@ export async function rebuild(
       at: input.at,
       task,
       dispatch,
+      world: input.world,
     };
     const contents = `${JSON.stringify(staged)}\n`;
     const file = path.join(scratch, "case.json");
@@ -364,7 +404,7 @@ const gitEnvironment = {
   GIT_ALLOW_PROTOCOL: "https",
 };
 
-async function fetchPublic(commit: string, directory: string): Promise<void> {
+async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
   await mkdir(directory);
   const git = (args: string[]) =>
     checked(["git", ...args], { cwd: directory, env: gitEnvironment });
@@ -375,12 +415,12 @@ async function fetchPublic(commit: string, directory: string): Promise<void> {
     "--depth=1",
     "--no-tags",
     `https://github.com/${REPOSITORY}.git`,
-    commit,
+    ...commits,
   ]);
 }
 
 async function checkoutPublic(commit: string, directory: string): Promise<void> {
-  await fetchPublic(commit, directory);
+  await fetchPublic([commit], directory);
   await checked(["git", "checkout", "--quiet", "--detach", commit], {
     cwd: directory,
     env: gitEnvironment,
@@ -452,7 +492,7 @@ export async function runStagedCase(
   directory: string,
   env: Environment,
   launch: (cwd: string, env: Environment) => Promise<void>,
-  checkout: PrepareCommit = checkoutPublic
+  checkout: Checkout = checkoutPublic
 ): Promise<void> {
   const staged = StagedCase.parse(JSON.parse(bundle));
   checkRepository(staged.issue.repository);
@@ -565,7 +605,7 @@ async function main(): Promise<void> {
     PGPASSFILE: required(process.env, "SKILL_REBUILD_PG_PASS_FILE"),
   };
   await rebuild(kase, directory, process.env, {
-    fetchCommit: fetchPublic,
+    fetchCommits: fetchPublic,
     dispatch: captureDispatch,
     transcript: (sessionPath) => sessionStoreRead(sessionPath, sessionEnv),
     scan: (file) => {

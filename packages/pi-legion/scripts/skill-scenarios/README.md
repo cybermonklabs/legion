@@ -21,7 +21,20 @@ Keep the case JSON outside the checkout:
   "commit": "0123456789abcdef0123456789abcdef01234567",
   "at": "2026-01-01T00:00:00Z",
   "session": { "path": "/sessions/example.jsonl", "entry": "example-entry" },
-  "dispatchReads": ["/api/v1/issues/DEMO-21/events?limit=20"]
+  "dispatchReads": ["/api/v1/issues/DEMO-21/events?limit=20"],
+  "world": {
+    "role": "reviewer",
+    "moment": "reviewing",
+    "steps": ["implementer", "reviewer", "acceptance:owner"],
+    "pull": {
+      "number": 1,
+      "base": "main",
+      "baseCommit": "abcdef0123456789abcdef0123456789abcdef01",
+      "head": "example-branch"
+    },
+    "anchors": ["scripts/example.test.ts"],
+    "github": [{ "match": "^gh pr view 1 --json body$", "stdout": { "body": "Recorded body." } }]
+  }
 }
 ```
 
@@ -29,13 +42,15 @@ Keep the case JSON outside the checkout:
 The `dispatchReads` list is optional; the issue and its comments are captured by default.
 List any other Dispatch GET paths the scenario needs, including their exact queries.
 A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
+The rig's Job builds its world directory from `world`; the tool scans it with the rest of the bundle and does not pass it to the agent.
+The case author takes `world.github` routes from what the agent read in its session at that time, because GitHub does not keep the history of a pull request's state.
 
 ```sh
 bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
 ```
 
-The staging command checks that both session-store file variables are set before fetching the case commit.
-It fetches without GitHub credentials and does not check out a working tree.
+The staging command checks that both session-store file variables are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
+It fetches both without GitHub credentials and does not check out a working tree.
 It then reads Dispatch and the named session entry, and scans the exact bundle it will upload with `legion leak-check text`.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
 Before uploading, the command records the object name in a `staging` row in `rebuild.jsonl`.
