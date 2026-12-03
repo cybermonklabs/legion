@@ -693,16 +693,24 @@ func heldParentReaders() []heldParentReader {
 		}},
 		{"workflow leftItsPhase and pastReportOf of each role's completion, the latter of each phase it can report", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				w, err := h.r.engine.walk(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
 				var answers []string
 				for _, role := range roles {
 					token := claim.Token(treeRoleToken(t, key, role))
-					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, role, token)
+					row, err := h.r.engine.phaseRowOn(ctx, tx, issue, w, role)
+					if err != nil {
+						return nil, err
+					}
+					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, row, role, token)
 					if err != nil {
 						return nil, err
 					}
 					answer := fmt.Sprintf("%s left %t, past report of", role, left)
 					for _, reported := range []phase.Phase{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging} {
-						past, err := h.r.engine.pastReportOf(ctx, tx, issue, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
+						past, err := h.r.engine.pastReportOf(ctx, tx, issue, w, row, intake.HandoffComplete{Issue: key, Role: role, Claim: token}, reported)
 						if err != nil {
 							return nil, err
 						}
@@ -1029,7 +1037,7 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				handoff, err := p.r.engine.phaseRow(ctx, tx, key, claim.RoleReviewer)
+				handoff, err := p.r.engine.phaseRowOn(ctx, tx, issue, w, claim.RoleReviewer)
 				if err != nil {
 					return nil, err
 				}
