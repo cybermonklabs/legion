@@ -90,7 +90,8 @@ func legionNotConfigured(version apiVersion) string {
 // /api/v2/projects/{key}/legion/board, one row served in both versions (OfINFRA979): the
 // project the board shows, its header, its columns, the stored facts of its issues, the settings
 // its daemon reports, and when it was computed.
-// Mirrors packages/contracts/src/dispatch-api.ts's LegionBoardResponse exactly.
+// The contracts package generates LegionBoardResponse from this Go type
+// (packages/contracts/scripts/gen-api.ts).
 type legionBoardResponse struct {
 	Project string              `json:"project"`
 	Header  legionBoardHeader   `json:"header"`

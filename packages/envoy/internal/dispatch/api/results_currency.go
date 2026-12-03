@@ -11,8 +11,9 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 //
 // Once no client older than pi-envoy 17.1.0 is in use, remove this file and
 // results_currency_test.go, the answerCompatibilityCurrency call in listCheckResults,
-// model.CheckResult.Currency and model.Currency*, and the currency descriptions in
-// packages/envoy/cmd/dispatch/README.md and the route files.
+// model.CheckResult.Currency and model.Currency*, and the currency descriptions in the route files.
+// The HTTP API v1 reference shows the description for GET /api/v1/issues/{key}/results:
+// https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/#get-apiv1issueskeyresults
 // From the repository root, grep for `pi-envoy 17[.]1[.]0|Currency` in packages/envoy and
 // packages/contracts to find the compatibility code, tests and documentation together.
 // Regenerate packages/contracts/schemas/dispatch-openapi.json and dispatch-openapi-v2.json

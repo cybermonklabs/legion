@@ -551,7 +551,7 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 		return 1
 	}
 	if strings.TrimSpace(serverURL) == "" {
-		fmt.Fprintln(out, "rebuild-refs: dispatch.server_url is required to recognise dashboard URLs; refusing to drop URL-form mentions")
+		fmt.Fprintln(out, "rebuild-refs: Set DISPATCH_SERVER_URL, or set dispatch.serverUrl in envoy.json. A rebuild without the server URL would delete references written as dashboard URLs.")
 		return 1
 	}
 	database, ok := openMigrated(ctx, "rebuild-refs", databaseURL, out)

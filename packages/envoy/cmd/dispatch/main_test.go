@@ -1858,8 +1858,9 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", text.Origins{}, &output); code != 1 {
 		t.Fatalf("rebuild-refs without server URL exited %d, want 1", code)
 	}
-	if !strings.Contains(output.String(), "dispatch.server_url is required") {
-		t.Fatalf("rebuild-refs refusal = %q", output.String())
+	got := output.String()
+	if !strings.Contains(got, "DISPATCH_SERVER_URL") || !strings.Contains(got, "dispatch.serverUrl") || strings.Contains(got, "dispatch.server_url") {
+		t.Fatalf("rebuild-refs refusal = %q, want DISPATCH_SERVER_URL and dispatch.serverUrl, not dispatch.server_url", got)
 	}
 	output.Reset()
 	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", text.NewOrigins("https://dispatch.example"), &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
