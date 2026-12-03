@@ -1266,12 +1266,13 @@ const (
 // (api's commentMentionFacts), which no edit retracts. Each row names its class in its first
 // column (heldRowBlock, heldRowOwn, heldRowMention, heldRowRoute), which files it.
 func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables itemTables, itemID string) (heldItemLinks, error) {
-	query, args := `
-		select '`+heldRowBlock+`', r.block_id, r.kind, r.to_kind, r.to_id, rn.node_kind is not null
-		from `+tables.refs+` r
-		left join `+tables.refNodes+` rn on rn.`+tables.item+` = r.`+tables.item+` and rn.block_id = r.block_id
+	blockArm := `
+		select '` + heldRowBlock + `', r.block_id, r.kind, r.to_kind, r.to_id, rn.node_kind is not null
+		from ` + tables.refs + ` r
+		left join ` + tables.refNodes + ` rn on rn.` + tables.item + ` = r.` + tables.item + ` and rn.block_id = r.block_id
 		  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
-		where r.`+tables.item+` = $1::uuid
+		where r.` + tables.item + ` = $1::uuid`
+	query, args := blockArm+`
 		union all
 		select '`+heldRowMention+`', null, '`+graphstore.TupleMentions+`', mentioned.to_kind, mentioned.to_id, true from (
 			`+IdentityMentionsRead(`$2`, `$3`, `$4`)+`
@@ -1284,12 +1285,7 @@ func heldItemBlockLinks(ctx context.Context, q Queryer, kind ItemKind, tables it
 		union all
 		select '` + heldRowRoute + `', null, '` + graphstore.TupleMentions + `', route.to_kind, route.to_id, true from (` + CommentRoutesRead(`$1::uuid`) + `) route`
 	case ItemAsk:
-		query = `
-			select '` + heldRowBlock + `', r.block_id, r.kind, r.to_kind, r.to_id, rn.node_kind is not null
-			from ask_block_refs r
-			left join ask_block_ref_nodes rn on rn.ask_id = r.ask_id and rn.block_id = r.block_id
-			  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
-			where r.ask_id = $1::uuid
+		query = blockArm + `
 			union all
 			select '` + heldRowOwn + `', null, r.kind, r.to_kind, r.to_id, rts.from_kind is not null
 			from refs r
@@ -1499,7 +1495,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 		`, itemID, i.at, i.removed)
 	}
 	if len(i.written) > 0 {
-		ids, positions, types, sums, excerpts, _ := itemBlockColumns(i.written)
+		ids, positions, types, sums, excerpts := itemBlockColumns(i.written)
 		what := fmt.Sprintf("record the blocks of %s %s", kind, itemID)
 		if tables.revisions() {
 			// Only a kind whose blocks record a maker has the column, so the three fragments are
@@ -1551,7 +1547,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 		}
 	}
 	if len(i.kept) > 0 {
-		ids, positions, types, _, excerpts, _ := itemBlockColumns(i.kept)
+		ids, positions, types, _, excerpts := itemBlockColumns(i.kept)
 		b.Queue(fmt.Sprintf("move the unchanged blocks of %s %s", kind, itemID), `
 			update `+tables.blocks+` b set position = k.position, type = k.type, excerpt = k.excerpt
 			from unnest($2::text[], $3::int[], $4::text[], $5::text[]) as k (id, position, type, excerpt)
@@ -1573,9 +1569,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 			insert into `+tables.blockNodes+` (`+tables.item+`, block_id, node_kind, node_address)
 			select $1::uuid, id, $2, '`+string(kind)+`/' || $1::uuid::text || '#' || id
 			from unnest($3::text[]) as id
-			on conflict (`+tables.item+`, block_id) do update set
-				node_kind = excluded.node_kind,
-				node_address = excluded.node_address
+			on conflict (`+tables.item+`, block_id) do nothing
 		`, itemID, BlockNodeKind, namedIDs)
 	}
 	if len(unnamedIDs) > 0 {
@@ -1609,16 +1603,15 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 }
 
 // itemBlockColumns is rows as the parallel arrays an unnest reads.
-func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, types, sums, excerpts []string, named []bool) {
+func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, types, sums, excerpts []string) {
 	for _, row := range rows {
 		ids = append(ids, row.id)
 		positions = append(positions, int32(row.position))
 		types = append(types, row.nodeType)
 		sums = append(sums, row.sum)
 		excerpts = append(excerpts, row.excerpt)
-		named = append(named, row.named)
 	}
-	return ids, positions, types, sums, excerpts, named
+	return ids, positions, types, sums, excerpts
 }
 
 // itemBlockMakers is each row's maker as the json its made_by column holds, nil where the item's

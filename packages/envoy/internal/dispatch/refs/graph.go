@@ -352,20 +352,16 @@ func blockRepliesArm(owner ItemKind) string {
 func keyedReplyTupleArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
+	node, join, stored := "x", "join comment_tuples_stored cts on cts.comment_id = x.id", " and cts.tuples_stored"
 	if replies == ItemMessage {
-		return `select '` + string(replies) + `', mn.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
-				from ` + tables.items + ` x
-				join message_nodes mn on mn.message_id = x.id
-				` + newestTuple(`mn.node_kind`, `mn.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
-				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and mn.node_kind = '` + string(replies) + `' and newest.asserted
-				and ` + storeNodeStands(`mn.node_kind`, `mn.node_address`)
+		node, join, stored = "mn", "join message_nodes mn on mn.message_id = x.id", ""
 	}
-	return `select '` + string(replies) + `', x.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
+	return `select '` + string(replies) + `', ` + node + `.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
 				from ` + tables.items + ` x
-				join comment_tuples_stored cts on cts.comment_id = x.id
-				` + newestTuple(`x.node_kind`, `x.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
-				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and x.node_kind = '` + string(replies) + `' and cts.tuples_stored and newest.asserted
-				and ` + storeNodeStands(`x.node_kind`, `x.node_address`)
+				` + join + `
+				` + newestTuple(node+`.node_kind`, node+`.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
+				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and ` + node + `.node_kind = '` + string(replies) + `'` + stored + ` and newest.asserted
+				and ` + storeNodeStands(node+`.node_kind`, node+`.node_address`)
 }
 
 // repliesPrefix is the test of the block a reply names that tells a reply to a block of an item

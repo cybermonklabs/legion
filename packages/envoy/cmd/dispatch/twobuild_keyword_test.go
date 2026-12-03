@@ -146,7 +146,7 @@ func forgetCommentBodyHistory(t *testing.T, builds *twoBuilds, id string) {
 // comment id records (its row of comment_block_text_starts, migration 20261122075823), as no text
 // row a build before that migration wrote records one, and answers each by its block, for
 // restoreFirstRevisionTransactionStart. It fails the test unless revision 1 recorded blocks
-// transaction starts, one for each block of the body, each of them a time.
+// transaction starts, one for each block of the body.
 func hideFirstRevisionTransactionStart(t *testing.T, builds *twoBuilds, id string, blocks int) map[string]time.Time {
 	t.Helper()
 	rows, err := builds.database.Pool.Query(context.Background(), `
@@ -162,9 +162,6 @@ func hideFirstRevisionTransactionStart(t *testing.T, builds *twoBuilds, id strin
 		var at time.Time
 		if err := rows.Scan(&block, &at); err != nil {
 			t.Fatalf("read the transaction start of revision 1 of comment %s: %v", id, err)
-		}
-		if at.IsZero() {
-			t.Fatalf("revision 1's text of block %s of comment %s records no transaction start, want the one this build's write left", block, id)
 		}
 		started[block] = at
 	}

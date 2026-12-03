@@ -129,10 +129,9 @@ func myAgentUnreadReplyTest(row, mark string) string {
 			  then not ` + replyReadByID(row+".id") + ` else false end)`
 }
 
-// myAgentRootFilter is what makes a message one of the person's one-off messages to a session: an
-// issue-less message of theirs targeted at a session, which no session took as a turn of its live
-// conversation. row names the relation it reads the message from, used by the Dismissed view when
-// checking a dismissal mark's root by its primary key (myAgentRootIsOneOff).
+// myAgentRootSessionAndAccepted is the shared tail of myAgentRootFilter and
+// myAgentDirectRootFilter: the optional session target filter ($3) and the probe proving no
+// session accepted the message as a turn of its live conversation.
 //
 // The acceptance test reads accepted_at alone, the predicate of migration 0054's partial unique
 // index message_deliveries_one_acceptance, so it is one probe of that index a root, answered from
@@ -142,17 +141,24 @@ func myAgentUnreadReplyTest(row, mark string) string {
 // took it as a user turn, and a second kind of acceptance added to that check is to be named here.
 // Naming accepted_as, alone or beside accepted_at, leaves the probe a filter to read off the heap,
 // and the plan, which takes the roots to be one, costs that above a scan of the whole table a root:
-// c-p99's heavy read scanned message_deliveries once for each of 2,000 roots, 34 ms of the read
-// (INFRA-4948).
+// c-p99's heavy read scanned message_deliveries once for each of 2,000 roots, 34 ms of the read.
+func myAgentRootSessionAndAccepted(row, idColumn string) string {
+	return `($3::text is null or ` + row + `.target = 'session:' || $3::text)
+		  and not exists (
+			select 1 from message_deliveries delivered
+			where delivered.message_id = ` + row + `.` + idColumn + ` and delivered.accepted_at is not null
+		  )`
+}
+
+// myAgentRootFilter is what makes a message one of the person's one-off messages to a session: an
+// issue-less message of theirs targeted at a session, which no session took as a turn of its live
+// conversation. row names the relation it reads the message from, used by the Dismissed view when
+// checking a dismissal mark's root by its primary key (myAgentRootIsOneOff).
 func myAgentRootFilter(row string) string {
 	return row + `.issue_key is null and ` + row + `.in_reply_to is null
 		  and ` + row + `.target like 'session:%'
 		  and ` + row + `.author->>'kind' = 'user' and lower(` + row + `.author->>'id') = $1
-		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
-		  and not exists (
-			select 1 from message_deliveries delivered
-			where delivered.message_id = ` + row + `.id and delivered.accepted_at is not null
-		  )`
+		  and ` + myAgentRootSessionAndAccepted(row, "id")
 }
 
 // myAgentDirectRootFilter is the same filter over message_direct_roots (20261125052902), whose rows
@@ -162,11 +168,7 @@ func myAgentRootFilter(row string) string {
 // myAgentOwedRoots (myAgentOwedRoot).
 func myAgentDirectRootFilter(row string) string {
 	return row + `.author_login = $1
-		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
-		  and not exists (
-			select 1 from message_deliveries delivered
-			where delivered.message_id = ` + row + `.message_id and delivered.accepted_at is not null
-		  )`
+		  and ` + myAgentRootSessionAndAccepted(row, "message_id")
 }
 
 // myAgentRootIsOneOff asks that of the root a dismissal mark names, read by the message's primary

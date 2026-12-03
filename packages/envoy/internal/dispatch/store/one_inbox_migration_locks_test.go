@@ -10,13 +10,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// heldRelations are the 24 relations that long reads hold in production, so no audited migration
-// may take ACCESS EXCLUSIVE on any of them.
+// heldRelations are the 28 relations the migration census holds; keep equal to heldTables.
 var heldRelations = []string{
 	"graph_nodes",
 	"artifacts",
@@ -42,6 +41,10 @@ var heldRelations = []string{
 	"comment_blocks",
 	"ask_blocks",
 	"events",
+	"issue_components",
+	"issue_links",
+	"components",
+	"issue_component_members",
 }
 
 // admittedView is not in heldRelations: long reads leave the view free (a sample of 3,000 on
@@ -91,7 +94,7 @@ func readOlderMigrations(t *testing.T) map[string]bool {
 }
 
 const (
-	auditPollInterval   = 20 * time.Millisecond
+	auditPollInterval   = 5 * time.Millisecond
 	auditWaitTimeout    = 30 * time.Second
 	auditCleanupTimeout = 5 * time.Second
 )
@@ -377,7 +380,32 @@ func auditMigrationLocksUnderReader(ctx context.Context, connString string, migr
 	defer execCancel()
 	execDone := make(chan error, 1)
 
+	var observedGranted []migrationLock
 	if migration.NonTransactional {
+		// A concurrent index build releases its ShareUpdateExclusiveLock before ExecNonTransactional
+		// returns. Install a ddl_command_end trigger on the migrator connection to record each
+		// created index's target table OID (pgmigratetest.go:227-241) so the audit reports the real
+		// lock rather than claiming none.
+		if _, err := migrator.Exec(ctx, `
+			create temp table one_inbox_lock_audit_targets (relation oid);
+			create function pg_temp.one_inbox_lock_audit_targets() returns event_trigger language plpgsql as $body$
+			begin
+				insert into one_inbox_lock_audit_targets
+				select i.indrelid from pg_event_trigger_ddl_commands() d
+				join pg_index i on i.indexrelid = d.objid where d.classid = 'pg_class'::regclass;
+			end $body$;
+			create event trigger one_inbox_lock_audit_targets on ddl_command_end when tag in ('CREATE INDEX')
+			execute function pg_temp.one_inbox_lock_audit_targets()`); err != nil {
+			return result, fmt.Errorf("install concurrent index audit for %s: %w", migration.Name, err)
+		}
+		defer func() {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), auditCleanupTimeout)
+			defer cleanCancel()
+			_, _ = migrator.Exec(cleanCtx, `
+				drop event trigger if exists one_inbox_lock_audit_targets;
+				drop function if exists pg_temp.one_inbox_lock_audit_targets();
+				drop table if exists one_inbox_lock_audit_targets`)
+		}()
 		go func() {
 			execDone <- pgmigrate.ExecNonTransactional(execCtx, migrator, migration, nil)
 		}()
@@ -388,8 +416,7 @@ func auditMigrationLocksUnderReader(ctx context.Context, connString string, migr
 		}
 		defer rollbackQuietly(migratorTx)
 		go func() {
-			_, err := migratorTx.Exec(execCtx, migration.SQL)
-			execDone <- err
+			execDone <- pgmigrate.Exec(execCtx, migratorTx, migration, nil)
 		}()
 	}
 
@@ -433,6 +460,8 @@ poll:
 						Mode:      row.Mode,
 						Granted:   false,
 					})
+				} else if row.Granted && migration.NonTransactional {
+					observedGranted = append(observedGranted, row)
 				}
 			}
 			if len(result.Findings) > 0 {
@@ -449,12 +478,49 @@ poll:
 		return result, nil
 	}
 	if execErr != nil {
+		var timeoutErr *pgmigrate.LockTimeoutError
+		if errors.As(execErr, &timeoutErr) && timeoutErr.Wait != nil && timeoutErr.Wait.Object != "" {
+			result.Findings = append(result.Findings, lockFinding{
+				Migration: migration.Name,
+				Relation:  timeoutErr.Wait.Object,
+				Mode:      timeoutErr.Wait.Mode,
+				Granted:   false,
+			})
+			rollbackQuietly(migratorTx)
+			rollbackQuietly(readerTx)
+			return result, nil
+		}
 		return result, fmt.Errorf("execute %s: %w", migration.Name, execErr)
 	}
 
 	finalRows, err := readBackendRelationLocks(ctx, observer, migratorPID)
 	if err != nil {
 		return result, fmt.Errorf("read final pg_locks for %s: %w", migration.Name, err)
+	}
+	if migration.NonTransactional {
+		finalRows = append(finalRows, observedGranted...)
+		targetRows, err := migrator.Query(ctx, `select distinct relation from one_inbox_lock_audit_targets`)
+		if err != nil {
+			return result, fmt.Errorf("read concurrent index targets for %s: %w", migration.Name, err)
+		}
+		for targetRows.Next() {
+			var oid uint32
+			if err := targetRows.Scan(&oid); err != nil {
+				targetRows.Close()
+				return result, fmt.Errorf("scan concurrent index target for %s: %w", migration.Name, err)
+			}
+			if name, existed := existedBefore[oid]; existed {
+				finalRows = append(finalRows, migrationLock{
+					OID:      oid,
+					Relation: name,
+					Mode:     "ShareUpdateExclusiveLock",
+					Granted:  true,
+				})
+			}
+		}
+		if err := targetRows.Err(); err != nil {
+			return result, fmt.Errorf("read concurrent index targets for %s: %w", migration.Name, err)
+		}
 	}
 	result.Locks = filterExistingLocksAboveRowExclusive(finalRows, existedBefore)
 	for _, lock := range result.Locks {

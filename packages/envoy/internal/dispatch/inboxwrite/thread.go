@@ -69,7 +69,7 @@ func threadOf(ctx context.Context, tx pgx.Tx, w Write) (thread, error) {
 				select case when c.ask_id is not null then $5 else $1 end as to_kind, coalesce(c.ask_id, c.reply_to)::text as to_id
 				from comments c
 				where c.id = `+store.CastableUUID(`$2`)+` and coalesce(c.ask_id, c.reply_to) is not null
-				  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
+				  and `+commentPointersUnstored+`
 			) older on true
 		`, w.NodeKind, w.NodeID, graphstore.TupleRepliesTo, []string{graphstore.KindAsk, graphstore.KindComment},
 			graphstore.KindAsk).Scan(&kind, &id); err != nil {

@@ -292,23 +292,49 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 		  )
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 	if len(r.kinds) > 0 {
-		// The refs rows the insert writes, and a row of ref_tuples_stored for each of them where
-		// the item's node is held and the far end fits the store's bound. A row the source
-		// already held conflicts and returns nothing, so a surviving row keeps the marker it has,
-		// or none.
-		b.Queue("write reference", `
-			with inserted as (
+		// The refs rows the insert writes, and either a row of ref_tuples_stored where the item's
+		// node is held and the far end fits the store's bound, or a row of refs_item_tuples_owed
+		// where an item has no node yet so the roll tick's citation pass catches it once the node
+		// arrives. A row the source already held conflicts and returns nothing, so a surviving row
+		// keeps the marker it has, or none.
+		switch {
+		case r.scope.held:
+			b.Queue("write reference", `
+				with inserted as (
+					insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+					select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+					from unnest($3::text[], $4::text[]) as target(kind, id)
+					on conflict (from_kind, from_id, to_kind, to_id) do nothing
+					returning from_kind, from_id, to_kind, to_id
+				)
+				insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
+				select from_kind, from_id, to_kind, to_id from inserted
+				where octet_length(to_id) <= $6
+				on conflict do nothing
+			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, graphstore.MaxAddressBytes)
+		case r.fromKind == string(ItemComment) || r.fromKind == string(ItemMessage) || r.fromKind == string(ItemAsk):
+			// kept for one release: inbox-roll-catch-up
+			b.Queue("write reference", `
+				with inserted as (
+					insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+					select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+					from unnest($3::text[], $4::text[]) as target(kind, id)
+					on conflict (from_kind, from_id, to_kind, to_id) do nothing
+					returning from_kind, from_id, to_kind, to_id
+				)
+				insert into refs_item_tuples_owed (from_kind, from_id, to_kind, to_id)
+				select from_kind, from_id, to_kind, to_id from inserted
+				where octet_length(to_id) <= $6
+				on conflict do nothing
+			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, graphstore.MaxAddressBytes)
+		default:
+			b.Queue("write reference", `
 				insert into refs (from_kind, from_id, to_kind, to_id, created_at)
 				select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
 				from unnest($3::text[], $4::text[]) as target(kind, id)
 				on conflict (from_kind, from_id, to_kind, to_id) do nothing
-				returning from_kind, from_id, to_kind, to_id
-			)
-			insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
-			select from_kind, from_id, to_kind, to_id from inserted
-			where $6::boolean and octet_length(to_id) <= $7
-			on conflict do nothing
-		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, r.scope.held, graphstore.MaxAddressBytes)
+			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		}
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }

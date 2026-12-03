@@ -108,9 +108,10 @@ declare
 begin
   -- The ask's marker, which this release's create and answer write right before the insert or the
   -- update that fires this, named by its schema, so no writer's search_path reads another table.
-  select tuples_stored_at into v_tuples_stored_at from public.ask_tuples_stored where ask_id = new.id;
-  -- An ask this release created holds its marker from before its insert, and inboxwrite.Record
-  -- recorded its asker in Go.
+  -- Only an insert or a changed answer reads the marker, so resolves and declines skip the lookup.
+  if tg_op = 'INSERT' or (new.answer->>'user' is not null and new.answer is distinct from old.answer) then
+    select tuples_stored_at into v_tuples_stored_at from public.ask_tuples_stored where ask_id = new.id;
+  end if;
   if tg_op = 'INSERT' and v_tuples_stored_at is not null then
     return null;
   end if;
@@ -140,6 +141,11 @@ declare
   v_parent uuid := new.in_reply_to;
   v_depth integer := 0;
 begin
+  -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a
+  -- write by anyone but the session leaves the mark where it is.
+  if new.in_reply_to is null or new.author->>'kind' <> 'session' then
+    return null;
+  end if;
   -- A message that names its node, or which this release recorded in its thread, is a write whose
   -- root inboxwrite cleared in Go, with the retraction of each dismissal it cleared.
   if exists (
@@ -147,11 +153,6 @@ begin
     where message_id = new.id
       and ((node_kind is not null and node_address is not null) or threads_recorded)
   ) then
-    return null;
-  end if;
-  -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a
-  -- write by anyone but the session leaves the mark where it is.
-  if new.in_reply_to is null or new.author->>'kind' <> 'session' then
     return null;
   end if;
   while v_parent is not null and v_depth < 64 loop

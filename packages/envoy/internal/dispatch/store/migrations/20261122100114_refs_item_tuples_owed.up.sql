@@ -13,13 +13,13 @@
 -- (graphcensus.CatchUpOwedRows), on every tick that owes the object pass. Each reads, in key order,
 -- the rows of its item kind with no row of ref_tuples_stored (20261116135959), and the primary key
 -- of refs holds every row of the kind, so each such tick read every citation of each kind to find
--- the few owed. Every row this release writes for an item holds its row of ref_tuples_stored from
--- its own insert, where its far end fits the store's bound, and the backfill gives every other the
--- store can state its row, so the rows those passes owe after the backfill are an older build's
--- alone; the trigger below queues each one an older build inserts in the statement that inserts
--- it, and the tick reads this queue in key order through its primary key instead, which stays near
--- empty. A document's rows are none of it: no writer of this release states a document's citation
--- as a tuple, so every one of them has no row of ref_tuples_stored,
+-- the few owed. Every row this release writes for an item whose node is held carries its row of
+-- ref_tuples_stored from its own insert, where its far end fits the store's bound, and when this
+-- release writes a refs row for an item whose node is not yet held (refs.Replacement.Queue) it
+-- queues that row here too; the trigger below queues each row an older build inserts in the
+-- statement that inserts it, and the tick reads this queue in key order through its primary key
+-- instead, which stays near empty. A document's rows are none of it: no writer of this release
+-- states a document's citation as a tuple, so every one of them has no row of ref_tuples_stored,
 -- and a queue of them would hold most of refs. The backfill reads refs whole, as it always has, and
 -- takes each queued row it marks off the queue.
 --

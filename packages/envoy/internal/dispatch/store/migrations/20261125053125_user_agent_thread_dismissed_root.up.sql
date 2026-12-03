@@ -194,6 +194,11 @@ declare
   v_depth integer := 0;
   v_held boolean;
 begin
+  -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a
+  -- write by anyone but the session leaves the mark where it is.
+  if new.in_reply_to is null or new.author->>'kind' <> 'session' then
+    return null;
+  end if;
   -- A message that names its node, or which this release recorded in its thread, is a write whose
   -- root inboxwrite cleared in Go, with the retraction of each dismissal it cleared.
   if exists (
@@ -201,11 +206,6 @@ begin
     where message_id = new.id
       and ((node_kind is not null and node_address is not null) or threads_recorded)
   ) then
-    return null;
-  end if;
-  -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a
-  -- write by anyone but the session leaves the mark where it is.
-  if new.in_reply_to is null or new.author->>'kind' <> 'session' then
     return null;
   end if;
   while v_parent is not null and v_depth < 64 loop

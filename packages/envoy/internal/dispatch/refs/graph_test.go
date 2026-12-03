@@ -488,7 +488,7 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 
 // TestTheInReadAndTheBacklinkCountAgreeOnTheStoresArms holds refs.Edges' in read of an ask, a
 // comment and a message to BacklinkCounts over the edges at the item's block that the store's arms
-// answer (keyedCitationArm, keyedItemBlockTupleArm, keyedReplyTupleArm), the count being the rows
+// answer (keyedRefsArm, keyedItemBlockArm, keyedReplyTupleArm), the count being the rows
 // its list shows. Each item's one current block is cited by a comment and a message whose
 // citations the store holds (storedCitation), linked from a block of an item of each kind whose
 // links it holds (storedItemBlockLink), and replied to by a reply whose pointers it holds
@@ -649,8 +649,8 @@ func (a edgesBlockArm) String() string {
 // Over the store, graph_tuples, they are its own arm, which
 // answers the links of the block_refs rows that name their node, a block's link and an answered
 // ask's shaped among them (keyedTupleArm), and an item's citation whose refs row has its row of
-// ref_tuples_stored (keyedCitationArm); its arm of every item's blocks, which answers the links of the
-// item block link rows that name their node (keyedItemBlockTupleArm); its three arms of a reply to
+// ref_tuples_stored (keyedRefsArm); its arm of every item's blocks, which answers the links of the
+// item block link rows that name their node (keyedItemBlockArm); its three arms of a reply to
 // an ask's part, to a comment's block and to a message's block, which answer the replies whose row
 // says the store holds them (keyedReplyTupleArm); and its arm of a mention of a person, a session
 // or a role, whose to_kind is a column though it never ends at a block. refs.Edges' in read reads
@@ -1815,7 +1815,7 @@ func (w *edgesFixtureWriter) storedTuple(fromKind, fromID, kind string, to Targe
 
 // storedCitation writes a mention of to in the text of a new comment or message of CORE-2 as this
 // build's writer of an item's citations states one, which graph_edges answers from the store's own
-// arm (its citation; keyedCitationArm): the item, stored, and its node, in seed's state; the refs
+// arm (its citation; keyedRefsArm): the item, stored, and its node, in seed's state; the refs
 // row of the mention, with its row of ref_tuples_stored; and the mention's tuple (storedTuple). It
 // answers the item's id and the time of the tuple the view answers the edge at.
 func (w *edgesFixtureWriter) storedCitation(kind ItemKind, to Target, seed edgesStoredState) (string, time.Time) {
@@ -1830,7 +1830,7 @@ func (w *edgesFixtureWriter) storedCitation(kind ItemKind, to Target, seed edges
 
 // storedItemBlockLink writes a mention of to from the current block b1 of a new item of kind, of
 // CORE-2, as this build's item block index states one, which graph_edges answers from the store's
-// arm of every item's blocks (keyedItemBlockTupleArm): the block's node, in seed's state; the
+// arm of every item's blocks (keyedItemBlockArm): the block's node, in seed's state; the
 // link's row in the kind's link table, naming that node; and the link's tuple (storedTuple). It
 // answers the item's id, the block's node id and the time of the tuple the view answers the edge
 // at.

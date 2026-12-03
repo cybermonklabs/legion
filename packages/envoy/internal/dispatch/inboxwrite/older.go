@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// commentPointersUnstored is the predicate on comments row aliased c that holds when the store
+// does not yet state the comment's pointers (migration 20261116124447).
+const commentPointersUnstored = `not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)`
+
 // AnsweredBefore is an answer an older build wrote to ask askID: the answer the ask.answered event
 // that recorded it carries, by the person it names at its own moment. The backfill reads it from
 // that event and never from asks.answer (RecordOlder).
@@ -287,7 +291,7 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 			select user_threads_login(c.author->>'id')
 			from comments c
 			where c.ask_id = $1::uuid
-			  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
+			  and ` + commentPointersUnstored + `
 			  and c.author->>'kind' = 'user' and c.created_at < $2
 			union all
 			select user_threads_login(e.payload->'answer'->>'user')
@@ -317,22 +321,22 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 			select user_threads_login(c.author->>'id')
 			from comments c
 			where c.id = $1::uuid and c.ask_id is null
-			  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
+			  and ` + commentPointersUnstored + `
 			  and c.author->>'kind' = 'user' and c.created_at < $2
 			union all
 			select user_threads_login(c.author->>'id')
 			from comments c
 			where c.reply_to::text = $1 and c.ask_id is null
-			  and not exists (select 1 from comment_tuples_stored cts where cts.comment_id = c.id and cts.tuples_stored)
+			  and ` + commentPointersUnstored + `
 			  and c.author->>'kind' = 'user' and c.created_at < $2`
 	case graphstore.KindMessage:
 		// Every read here is a probe by key, each made for one row of the walk. The walk reads each
 		// unmarked child's row, its writer with it, through in_reply_to alone and tests the marker
-		// on the rows it read, rather than as an index condition of its own: planned with no
-		// statistics of node_kind, that test took the node_kind-is-null range of
-		// message_nodes_address, every message still unmarked, for each step of the walk. The
-		// root's own row is read by its key, and the writer of each stored message of the walk by
-		// that message's own node: a join of the walk against messages or the store was hashed,
+		// on the rows it read, rather than as an index condition of its own: before the marker
+		// moved into message_nodes, a plan made with no statistics of node_kind took the whole
+		// node_kind-is-null range of the old index, every message still unmarked, for each step of
+		// the walk. The root's own row is read by its key, and the writer of each stored message of
+		// the walk by that message's own node: a join of the walk against messages or the store was hashed,
 		// reading every message, or every authored_by out of one, for each reply the backfill
 		// walked. So no plan over messages here hangs on its statistics; the probes of the store
 		// are planned on the store's, which the backfill takes again as it grows the store

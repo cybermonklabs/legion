@@ -750,6 +750,7 @@ var graphViewArms = []graphViewArm{
 // one descriptor per arm and held to graphViewArms, and graphViewArms is held to the count's
 // declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm to one
 // of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
+// nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
 // exact.
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	t.Parallel()

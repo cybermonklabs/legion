@@ -1288,10 +1288,11 @@ const storeReadsPerMessage = 60
 // The backfill reads each message, and the store for each message, a bounded number of times on a
 // table no analyze has ever read, so it is linear in the messages owed. A deploy's migrations add
 // the marker tables and columns this child's passes test (message_nodes among them), and a table
-// holds no statistics for a column until something analyzes it; a plan made without them estimated
-// `node_kind is null` at Postgres's default of half a percent, and reachedBefore's walk of a
-// message thread then read the whole node_kind-is-null range of message_nodes_address - every
-// message still unmarked - for each step of the walk, and hashed every message for each reply. And
+// holds no statistics for a column until something analyzes it; before the marker moved into
+// message_nodes, a plan made without them estimated `node_kind is null` at Postgres's default of
+// half a percent, and reachedBefore's walk of a message thread read the whole node_kind-is-null
+// range of the old index - every message still unmarked - for each step of the walk, and hashed
+// every message for each reply. And
 // the passes grow the store they probe: on statistics taken before they ran, each probe of a
 // thread walk read every tuple of its kind. The corpus is written as the release before this one
 // writes it, in a database whose tables autovacuum is told to leave alone, so no analyze runs but
@@ -1392,7 +1393,7 @@ func TestTheMessagesPassIsLinearOnATableNoAnalyzeHasRead(t *testing.T) {
 		}
 		return read
 	}
-	messagesBefore, storeBefore := reads("messages"), reads("graph_tuples")
+	messagesBefore, nodesBefore, storeBefore := reads("messages"), reads("message_nodes"), reads("graph_tuples")
 	started := time.Now()
 	var report BackfillReport
 	phase("backfill-older-conversations", func(database *store.Store) {
@@ -1403,12 +1404,17 @@ func TestTheMessagesPassIsLinearOnATableNoAnalyzeHasRead(t *testing.T) {
 	if done := reportedKind(t, report, "messages"); done.Rows != messages {
 		t.Fatalf("the messages pass reports %#v, want %d rows", done, messages)
 	}
-	read, storeRead := reads("messages")-messagesBefore, reads("graph_tuples")-storeBefore
-	t.Logf("the backfill stated %d messages in %s, reading %d rows out of messages (%.1f a message) and %d out of graph_tuples (%.1f a message)",
-		messages, took.Round(time.Millisecond), read, float64(read)/float64(messages), storeRead, float64(storeRead)/float64(messages))
+	read, nodeRead, storeRead := reads("messages")-messagesBefore, reads("message_nodes")-nodesBefore, reads("graph_tuples")-storeBefore
+	t.Logf("the backfill stated %d messages in %s, reading %d rows out of messages (%.1f a message), %d out of message_nodes (%.1f a message) and %d out of graph_tuples (%.1f a message)",
+		messages, took.Round(time.Millisecond), read, float64(read)/float64(messages), nodeRead, float64(nodeRead)/float64(messages), storeRead, float64(storeRead)/float64(messages))
 	if read > messageReadsPerMessage*messages {
 		t.Errorf("the backfill read %d rows out of messages to state %d messages, %.1f a message, above %d: a pass that reads the "+
 			"unmarked messages for each reply is quadratic in the messages owed", read, messages, float64(read)/float64(messages),
+			messageReadsPerMessage)
+	}
+	if nodeRead > messageReadsPerMessage*messages {
+		t.Errorf("the backfill read %d rows out of message_nodes to state %d messages, %.1f a message, above %d: a pass that reads the "+
+			"marker table whole for each reply is quadratic in the messages owed", nodeRead, messages, float64(nodeRead)/float64(messages),
 			messageReadsPerMessage)
 	}
 	if storeRead > storeReadsPerMessage*messages {

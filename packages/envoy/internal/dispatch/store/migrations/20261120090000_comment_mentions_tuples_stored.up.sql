@@ -12,7 +12,7 @@
 -- It is the row's marker, as comment_tuples_stored.tuples_stored (20261116124447) and a row of
 -- ref_tuples_stored (20261116135959) are: the census of the inbox's projections reads a row that
 -- holds true as the projection of those tuples, and a row that holds false as the old writer's,
--- until nothing writes one. A flag rather than a moment, as those two are, because nothing updates a
+-- until nothing writes one. A flag rather than a moment, as comment_tuples_stored.tuples_stored is, because nothing updates a
 -- comment_mentions row: its writer inserts it with its comment, in the same transaction, and every
 -- later statement on the table reads it or locks it. Every writer of this release sets the column
 -- in the insert that writes the row. A row a build of the release before this one inserts, during

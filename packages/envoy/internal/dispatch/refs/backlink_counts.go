@@ -433,9 +433,10 @@ type backlinkArm struct {
 	toID      string
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the arm's own test that its row is one the store does not answer,
-	// which the arm answers alone - its node_kind column null (rowNamesNoNode), or for a
-	// comment's pointers no row of comment_tuples_stored holding tuples_stored
-	// (pointersNotStored) - and tupleKind the kind the store states the edge under, which is the
+	// which the arm answers alone - its node_kind column null (rowNamesNoNode), no row of
+	// comment_tuples_stored holding tuples_stored (pointersNotStored), no row of message_nodes
+	// naming its node (messageHasNoNode), or no row of an item block's node side table
+	// (itemBlockHasNoNode) - and tupleKind the kind the store states the edge under, which is the
 	// view's kind except for a block's membership of its document, stated as in_document and
 	// rendered as part_of. tupleToKind is the kind the store names the far end by where it is
 	// not the target's own: a reply to a block of a message, a comment or an ask points at that
@@ -446,10 +447,11 @@ type backlinkArm struct {
 	// (migration 20261126045003), so the store's reading keys and probes the tuple under `block`
 	// and tests the node's state there, while the registry's predicate it binds is the address
 	// form's, the one the list of those edges binds (blockNodeVisibleAs).
-	// projectedIn is the table that row is in, which the store's reading joins
-	// (projectionCarries), and carried what that join requires of the row beside its naming the
-	// tuple's node (pointersStored, currentBlockRow), the zero projectionTest where naming it is
-	// the whole test. An arm that names none of them reads its own table alone, as every arm did
+	// projectedIn is the table that carries the node marker (the row's own table or its side table,
+	// such as message_nodes or *_block_nodes), which the store's reading joins (projectionCarries),
+	// and carried what that join requires of the row beside its naming the tuple's node
+	// (pointersStored, currentItemBlock), the zero projectionTest where naming it is the whole
+	// test. An arm that names none of them reads its own table alone, as every arm did
 	// before the store existed.
 	projected     string
 	tupleKind     string
