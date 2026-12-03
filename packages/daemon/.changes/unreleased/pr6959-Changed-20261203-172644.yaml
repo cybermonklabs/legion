@@ -14,4 +14,4 @@ body: |-
     drops the patch, or that adds or changes an advice line, fails the image build.
 time: 2026-12-03T17:26:44Z
 custom:
-    Issue: codegraph-tool-text
+    Issue: pr6959

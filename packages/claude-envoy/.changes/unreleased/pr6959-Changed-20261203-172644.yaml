@@ -10,4 +10,4 @@ body: |-
     its session again with its task.
 time: 2026-12-03T17:26:44Z
 custom:
-    Issue: tools-heavy-work
+    Issue: pr6959
