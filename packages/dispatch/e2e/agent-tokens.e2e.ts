@@ -574,6 +574,7 @@ test("c-c-expiry-notice: at 1440 px each token is one line, its expiry warns wit
   });
   await expect(labels.getByRole("listitem")).toHaveText(["Act as you", "Approve", "Set P0"]);
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
+  // The assertion above waited for all three labels, so this read holds every one.
   for (const label of await labels.getByRole("listitem").all()) {
     const each = await label.boundingBox();
     expect(
@@ -682,6 +683,8 @@ test("c-c-expiry-notice: at 1440 px each token is one line, its expiry warns wit
   await expect(tokenRow(page, "Revoked before the read")).toHaveCount(0);
   await ended.click();
   await expect(ended).toHaveAttribute("aria-expanded", "true");
+  // The toggle's `aria-expanded` above is set in the render that draws the ended rows, so one
+  // read holds every row of the table.
   const names = await table
     .getByRole("row")
     .evaluateAll((rows) =>
@@ -783,6 +786,8 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await expect(tokenCard(page, "A year's token")).toHaveCount(1);
   await page.getByRole("button", { name: "Ended tokens (6)" }).click();
   await expect(tokenCard(page, "Revoked before the read")).toHaveCount(1);
+  // The live card and an ended card are awaited above, and the toggle draws every ended card in
+  // one render, so one read holds every card's third line.
   const thirdLines = await page
     .locator("li")
     .filter({ has: page.locator(":scope > p") })
@@ -894,12 +899,15 @@ test("c-c-token-layout: at 390 px with no hover the 103-character card keeps Edi
   // The card stands below the window's first screen; the reader scrolls to it.
   await card.scrollIntoViewIfNeeded();
   const nameButton = card.getByRole("button", { exact: true, name: NAME_103 });
+  // The card awaited and scrolled into view above is drawn, so its name's button has its box.
   const first = await nameButton.boundingBox();
+  // The card's second line is drawn in the same render as its name, read on the line above.
   const second = await card.locator(":scope > div").nth(1).boundingBox();
   if (first === null || second === null) throw new Error("the card's lines are not drawn");
   for (const label of [`Edit ${NAME_103}`, `Revoke ${NAME_103}`]) {
     const button = card.getByRole("button", { exact: true, name: label });
     await expect(button).toBeInViewport({ ratio: 1 });
+    // The assertion above waited for the button wholly in view, so it has its box now.
     const at = await button.boundingBox();
     if (at === null) throw new Error(`${label} is not drawn`);
     const what = label.split(" ")[0];

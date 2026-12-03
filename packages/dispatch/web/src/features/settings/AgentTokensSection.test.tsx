@@ -516,21 +516,32 @@ test("New token with a date mints to that date, and refuses one in the past or p
     await user.click(within(dialog).getByRole("radio", { name: "A date…" }));
     const date = within(dialog).getByLabelText<HTMLInputElement>("Expiry date");
     const submitted = date.closest("form") as HTMLFormElement;
-    for (const refused of ["", dateValue(new Date(Date.now() - DAY_MS)), dateValue(new Date())]) {
-      fireEvent.change(date, { target: { value: refused } });
+    // The box left empty mints nothing.
+    await user.clear(date);
+    // The form submitted with no control pressed: user-event has no form for submit.
+    fireEvent.submit(submitted);
+    await settle();
+    expect(createAgentToken, "a mint with no date").not.toHaveBeenCalled();
+    for (const refused of [dateValue(new Date(Date.now() - DAY_MS)), dateValue(new Date())]) {
+      await user.clear(date);
+      await user.type(date, refused);
       // The form submitted with no control pressed: user-event has no form for submit.
       fireEvent.submit(submitted);
       await settle();
       expect(createAgentToken, `a mint to "${refused}"`).not.toHaveBeenCalled();
     }
-    fireEvent.change(date, { target: { value: dateValue(new Date(Date.now() + 367 * DAY_MS)) } });
+    await user.clear(date);
+    await user.type(date, dateValue(new Date(Date.now() + 367 * DAY_MS)));
     expect(date.getAttribute("aria-invalid")).toBe("true");
+    // The form submitted with no control pressed, past the date box's own `max`: user-event has no
+    // form for submit, and a press of Create token is the browser's to refuse first.
     fireEvent.submit(submitted);
     await settle();
     expect(createAgentToken).not.toHaveBeenCalled();
 
     const picked = new Date(Date.now() + 10 * DAY_MS);
-    fireEvent.change(date, { target: { value: dateValue(picked) } });
+    await user.clear(date);
+    await user.type(date, dateValue(picked));
     expect(date.hasAttribute("aria-invalid")).toBe(false);
     await user.click(screen.getByRole("button", { name: "Create token" }));
     await waitFor(() => expect(createAgentToken).toHaveBeenCalledTimes(1));
