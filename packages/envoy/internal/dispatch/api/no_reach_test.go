@@ -1290,8 +1290,14 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // holds it: a read that gained a join, lost an index or started reading the store would name a
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
+//
+// One relation is not the fork point's, and it is named where it stands: artifacts in the
+// comment read, which INFRA-6655 adds. Where a room holds the document, the read of its anchor
+// block reads the stored head and the document's count of deletes in one statement
+// (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
+// the stored document is what the anchor is read from.
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"comment_deliveries", "comment_mentions", "comments", "doc_updates"},
+	"GET /api/v1/comments/{id}":         {"artifacts", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
 	"GET /api/v1/artifacts/{id}/blocks": {"artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 
