@@ -204,14 +204,15 @@ test("a row's dashboard address of an issue is named from the page and reads no 
     status: "in_progress",
     title: "Core one",
   });
-  const view = drawComment(
-    `${TEST_ORIGIN}/issues/CORE-1`,
-    publishedNames(new Map([["dispatch://CORE-1", "Core one"]]))
-  );
+  const view = drawComment(`${TEST_ORIGIN}/issues/CORE-1`, {
+    ...publishedNames(new Map([["dispatch://CORE-1", "Core one"]])),
+    statuses: new Map([["dispatch://CORE-1", "in_progress"]]),
+  });
   try {
     const row = await commentRow(view);
-    const link = await within(row).findByRole("link", { name: "CORE-1 Core one" });
+    const link = await within(row).findByRole("link", { name: "CORE-1, In progress, Core one" });
     expect(link.getAttribute("href")).toBe("/issues/CORE-1");
+    expect(link.querySelector("svg[data-status-glyph]")).not.toBeNull();
     expect(getIssueSummary).toHaveBeenCalledTimes(0);
   } finally {
     getIssueSummary.mockRestore();

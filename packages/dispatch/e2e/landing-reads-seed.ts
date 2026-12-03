@@ -47,6 +47,7 @@ import { nodeRow, rowWords } from "./issue-page-g";
 import { referencesTo } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { LANDING_PATH } from "./landing";
+import { issueReferenceName } from "./reference-surfaces";
 
 /**
  * What `e2e/landing-reads.e2e.ts` lands on: the world it seeds, the checks that read each part of
@@ -152,6 +153,8 @@ interface World {
   readonly inboxMessage: InboxThread;
   readonly inboxAgent: InboxThread;
   readonly issue: string;
+  /** The first issue's status as the seed created it, which a reference to it is named by. */
+  readonly issueStatus: string;
   /** The slug of the project document the document landing opens. It is a document of the
    *  project and not of the issue, because `/issues/:key/*` is the issue page's own route: an
    *  issue artifact drawn there is the issue page again with another document in it, while
@@ -444,6 +447,7 @@ export async function seedWorld(): Promise<World> {
     },
     document: rollout.artifact.slug,
     issue: issue.key,
+    issueStatus: issue.status,
     outline: {
       decisions: decisions.artifact.id,
       items: [
@@ -1082,13 +1086,21 @@ export function landingsOf(world: World): Landing[] {
       .filter({ has: documentEditor(page).locator("[data-block-id]") })
       .getByTestId("margin-sheet")
       .locator(item);
-  // A link a rendered body draws for `World.issue`, read as the issue's key and title: the link
-  // is `e2e/reference-titles.e2e.ts`'s, which reads `a[data-dispatch-ref="…"]` in a rendered
-  // comment and in its reply where the Inbox draws it as its target's name. Until the read that
-  // names the issue answers, the link reads as the key alone, so the title is what the window
-  // waits for.
+  // The accessible name of a reference to `World.issue` once the page has read the issue: its
+  // key, its status's words and its title (`issueReferenceName`, `e2e/reference-surfaces.ts`).
+  // The reference draws the status mark and the key, and its title only in that name, so the
+  // name is what the window waits for: until the read that names the issue answers, the
+  // reference stands as the words written, with no name of its own.
+  const issueName = issueReferenceName({
+    key: world.issue,
+    status: world.issueStatus,
+    title: ISSUE_TITLE,
+  });
+  // A link a rendered body draws for `World.issue`, named as above: the link is
+  // `e2e/reference-titles.e2e.ts`'s, which reads a rendered comment's reference to an issue, and
+  // its reply where the Inbox draws it, by that name (`expectIssueReference`).
   const namedIssue = (scope: Locator): Locator =>
-    scope.locator(`a[data-dispatch-ref="dispatch://${world.issue}"]`, { hasText: ISSUE_TITLE });
+    scope.getByRole("link", { exact: true, name: issueName });
   // An Inbox opened on a thread (`InboxThread`), the one row of its reader's Inbox, which the
   // Inbox's column opens as it lands at the reading column's width, as the question's Inbox does.
   // Its own content is the thread's newest reply drawn in the pane with the issue it cites named:
@@ -1171,7 +1183,7 @@ export function landingsOf(world: World): Landing[] {
       // The outline reader's issue, for a reader whose stored choice is the new issue page: the
       // new page draws there, and opens on Dashboard. Its own content is Dashboard's items, each
       // drawn with the name of what it cites: the open question and the three threads that
-      // `OutlineIssue` lists, each linking the first issue by its title. Every reference any of
+      // `OutlineIssue` lists, each linking the first issue by its name (`issueName`). Every reference any of
       // them cites comes from the one names read Dashboard makes, so the window closes only once
       // that read has answered and the threads' own reads have drawn their entries; a window
       // that closed at the page's column (`issueRead`'s locator, `e2e/issue-page.ts`) closed
@@ -1183,9 +1195,9 @@ export function landingsOf(world: World): Landing[] {
             dashboard.filter({
               has: page
                 .getByTestId(item)
-                .locator(`a[data-row-reference="dispatch://${world.issue}"]`, {
-                  hasText: ISSUE_TITLE,
-                }),
+                .locator(
+                  `a[data-row-reference="dispatch://${world.issue}"][aria-label=${JSON.stringify(issueName)}]`
+                ),
             }),
           page.locator("[data-dashboard]")
         ),
@@ -1286,7 +1298,7 @@ export function landingsOf(world: World): Landing[] {
       // The outline reader's page opened on its children, an address other than its own and
       // Dashboard's (`OutlineTab`): the outline draws its rows and puts the focus on the child.
       // Its own content is the plan task's row with the issue its words cite by a dashboard URL
-      // named by its key and title: the row's words and the link are
+      // named as `issueName` says: the row's words and the link are
       // `e2e/reading-conversation.e2e.ts`'s node-row-words row's, which reads
       // `rowWords(nodeRow(page, …))` and, in it, the link a dashboard URL draws by its exact
       // name. The name comes from the outline's one names read, so the window closes only once
@@ -1294,7 +1306,7 @@ export function landingsOf(world: World): Landing[] {
       content: (page) =>
         rowWords(nodeRow(page, world.outlineTab.task)).getByRole("link", {
           exact: true,
-          name: `${world.issue} ${ISSUE_TITLE}`,
+          name: issueName,
         }),
       opens: `the plan task ${world.outlineTab.task}, naming ${world.issue} by its dashboard URL`,
       readBound: ISSUE_READ_BOUND,
