@@ -25,6 +25,7 @@ Your system prompt holds the rules on registration, one wake per turn, reading s
 - Write every comment, message and ask as `skill://dispatch-writing-specs`'s "Rules for the text" say.
 - Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
 - Fix a fault's cause where the cause is, and add no new gate, check or job for it.
+- A live production fault that no running tree's open pull request can carry waits for no slot: make its root P0 yourself, as `skill://legion-controller/references/backlog-stewardship.md#making-work-p0` says.
 
 Read `skill://legion-controller/references/session.md` for who launched you, the `legion` tool, pull-request and Dispatch API reads, and a takeover by hand.
 
