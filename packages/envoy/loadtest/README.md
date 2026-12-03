@@ -1172,6 +1172,10 @@ Run the command above from the repository root.
 `--dry-run` with a commit prints both steps and their commands without starting a stack.
 `--subscribers-commit` leaves the four subscriber routes report-only if omitted,
 empty, or not an ancestor of the tested commit. It does not change their load.
+`--duration WINDOW` (a whole number of `s`, `m` or `h`; default `30m`) sets both steps' windows.
+`read-limits-verdict` gives no verdict for a window under 30 minutes, and `server-latency.md` still
+judges each route: `c-limits`' negative control of dispatch://INFRA-7291 runs `--duration 5m`
+against a server that adds 400 ms to each node load of the references read.
 
 1. The wrapper builds Dispatch at the given commit and the listener and load generator from the
    harness checkout. It starts the stack and seeds the dated ask census and references.

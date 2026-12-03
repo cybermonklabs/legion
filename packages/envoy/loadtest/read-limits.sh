@@ -8,9 +8,10 @@ stack=$here/stack.sh
 source "$here/common.sh"
 
 usage() {
-  printf '%s\n' 'Usage: read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--dry-run]' \
-    'Run two 30-minute read steps against Dispatch built at <commit>.' \
+  printf '%s\n' 'Usage: read-limits.sh <commit> [--subscribers-commit <merge commit or empty>] [--duration <window>] [--dry-run]' \
+    'Run two read steps (30 minutes each unless --duration names another window) against Dispatch built at <commit>.' \
     'Judge subscriber routes only when <commit> includes the supplied subscriber merge.' \
+    'A window under 30 minutes gets no verdict from read-limits-verdict; server-latency still judges each route.' \
     'Use --dry-run with a commit to print the commands without starting the stack.'
 }
 
@@ -42,12 +43,18 @@ if [[ ${1:-} = --help || ${1:-} = -h ]]; then usage; exit 0; fi
 [ "$#" -gt 0 ] || { usage >&2; exit 2; }
 rev=$1
 shift
-merge_rev= dry=false
+merge_rev= dry=false duration=30m
 while [ "$#" -gt 0 ]; do
   case $1 in
     --subscribers-commit)
       [ "$#" -ge 2 ] || die "--subscribers-commit takes a commit or an empty string"
       merge_rev=$2
+      shift
+      ;;
+    --duration)
+      [ "$#" -ge 2 ] || die "--duration takes a window such as 30m or 5m"
+      [[ $2 =~ ^[1-9][0-9]*[smh]$ ]] || die "--duration takes a whole number of s, m or h, such as 30m: '$2'"
+      duration=$2
       shift
       ;;
     --dry-run) dry=true ;;
@@ -106,7 +113,7 @@ route_indexes() {
 step_args() {
   local name=$1 route_mix=$2 requests=$3 dir=$4
   step=("$here/run-step.sh" "$name" --events 0 --sessions "$sessions" --requests "$requests"
-    --duration 30m --warmup 0 --live 0 --schedule 1x:30m --route-mix "$route_mix" --readers "$readers"
+    --duration "$duration" --warmup 0 --live 0 --schedule "1x:$duration" --route-mix "$route_mix" --readers "$readers"
     --preflight "$(words "$here/read-limits.sh" --preflight "$route_mix" "$readers" "$mode")" --out "$dir")
 }
 reducer_args() {
