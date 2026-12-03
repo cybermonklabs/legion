@@ -64,9 +64,8 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
-// clientSeams is a client's test seams: hooks a test sets on one client to act at a moment of its
-// work. Only this build declares them; the production build's clientSeams is struct{}, so neither
-// the state nor a setter of it is in that build.
+// clientSeams holds the two hooks that afterInstallForTest and watchWentOnForTest run. The
+// production build's clientSeams is struct{}.
 type clientSeams struct {
 	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
 	// mu (afterInstallForTest). A test sets it to deliver a connection event in that moment.

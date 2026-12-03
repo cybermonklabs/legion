@@ -657,7 +657,7 @@ The first four act on every process serving the database, whichever one the call
 A hook's `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
 `dispatchd-test openapi` writes the hooks' own OpenAPI document beside the two public ones (Routes, below).
 
-A test hook, and a seam only a test sets, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value (`cmd/dispatch/AGENTS.md`).
+A test hook, and each `…ForTest` seam of the server's packages, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value (`cmd/dispatch/AGENTS.md`); a seam that is a plain field a test sets, such as those of the API server (`internal/dispatch/api/server.go`), is in both builds.
 Pass `-tags testhooks` to the module's test and vet commands (Tests, below).
 CI runs `go vet ./...` in envoy-go-build and the named production-build tests in envoy-go-alone without the tag.
 The untagged vet fails if a file names a tag-only symbol without the tag.
@@ -9079,7 +9079,7 @@ go vet -tags testhooks ./...
 go vet ./...
 ```
 
-Every `go test` and `go vet` of the module passes `-tags testhooks`, the tag of the test hooks and of the seams only a test sets (dispatchd-test, above), and a suite with a tag of its own joins the two (`-tags multiprocess,testhooks`).
+Every `go test` and `go vet` of the module passes `-tags testhooks`, the tag of the test hooks and of the seams that the `testhooks` files declare (dispatchd-test, above), and a suite with a tag of its own joins the two (`-tags multiprocess,testhooks`).
 The untagged `go vet ./...` vets the production build, and fails on a file that names a tag-only symbol without the tag, as CI's `envoy-go-build` job does.
 
 `internal/dispatch/api` alone takes close to `go test`'s default ten-minute package deadline (about 600 s), so it runs first and on its own, with 20 minutes, as CI's `envoy-go` job runs it (`docs/testing.md`, "Go's package deadline").

@@ -12,8 +12,8 @@ func awaitFirstConnectGate() {}
 // sockets and its close. The testhooks build's twin calls AfterSeverResetForTest's hook.
 func afterSeverReset() {}
 
-// clientSeams holds no state: the production build has no test seam on a client. The testhooks
-// build's twin holds the afterInstall and watchWentOn hooks.
+// clientSeams is empty: the production build runs neither afterInstall nor watchWentOn. The
+// testhooks build's twin holds those two hooks.
 type clientSeams struct{}
 
 // afterInstallForTest does nothing: the production build runs no hook after an install. The

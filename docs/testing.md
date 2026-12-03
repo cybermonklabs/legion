@@ -812,8 +812,8 @@ counts, or pmdoc's schema manifest, display tree version or block ID generator
 `pmdoc.SetDisplayTreeVersionForTest`, `pmdoc.SetBlockIDGenerator`), or holds a wall-clock bound
 that missed under parallel load, or writes through another package's test hook. Its first line
 says which (the rule above). Those pmdoc seams but `pmdoc.SetBlockIDGenerator` build only under
-the Go tag `testhooks`, as every test hook and every seam only a test sets in `packages/envoy`
-does, so a test file that calls one carries `//go:build testhooks`. Pass `-tags testhooks` to
+the Go tag `testhooks`, as the test hooks of `packages/envoy` and the seams its `testhooks` files
+declare do, so a test file that calls one carries `//go:build testhooks`. Pass `-tags testhooks` to
 this module's test and vet commands. CI runs `go vet ./...` in envoy-go-build and the named
 production-build tests in envoy-go-alone without the tag. A docs test that reads log lines gives each
 service it builds a logger of its own (`Deps.Logger`, which also reaches the store `New` builds,

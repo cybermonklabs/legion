@@ -562,8 +562,9 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 // dispatchd-test's own rows of the settings table (testSettingRows, which its init appends), the
 // names the production build refuses (testSettingNames) and the settings written out for the tests
 // (dispatchdTestSettingNames) are one list, in one order: the production build refuses exactly what
-// dispatchd-test takes. The table ends with those rows, so `dispatchd-test settings` prints them
-// after the rows every build reads.
+// dispatchd-test takes. A name that one list lacks fails naming it, and a list in another order
+// fails too. The table ends with those rows, so `dispatchd-test settings` prints them after the
+// rows every build reads.
 func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	t.Parallel()
 	var rows []string
@@ -576,6 +577,12 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	}
 	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "dispatchdTestSettingNames", want) {
 		t.Error(mismatch)
+	}
+	if !slices.Equal(rows, want) {
+		t.Errorf("the testhooks rows are %q, want them in dispatchdTestSettingNames' order, %q", rows, want)
+	}
+	if !slices.Equal(testSettingNames, want) {
+		t.Errorf("testSettingNames is %q, want it in dispatchdTestSettingNames' order, %q", testSettingNames, want)
 	}
 	if len(settings) < len(rows) {
 		t.Fatalf("the settings table holds %d rows, fewer than dispatchd-test's own %d", len(settings), len(rows))
