@@ -1,7 +1,5 @@
 {
-  "aud": [
-    "dispatch"
-  ],
+  "aud": ["dispatch"],
   "exp": 1796295600,
   "iat": 1796292000,
   "iss": "https://issuer.example.test",
