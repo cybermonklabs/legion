@@ -6044,14 +6044,11 @@ pass "copy resumes: after a failed multiply, copy --resume skips the clone's ran
 # runs: scrape-processes, pg-statements, run, judge-input and job-files are recorded by the fake and
 # answered, so the parts assert the order and shape of the calls cluster.sh makes, not a real run.
 
-# Reset FAKE_FAST_SLEEP at the top level before the replay-mix helpers (it is already unset here),
-# so shellcheck does not tie replay_mix_setup's own FAKE_FAST_SLEEP to an earlier test's subshell.
-unset FAKE_FAST_SLEEP
-
 # replay_mix_setup ROOT: up --database cloudsql; sets run, run_dir and base.
 replay_mix_setup() {
   reset_fake
   # The drain (70 s) and the arms' offsets (30 s) go to the real sleep otherwise.
+  # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
   export FAKE_FAST_SLEEP='70 30'
   export LOADTEST_CLUSTER_ROOT=$1
   export "${dsn_sentinel_env[@]}"
