@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"os"
 	"path"
 	"path/filepath"
@@ -324,7 +325,12 @@ type podEnv struct {
 // parse it reads every name the render references (variableReferences), and one the container does
 // not declare that this process's environment holds is UNKNOWN, since the conf parser would read the
 // operator's value for it (a name the render defines itself and the environment also holds is
-// UNKNOWN too: the scan does not read the render's scopes). A variable the container takes from a
+// UNKNOWN too: the scan does not read the render's scopes). A value the container gives that holds
+// an include (includePaths) or a variable reference (variableReferences) is UNKNOWN before it is
+// set, naming the variable, the pod and the render: nats-server's parser reads a variable's value
+// as configuration with no file around it (v2.15.1 conf/parse.go lookupVariable, 474-478), so it
+// would open the include relative to this process's working directory, outside the ConfigMap, and
+// read the variable from this process's environment. A variable the container takes from a
 // source the operator cannot read (a Secret) gets a placeholder and is returned in unresolved, with
 // its source: the parse still checks the render around it, and its digest is then not the pod's. A
 // variable the container does not declare, a parse that fails, or a value read from a file the
@@ -399,6 +405,16 @@ func parsePod(dir string, r *Render, spec natsSpec, pod string) (map[string]any,
 		}
 		set[name] = true
 		if value.known {
+			if inc, found := firstInclude(value.value); found {
+				what := "an include of " + quotedPath(inc.path)
+				if !inc.read {
+					what = "an include whose quoted path does not close"
+				}
+				return nil, "", nil, unknownf(StepPreflight, nil, "the nats container's env gives $%s, which the render %s/%s references, a value for %s that holds %s: nats-server's parser reads a variable's value as configuration, so the parse would open an include in it relative to this process's working directory, outside the ConfigMap", name, r.Namespace, r.ConfigMapName, pod, what)
+			}
+			if refs := variableReferences(value.value); len(refs) > 0 {
+				return nil, "", nil, unknownf(StepPreflight, nil, "the nats container's env gives $%s, which the render %s/%s references, a value for %s that references the variable %q: nats-server's parser reads a variable's value as configuration, so the parse would read that variable from this process's environment", name, r.Namespace, r.ConfigMapName, pod, refs[0])
+			}
 			_ = os.Setenv(name, value.value)
 			continue
 		}
@@ -460,22 +476,31 @@ func variableReferences(text string) []string {
 // checkIncludes refuses, before any file is written or parsed, a render whose files hold an
 // include whose path is not exactly a key of r.Files: a ConfigMap key holds no `/` (Kubernetes
 // validates it, and readRender refuses one that does), so conf.ParseFileWithChecks, which joins
-// an include's path to the directory of the file that holds it, opens no file but the ConfigMap's
-// own. It reads as an include every place nats-server v2.15.1's lexer could take one
-// (includePaths), in a comment or a string too, so it reads more includes than the lexer and
-// never fewer, and it refuses an include whose path it cannot read as the lexer does, a quoted one
-// whose quote does not close. It also refuses a file that includes itself, directly or through
-// other files of the ConfigMap: the parser follows includes with no check for a cycle, so one
-// would recurse until the operator's run ran out of stack.
+// an include's path to the directory of the file that holds it, opens from a file of the
+// ConfigMap no file but the ConfigMap's own. The parse also reads as configuration the value of
+// each variable it sets from the nats container's env, with no file around it, and parsePod
+// refuses a value that holds an include or a variable reference before it sets it. Between the two
+// guards the parse opens no file but the ConfigMap's own. It reads as an include every place
+// nats-server v2.15.1's lexer could take one (includePaths), in a comment or a string too, so it
+// reads more includes than the lexer and never fewer, and it refuses an include whose path it
+// cannot read as the lexer does, a quoted one whose quote does not close. It stops at the first
+// include it refuses and reads no path after it, so its scan is linear in the files' length: the
+// read of each path it admits runs no further than a key, its quotes and the blanks before it. It
+// also refuses a file that includes itself, directly or through other files of the ConfigMap: the
+// parser follows includes with no check for a cycle, so one would recurse until the operator's run
+// ran out of stack. And it refuses a file included from more than one place, counting every
+// include of every file of the ConfigMap: the parser parses a file again at each include of it
+// (v2.15.1 conf/parse.go:413-417), so files each including the next twice would double the parse
+// at each level.
 func checkIncludes(r *Render) error {
 	includes := map[string][]string{}
 	for _, name := range sortedKeys(r.Files) {
-		for _, inc := range includePaths(r.Files[name]) {
+		for inc := range includePaths(r.Files[name]) {
 			if !inc.read {
 				return unknownf(StepPreflight, nil, "the render %s/%s's %q holds an include whose quoted path does not close", r.Namespace, r.ConfigMapName, name)
 			}
 			if _, ok := r.Files[inc.path]; !ok {
-				return unknownf(StepPreflight, nil, "the render %s/%s includes %q, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, inc.path)
+				return unknownf(StepPreflight, nil, "the render %s/%s includes %s, which is not a file of the ConfigMap", r.Namespace, r.ConfigMapName, quotedPath(inc.path))
 			}
 			includes[name] = append(includes[name], inc.path)
 		}
@@ -507,6 +532,15 @@ func checkIncludes(r *Render) error {
 			return err
 		}
 	}
+	included := map[string]bool{}
+	for _, name := range sortedKeys(r.Files) {
+		for _, file := range includes[name] {
+			if included[file] {
+				return unknownf(StepPreflight, nil, "the render %s/%s includes %q from more than one place, and nats-server's parser parses a file again at each include of it", r.Namespace, r.ConfigMapName, file)
+			}
+			included[file] = true
+		}
+	}
 	return nil
 }
 
@@ -521,21 +555,49 @@ type includePath struct {
 	read bool
 }
 
-// includePaths are the paths of every include text can hold, each read as nats-server v2.15.1's
-// lexer reads one (conf/lex.go:478-583). The lexer takes for the keyword a key that
-// strings.ToLower makes include, followed by a space as unicode.IsSpace reads one; here every
-// such word counts, whatever stands before it and wherever it stands. After the keyword the lexer
-// skips blanks and tabs; a path in single or double quotes runs to the next same quote, white
-// space and newlines included, and any other to a newline, a blank, a tab, ';', '}', a single
-// quote or the end of the text.
-func includePaths(text string) []includePath {
-	var paths []includePath
-	for at, r := range text {
-		if unicode.IsSpace(r) && endsWithIncludeKeyword(text[:at]) {
-			paths = append(paths, readIncludePath(text[at:]))
+// firstInclude is the first include text holds (includePaths), and found false when it holds none.
+// It reads no path after the first.
+func firstInclude(text string) (includePath, bool) {
+	next, stop := iter.Pull(includePaths(text))
+	defer stop()
+	return next()
+}
+
+// quotedPathLimit is the most bytes of an include's path a refusal quotes: a path that is no key
+// of the ConfigMap can run to the end of its file, and the refusal names it, not prints the file.
+const quotedPathLimit = 128
+
+// quotedPath is path quoted (%q) for a refusal, cut after quotedPathLimit bytes at a rune's start,
+// with the path's length in bytes after a cut one.
+func quotedPath(path string) string {
+	if len(path) <= quotedPathLimit {
+		return fmt.Sprintf("%q", path)
+	}
+	cut := quotedPathLimit
+	for cut > 0 && !utf8.RuneStart(path[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%q… (%d bytes)", path[:cut], len(path))
+}
+
+// includePaths yields the path of every include text can hold, in the order text holds them, each
+// read as nats-server v2.15.1's lexer reads one (conf/lex.go:478-583). The lexer takes for the
+// keyword a key that strings.ToLower makes include, followed by a space as unicode.IsSpace reads
+// one; here every such word counts, whatever stands before it and wherever it stands. After the
+// keyword the lexer skips blanks and tabs; a path in single or double quotes runs to the next same
+// quote, white space and newlines included, and any other to a newline, a blank, a tab, ';', '}',
+// a single quote or the end of the text. It reads each path only once its caller has taken the
+// one before it, so a caller that stops at a path reads none after it. That stop is what bounds a
+// scan: each read runs to its path's end, so in text with a keyword before each of many spaces no
+// path ends at, every read runs to the end of the text.
+func includePaths(text string) iter.Seq[includePath] {
+	return func(yield func(includePath) bool) {
+		for at, r := range text {
+			if unicode.IsSpace(r) && endsWithIncludeKeyword(text[:at]) && !yield(readIncludePath(text[at:])) {
+				return
+			}
 		}
 	}
-	return paths
 }
 
 // endsWithIncludeKeyword reports whether before ends in as many characters as includeKeyword has

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
@@ -510,7 +512,13 @@ func TestHoldARenderVariableTheContainerDoesNotDeclareIsUnknown(t *testing.T) {
 // lexer reads whole to its closing quote and whose `..` the parse's filepath.Join cleans; the
 // keyword in a case strings.ToLower folds to include, as the lexer reads it; and an include in an
 // included file. A file x beside the render's temp dir holds invalid syntax, so a parse that opened
-// it would fail on it rather than on the include. The controls: the production render's
+// it would fail on it rather than on the include. A file included from more than one place, which
+// the parser parses again at each include, is refused before any file is written, naming it, and a
+// megabyte of `include` and a no-break space, whose every keyword is followed by a path that is no
+// key, is refused within a second. A nats container env value the parse would set is refused,
+// naming the variable, the pod and the render, when it holds an include, which the parse would open
+// relative to the reading process's working directory, or a variable reference, which the parse
+// would read from the reading process's environment. The controls: the production render's
 // `include auth.conf;`, and the same include quoted either way, are admitted.
 func TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
@@ -582,4 +590,75 @@ func TestHoldRenderRefusesOutsideIncludesBeforeReadingAnyFile(t *testing.T) {
 			require.NoError(t, err, "%s", directive)
 		}
 	})
+
+	// A file the parser reaches by more than one include is parsed again at each, so files each
+	// including the next twice double the parse at each level: refused before any file is written,
+	// whether the two includes are in one file or in two.
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"a file included twice from one file", map[string]string{
+			"nats.conf": strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  include auth.conf;", 1), "auth.conf": authConf,
+		}},
+		{"a file included from two files", map[string]string{
+			"nats.conf": strings.Replace(natsConf, "include auth.conf;", "include auth.conf;\n  include extra.conf;", 1), "auth.conf": authConf,
+			"extra.conf": "include auth.conf;\n",
+		}},
+	} {
+		t.Run("refused before any file is read: "+c.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
+			configMap := holdtest.RenderConfigMap(natsConf, authConf)
+			configMap.Data = c.files
+			hub, _ := renderHub(configMap, chartStatefulSet(renderImage, holdtest.ChartEnv(3)))
+			_, err := Precondition(t.Context(), hub)
+			requireUnknown(t, err, StepPreflight, `the render envoy/envoy-nats-config includes "auth.conf" from more than one place`)
+		})
+	}
+
+	t.Run("a megabyte of include keywords is refused within a second, quoting at most 128 bytes of the path", func(t *testing.T) {
+		const bound = time.Second
+		t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "does-not-exist"))
+		keywords := strings.Repeat("include\u00a0", (1<<20)/len("include\u00a0")) + "x"
+		start := time.Now()
+		_, err := precondition(t, natsConf, authConf+"\n"+keywords)
+		elapsed := time.Since(start)
+		t.Logf("refused %d bytes of include keywords in %v", len(keywords), elapsed)
+		var unknown *Unknown
+		if !errors.As(err, &unknown) || unknown.Step != StepPreflight || !strings.Contains(unknown.Error(), "which is not a file of the ConfigMap") {
+			text := fmt.Sprint(err)
+			t.Fatalf("want an UNKNOWN of %s refusing an include that is no file of the ConfigMap, got %.300q", StepPreflight, text)
+		}
+		if elapsed >= bound {
+			t.Fatalf("refusing %d bytes of include keywords took %v, want under %v", len(keywords), elapsed, bound)
+		}
+		require.Less(t, len(unknown.Error()), 1024, "the refusal quotes the whole path")
+		require.Contains(t, unknown.Error(), fmt.Sprintf("(%d bytes)", len(keywords)-len("include")), "the refusal names the cut path's length")
+	})
+
+	// nats-server's parser reads a variable's value as configuration, with no file around it
+	// (v2.15.1 conf/parse.go lookupVariable, 474-478): an include in it is opened relative to the
+	// reading process's working directory, and a variable it references read from that process's
+	// environment. The test runs in a directory beside outside.conf, which holds invalid syntax, so a
+	// parse that opened it would fail on it, with $HOME set, so a parse that read it would pass.
+	for _, c := range []struct{ name, value, want string }{
+		{"an include", "n\ninclude ../outside.conf", `holds an include of "../outside.conf"`},
+		{"a variable reference", "$HOME", `references the variable "HOME"`},
+	} {
+		t.Run("a nats container env value holding "+c.name+" is refused before it is set", func(t *testing.T) {
+			t.Setenv("HOME", "/home/operator")
+			scratch := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(scratch, "outside.conf"), []byte("canary: \"unterminated\n"), 0o600))
+			cwd := filepath.Join(scratch, "cwd")
+			require.NoError(t, os.Mkdir(cwd, 0o700))
+			t.Chdir(cwd)
+			env := holdtest.ChartEnv(3)
+			i := slices.IndexFunc(env, func(e corev1.EnvVar) bool { return e.Name == "SERVER_NAME" })
+			require.GreaterOrEqual(t, i, 0, "the chart's env declares SERVER_NAME")
+			env[i].Value = c.value
+			hub, _ := renderHub(holdtest.RenderConfigMap(natsConf, authConf), chartStatefulSet(renderImage, env))
+			_, err := Precondition(t.Context(), hub)
+			requireUnknown(t, err, StepPreflight, "$SERVER_NAME", holdtest.Pod(0), "envoy/envoy-nats-config", c.want)
+		})
+	}
 }
