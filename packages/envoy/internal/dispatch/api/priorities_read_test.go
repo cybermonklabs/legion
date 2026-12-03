@@ -79,11 +79,13 @@ func TestPrioritiesRead(t *testing.T) {
 	seedPriorityIssue(t, handler, "CORE", "Queue groundwork", "todo", queueRoot, nil)
 
 	// Two priorities whose work is finished: one whose newest member event is eight days old,
-	// which is outside the seven-day window, against one six days old, which is inside it.
+	// which is outside the seven-day window, against one six days old, which is inside it. Both
+	// ages are taken off the database's clock, the one the window is drawn from (now()).
 	staleWork := seedPriorityIssue(t, handler, "CORE", "Old finished work", "done", "", []string{"hold-the-line"})
 	recentWork := seedPriorityIssue(t, handler, "OPS", "Recent finished work", "done", "", []string{"keep-the-lights-on"})
-	eightDaysAgo := time.Now().UTC().Add(-8 * 24 * time.Hour)
-	sixDaysAgo := time.Now().UTC().Add(-6 * 24 * time.Hour)
+	agedFrom := databaseNow(t, database.Pool).UTC()
+	eightDaysAgo := agedFrom.Add(-8 * 24 * time.Hour)
+	sixDaysAgo := agedFrom.Add(-6 * 24 * time.Hour)
 	ageSeededIssue(t, database, staleWork, eightDaysAgo)
 	ageSeededIssue(t, database, recentWork, sixDaysAgo)
 
@@ -92,6 +94,9 @@ func TestPrioritiesRead(t *testing.T) {
 	// one only inherits the priority and one restates it, and neither is a fault, since the
 	// issue above them carries it already. The priority's own work still counts both.
 	backlogOwn := seedPriorityIssue(t, handler, "CORE", "Backlog work", "todo", "", []string{"pace-the-work"})
+	// The move's event is stamped by the database (now()), so its moment is read against the
+	// database's clock before the move and after it.
+	movedFrom := databaseNow(t, database.Pool)
 	moveTestIssue(t, handler, backlogOwn, "backlog", "bob")
 	inheritedOnly := seedPriorityIssue(t, handler, "CORE", "In backlog under its parent's priority alone", "todo", backlogOwn, nil)
 	moveTestIssue(t, handler, inheritedOnly, "backlog", "bob")
@@ -240,8 +245,9 @@ func TestPrioritiesRead(t *testing.T) {
 		t.Fatalf("%s was moved at %v by %v, want the moment and the person the events record",
 			backlogOwn, own.MovedAt, own.MovedBy)
 	}
-	if own.MovedAt.After(time.Now().UTC().Add(time.Minute)) || own.MovedAt.Before(eightDaysAgo) {
-		t.Fatalf("%s says it was moved at %v, want the moment of the write this test made", backlogOwn, own.MovedAt)
+	if movedBy := databaseNow(t, database.Pool); own.MovedAt.Before(movedFrom) || own.MovedAt.After(movedBy) {
+		t.Fatalf("%s says it was moved at %v, want the moment of the write this test made, between %v and %v on the database's clock",
+			backlogOwn, own.MovedAt, movedFrom, movedBy)
 	}
 	assertNoReason(t, handler)
 
@@ -538,9 +544,10 @@ func ageSeededIssue(t *testing.T, database *store.Store, key string, at time.Tim
 // parked by the time each was moved, both newest first.
 func seedBulkFaults(t *testing.T, database *store.Store, priority string) (unplaced, parked []string) {
 	t.Helper()
-	// An hour back, one minute apart, so every bulk row is older than the issues the test
-	// writes through the routes and no two share a moment.
-	base := time.Now().UTC().Add(-time.Hour)
+	// An hour back on the database's clock, the one that stamps the issues the test writes
+	// through the routes, one minute apart, so every bulk row is older than those issues and no
+	// two share a moment.
+	base := databaseNow(t, database.Pool).UTC().Add(-time.Hour)
 	inFlight := priorityInFlightStatuses
 	issues := make([][]any, 0, 2*bulkFaultRows)
 	events := make([][]any, 0, bulkFaultRows)
