@@ -267,13 +267,15 @@ If Pi closes the relay before handing an accepted plain Send or Aside to the hos
 from the original session. The message can still appear as a card when that session resumes,
 without a second accept.
 
-If a confirmed `!` returns within 60 seconds of confirmation on the host clock, the session
-runs it once. The command waits for an earlier shell without blocking cards or turns. If it
-returns too late, the reply says that the command did not run.
+If a confirmed `!` loses its relay and returns before 60 seconds from confirmation on the host
+clock, Pi runs it once. Waiting for an earlier shell does not block cards or turns. If it has
+not returned at the deadline and Pi is still running, the original session replies that the
+command did not run. A later return neither runs it nor posts another reply.
 
-Pi refuses an unstarted `/` on return. It also refuses a command candidate on return if the
-recipient check stopped its first accept POST. When a `!` accept answers after the host has
-left, Pi replies that it did not run and never runs it on return. A host without
+When the relay closes before a confirmed `/` reaches the host, the original session replies
+that it did not run, without waiting for the host or redelivery. Pi still refuses a command on
+return if the recipient check stopped its first accept POST. When a `!` accept answers after
+the host has left, Pi replies that it did not run and never runs it on return. A host without
 `sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
 
 If Pi stops during or after shell launch without delivering a result, it does not run the

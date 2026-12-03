@@ -1546,14 +1546,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // (`offWorker`, the shell and typed-input runners), and the pass leaves a held session in
   // `leftSessions` for a later pass, which forgets it once nothing holds it.
   const heldSessions = new Map<string, number>();
-  const underWay = async <T>(session: string, call: () => Promise<T>): Promise<T> => {
+  const holdSession = (session: string): void => {
     heldSessions.set(session, (heldSessions.get(session) ?? 0) + 1);
+  };
+  const releaseSession = (session: string): void => {
+    const remaining = (heldSessions.get(session) ?? 1) - 1;
+    if (remaining > 0) heldSessions.set(session, remaining);
+    else heldSessions.delete(session);
+  };
+  const underWay = async <T>(session: string, call: () => Promise<T>): Promise<T> => {
+    holdSession(session);
     try {
       return await call();
     } finally {
-      const remaining = (heldSessions.get(session) ?? 1) - 1;
-      if (remaining > 0) heldSessions.set(session, remaining);
-      else heldSessions.delete(session);
+      releaseSession(session);
     }
   };
 
@@ -1884,18 +1890,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // A session switch can return the frame after the shell exits but before Dispatch confirms the
-  // reply. Keep the answer in flight by session and attempt so the returned frame can wait for it.
+  type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+  interface PendingCommandHandoff {
+    readonly receipt: PendingCommand;
+    readonly delivery: DispatchDelivery;
+    readonly kind: "shell" | "slash";
+    answer?: Promise<boolean>;
+  }
+
+  // A returned frame can join its attempt's reply even when it arrives on a different relay.
   const answeringCommands = new Map<string, Promise<true>>();
   const commandAnswerKey = (address: CommandAddress): string =>
     `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
-  const answerCommand = (address: CommandAddress, post: () => Promise<void>): Promise<true> => {
+  const answerCommand = (
+    address: CommandAddress,
+    post: () => Promise<void>,
+    privateReceipt = false
+  ): Promise<true> => {
     const key = commandAnswerKey(address);
-    const answer = underWay<true>(address.session_id, async () => {
+    const existing = answeringCommands.get(key);
+    if (existing !== undefined) return existing;
+    const { promise, resolve, reject } = Promise.withResolvers<true>();
+    answeringCommands.set(key, promise);
+    void underWay(address.session_id, async () => {
       // Without a follow-up, Dispatch returns the stored first reply if it already has one.
       await post();
       try {
-        markCommand(address, "answered");
+        markCommand(address, "answered", privateReceipt);
       } catch (error) {
         logger.warn("envoy: Dispatch answered a command but Pi could not record its receipt", {
           attempt: address.attempt,
@@ -1903,41 +1924,122 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           messageID: address.message_id,
         });
       }
-      return true;
-    }).finally(() => answeringCommands.delete(key));
-    answeringCommands.set(key, answer);
-    return answer;
+    }).then(
+      () => {
+        answeringCommands.delete(key);
+        resolve(true);
+      },
+      (error: unknown) => {
+        answeringCommands.delete(key);
+        reject(error);
+      }
+    );
+    return promise;
   };
 
-  const pendingShellExpired = (receipt: Extract<CommandReceipt, { state: "pending" }>): boolean =>
-    Date.now() - receipt.confirmed_at_ms > PENDING_SHELL_MAX_AGE_MS;
+  const refusePendingCommand = (
+    delivery: DispatchDelivery,
+    receipt: PendingCommand,
+    state: "refuse" | "shell-too-late"
+  ): Promise<true> =>
+    answerCommand(
+      receipt,
+      async () => {
+        // A failed reply can be retried; the command cannot become runnable again.
+        markCommand(receipt, state);
+        if (state === "shell-too-late") {
+          typedPictures.withdraw(receipt.message_id);
+          await postTypedInputReply(delivery, receipt.session_id, SHELL_COMMAND_LATE_REPLY);
+        } else {
+          await postDispatchReply(delivery, { body: MOVED_COMMAND_REFUSAL }, receipt.session_id);
+        }
+      },
+      true
+    );
+
+  const returnedCommandReplies = new Set<Promise<void>>();
+  const replyToReturnedCommand = (
+    { delivery, receipt }: PendingCommandHandoff,
+    state: "refuse" | "shell-too-late"
+  ): void => {
+    const reply = refusePendingCommand(delivery, receipt, state)
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          logger.warn("envoy: could not reply to a command returned by a closed relay", {
+            attempt: receipt.attempt,
+            error: messageFor(error),
+            messageID: receipt.message_id,
+          });
+        }
+      )
+      .finally(() => returnedCommandReplies.delete(reply));
+    returnedCommandReplies.add(reply);
+  };
+
+  const returnedShells = new Map<
+    string,
+    { readonly receipt: PendingCommand; readonly timer: NodeJS.Timeout }
+  >();
+  const pendingShellTimeLeft = (receipt: PendingCommand): number =>
+    receipt.confirmed_at_ms + PENDING_SHELL_MAX_AGE_MS - Date.now();
+  const cancelReturnedShell = (key: string): void => {
+    const returned = returnedShells.get(key);
+    if (returned === undefined) return;
+    returnedShells.delete(key);
+    clearTimeout(returned.timer);
+    releaseSession(returned.receipt.session_id);
+  };
+  const returnPendingCommand = (owner: Relay, key: string): void => {
+    const command = owner.pendingCommands.get(key);
+    if (command === undefined) return;
+    owner.pendingCommands.delete(key);
+    if (command.kind === "slash") {
+      replyToReturnedCommand(command, "refuse");
+      return;
+    }
+    if (shuttingDown) return;
+    const scoped = commandAnswerKey(command.receipt);
+    const remaining = pendingShellTimeLeft(command.receipt);
+    if (remaining <= 0) {
+      replyToReturnedCommand(command, "shell-too-late");
+      return;
+    }
+    // Keep the accepting session's credential until the command returns or its reply starts.
+    holdSession(command.receipt.session_id);
+    const timer = setTimeout(
+      () => {
+        replyToReturnedCommand(command, "shell-too-late");
+        cancelReturnedShell(scoped);
+      },
+      Math.min(remaining, PENDING_SHELL_MAX_AGE_MS)
+    );
+    timer.unref();
+    returnedShells.set(scoped, { receipt: command.receipt, timer });
+  };
 
   // Wait outside the ordered host handoff. Another copy of this attempt may start or finish
   // while we wait, or the host may leave and return on a different relay.
   const resumeShellCommandTurn = async (
     delivery: DispatchDelivery,
     owner: Relay,
-    receipt: Extract<CommandReceipt, { state: "pending" }>,
+    receipt: PendingCommand,
     command: string
   ): Promise<boolean> => {
     const key = handledAttemptKey(receipt.message_id, receipt.attempt);
     const scoped = commandAnswerKey(receipt);
-    const expired = pendingShellExpired(receipt);
     while (relayOpen(owner)) {
       const answering = answeringCommands.get(scoped);
       if (answering !== undefined) return answering;
       const current = dispatchCommands.get(key);
       if (current?.state === "answered") return true;
       if (current?.state !== "pending") return false;
-      if (expired) {
-        typedPictures.withdraw(current.message_id);
-        return answerCommand(current, async () => {
-          markCommand(current, "shell-too-late");
-          await postTypedInputReply(delivery, owner.sessionID, SHELL_COMMAND_LATE_REPLY);
-        });
-      }
+      if (!owner.pendingCommands.has(key)) return false;
       const running = runningShellCommands.get(owner.sessionID);
-      if (running === undefined) return runShellCommandTurn(delivery, owner, current, command);
+      if (running === undefined) {
+        owner.pendingCommands.delete(key);
+        return runShellCommandTurn(delivery, owner, current, command);
+      }
       await running.finished;
     }
     return false;
@@ -1956,7 +2058,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const runShellCommandTurn = (
     delivery: DispatchDelivery,
     owner: Relay,
-    receipt: Extract<CommandReceipt, { state: "pending" }>,
+    receipt: PendingCommand,
     command: string
   ): Promise<true> => {
     // The host is handed nothing, so this message's pictures are released, as every other
@@ -2242,18 +2344,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
     });
 
-  const rememberCommand = (key: string, mark: CommandReceipt): void => {
-    // A relay can close before the host changes transcripts. Store a refusal by recipient
-    // so that it does not depend on which transcript the host can still write.
-    if (mark.state !== "refuse" && transcriptSessionID() === mark.session_id) {
+  const rememberCommand = (key: string, mark: CommandReceipt, privateReceipt = false): void => {
+    const transcriptOpen = transcriptSessionID() === mark.session_id;
+    // A relay can close before the host changes transcripts. Keep moved refusals and their
+    // answers together in private state, regardless of which transcript is open.
+    if (
+      mark.state === "refuse" ||
+      mark.state === "shell-too-late" ||
+      ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
+    ) {
+      const { session_id, message_id, attempt, state } = mark;
+      if (transcriptOpen && state === "answered") dispatchCommands.set(key, mark);
+      recordLateCommandReceipt(process.env, { session_id, message_id, attempt, state });
+      if (transcriptOpen && state !== "answered") dispatchCommands.set(key, mark);
+    } else if (transcriptOpen) {
       // A failed pending write must not expose the command as a card on retry. Once Dispatch
       // confirms an answer, an unsuccessful transcript write cannot undo it.
       if (mark.state === "pending" || mark.state === "answered") dispatchCommands.set(key, mark);
       pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
       if (mark.state !== "pending" && mark.state !== "answered") dispatchCommands.set(key, mark);
-    } else if (mark.state === "refuse" || mark.state === "spent" || mark.state === "answered") {
-      const { session_id, message_id, attempt, state } = mark;
-      recordLateCommandReceipt(process.env, { session_id, message_id, attempt, state });
     } else {
       throw new Error("the command's transcript is no longer open");
     }
@@ -2261,14 +2370,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const markCommand = (
     { session_id, message_id, attempt }: CommandAddress,
-    state: Exclude<CommandReceipt["state"], "pending">
+    state: Exclude<CommandReceipt["state"], "pending">,
+    privateReceipt = false
   ): void => {
-    rememberCommand(handledAttemptKey(message_id, attempt), {
-      session_id,
-      message_id,
-      attempt,
-      state,
-    });
+    rememberCommand(
+      handledAttemptKey(message_id, attempt),
+      { session_id, message_id, attempt, state },
+      privateReceipt
+    );
   };
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
@@ -2378,17 +2487,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
 
     if (relayOpen(owner)) {
-      // Record only the body and mode Dispatch confirmed, before releasing the accept queue.
-      // The receipt survives if an earlier handoff is still waiting when this relay closes.
-      rememberCommand(key, {
+      // Install the close action before flushing the pending receipt. Closing does not wait
+      // for that flush or for any earlier host write.
+      const receipt: PendingCommand = {
         ...address,
         state: "pending",
         body: turn.body,
         confirmed_at_ms: Date.now(),
         mode: turn.mode,
-      });
-      // A fresh host may still have no session file on disk while the earlier card is held.
-      await activeSessionContext?.sessionManager.ensureOnDisk();
+      };
+      owner.pendingCommands.set(key, { receipt, delivery, kind });
+      rememberCommand(key, receipt);
     } else {
       // The accept was still out when this relay closed. That command cannot run on return.
       markCommand(address, "refuse");
@@ -2487,7 +2596,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const inFlight = acceptingDispatchAttempts.get(scoped);
         if (inFlight !== undefined) await inFlight;
         if (relayOpen(owner)) {
-          resumedCommand = dispatchCommands.get(key);
+          resumedCommand = dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
           if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
             // A refusal or answer recorded after a switch may not be in the transcript.
             const late = readLateCommandReceipt(process.env, address);
@@ -2504,6 +2613,26 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             } finally {
               acceptingDispatchAttempts.delete(scoped);
             }
+            // Flush only for the original handoff. A returned copy can use the close
+            // disposition without waiting for the former relay's session file to be written.
+            if (relayOpen(owner) && owner.pendingCommands.has(key)) {
+              await activeSessionContext?.sessionManager.ensureOnDisk();
+            }
+          } else if (
+            resumedCommand.state === "pending" &&
+            commandKind(resumedCommand.body) === "shell" &&
+            !owner.pendingCommands.has(key) &&
+            pendingShellTimeLeft(resumedCommand) > 0
+          ) {
+            // A timely return owns the command now, even if the host handoff or shell slot is
+            // still busy. A later move uses the same receipt and its original confirmation time.
+            owner.pendingCommands.set(key, {
+              receipt: resumedCommand,
+              delivery: rendered.delivery,
+              kind: "shell",
+            });
+            dispatchCommands.set(key, resumedCommand);
+            cancelReturnedShell(scoped);
           }
         }
       }
@@ -2723,6 +2852,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         commandKey === undefined ? undefined : (dispatchCommands.get(commandKey) ?? resumedCommand);
       if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
         if (!relayOpen(owner)) {
+          returnPendingCommand(owner, commandKey);
           owner.waitingHandoffs.delete(held);
           goBack();
           return;
@@ -2749,34 +2879,45 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           reply = SHELL_COMMAND_LATE_REPLY;
         } else if (command.state === "shell-refused") {
           reply = "The shell command was not run.";
-        } else if (
-          command.state === "refuse" ||
-          (resumedCommand !== undefined && pendingKind !== "shell")
-        ) {
+        } else if (command.state === "refuse") {
           reply = MOVED_COMMAND_REFUSAL;
         }
         if (reply !== undefined) {
           const body = reply;
-          finishCommand(answerCommand(command, () => postDispatchReply(direct, { body }, session)));
+          finishCommand(
+            answerCommand(
+              command,
+              () => postDispatchReply(direct, { body }, session),
+              command.state === "refuse" || command.state === "shell-too-late"
+            )
+          );
           return;
         }
         if (command.state === "pending" && pendingKind === "shell") {
           const shell = shellCommandFrom(command.body);
           if (shell === undefined) throw new Error("a pending shell command has no command text");
           if (envelope !== undefined) noteInbox(envelope);
+          const pending = owner.pendingCommands.get(commandKey);
+          if (pending === undefined) {
+            const answer = refusePendingCommand(direct, command, "shell-too-late");
+            cancelReturnedShell(commandAnswerKey(command));
+            finishCommand(answer);
+            return;
+          }
           if (resumedCommand === undefined) {
+            owner.pendingCommands.delete(commandKey);
             finishCommand(runShellCommandTurn(direct, owner, command, shell));
           } else {
-            // Copies on this relay share the age check and the wait for a free shell slot.
-            let answer = owner.waitingShells.get(commandKey);
-            if (answer === undefined) {
-              answer = underWay(session, () =>
-                resumeShellCommandTurn(direct, owner, command, shell)
-              ).finally(() => owner.waitingShells.delete(commandKey));
-              owner.waitingShells.set(commandKey, answer);
-            }
-            finishCommand(answer);
+            // Copies on this relay share the wait for a free shell slot.
+            pending.answer ??= underWay(session, () =>
+              resumeShellCommandTurn(direct, owner, command, shell)
+            );
+            finishCommand(pending.answer);
           }
+          return;
+        }
+        if (command.state === "pending" && resumedCommand !== undefined) {
+          finishCommand(refusePendingCommand(direct, command, "refuse"));
           return;
         }
       }
@@ -2933,12 +3074,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
           if (delivery === undefined || !open) {
+            if (commandKey !== undefined) returnPendingCommand(owner, commandKey);
             returnSend?.();
             goBack();
             return;
           }
           // Record the slash handoff before calling the host so a replay cannot run it again.
-          if (command?.state === "pending") markCommand(command, "spent");
+          if (commandKey !== undefined && command?.state === "pending") {
+            owner.pendingCommands.delete(commandKey);
+            markCommand(command, "spent");
+          }
           if (sendUserInput === undefined) {
             // Without typed input, refuse a slash command. Other text goes to the model.
             const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
@@ -3300,7 +3445,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Claims awaiting handoff or a command reply. Live BTWs and confirmed plain turns have
     // callbacks to reply when returned. Closure releases claims so the next relay can take them.
     readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
-    readonly waitingShells: Map<string, Promise<boolean>>;
+    readonly pendingCommands: Map<string, PendingCommandHandoff>;
     subscription: InboundSubscription | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
      *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
@@ -3403,7 +3548,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       delivery,
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
-      waitingShells: new Map(),
+      pendingCommands: new Map(),
       subscription: undefined,
       missing: undefined,
     };
@@ -3476,6 +3621,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (owner === undefined) return;
     relay = undefined;
     if (shuttingDown) stoppedRelay = owner;
+    for (const key of owner.pendingCommands.keys()) returnPendingCommand(owner, key);
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
       claim.release();
@@ -5855,6 +6001,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // with what it printed never answered. Every one of them: this process serves one session
     // at a time, and a command of the session the host left runs on until it is killed here. A
     // `!` that arrives from here on is refused saying so (`runShellCommandTurn`).
+    for (const key of returnedShells.keys()) cancelReturnedShell(key);
     for (const running of runningShellCommands.values()) running.stop();
     // The instance stays on the role-claim bridge, stopped, after this stop too: a claim or a
     // role-bound notice subscription the bridge routes to this session from here on is refused
@@ -5928,7 +6075,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // An accept still in flight can discover another accepted message to answer. Give the
       // replies the same deadline as deregistration without waiting for any host handoff.
       const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
-        Promise.allSettled([...movedSendReplies, ...movedBtwReplies.values()])
+        Promise.allSettled([
+          ...movedSendReplies,
+          ...movedBtwReplies.values(),
+          ...returnedCommandReplies,
+        ])
       );
       await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
     } finally {

@@ -30,24 +30,24 @@ For a supported `!` or `/` command, the relay records a private receipt before i
 The pending receipt names the session, message and attempt. It stores Dispatch's confirmed body and mode, and the host time when Dispatch answered.
 Only the addressed session restores the receipt, even if a fork copied its history.
 If the recipient check stops the first accept POST, Pi records only a refusal for a command candidate and replies on redelivery.
-Pi compares the receipt's confirmation time with the host clock when the pending `!` returns.
-An older pending `!` gets one reply that says it did not run because the session resumed too late.
-Pi records the refusal before sending the reply so it can send the same reply on redelivery.
-A `!` that returns within 60 seconds waits for any earlier shell without blocking handoff.
+Closing the relay for a pending `!` starts a timer for the remainder of the 60 seconds after Dispatch confirmed it.
+If the command has not returned at the deadline and Pi is still running, Pi replies as the original session that it did not run. The timer holds that session's credential until the reply starts or the command returns.
+A frame that returns before the deadline cancels the timer and waits for any earlier shell without blocking handoff or aging out.
+If that relay also closes before launch, Pi uses the original confirmation time again. Shutdown cancels the timers.
 Before launch, Pi checks that the relay still belongs to the open recipient and that its shell slot is free.
 Pi reads the working directory only after the relay check.
-A pending `/` gets one reply that says it did not run.
+Closing the relay for a pending `/` posts one moved refusal as the original session, without waiting for the receipt flush, earlier host work, or redelivery.
 Pi writes a receipt before launching the shell so that a stop at launch cannot cause a repeat.
 A second receipt records when the shell process starts.
-On redelivery, Pi waits for any live reply for that attempt.
+On redelivery, Pi waits for any live reply for that attempt without blocking later handoffs.
 If the result is unknown, Pi tells the person what the receipt proves and that it did not run the command again.
 Dispatch returns the first stored reply rather than adding another.
 Pi settles the shell frame or returned slash refusal only after Dispatch confirms its reply.
 If a reply fails, Pi returns the frame to the listener so it can try again.
 A shell accept that answers after the host leaves gets a “not run” reply.
 Confirmed commands and commands refused by the recipient check do not return as raw lines. A host without typed input treats `!` as ordinary text.
-Pi stores a refusal without a pending command receipt in the recipient's private state directory, without command text.
-A relay can close before the host changes transcripts, so this write does not depend on which transcript is open.
+Pi records a moved slash refusal or shell expiration in the recipient's private state before posting the reply. A failed post leaves the refusal available for retry, never for execution.
+Once Dispatch confirms, the answered marker there lets a later return settle without posting again. Neither marker contains command text or requires the recipient's transcript to be open.
 Pi also records spent and answered markers there if the recipient's transcript is closed.
 
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.

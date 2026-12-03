@@ -53,11 +53,13 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
-const lateReceipt = markedReceipt.extend({ state: z.enum(["refuse", "spent", "answered"]) });
+const lateReceipt = markedReceipt.extend({
+  state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
+});
 
-// Refusals go to the addressed session's private state even if its transcript is still open.
-// Pi also writes spent and answered markers here if their transcript is closed. These markers
-// cannot authorize execution and never hold command text.
+// Moved or expired commands and their answers go to the addressed session's private state,
+// even if its transcript is open. Pi also writes spent and answered markers here when their
+// transcript is closed. These markers cannot authorize execution and never hold command text.
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");

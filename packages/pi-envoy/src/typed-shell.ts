@@ -466,4 +466,4 @@ export function shellCommandMovedReport(line: string): string {
 }
 
 export const SHELL_COMMAND_LATE_REPLY =
-  "The command was not run: this session resumed too late to run it.";
+  "The command was not run: it did not return to this session before the 60-second deadline.";
