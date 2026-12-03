@@ -74,18 +74,17 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		if err != nil {
 			return err
 		}
-		if issue != nil && token == "" {
-			project, err := claim.ProjectToken(issue.Project)
-			if err != nil {
-				return err
-			}
-			if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
-				return err
-			}
-		}
 		if issue != nil {
-			_, agent, _ := token.Cut()
-			if step, ok := issue.StepOfAgent(agent); ok && step.Role == start.Role && step.Phase == start.Phase {
+			if token == "" {
+				project, err := claim.ProjectToken(issue.Project)
+				if err != nil {
+					return err
+				}
+				if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
+					return err
+				}
+			}
+			if step, ok := issue.StepOfAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
 				id = step.Task
 			}
 		}
