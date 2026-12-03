@@ -28,6 +28,7 @@ import {
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { storedMessages } from "./stored-messages";
+import type { AgentHistoryView } from "./useAgentStream";
 
 /** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
  *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
@@ -82,6 +83,7 @@ export function AgentRuntimeThread({
   conversation,
   empty,
   front,
+  history,
   modes,
   notice,
   onPickMode,
@@ -103,6 +105,7 @@ export function AgentRuntimeThread({
   /** Whether this is the view the person is looking at; the transcript's own scrolling reads
    *  it (`AgentThread`). */
   front: boolean;
+  history: AgentHistoryView;
   /** The delivery modes this session takes, which the `/` list offers beside its commands. */
   modes: readonly MessageDeliveryMode[];
   /** The line above a transcript that holds turns while the session is silent, by the relay's
@@ -119,8 +122,7 @@ export function AgentRuntimeThread({
    *  acts on them. */
   sends: SessionSends;
   placeholder: string;
-  /** Bumped once per rebuild of the whole transcript from the session's replay
-   *  (`useAgentStream`'s `replays`). */
+  /** Bumped once per replay merged into the transcript (`useAgentStream`'s `replays`). */
   replayCount: number;
   resetKey: string;
   /** Holds the composer's Send while a model or thinking switch awaits the session. */
@@ -166,9 +168,8 @@ export function AgentRuntimeThread({
       if (takeover === "no") return message;
       taken.add(source.id);
       if (takeover === "report") reported.add(source.id);
-      // The streamed turn keeps the key the stored copy would have had, so it is one turn under
-      // one key for `useLiveFollow` whether the reader sees this frame or, after a rebuild that
-      // dropped it, the stored copy below under that same `dispatch:<id>` id.
+      // The streamed turn keeps the stored copy's key so `useLiveFollow` keeps the reader's
+      // place when a streamed turn takes over its stored copy or the stored copy appears first.
       return {
         ...message,
         metadata: dispatchMetadata({
@@ -294,15 +295,30 @@ export function AgentRuntimeThread({
     () => messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id)),
     [messages]
   );
+  const historyMessages = conversation.historyMessages;
+  const earlierIds = useMemo(() => {
+    if (historyMessages === undefined || historyMessages.size === 0) return undefined;
+    const ids = new Set<string>();
+    for (const [index, message] of messages.entries()) {
+      const key = contentIds[index];
+      if (message.id !== undefined && key !== undefined && historyMessages.has(message.id)) {
+        ids.add(key);
+      }
+    }
+    return ids;
+  }, [contentIds, historyMessages, messages]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={commands}
         contentIds={contentIds}
+        earlierIds={earlierIds}
+        earlierTurns={history.control}
         empty={empty}
         front={front}
         held={sendDisabled}
+        historyPages={history.pages}
         initialPlace={initialPlace}
         modes={modes}
         notice={notice}

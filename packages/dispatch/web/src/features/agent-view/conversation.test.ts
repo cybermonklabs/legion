@@ -18,6 +18,8 @@ import {
   dispatchTurns,
   EMPTY_CONVERSATION,
   isRenderableFrame,
+  mergeHistory,
+  mergeReplay,
   sessionCommands,
   sessionSettingsView,
   toThreadMessages,
@@ -56,6 +58,19 @@ describe("the live conversation", () => {
     expect(state.messages).toHaveLength(1);
     expect(toThreadMessages(state)[0]?.content).toEqual([{ text: "Hello there", type: "text" }]);
     expect(state.messages[0]?.streaming).toBe(false);
+  });
+
+  test("a replay keeps the last live snapshot and its sequence bound", () => {
+    const live = applyFrame(EMPTY_CONVERSATION, message(10, "a50", 50, "Last live text", false));
+    const replayed = mergeReplay(live, [
+      message(9, "a50", 50, "Stale replay", false),
+      message(11, "a60", 60, "Unseen turn", false),
+    ]);
+    const after = applyFrame(replayed, message(9, "a50", 50, "Late frame", false));
+    expect(toThreadMessages(after).map((item) => item.content)).toEqual([
+      [{ text: "Last live text", type: "text" }],
+      [{ text: "Unseen turn", type: "text" }],
+    ]);
   });
 
   test("messages are ordered by the session's own clock, not by arrival", () => {
@@ -425,6 +440,14 @@ describe("the model that produced an assistant turn", () => {
 
   test("a session whose client never reports one has nothing to show", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "first", false)]);
+    expect(currentModel(state)).toBeUndefined();
+  });
+
+  test("a fetched turn keeps its model without setting the live header's model", () => {
+    const state = mergeHistory(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "from the transcript", false, "anthropic/claude-opus-5"),
+    ]);
+    expect(state.messages[0]?.model).toBe("anthropic/claude-opus-5");
     expect(currentModel(state)).toBeUndefined();
   });
 });

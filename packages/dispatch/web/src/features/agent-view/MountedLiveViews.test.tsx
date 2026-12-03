@@ -251,7 +251,7 @@ function replay(socket: FakeLiveSocket, session: string, frames: readonly AgentS
       type: "agent",
       sub: sent.sub,
       event: "replay",
-      data: { frames, session_id: session, v: 1 },
+      data: { earlier: null, frames, session_id: session, v: 1 },
     });
   });
 }

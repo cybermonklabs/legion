@@ -60,6 +60,7 @@ import type { LivePlace } from "./live-views";
 import { type ReferenceKeys, ReferenceTriggers } from "./ReferenceTriggers";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { useLiveFollow } from "./use-live-follow";
+import type { EarlierTurns } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /**
@@ -572,9 +573,12 @@ function SlashCommands({
 export function AgentThread({
   commands,
   contentIds,
+  earlierIds,
+  earlierTurns,
   empty,
   front,
   held,
+  historyPages,
   initialPlace,
   modes,
   notice,
@@ -593,6 +597,8 @@ export function AgentThread({
   /** Every turn of the transcript, in the order it is rendered, by the key each one carries in
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
+  earlierIds?: ReadonlySet<string> | undefined;
+  earlierTurns?: EarlierTurns | undefined;
   empty: string;
   /** Whether this is the view the person is looking at. A view the shell keeps mounted behind
    *  the one in front is laid out over the page rather than in it, so its own geometry is the
@@ -601,6 +607,7 @@ export function AgentThread({
   /** Whether a model or thinking switch is pending on this session: Send is disabled, still
    *  reading "Send", until it ends, and `placeholder` is what says why. */
   held: boolean;
+  historyPages?: number | undefined;
   /** Where this session's reader was when its view last reported, which the view's entry in
    *  `live-views.ts` holds while the view sleeps, or `null` for one that was following. */
   initialPlace: LivePlace | null;
@@ -637,7 +644,9 @@ export function AgentThread({
       () => [...contentIds, ...pending.map((send) => `pending:${send.id}`)],
       [contentIds, pending]
     ),
+    earlierIds,
     front,
+    historyPages,
     initialPlace,
     onPlace,
     ownSendCount,
@@ -750,6 +759,28 @@ export function AgentThread({
             {/* One wrapper around everything the viewport scrolls: the hook's `ResizeObserver`
                 measures the viewport's first element child as the transcript's height. */}
             <div>
+              {earlierTurns?.kind === "page" ? (
+                <div className="pb-2">
+                  <p className={`text-sm ${textMutedOnCanvas}`}>Earlier turns are available.</p>
+                  <button
+                    className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+                    disabled={earlierTurns.disabled}
+                    onClick={() => void earlierTurns.load(follow.keepPlaceForPrepend)}
+                    type="button"
+                  >
+                    Load earlier turns
+                  </button>
+                  {earlierTurns.error ? (
+                    <p className={`mt-1 text-sm ${dangerText}`} role="status">
+                      Could not load earlier turns. Try again.
+                    </p>
+                  ) : null}
+                </div>
+              ) : earlierTurns?.kind === "unavailable" ? (
+                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                  This session cannot send earlier turns.
+                </p>
+              ) : null}
               <ThreadPrimitive.Empty>
                 {/* Why there is nothing here is the page's to say: a session that cannot stream
                     never fills this space, and "the next turn appears here" would be a

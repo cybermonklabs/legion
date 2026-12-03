@@ -35,6 +35,8 @@ export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context
  */
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
+  /** Messages first seen in an earlier transcript page, not in the live stream. */
+  readonly historyMessages?: ReadonlySet<string>;
   /** Tool results keyed by tool call id, which is how they find their call. */
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
   /** The slash commands the session takes from Dispatch, as its newest `commands` frame lists
@@ -208,8 +210,18 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   });
 }
 
+function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
+  return left.at === right.at ? left.id.localeCompare(right.id) : left.at - right.at;
+}
+
 export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
-  if (!isRenderableFrame(frame)) return state;
+  return isRenderableFrame(frame) ? applyRenderableFrame(state, frame) : state;
+}
+
+function applyRenderableFrame(
+  state: AgentConversation,
+  frame: AgentStreamFrame
+): AgentConversation {
   if (frame.kind === "tool-result") {
     const key = `t:${frame.result.toolCallId}`;
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
@@ -262,9 +274,7 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
     return { ...state, applied: { ...state.applied, [key]: frame.seq } };
   }
   const others = state.messages.filter((message) => message.id !== frame.message.id);
-  const messages = [...others, frame.message].sort((left, right) =>
-    left.at === right.at ? left.id.localeCompare(right.id) : left.at - right.at
-  );
+  const messages = [...others, frame.message].sort(compareMessages);
   return {
     ...state,
     applied: { ...state.applied, [key]: frame.seq },
@@ -277,6 +287,87 @@ export function applyFrames(
   frames: readonly unknown[]
 ): AgentConversation {
   return frames.reduce(applyFrame, state);
+}
+
+/** Replays add turns but do not take back a newer live frame. Sequence numbers belong
+ * to the session, including when its host process restarts. */
+export function mergeReplay(
+  state: AgentConversation,
+  frames: readonly unknown[]
+): AgentConversation {
+  const replay = applyFrames(EMPTY_CONVERSATION, frames);
+  const applied = { ...state.applied };
+  const accept = (key: string): boolean => {
+    const seq = replay.applied[key];
+    if (seq === undefined || seq <= (state.applied[key] ?? 0)) return false;
+    applied[key] = seq;
+    return true;
+  };
+  let messages = state.messages;
+  if (replay.messages.length !== 0) {
+    const byID = new Map(state.messages.map((message) => [message.id, message]));
+    for (const message of replay.messages) {
+      if (!accept(`m:${message.id}`)) continue;
+      const previous = byID.get(message.id);
+      if (previous === undefined || previous.streaming || !message.streaming) {
+        byID.set(message.id, message);
+      }
+    }
+    messages = [...byID.values()].sort(compareMessages);
+  }
+  const incomingResults = Object.entries(replay.results).filter(([id]) => accept(`t:${id}`));
+  const { context: previousContext, ...previous } = state;
+  const context = accept("context") ? replay.context : previousContext;
+  return {
+    ...previous,
+    applied,
+    commands: accept("commands") ? replay.commands : previous.commands,
+    messages,
+    results:
+      incomingResults.length === 0
+        ? previous.results
+        : { ...previous.results, ...Object.fromEntries(incomingResults) },
+    ...(context === undefined ? {} : { context }),
+    ...(replay.settings !== undefined && accept("settings") ? { settings: replay.settings } : {}),
+  };
+}
+
+/** History can fill missing messages and results, but cannot update a live snapshot or set
+ * live metadata. Its sequence numbers may come from the transcript rather than the stream. */
+export function mergeHistory(
+  state: AgentConversation,
+  frames: readonly unknown[]
+): AgentConversation {
+  const known = new Set(state.messages.map((message) => message.id));
+  let older = EMPTY_CONVERSATION;
+  for (const frame of frames) {
+    if (
+      isRenderableFrame(frame) &&
+      ((frame.kind === "message" && !known.has(frame.message.id)) ||
+        (frame.kind === "tool-result" && !Object.hasOwn(state.results, frame.result.toolCallId)))
+    ) {
+      older = applyRenderableFrame(older, frame);
+    }
+  }
+  if (older === EMPTY_CONVERSATION) return state;
+  let historyMessages = state.historyMessages;
+  if (older.messages.length !== 0) {
+    const ids = new Set(historyMessages);
+    for (const message of older.messages) ids.add(message.id);
+    historyMessages = ids;
+  }
+  return {
+    ...state,
+    ...(historyMessages === undefined ? {} : { historyMessages }),
+    messages:
+      older.messages.length === 0
+        ? state.messages
+        : [...older.messages, ...state.messages].sort(compareMessages),
+    results:
+      Object.keys(older.results).length === 0
+        ? state.results
+        : { ...state.results, ...older.results },
+  };
 }
 
 /** One content part of a message assistant-ui renders. */
@@ -332,8 +423,9 @@ export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
 
 /**
  * The model the session is currently running, for the live view's header: the most recent
- * assistant turn's own report, whatever it is. A session whose client never reports one shows
- * nothing here rather than a guess. `state.messages` is kept sorted ascending by `at`
+ * assistant turn's own live report. A fetched turn says nothing about the current model.
+ * A session whose client never reports a model shows nothing rather than a guess.
+ * `state.messages` is kept sorted ascending by `at`
  * (`applyFrame`), so walking from the end finds the newest assistant entry first;
  * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
  * `lib`.
@@ -341,7 +433,9 @@ export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
 export function currentModel(state: AgentConversation): string | undefined {
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     const message = state.messages[index];
-    if (message?.role === "assistant") return message.model;
+    if (message?.role === "assistant" && !state.historyMessages?.has(message.id)) {
+      return message.model;
+    }
   }
   return undefined;
 }

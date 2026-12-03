@@ -1,12 +1,23 @@
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
+import { api, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
 import {
   type AgentConversation,
   applyFrame,
-  applyFrames,
   EMPTY_CONVERSATION,
+  mergeHistory,
+  mergeReplay,
 } from "./conversation";
 
 /** Where the view's connection to the session stands. `not-answering` is the relay saying nobody
@@ -18,14 +29,24 @@ export type AgentStreamStatus =
   | "reconnecting"
   | "unavailable";
 
+export type EarlierTurns =
+  | { kind: "unavailable" }
+  | {
+      kind: "page";
+      disabled: boolean;
+      error: boolean;
+      load: (beforePrepend: () => void) => Promise<void>;
+    };
+
+export interface AgentHistoryView {
+  readonly control: EarlierTurns | undefined;
+  readonly pages: number;
+}
+
 export interface AgentStreamState {
   readonly conversation: AgentConversation;
   readonly status: AgentStreamStatus;
-  /** The one signal that the whole transcript was rebuilt from the session's replay, counted up
-   *  once per rebuild: the first subscription, every time the socket sends it again (a reconnect,
-   *  a rotation, Dispatch ending it), and a new session's first replay. A reader who has scrolled
-   *  back is put back on the turn they were reading when it survives the rebuild
-   *  (`use-live-follow.ts`), so this has to count every rebuild, not only a reconnect. */
+  /** Counts each replay that reaches the transcript, so the scroll hook can keep the reader's place. */
   readonly replays: number;
   /** Whether the session answers the relay on its control subject; `undefined` until it says.
    *  `false` is a session that is not answering the live view - an older plugin, one started
@@ -33,6 +54,7 @@ export interface AgentStreamState {
    *  later answer of `true`, or any frame of the session's, turns it true again without this
    *  viewer reconnecting. */
   readonly responding: boolean | undefined;
+  readonly history: AgentHistoryView;
 }
 
 /** What the view has heard on its subscription to one session. */
@@ -46,11 +68,35 @@ interface Heard {
    *  a session id that is not a UUID, a socket at its cap. Final for this session id: the socket
    *  never sends a refused view again. */
   readonly refused: boolean;
+  readonly history: History;
+}
+
+interface History {
+  readonly canProbe: boolean;
+  /** The most recent replay's position, used to recover from an unreadable cursor. */
+  readonly replayEarlier: string | null | undefined;
+  /** Next page position. Undefined is unknown; null means this view reached the start. */
+  readonly earlier: string | null | undefined;
+  readonly cursorReplay: number;
+  readonly loading: boolean;
+  readonly unavailable: boolean;
+  readonly error: boolean;
+  readonly pages: number;
 }
 
 const NOTHING_HEARD: Heard = {
   answered: false,
   conversation: EMPTY_CONVERSATION,
+  history: {
+    canProbe: false,
+    cursorReplay: 0,
+    earlier: undefined,
+    error: false,
+    loading: false,
+    pages: 0,
+    replayEarlier: undefined,
+    unavailable: false,
+  },
   refused: false,
   replays: 0,
   responding: undefined,
@@ -70,70 +116,238 @@ function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStre
   return "connecting";
 }
 
-/**
- * Watches one session's own conversation, as a subscription on the tab's live socket.
- *
- * The stream is not resumable: it carries no cursor and the server keeps no log of it, because
- * nothing about a session's conversation is stored. Each time the socket sends the subscription
- * again, the session is asked for its replay and the view rebuilds from that, which is exactly
- * what a first subscription does.
- */
+/** Neither the relay nor the query cache keeps the transcript. This mounted view merges each
+ * replay and requested page into what it has shown for the same session. */
 export function useAgentStream(sessionID: string): AgentStreamState {
   const queryClient = useQueryClient();
   const live = liveSocketFor(queryClient);
-  // The connection alone: the rest of the socket's state - the delivery pages' last change time
-  // among it - moves with every delivery delta, and none of it is this view's.
+  const scope = useMemo(() => ({ live, sessionID }), [live, sessionID]);
+  // The connection alone: none of the delivery pages' live state belongs to this view.
   const connection = useSyncExternalStore(live.onState, () => live.state().state);
-  const [heard, setHeard] = useState<Heard>(NOTHING_HEARD);
+  const [snapshot, setSnapshot] = useState<{ scope: typeof scope; heard: Heard }>();
+  const heard = snapshot?.scope === scope ? snapshot.heard : NOTHING_HEARD;
+  const { history } = heard;
+  const active = useRef<{
+    scope: typeof scope;
+    request: AbortController | undefined;
+    resubscribe: () => void;
+  }>(null);
+  const update = useCallback(
+    (change: (previous: Heard) => Heard) =>
+      setSnapshot((previous) => ({
+        scope,
+        heard: change(previous?.scope === scope ? previous.heard : NOTHING_HEARD),
+      })),
+    [scope]
+  );
 
-  useEffect(() => {
-    // A new session starts its own count: its first replay is a rebuild of this viewer's
-    // transcript as much as a reconnect's is.
-    setHeard(NOTHING_HEARD);
-    // The socket calls none of these handlers once the unsubscribe returned here has run.
-    return liveSocketFor(queryClient).subscribeAgent(sessionID, {
-      onResponder: (responder) =>
-        setHeard((previous) => ({ ...previous, answered: true, responding: responder.responding })),
-      // A rebuild from the session's own replay rather than a layer over a conversation whose
-      // newest frames may already be gone from the session's ring. The replay is the session's
-      // own JSON, which Dispatch relays unread: one without a list of frames rebuilds nothing,
-      // though it is still the session answering, and `applyFrames` drops each frame that does
-      // not check out.
-      onReplay: (replay) => {
-        if (
-          typeof replay !== "object" ||
-          replay === null ||
-          !("frames" in replay) ||
-          !Array.isArray(replay.frames)
-        ) {
-          console.error("agent view: a replay with no list of frames", replay);
-          setHeard((previous) => ({ ...previous, answered: true }));
-          return;
-        }
-        const frames: readonly unknown[] = replay.frames;
-        setHeard((previous) => ({
-          ...previous,
-          answered: true,
-          conversation: applyFrames(EMPTY_CONVERSATION, frames),
-          replays: previous.replays + 1,
-        }));
+  useLayoutEffect(() => {
+    setSnapshot((previous) => (previous?.scope === scope ? previous : undefined));
+    const stopRead = () => {
+      current.request?.abort();
+      current.request = undefined;
+    };
+    const subscribe = () =>
+      scope.live.subscribeAgent(scope.sessionID, {
+        onResponder: ({ responding }) => {
+          // The responder event precedes the replay. Only a replay can say a probe is needed.
+          stopRead();
+          update((previous) => ({
+            ...previous,
+            answered: true,
+            history: { ...previous.history, canProbe: false, loading: false },
+            responding,
+          }));
+        },
+        onReplay: (replay) => {
+          if (
+            typeof replay !== "object" ||
+            replay === null ||
+            !("frames" in replay) ||
+            !Array.isArray(replay.frames)
+          ) {
+            console.error("agent view: a replay with no list of frames", replay);
+            update((previous) => ({ ...previous, answered: true }));
+            return;
+          }
+          const frames: readonly unknown[] = replay.frames;
+          const earlier = "earlier" in replay ? replay.earlier : undefined;
+          const replayEarlier =
+            earlier === null || (typeof earlier === "string" && earlier !== "")
+              ? earlier
+              : undefined;
+          stopRead();
+          update((previous) => ({
+            ...previous,
+            answered: true,
+            conversation: mergeReplay(previous.conversation, frames),
+            history: {
+              ...previous.history,
+              canProbe: previous.responding !== false,
+              cursorReplay:
+                previous.history.earlier === undefined
+                  ? previous.replays + 1
+                  : previous.history.cursorReplay,
+              earlier:
+                previous.history.earlier === undefined ? replayEarlier : previous.history.earlier,
+              loading: false,
+              replayEarlier,
+              unavailable: replayEarlier === undefined && previous.history.unavailable,
+            },
+            replays: previous.replays + 1,
+          }));
+        },
+        onFrame: (frame) =>
+          update((previous) => ({
+            ...previous,
+            answered: true,
+            conversation: applyFrame(previous.conversation, frame),
+            responding: true,
+          })),
+        onUnavailable: () => {
+          stopRead();
+          update((previous) => ({ ...previous, refused: true }));
+        },
+      });
+    let unsubscribe: () => void;
+    const current = {
+      request: undefined as AbortController | undefined,
+      resubscribe: () => {
+        unsubscribe();
+        unsubscribe = subscribe();
       },
-      onFrame: (frame) =>
-        setHeard((previous) => ({
-          ...previous,
-          answered: true,
-          conversation: applyFrame(previous.conversation, frame),
-          // A frame is a session speaking, which is the same evidence the responder answer is.
-          responding: true,
-        })),
-      onUnavailable: () => setHeard((previous) => ({ ...previous, refused: true })),
+      scope,
+    };
+    active.current = current;
+    unsubscribe = subscribe();
+    const off = scope.live.onState(() => {
+      if (scope.live.state().state !== "reconnecting") return;
+      stopRead();
+      update((previous) => ({
+        ...previous,
+        history: { ...previous.history, canProbe: false, loading: false },
+      }));
     });
-  }, [queryClient, sessionID]);
+    return () => {
+      stopRead();
+      active.current = null;
+      off();
+      unsubscribe();
+    };
+  }, [scope, update]);
 
+  const { replays } = heard;
+  const probeReplay =
+    connection === "open" && !heard.refused && history.canProbe && history.earlier === undefined
+      ? replays
+      : null;
+  useEffect(() => {
+    const current = active.current;
+    if (probeReplay === null || current?.scope !== scope || current.request !== undefined) return;
+    const request = new AbortController();
+    current.request = request;
+    const reportSupport = (unavailable: boolean | undefined) => {
+      if (current.request !== request) return;
+      current.request = undefined;
+      if (unavailable !== undefined) {
+        update((previous) => ({ ...previous, history: { ...previous.history, unavailable } }));
+      }
+    };
+    void api
+      .getAgentStreamHistory(scope.sessionID, AGENT_STREAM_HISTORY_PROBE, request.signal)
+      .then(
+        () => reportSupport(false),
+        (error: unknown) => reportSupport(isAgentHistoryNoAnswer(error) ? true : undefined)
+      );
+  }, [probeReplay, scope, update]);
+
+  const load = async (beforePrepend: () => void) => {
+    const current = active.current;
+    const before = history.earlier;
+    if (
+      current?.scope !== scope ||
+      current.request !== undefined ||
+      connection !== "open" ||
+      heard.responding === false ||
+      heard.refused ||
+      typeof before !== "string"
+    ) {
+      return;
+    }
+    const request = new AbortController();
+    current.request = request;
+    update((previous) => ({
+      ...previous,
+      history: { ...previous.history, error: false, loading: true },
+    }));
+    try {
+      const page = await api.getAgentStreamHistory(scope.sessionID, before, request.signal);
+      if (current.request !== request) return;
+      if (
+        page?.v !== 1 ||
+        page.kind !== "history" ||
+        page.session_id !== scope.sessionID ||
+        !Array.isArray(page.frames)
+      ) {
+        throw new Error("Invalid agent history page");
+      }
+      beforePrepend();
+      update((previous) => ({
+        ...previous,
+        conversation: mergeHistory(previous.conversation, page.frames),
+        history: {
+          ...previous.history,
+          cursorReplay: previous.replays,
+          earlier: page.earlier ?? null,
+          loading: false,
+          pages: previous.history.pages + 1,
+        },
+      }));
+    } catch (error) {
+      if (current.request !== request) return;
+      const rejected = isAgentHistoryNoAnswer(error);
+      // An opaque cursor can expire when the host restarts. Use a newer replay if we have one.
+      // Otherwise ask for a replay, not another page: the next page still takes a press.
+      const fresh =
+        replays > history.cursorReplay && history.replayEarlier !== before
+          ? history.replayEarlier
+          : undefined;
+      update((previous) => ({
+        ...previous,
+        history: {
+          ...previous.history,
+          canProbe: rejected ? false : previous.history.canProbe,
+          cursorReplay: previous.replays,
+          earlier: rejected ? fresh : before,
+          error: true,
+          loading: false,
+        },
+      }));
+      if (rejected && fresh === undefined) current.resubscribe();
+    } finally {
+      if (current.request === request) current.request = undefined;
+    }
+  };
+
+  const status = streamStatus(heard, connection);
   return {
     conversation: heard.conversation,
-    replays: heard.replays,
+    history: {
+      control:
+        typeof history.earlier === "string"
+          ? {
+              disabled: connection !== "open" || status !== "live" || history.loading,
+              error: history.error,
+              kind: "page",
+              load,
+            }
+          : history.unavailable
+            ? { kind: "unavailable" }
+            : undefined,
+      pages: history.pages,
+    },
+    replays,
     responding: heard.responding,
-    status: streamStatus(heard, connection),
+    status,
   };
 }

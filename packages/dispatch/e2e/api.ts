@@ -1,5 +1,6 @@
 import {
   AGENT_STREAM_LIMITS,
+  type AgentStreamFrame,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type InboxThreadKind,
@@ -1538,12 +1539,39 @@ export function publishAgentStreamFrame(
   );
 }
 
+export function publishAgentStreamHistory(
+  sessionID: string,
+  before: string,
+  frames: readonly AgentStreamFrame[],
+  earlier?: string,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v1/agents/{session_id}/stream/_test/publish",
+    {
+      body: { earlier, frames, kind: "history", session_id: sessionID, v: 1 },
+      params: { session_id: sessionID },
+      query: { as: "history", before },
+    },
+    options
+  );
+}
+
 /** Ends every open agent viewer for a session. The page resubscribes its dropped view on the live
  * socket, which asks the session for its replay again and rebuilds the transcript: this is how a
  * test gets a second replay into a page that is already open, which a published frame alone
  * cannot do. */
 export function dropAgentStreamViewers(sessionID: string, options: ApiOptions = {}) {
   return publishAgentStreamFrame(sessionID, {}, "drop", options);
+}
+
+/** Change what the next subscription replays, then force the open viewers to resubscribe. */
+export async function rebuildThroughResubscribe(
+  sessionID: string,
+  next: Record<string, unknown>
+): Promise<void> {
+  await publishAgentStreamFrame(sessionID, next, "replay");
+  await dropAgentStreamViewers(sessionID);
 }
 
 /** A frame's own JSON beside its prose: the kind, the sequence, the version, and the message's

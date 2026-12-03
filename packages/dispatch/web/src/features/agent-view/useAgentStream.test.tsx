@@ -1,4 +1,9 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  AgentStreamFrame,
+  AgentStreamHistoryPage,
+  AgentStreamReplay,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -11,9 +16,10 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
+import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
-import { useAgentStream } from "./useAgentStream";
+import { type AgentStreamState, useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
@@ -59,17 +65,35 @@ function subscription(socket: FakeLiveSocket, session: string): string {
   return sent.sub;
 }
 
-/** Dispatch answering `session`'s subscription on `socket` with the session's replay, as it does
- *  each time the page sends the subscription. */
-function replay(socket: FakeLiveSocket, session: string): void {
+/** The replay Dispatch passes on after a subscription. */
+function replay(
+  socket: FakeLiveSocket,
+  session: string,
+  data: Partial<AgentStreamReplay> = { earlier: null }
+): void {
   act(() =>
     socket.receive({
       type: "agent",
       sub: subscription(socket, session),
       event: "replay",
-      data: { frames: [], session_id: session, v: 1 },
+      data: { frames: [], session_id: session, v: 1, ...data },
     })
   );
+}
+
+function turn(id: string, at: number, seq: number): AgentStreamFrame {
+  return {
+    kind: "message",
+    message: { at, id, parts: [{ text: id, type: "text" }], role: "user", streaming: false },
+    seq,
+    v: 1,
+  };
+}
+
+function pressEarlier(stream: AgentStreamState): Promise<void> {
+  const control = stream.history.control;
+  if (control?.kind !== "page" || control.disabled) throw new Error("no earlier turns to load");
+  return control.load(() => {});
 }
 
 /** Dispatch passing on the relay's answer to whether `session` answers on its control subject. */
@@ -87,13 +111,21 @@ function responder(socket: FakeLiveSocket, session: string, responding: boolean)
 // `replays` is what tells the transcript it was rebuilt, so it counts the first subscription's
 // replay and the one that follows each time the socket sends the subscription again - here after
 // Dispatch rotated the socket at its age, which the page answers by reopening at once.
-test("replays counts the first replay and the one after a rotation", () => {
+test("rotation counts each replay and keeps turns and metadata that the new replay omits", () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();
   act(() => first.open());
   expect(result.current.replays).toBe(0);
 
-  replay(first, PLANNER);
+  const commands = [{ name: "compact", source: "builtin" }] as const;
+  replay(first, PLANNER, {
+    earlier: null,
+    frames: [
+      turn("kept", 1, 20),
+      { commands, kind: "commands", seq: 21, v: 1 },
+      { contextWindow: 100, kind: "context", seq: 22, tokens: 50, v: 1 },
+    ],
+  });
   expect(result.current).toMatchObject({ replays: 1, status: "live" });
 
   act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
@@ -101,8 +133,17 @@ test("replays counts the first replay and the one after a rotation", () => {
   expect(second).not.toBe(first);
   act(() => second.open());
   expect(result.current.replays).toBe(1);
-  replay(second, PLANNER);
+  replay(second, PLANNER, {
+    earlier: null,
+    frames: [turn("new", 2, 23), { kind: "context-cleared", seq: 24, v: 1 }],
+  });
   expect(result.current).toMatchObject({ replays: 2, status: "live" });
+  expect(result.current.conversation.messages.map((message) => message.id)).toEqual([
+    "kept",
+    "new",
+  ]);
+  expect(result.current.conversation.commands).toEqual(commands);
+  expect(result.current.conversation.context).toBeUndefined();
 });
 
 // The hook watches the session it is given now: another id lets the old subscription go and sends
@@ -205,4 +246,106 @@ test("a change to the socket's state other than its connection re-renders nothin
   );
   expect(live.state().changedAt).toBe("2026-10-24T10:00:00Z");
   expect(renders).toBe(before);
+});
+
+test("a settled replay can probe history without treating a relay failure as an old plugin", async () => {
+  const read = spyOn(api, "getAgentStreamHistory").mockRejectedValue(
+    new ApiError(503, { code: "STREAM_UNAVAILABLE" })
+  );
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => replay(socket, PLANNER, {}));
+    expect(read).toHaveBeenCalledWith(PLANNER, "probe", expect.any(AbortSignal));
+    expect(result.current.history.control).toBeUndefined();
+    expect(result.current.status).toBe("live");
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("an expired history cursor falls back to the newer replay on the next press", async () => {
+  const read = spyOn(api, "getAgentStreamHistory")
+    .mockResolvedValueOnce({
+      earlier: "page cursor from old host",
+      frames: [turn("first page", 2, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    })
+    .mockRejectedValueOnce(new ApiError(409, { code: "AGENT_HISTORY_NO_ANSWER" }))
+    .mockResolvedValueOnce({
+      frames: [turn("start", 1, 1)],
+      kind: "history",
+      session_id: PLANNER,
+      v: 1,
+    });
+  try {
+    const { result } = renderStream(PLANNER);
+    const first = sockets.latest();
+    act(() => first.open());
+    replay(first, PLANNER, { earlier: "old host", frames: [turn("live", 3, 2)] });
+    await act(() => pressEarlier(result.current));
+
+    act(() => first.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
+    const second = sockets.latest();
+    act(() => second.open());
+    replay(second, PLANNER, { earlier: "new host" });
+    await act(() => pressEarlier(result.current));
+    expect(read.mock.calls.map((call) => call[1])).toEqual([
+      "old host",
+      "page cursor from old host",
+    ]);
+    expect(result.current.history.control).toMatchObject({ error: true, kind: "page" });
+
+    await act(() => pressEarlier(result.current));
+    expect(read.mock.calls.map((call) => call[1])).toEqual([
+      "old host",
+      "page cursor from old host",
+      "new host",
+    ]);
+    expect(result.current.conversation.messages.map((message) => message.id)).toEqual([
+      "start",
+      "first page",
+      "live",
+    ]);
+    expect(result.current.history.control).toBeUndefined();
+  } finally {
+    read.mockRestore();
+  }
+});
+
+test("a history reply in flight is discarded when the view changes session", async () => {
+  const page = {
+    frames: [turn("planner history", 1, 1)],
+    kind: "history",
+    session_id: PLANNER,
+    v: 1,
+  } satisfies AgentStreamHistoryPage;
+  const answer = Promise.withResolvers<typeof page>();
+  const read = spyOn(api, "getAgentStreamHistory").mockReturnValue(answer.promise);
+  try {
+    const { result, rerender } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    replay(socket, PLANNER, { earlier: "private cursor" });
+    let loading: Promise<void> | undefined;
+    act(() => {
+      loading = pressEarlier(result.current);
+    });
+
+    rerender({ id: REVIEWER });
+    replay(socket, REVIEWER, { earlier: null, frames: [turn("reviewer", 2, 1)] });
+    expect(read.mock.calls[0]?.[2].aborted).toBe(true);
+    await act(async () => {
+      answer.resolve(page);
+      await loading;
+    });
+    expect(result.current.conversation.messages.map((message) => message.id)).toEqual(["reviewer"]);
+    expect(result.current.history.pages).toBe(0);
+  } finally {
+    read.mockRestore();
+  }
 });

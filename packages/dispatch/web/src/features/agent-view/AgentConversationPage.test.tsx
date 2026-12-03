@@ -244,7 +244,7 @@ function answer(
         type: "agent",
         sub,
         event: "replay",
-        data: { frames, session_id: session, v: 1 },
+        data: { earlier: null, frames, session_id: session, v: 1 },
       });
     }
   });
@@ -1332,11 +1332,9 @@ test("the live view connects, goes live on the session's answer, and reconnects 
   expect(agentSubscription(second)).toBe(agentSubscription(first));
 });
 
-// Dispatch rotates every socket once it reaches its age (4001): the page reopens at once and sends
-// the live view again, and the session answers with its replay, everything it still holds. The
-// transcript is rebuilt from that replay rather than layered over the old one, whose oldest turns
-// may be gone from the session's ring, and nothing about the relay reads as lost.
-test("a rotation rebuilds from the replay and keeps status live", async () => {
+// Dispatch rotates every socket once it reaches its age. The new replay adds turns without
+// taking back any turn this view already showed.
+test("a rotation keeps older turns while the replay adds new turns", async () => {
   renderLiveView({
     agentState: {},
     messages: [],
@@ -1358,9 +1356,7 @@ test("a rotation rebuilds from the replay and keeps status live", async () => {
 
   answer(second, [assistantFrame(2, Date.parse("2026-09-27T21:17:16Z"), "After the rotation.")]);
   await within(thread).findByText("After the rotation.");
-  await waitFor(() =>
-    expect(within(thread).queryByText("Before the rotation.")).not.toBeInTheDocument()
-  );
+  expect(within(thread).getByText("Before the rotation.")).toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Live"]);
 });
 
