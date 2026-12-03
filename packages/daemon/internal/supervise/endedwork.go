@@ -596,7 +596,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 // death, fromOutside, displaced and died are recordEnd's.
 func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
 	if p := m.claim.Pending; p != nil && (p.Number == 0 && !p.ConfirmedAt.IsZero() ||
-		p.taken() && !m.finishOwed && (m.inTurn() || m.takesTurnRan())) {
+		p.taken() && !m.finishOwed && (m.cutsTurn() || m.takesTurnRan())) {
 		m.cutTurnOf = p.ID
 	}
 	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)

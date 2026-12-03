@@ -462,7 +462,7 @@ func (m *Machine) reportMissed(ctx context.Context, by string) error {
 // keeps what waited held, and the deadline is tried again at the probe interval, as the deadline's
 // other refusals are.
 func (m *Machine) reportMissedAtDeadline(ctx context.Context) error {
-	if !m.reportWaitNow().reportToCome() {
+	if m.cutsTurn() || !m.takePhase().reportToCome() {
 		return nil
 	}
 	if err := m.reportMissed(ctx, "the reconnect deadline"); err != nil {

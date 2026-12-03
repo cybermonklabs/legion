@@ -380,8 +380,8 @@ func suspendAtTimeout(m *Machine, ctx context.Context, _ Event) error {
 // suspendTakeAtTimeout settles a cut turn or missed report before stopping the worker.
 func (m *Machine) suspendTakeAtTimeout(ctx context.Context) error {
 	var err error
-	switch phase := m.reportWaitNow(); {
-	case phase == waitTurn:
+	switch phase := m.takePhase(); {
+	case m.cutsTurn():
 		m.log.Warn("supervise: the agent's turn has not ended; suspending it mid-turn", "by", m.held.By, "deadline", m.held.Deadline)
 		if err = m.interrupted(ctx, "the held suspension's deadline ended the task's turn", ordinaryEnd); err != nil {
 			err = fmt.Errorf("take back the task of %s before its forced stop: %w", m.claim.Token, err)
@@ -391,7 +391,7 @@ func (m *Machine) suspendTakeAtTimeout(ctx context.Context) error {
 	case phase == waitTake:
 		m.log.Info("supervise: the held suspension's deadline came while the take a report put back awaits its turn; the agent is stopped",
 			"task", pendingNumber(m.claim.Pending), "by", m.held.By, "deadline", m.held.Deadline)
-	case m.busy():
+	case m.compacting != nil:
 		m.log.Warn("supervise: the claim's compaction has not ended; suspending it mid-compaction", "by", m.held.By, "deadline", m.held.Deadline)
 		if err = m.interrupted(ctx, "the held suspension's deadline came during the compaction", ordinaryEnd); err != nil {
 			err = fmt.Errorf("settle the task of %s before its forced stop: %w", m.claim.Token, err)

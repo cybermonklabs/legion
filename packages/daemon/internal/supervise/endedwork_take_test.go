@@ -84,6 +84,103 @@ func TestARelaunchRecordsNoTaskTurnForADeathBetweenATakesTurnEndAndItsReport(t *
 	}
 }
 
+func TestTakeGoesBackUnstartedWhenItsProcessDiesDuringCompaction(t *testing.T) {
+	h, sent := takenBeforeACompaction(t)
+	h.reportActivity("subagent")
+	generation := h.generation()
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	h.m.mu.Lock()
+	noTurn := h.m.compacting != nil && !h.m.compacting.inTurn
+	h.m.mu.Unlock()
+	if !noTurn || !h.pending().awaitsStart() {
+		t.Fatal("want a compaction in progress over a take that still awaits its turn")
+	}
+
+	h.observe(runtime.Gone)
+
+	h.wantState(StateLaunching)
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+	}
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if e := c.EndedWork; !e.Died || e.Generation != generation || e.Turn || e.TaskTurn {
+			t.Errorf("ended work = %+v; want the death of generation %d with no turn cut off", e, generation)
+		}
+		if p := c.Pending; p == nil || p.ID != sent.DeliveryID || p.Number != sent.Number ||
+			p.taken() || p.TurnStarted || p.Interrupted {
+			t.Errorf("pending = %+v; want task %d given back unstarted and not interrupted", p, sent.Number)
+		}
+	}
+}
+
+func TestHeldSuspensionDoesNotCutAnUnstartedTakeAfterCompactionLostItsProcess(t *testing.T) {
+	h, sent := takenBeforeACompaction(t)
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	holdsTakeSuspension(h)
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	h.store.fail("PutClaimAndDelivery", unavailable)
+	gone := RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}
+	if err := h.handle(gone); !errors.Is(err, unavailable) {
+		t.Fatalf("death answered %v, want the take-back write failure", err)
+	}
+	h.store.fail("PutDelivery", nil)
+	h.store.fail("PutClaimAndDelivery", nil)
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+	}
+
+	h.rt.FailSuspend(errBoom)
+	h.advance(testStop)
+
+	h.wantState(StateWorking)
+	if p := h.pending(); p.Number != sent.Number || !p.awaitsStart() {
+		t.Errorf("pending = %+v; want task %d still accepted after the runtime refused the stop", p, sent.Number)
+	}
+	if lines := h.logs.lines("suspending it mid-turn"); len(lines) != 0 {
+		t.Errorf("suspension logged %q; want no mid-turn stop", lines)
+	}
+}
+
+func TestHeldStopTakesBackTheTaskAtReconnectDeadlineAfterCompactionLostItsProcess(t *testing.T) {
+	h, _ := overATakesEndedTurn(t, queuedClaim())
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	h.must(StreamClosed{Claim: h.token})
+	due, armed := h.dueOf(TimerRegistration)
+	if !armed {
+		t.Fatal("want a reconnect deadline over the closed connection")
+	}
+	if err := h.handle(operatorStop(h.token)); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("stop answered %v, want it held for the take's report", err)
+	}
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	gone := RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
+	}}
+	if err := h.handle(gone); !errors.Is(err, unavailable) {
+		t.Fatalf("death answered %v, want the take-back write failure", err)
+	}
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+	}
+
+	h.advance(due.Sub(h.clock.Now()))
+
+	h.wantCalls("Release", 0)
+	if lines := h.logs.lines(reportMissedLine, "the reconnect deadline"); len(lines) != 1 {
+		t.Fatalf("logged %q, want one take-back attempt before the held stop", lines)
+	}
+}
+
 // A report whose finish the store refused still decides the task during a compaction.
 func TestALetGoDuringACompactionAfterATakesTurnEndedFinishesItsTask(t *testing.T) {
 	for _, tc := range []struct {

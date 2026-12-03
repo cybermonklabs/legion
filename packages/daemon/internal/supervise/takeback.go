@@ -253,7 +253,7 @@ func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory b
 	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "task", p.Number, "delivery", p.ID)
 	next, stored := *p, m.stored()
 	claimMoved := m.takeAwaitsTurn() && m.giveBackTake(&stored, &next)
-	cut := m.dropTake(&next, m.inTurn() || m.takesTurnRan(), outOfMemory)
+	cut := m.dropTake(&next, m.cutsTurn() || m.takesTurnRan(), outOfMemory)
 	keptEarlier := m.rememberFalseDeathTakeBack(&stored.EndedWork, next.ID, p)
 	method := "PutDelivery"
 	var err error
