@@ -289,9 +289,11 @@ func cmpOr[T comparable](value, otherwise T) T {
 }
 
 // passClock is how readPasses drives a rate reading on a clocktest.Fake. fake is the reading's
-// clock, which stands where the test started it until something moves it: readPasses sets it to
-// each wait the reading arms on it, so a pass due at a reset's last minute runs then and reads the
-// time it was due at, and a fake GitHub's handler sets it to say how long its answer took.
+// clock, which stands where the test started it until something moves it: readPasses moves it
+// forward to each wait the reading arms on it, so a pass due at a reset's last minute runs then and
+// reads the time it was due at, and a fake GitHub's handler moves it to say how long its answer
+// took. readPasses moves it with Advance, which never moves it back, so a handler's move during the
+// pass the move woke stands.
 // readPasses keeps how long each wait the reading asked for was in waits, and ends the reading at
 // its passes'th. A pass due at a time the fake has already reached arms no wait and runs at once:
 // it is a wait of 0s in waits and counts toward passes like any other, so a test reads a pass at
@@ -333,7 +335,7 @@ func (c readingClock) Sleep(ctx context.Context, d time.Duration) error {
 // JSON into written, and answers the lines. Each time the reading asks for its wait for the next
 // pass, it keeps how long the wait is, and at the passes'th ends the reading's context and waits
 // for readRates to return; before that, it runs between and resumes the reading, and for a wait
-// longer than 0s waits for the reading to arm it on the fake and moves the fake to its end.
+// longer than 0s waits for the reading to arm it on the fake and moves the fake forward to its end.
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, clock *passClock) []map[string]any {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -356,7 +358,8 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 		}
 		resumed <- struct{}{}
 		if d > 0 {
-			clock.fake.Set(clock.fake.AwaitArmed(t, what, 1)[0])
+			armed := clock.fake.AwaitArmed(t, what, 1)[0]
+			clock.fake.Advance(armed.Sub(clock.fake.Now()))
 		}
 	}
 	cancel()
@@ -566,10 +569,10 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 // The reading waits for each next pass on the clock readRates is handed, and on no other. Its first
 // pass runs at once, with the fake standing where the test started it; the next is armed on the
 // fake at the instant githubrate.Next chose, 45 s before installation 101's core reset 70 s out,
-// and runs only once the fake is set to it. In that pass installation 103's GraphQL read takes
-// 25 s, so the pass ends inside the last minute of installation 102's core reset, which it read
-// outside that minute: the next pass is due at a time the fake has already reached, and runs at
-// once with no wait armed, reading 102 first. The one after it is armed the interval away, and
+// and runs only once the fake is moved forward to it. In that pass installation 103's GraphQL read
+// takes 25 s, so the pass ends inside the last minute of installation 102's core reset, which it
+// read outside that minute: the next pass is due at a time the fake has already reached, and runs
+// at once with no wait armed, reading 102 first. The one after it is armed the interval away, and
 // ending the reading's context while it waits ends readRates and leaves no wait armed.
 func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	t.Parallel()
@@ -606,7 +609,10 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 		t.Fatalf("with its clock not moved the reading read installations %v, want its first pass at once, of 101, 102 and 103, and nothing more while its wait is armed", got)
 	}
 
-	fake.Set(beforeReset)
+	// Forward from start, where nothing has moved the fake since the test began: a Set would move
+	// it back over the handler's move to slowReadEnd were the pass it wakes to run before the move
+	// returned.
+	fake.Advance(beforeReset.Sub(start))
 	next := slowReadEnd.Add(githubrate.Interval)
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass the interval after its third", next); len(armed) != 1 {
 		t.Fatalf("the reading's clock holds %v, want its one wait, for %s", armed, next)
