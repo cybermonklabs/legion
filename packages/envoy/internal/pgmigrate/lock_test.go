@@ -33,13 +33,15 @@ var lockTimeoutSetting = Locking{}.timeoutSetting()
 // seconds, which Pin, PinSession and Census set as 5000ms, the first lock's timeout at
 // FirstLockTimeout, two seconds (2000ms), a concurrent build's and its drop's at
 // IndexBuildLockTimeout, five minutes (300000ms), the retries' budget at LockTimeoutRetryBudget,
-// five minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
+// three minutes, the runner's timers on the wall clock, and the lock watch reading every 200 ms, a
 // 25th of LockTimeout, and every 12 s on a build, a 25th of IndexBuildLockTimeout, a ratio a
 // Locking of its own keeps (20 ms at 500 ms). A Locking's own Timeout leaves the build's bound at
 // IndexBuildLockTimeout and its budget at LockTimeoutRetryBudget, its own IndexBuildTimeout leaves
-// its Timeout, and its own RetryBudget is the budget it retries within. The fewest attempts and the
-// pauses between them are the same for every Locking: at least three attempts, pausing 2 s after
-// the first and doubling up to 10 s.
+// its Timeout, and its own RetryBudget is the budget it retries within. The pauses between
+// attempts are the same for every Locking: 2 s after the first, doubling up to 10 s. A run's
+// deadline falls its budget after ForRun, on its Clock, and a Locking without ForRun has none;
+// from the deadline on the watch reads every 100 ms at most, and the bounds on the way from the
+// deadline to a failed attempt's return add up to 8 s.
 func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	t.Parallel()
 	var zero Locking
@@ -96,14 +98,23 @@ func TestAZeroLockingIsProductionsDiscipline(t *testing.T) {
 	if got := own.clock(); got != clock.Clock(fake) {
 		t.Errorf("a Locking's clock is %#v, want the Clock it was given", got)
 	}
-	if got := zero.retryBudget(); got != LockTimeoutRetryBudget || LockTimeoutRetryBudget != 5*time.Minute || own.retryBudget() != LockTimeoutRetryBudget {
-		t.Errorf("the zero Locking's and a Locking of 500ms's retry budgets are %v and %v, and LockTimeoutRetryBudget is %v, want all 5m0s", got, own.retryBudget(), LockTimeoutRetryBudget)
+	if got := zero.retryBudget(); got != LockTimeoutRetryBudget || LockTimeoutRetryBudget != 3*time.Minute || own.retryBudget() != LockTimeoutRetryBudget {
+		t.Errorf("the zero Locking's and a Locking of 500ms's retry budgets are %v and %v, and LockTimeoutRetryBudget is %v, want all 3m0s", got, own.retryBudget(), LockTimeoutRetryBudget)
 	}
 	if got := (Locking{RetryBudget: 30 * time.Second}).retryBudget(); got != 30*time.Second {
 		t.Errorf("a Locking of RetryBudget 30s has the retry budget %v, want 30s", got)
 	}
-	if LockTimeoutAttempts != 3 || LockTimeoutRetryPause != 2*time.Second || LockTimeoutRetryPauseMax != 10*time.Second {
-		t.Errorf("LockTimeoutAttempts is %d, LockTimeoutRetryPause %v and LockTimeoutRetryPauseMax %v, want 3, 2s and 10s", LockTimeoutAttempts, LockTimeoutRetryPause, LockTimeoutRetryPauseMax)
+	if LockTimeoutRetryPause != 2*time.Second || LockTimeoutRetryPauseMax != 10*time.Second {
+		t.Errorf("LockTimeoutRetryPause is %v and LockTimeoutRetryPauseMax %v, want 2s and 10s", LockTimeoutRetryPause, LockTimeoutRetryPauseMax)
+	}
+	if _, ok := zero.runDeadline(); ok {
+		t.Error("the zero Locking has a run's deadline, want none without ForRun")
+	}
+	if deadline, ok := own.ForRun().runDeadline(); !ok || !deadline.Equal(fake.Now().Add(3*time.Minute)) {
+		t.Errorf("a run of a Locking of 500ms has the deadline %v (%t), want %v, 3m0s after ForRun on its Clock", deadline, ok, fake.Now().Add(3*time.Minute))
+	}
+	if deadlineInterval != 100*time.Millisecond || deadlineCleanup != 8*time.Second {
+		t.Errorf("deadlineInterval is %v and deadlineCleanup %v, want 100ms and 8s", deadlineInterval, deadlineCleanup)
 	}
 }
 
@@ -302,20 +313,20 @@ func TestALockingOfAnyTimeoutBoundsTheMigrationsLockWaits(t *testing.T) {
 // RetryLockTimeouts and RetryVersionTableLockTimeouts pause on their Locking's Clock between
 // attempts, doubling from LockTimeoutRetryPause up to LockTimeoutRetryPauseMax (2 s, 4 s, 8 s,
 // then 10 s), and go on trying until the next attempt would start more than the Locking's
-// RetryBudget after the first began, as that clock reads it, once they have made
-// LockTimeoutAttempts attempts: after each timed-out attempt but the last, the fake holds a pause
-// armed for its span past the moment the attempt ended, and the next attempt runs only once the
-// test moves the fake past it. The error that comes back names the attempts made and still holds
-// the attempt's timeout. The version table's retry also takes Postgres's own SQLSTATE 55P03, which
-// a runner's step on that table meets outside Exec.
+// RetryBudget after the first began, as that clock reads it, whatever the attempt's number: after
+// each timed-out attempt but the last, the fake holds a pause armed for its span past the moment
+// the attempt ended, and the next attempt runs only once the test moves the fake past it. The
+// error that comes back names the attempts made and still holds the attempt's timeout. The version
+// table's retry also takes Postgres's own SQLSTATE 55P03, which a runner's step on that table meets
+// outside Exec.
 //
-// The rows read the budget four ways. Production's, five minutes, holds 32 attempts that each
-// return at once: the pauses before them add up to 294 s, and a 33rd would start at 304 s. A
+// The rows read the budget five ways. Production's, three minutes, holds 20 attempts that each
+// return at once: the pauses before them add up to 174 s, and a 21st would start at 184 s. A
 // budget of 24 s holds the fifth attempt, which starts exactly at 24 s, and not a sixth, due at
-// 34 s. A budget shorter than the first pause still gets LockTimeoutAttempts attempts. So do
-// attempts that each spend a concurrent build's wait of IndexBuildLockTimeout on the clock, under
-// production's budget, which the first one spends whole: the time an attempt takes counts, as the
-// time the pauses take does.
+// 34 s. threeAttempts holds three. A budget shorter than the first pause holds the first attempt
+// alone, and so do attempts that each spend a concurrent build's wait of IndexBuildLockTimeout on
+// the clock under production's budget, which the first one spends whole: the time an attempt takes
+// counts, as the time the pauses take does.
 func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	t.Parallel()
 	lockTimeout := &LockTimeoutError{Migration: "0001_held.up.sql", Timeout: LockTimeout, Err: &pgconn.PgError{Code: lockNotAvailable}}
@@ -328,8 +339,7 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		var pgErr *pgconn.PgError
 		return errors.As(err, &pgErr) && pgErr == pgTimeout
 	}
-	fewestPauses := []time.Duration{2 * time.Second, 4 * time.Second}
-	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 28)...)
+	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 16)...)
 	for _, row := range []struct {
 		name  string
 		retry func(Locking, context.Context, string, func(context.Context) error) error
@@ -352,8 +362,9 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		}{
 			{"production's budget", 0, 0, production},
 			{"a budget the fifth attempt's start reaches exactly", 24 * time.Second, 0, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}},
-			{"a budget shorter than the first pause", time.Second, 0, fewestPauses},
-			{"attempts that each wait a concurrent build's bound", 0, IndexBuildLockTimeout, fewestPauses},
+			{"threeAttempts", threeAttempts, 0, []time.Duration{2 * time.Second, 4 * time.Second}},
+			{"a budget shorter than the first pause", time.Second, 0, nil},
+			{"attempts that each wait a concurrent build's bound", 0, IndexBuildLockTimeout, nil},
 		} {
 			t.Run(row.name+", "+budget.name, func(t *testing.T) {
 				t.Parallel()
@@ -384,11 +395,11 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 					at = due
 				}
 				err := testwait.Receive(t, "the retry to give up after its last attempt", done)
-				want := int32(len(budget.pauses) + 1)
-				if got := attempts.Load(); got != want {
+				want := len(budget.pauses) + 1
+				if got := attempts.Load(); got != int32(want) {
 					t.Errorf("%d attempts ran, want %d", got, want)
 				}
-				if prefix := fmt.Sprintf("after %d attempts: ", want); err == nil || !strings.HasPrefix(err.Error(), prefix) {
+				if prefix := "after " + attemptsMade(want) + ": "; err == nil || !strings.HasPrefix(err.Error(), prefix) {
 					t.Errorf("the retry returned %v, want an error starting %q", err, prefix)
 				}
 				if !row.found(err) {
@@ -401,88 +412,105 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 
 // A Locking started with ForRun shares one RetryBudget across every step of one migration run
 // (RetryVersionTableLockTimeouts and each RetryLockTimeouts), from when ForRun was called on its
-// Clock. Once the first step spends the budget, the second step makes exactly LockTimeoutAttempts
-// attempts, its fewest, and gives up rather than starting a fresh budget of its own.
+// Clock. Once the first step spends the budget, the second step makes exactly one attempt and
+// gives up rather than starting a fresh budget of its own. The control is the same two steps under
+// a budget for each step, a Locking without ForRun: the second step then makes five attempts, with
+// the first step's pauses of 2 s, 4 s, 8 s and 10 s, before it gives up.
 func TestARunsRetryBudgetCoversEveryStepOfTheRun(t *testing.T) {
 	t.Parallel()
-	start := time.Unix(0, 0).UTC()
-	fake := clocktest.New(start)
-	run := Locking{RetryBudget: 24 * time.Second, Clock: fake}.ForRun()
-	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
-	lockTimeout := &LockTimeoutError{Migration: "0002_held.up.sql", Timeout: LockTimeout, Err: pgTimeout}
+	for _, row := range []struct {
+		name string
+		// forRun says the Locking runs one budget for both steps (ForRun).
+		forRun bool
+		// step2Pauses are the pauses step 2 arms before it gives up.
+		step2Pauses []time.Duration
+	}{
+		{"one budget for the run", true, nil},
+		{"control: a budget for each step", false, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := time.Unix(0, 0).UTC()
+			fake := clocktest.New(start)
+			run := Locking{RetryBudget: 24 * time.Second, Clock: fake}
+			if row.forRun {
+				run = run.ForRun()
+			}
+			pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
+			lockTimeout := &LockTimeoutError{Migration: "0002_held.up.sql", Timeout: LockTimeout, Err: pgTimeout}
 
-	// Step 1 spends the whole 24 s budget across pauses of 2 s, 4 s, 8 s and 10 s, then succeeds
-	// on its fifth attempt at 24 s.
-	step1Pauses := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
-	var step1Attempts atomic.Int32
-	step1Done := make(chan error, 1)
-	go func() {
-		step1Done <- run.RetryVersionTableLockTimeouts(context.Background(), "schema_migrations", func(context.Context) error {
-			if int(step1Attempts.Add(1)) <= len(step1Pauses) {
-				return pgTimeout
+			// Step 1 spends the whole 24 s budget across pauses of 2 s, 4 s, 8 s and 10 s, then
+			// succeeds on its fifth attempt at 24 s.
+			step1Pauses := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
+			var step1Attempts atomic.Int32
+			step1Done := make(chan error, 1)
+			go func() {
+				step1Done <- run.RetryVersionTableLockTimeouts(context.Background(), "schema_migrations", func(context.Context) error {
+					if int(step1Attempts.Add(1)) <= len(step1Pauses) {
+						return pgTimeout
+					}
+					return nil
+				})
+			}()
+			at := start
+			for i, pause := range step1Pauses {
+				due := at.Add(pause)
+				awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
+				fake.Set(due)
+				at = due
 			}
-			return nil
-		})
-	}()
-	at := start
-	for i, pause := range step1Pauses {
-		due := at.Add(pause)
-		awaitRetryPause(t, fake, step1Done, fmt.Sprintf("step 1's pause of %v after attempt %d", pause, i+1), due)
-		fake.Set(due)
-		at = due
-	}
-	if err := testwait.Receive(t, "step 1 to succeed once the holder ends", step1Done); err != nil {
-		t.Fatalf("step 1 returned %v, want nil", err)
-	}
+			if err := testwait.Receive(t, "step 1 to succeed once the holder ends", step1Done); err != nil {
+				t.Fatalf("step 1 returned %v, want nil", err)
+			}
 
-	// Step 2 runs on the same run after the budget is spent. It must make exactly
-	// LockTimeoutAttempts attempts (pauses of 2 s and 4 s) and give up, rather than getting a
-	// second 24 s budget.
-	var step2Attempts atomic.Int32
-	step2Done := make(chan error, 1)
-	go func() {
-		step2Done <- run.RetryLockTimeouts(context.Background(), "0002_held.up.sql", func(context.Context) error {
-			step2Attempts.Add(1)
-			return lockTimeout
-		})
-	}()
-	type stepOutcome struct {
-		done bool
-		err  error
-		due  time.Time
-	}
-	var step2Pauses []time.Duration
-	var step2Err error
-	for {
-		outcome := testwait.Until(t, "step 2 to arm its next pause or give up", func() (stepOutcome, bool) {
-			select {
-			case err := <-step2Done:
-				return stepOutcome{done: true, err: err}, true
-			default:
+			// Step 2 runs after step 1 has spent 24 s, every attempt timing out.
+			var step2Attempts atomic.Int32
+			step2Done := make(chan error, 1)
+			go func() {
+				step2Done <- run.RetryLockTimeouts(context.Background(), "0002_held.up.sql", func(context.Context) error {
+					step2Attempts.Add(1)
+					return lockTimeout
+				})
+			}()
+			type stepOutcome struct {
+				done bool
+				err  error
+				due  time.Time
 			}
-			if armed := fake.Armed(); len(armed) > 0 {
-				return stepOutcome{due: armed[0]}, true
+			var step2Pauses []time.Duration
+			var step2Err error
+			for {
+				outcome := testwait.Until(t, "step 2 to arm its next pause or give up", func() (stepOutcome, bool) {
+					select {
+					case err := <-step2Done:
+						return stepOutcome{done: true, err: err}, true
+					default:
+					}
+					if armed := fake.Armed(); len(armed) > 0 {
+						return stepOutcome{due: armed[0]}, true
+					}
+					return stepOutcome{}, false
+				})
+				if outcome.done {
+					step2Err = outcome.err
+					break
+				}
+				step2Pauses = append(step2Pauses, outcome.due.Sub(at))
+				fake.Set(outcome.due)
+				at = outcome.due
 			}
-			return stepOutcome{}, false
+			want := len(row.step2Pauses) + 1
+			if got := step2Attempts.Load(); got != int32(want) || !slices.Equal(step2Pauses, row.step2Pauses) {
+				t.Errorf("step 2 ran %d attempts with pauses %v, want %d with pauses %v", got, step2Pauses, want, row.step2Pauses)
+			}
+			if prefix := "after " + attemptsMade(want) + ": "; step2Err == nil || !strings.HasPrefix(step2Err.Error(), prefix) {
+				t.Errorf("step 2 returned %v, want an error starting %q", step2Err, prefix)
+			}
+			var timedOut *LockTimeoutError
+			if !errors.As(step2Err, &timedOut) || timedOut != lockTimeout {
+				t.Errorf("step 2 returned %v, in which errors.As does not find %v", step2Err, lockTimeout)
+			}
 		})
-		if outcome.done {
-			step2Err = outcome.err
-			break
-		}
-		step2Pauses = append(step2Pauses, outcome.due.Sub(at))
-		fake.Set(outcome.due)
-		at = outcome.due
-	}
-	wantPauses := []time.Duration{2 * time.Second, 4 * time.Second}
-	if got := step2Attempts.Load(); got != LockTimeoutAttempts || !slices.Equal(step2Pauses, wantPauses) {
-		t.Errorf("step 2 ran %d attempts with pauses %v, want %d (LockTimeoutAttempts) with pauses %v", got, step2Pauses, LockTimeoutAttempts, wantPauses)
-	}
-	if prefix := fmt.Sprintf("after %d attempts: ", LockTimeoutAttempts); step2Err == nil || !strings.HasPrefix(step2Err.Error(), prefix) {
-		t.Errorf("step 2 returned %v, want an error starting %q", step2Err, prefix)
-	}
-	var timedOut *LockTimeoutError
-	if !errors.As(step2Err, &timedOut) || timedOut != lockTimeout {
-		t.Errorf("step 2 returned %v, in which errors.As does not find %v", step2Err, lockTimeout)
 	}
 }
 
@@ -1307,20 +1335,23 @@ create trigger %[1]s_noop_trg after insert on %[1]s for each statement execute f
 	}
 }
 
-// fewestAttempts is the shortest RetryBudget a Locking takes, a nanosecond, which any pause
-// outlasts: a retry under it makes LockTimeoutAttempts attempts and no more, the three that a test
-// stepping through every attempt and pause on a fake clock expects. Under production's
-// LockTimeoutRetryBudget such a test would move its fake through some thirty pauses.
-const fewestAttempts = time.Nanosecond
+// threeAttempts is a RetryBudget under which a retry on a clocktest.Fake makes three attempts of a
+// step whose every attempt times out: the pauses after the first two, 2 s and 4 s, bring the
+// third attempt's start to 6 s, within it, and the third's pause of 8 s would start a fourth at
+// 14 s, past it. The 4 s on either side leave room for what the attempts themselves move the fake,
+// as a test that moves it to a lock watch's tick in each attempt does. Under production's
+// LockTimeoutRetryBudget such a test would move its fake through some twenty pauses.
+const threeAttempts = 10 * time.Second
 
 // retryExec applies migration on runner through locking's RetryLockTimeouts on a goroutine, each
 // attempt in a transaction of its own. done carries what RetryLockTimeouts returns, and
 // attemptEnded receives once for each attempt that failed, once that attempt has returned, its
-// lock watch's stop and its holders' diagnoses included. attemptEnded's buffer holds
-// LockTimeoutAttempts, the attempts a Locking whose RetryBudget is fewestAttempts makes.
+// lock watch's stop and its rollback included; RetryLockTimeouts diagnoses the attempt's holders
+// after that, before it arms its pause. attemptEnded's buffer holds three, the attempts a Locking
+// whose RetryBudget is threeAttempts makes.
 func retryExec(ctx context.Context, locking Locking, runner *pgx.Conn, migration Migration) (done <-chan error, attemptEnded <-chan struct{}) {
 	returned := make(chan error, 1)
-	failed := make(chan struct{}, LockTimeoutAttempts)
+	failed := make(chan struct{}, 3)
 	go func() {
 		returned <- locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 			err := pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
@@ -1338,7 +1369,7 @@ func retryExec(ctx context.Context, locking Locking, runner *pgx.Conn, migration
 // An autovacuum-like holder (SHARE UPDATE EXCLUSIVE, the lock a routine autovacuum takes) on a
 // table a migration touches that releases within the runner's first-lock retry budget is
 // outwaited even when the migration sets its own 500 ms lock_timeout for its statements. With the
-// retry pauses advanced immediately on a fake clock, under a RetryBudget of fewestAttempts, three
+// retry pauses advanced immediately on a fake clock, under a RetryBudget of threeAttempts, three
 // 500 ms waits (the behaviour without a first lock) end about 1.5 s of real time after the start,
 // whereas three 2 s first-lock waits run about 6 s. Holding the autovacuum-like lock for 3 s
 // therefore outlasts every attempt without a first lock (all three 500 ms attempts time out) and is
@@ -1366,7 +1397,7 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(ctx, Locking{RetryBudget: fewestAttempts, Clock: fake}, runner, triggerMigration("held"))
+	done, attemptEnded := retryExec(ctx, Locking{RetryBudget: threeAttempts, Clock: fake}, runner, triggerMigration("held"))
 	// Release the autovacuum-like holder after 3 s of real time: past three 500 ms waits (~1.5 s)
 	// and well inside three 2 s first-lock waits (~6 s).
 	go func() {
@@ -1374,15 +1405,15 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 		time.Sleep(3 * time.Second)
 		_ = holder.Rollback(context.Background())
 	}()
-	// Advance each retry pause armed on the fake clock once its attempt (and any holder diagnosis)
-	// has returned, leaving the real Postgres lock_timeout waits as the only wall-clock time spent.
-	// Every failed attempt but the last arms its pause.
+	// Advance each retry pause armed on the fake clock once its attempt has returned and its holder
+	// diagnosis has run, leaving the real Postgres lock_timeout waits as the only wall-clock time
+	// spent. Every failed attempt but the third arms its pause.
 	var runErr error
 	for n := 1; ; n++ {
 		select {
 		case runErr = <-done:
 		case <-attemptEnded:
-			if n < LockTimeoutAttempts {
+			if n < 3 {
 				pause := LockTimeoutRetryPause << (n - 1)
 				awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
 				fake.Advance(pause)
@@ -1405,8 +1436,8 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 }
 
 // An autovacuum-like holder (SHARE UPDATE EXCLUSIVE) that outlasts every attempt fails
-// RetryLockTimeouts with a *LockTimeoutError after LockTimeoutAttempts attempts, under a
-// RetryBudget of fewestAttempts, pausing with doubling pauses on the Locking's Clock, and its error
+// RetryLockTimeouts with a *LockTimeoutError after three attempts, under a RetryBudget of
+// threeAttempts, pausing with doubling pauses on the Locking's Clock, and its error
 // names the table the first lock waited for, the holder (pid and session metadata, with its
 // diagnosis) and the first lock's timeout (2 s, not the runner's 5 s LockTimeout).
 func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *testing.T) {
@@ -1438,10 +1469,10 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	}
 	migration := triggerMigration("held")
 	fake := clocktest.New(time.Unix(0, 0).UTC())
-	done, attemptEnded := retryExec(ctx, Locking{RetryBudget: fewestAttempts, Clock: fake}, runner, migration)
+	done, attemptEnded := retryExec(ctx, Locking{RetryBudget: threeAttempts, Clock: fake}, runner, migration)
 	runnerPID := runner.PgConn().PID()
 	tick := watchInterval(FirstLockTimeout)
-	for n := 1; n <= LockTimeoutAttempts; n++ {
+	for n := 1; n <= 3; n++ {
 		// Wait until Postgres shows the runner queued on held, then move the fake clock to the
 		// first lock's watch tick so the lock watch reads pg_locks and records the table, mode and
 		// holder.
@@ -1463,10 +1494,10 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 			return armed, slices.ContainsFunc(armed, next.Equal)
 		})
 		fake.Advance(tick)
-		// Wait until attempt n (including its lock watch stop and holder diagnosis) has returned,
-		// so the next timer armed on fake is retryLockTimeouts' pause.
+		// Wait until attempt n (including its lock watch stop and its rollback) has returned; the
+		// holder's diagnosis runs next, and then retryLockTimeouts arms its pause.
 		testwait.Receive(t, fmt.Sprintf("attempt %d to return", n), attemptEnded)
-		if n < LockTimeoutAttempts {
+		if n < 3 {
 			pause := LockTimeoutRetryPause << (n - 1)
 			awaitRetryPause(t, fake, done, fmt.Sprintf("the pause after attempt %d", n), fake.Now().Add(pause))
 			fake.Advance(pause)
@@ -1477,7 +1508,7 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	if !errors.As(err, &timedOut) {
 		t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError", err)
 	}
-	if want := fmt.Sprintf("after %d attempts: ", LockTimeoutAttempts); !strings.HasPrefix(err.Error(), want) {
+	if want := "after 3 attempts: "; !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("error %q does not start with %q", err, want)
 	}
 	if timedOut.Timeout != FirstLockTimeout {
@@ -1578,32 +1609,29 @@ create trigger a_written_noop after insert on a_written for each statement execu
 create trigger b_held_noop after insert on b_held for each statement execute function touched_noop();`,
 			}
 			fake := clocktest.New(time.Unix(0, 0).UTC())
-			done, attemptEnded := retryExec(ctx, Locking{RetryBudget: fewestAttempts, Clock: fake, firstLockMode: row.mode}, runner, migration)
-			// Advance any retry pause once its attempt has returned, so a run whose first lock times
-			// out fails quickly instead of waiting on the fake clock.
+			done, attemptEnded := retryExec(ctx, Locking{RetryBudget: threeAttempts, Clock: fake, firstLockMode: row.mode}, runner, migration)
+			// Advance each retry pause once its attempt has returned, so a run whose first lock
+			// times out fails quickly instead of waiting on the fake clock. The advancer moves the
+			// fake to the pause's own moment and to no other timer's.
 			stopAdvancing := make(chan struct{})
 			advancerDone := make(chan struct{})
 			go func() {
 				defer close(advancerDone)
-				for failed := 0; failed < LockTimeoutAttempts-1; {
+				for failed := 0; failed < 2; {
 					select {
 					case <-stopAdvancing:
 						return
 					case <-attemptEnded:
 						failed++
-						for {
+						due := fake.Now().Add(LockTimeoutRetryPause << (failed - 1))
+						for !slices.ContainsFunc(fake.Armed(), due.Equal) {
 							select {
 							case <-stopAdvancing:
 								return
-							default:
+							case <-time.After(5 * time.Millisecond):
 							}
-							now := fake.Now()
-							if armed := fake.Armed(); len(armed) > 0 {
-								fake.Advance(armed[0].Sub(now))
-								break
-							}
-							time.Sleep(5 * time.Millisecond)
 						}
+						fake.Set(due)
 					}
 				}
 			}()
@@ -1803,6 +1831,411 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 			}
 		})
 	}
+}
+
+// The diagnosis of a timed-out attempt's lock holders runs after the attempt's transaction has
+// rolled back and any session-level lock around it has been released (DiagnoseLockTimeout), never
+// while the attempt still holds them open. Here a migration's first statement takes ACCESS
+// EXCLUSIVE on table a, and its second waits on table b, which another session holds in ACCESS
+// SHARE, idle in transaction. The attempt takes a session-level advisory lock around
+// pgx.BeginFunc and releases it before returning, as Dispatch's inMigrationLockTx does. The runner
+// applies it through RetryLockTimeouts under a 200 ms lock_timeout and a one-attempt RetryBudget,
+// with a signIn hook that sleeps 1 s before the diagnosis's dial (after the lock watch's own first
+// dial). Once the migration holds a and is queued on b, a reader reads a, another session waits
+// for the session advisory lock, and during the diagnosis's 1 s sleep the test reads the runner's
+// pg_stat_activity.state:
+//
+//   - the runner's state during the diagnosis's dial is idle, not idle in transaction (aborted),
+//     because BeginFunc rolled back before DiagnoseLockTimeout ran;
+//   - the session advisory lock waiter gets the lock within 200 ms plus an allowance of 300 ms,
+//     well under the 1 s sleep, because the attempt released it before returning;
+//   - the reader of a also answers within 200 ms plus 300 ms (this check passes without the
+//     deferral too: when statement 2 fails with 55P03, Postgres's AbortTransaction releases the
+//     top-level transaction's relation locks before ROLLBACK);
+//   - the returned error still carries the holder's diagnosis.
+//
+// Control: run diagnoseHolders inside watchExec before Exec returns, and both the state check
+// (idle in transaction (aborted)) and the advisory lock waiter check (waits past the 1 s sleep)
+// fail, while the reader of a still answers inside 500 ms.
+//
+// Not parallel: the 500 ms bounds are read on the wall clock, and the package's parallel tests
+// would load Postgres and this process beside it.
+func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
+	const (
+		lockWait          = 200 * time.Millisecond
+		allowance         = 300 * time.Millisecond
+		signInSleep       = 1 * time.Second
+		advisoryKey int64 = 9055001
+	)
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner := connect(t, ctx, url)
+	observer := connect(t, ctx, url)
+	reader := connect(t, ctx, url)
+	advisoryWaiter := connect(t, ctx, url)
+	if _, err := runner.Exec(ctx, "create table a (id int); create table b (id int)"); err != nil {
+		t.Fatal(err)
+	}
+	holderConn := connect(t, ctx, url)
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "select count(*) from b"); err != nil {
+		t.Fatal(err)
+	}
+	migration := Migration{
+		Version: 1,
+		Name:    "0001_a_then_b.up.sql",
+		SQL:     "alter table a add column c int; alter table b add column c int",
+	}
+	var dials atomic.Int32
+	diagDialing := make(chan struct{}, 1)
+	signIn := func(ctx context.Context, _ *pgx.ConnConfig) error {
+		if n := dials.Add(1); n >= 2 {
+			if n == 2 {
+				diagDialing <- struct{}{}
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(signInSleep):
+			}
+		}
+		return nil
+	}
+	// A RetryBudget shorter than the 2 s first pause makes one attempt.
+	locking := Locking{Timeout: lockWait, RetryBudget: time.Second}
+	runBegan := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		done <- locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			if _, err := runner.Exec(ctx, "select pg_advisory_lock($1)", advisoryKey); err != nil {
+				return err
+			}
+			defer func() {
+				_, _ = runner.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", advisoryKey)
+			}()
+			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+				return locking.Exec(ctx, tx, migration, signIn)
+			})
+		})
+	}()
+	runnerPID := runner.PgConn().PID()
+	testwait.Until(t, "the runner to hold a and wait on b", func() (bool, bool) {
+		select {
+		case err := <-done:
+			t.Fatalf("the runner returned before it held a and waited on b: %v", err)
+		default:
+		}
+		var holdingAndWaiting bool
+		err := observer.QueryRow(ctx, `select
+			exists(select 1 from pg_locks where pid = $1 and relation = 'a'::regclass and mode = 'AccessExclusiveLock' and granted)
+			and exists(select 1 from pg_locks where pid = $1 and relation = 'b'::regclass and mode = 'AccessExclusiveLock' and not granted)`,
+			runnerPID).Scan(&holdingAndWaiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return holdingAndWaiting, holdingAndWaiting
+	})
+	type waitResult struct {
+		waited time.Duration
+		err    error
+	}
+	readDone := make(chan waitResult, 1)
+	go func() {
+		sent := time.Now()
+		var count int
+		err := reader.QueryRow(ctx, "select count(*) from a").Scan(&count)
+		readDone <- waitResult{time.Since(sent), err}
+	}()
+	advisoryDone := make(chan waitResult, 1)
+	go func() {
+		sent := time.Now()
+		_, err := advisoryWaiter.Exec(ctx, "select pg_advisory_lock($1)", advisoryKey)
+		waited := time.Since(sent)
+		if err == nil {
+			_, _ = advisoryWaiter.Exec(context.WithoutCancel(ctx), "select pg_advisory_unlock($1)", advisoryKey)
+		}
+		advisoryDone <- waitResult{waited, err}
+	}()
+	testwait.Receive(t, "the diagnosis's signIn hook to start its sleep", diagDialing)
+	var diagState string
+	if err := observer.QueryRow(ctx, "select state from pg_stat_activity where pid = $1", runnerPID).Scan(&diagState); err != nil {
+		t.Fatalf("read runner state during diagnosis: %v", err)
+	}
+	readRes := testwait.Receive(t, "reader of a to answer", readDone)
+	if readRes.err != nil {
+		t.Fatalf("read a while the attempt timed out: %v", readRes.err)
+	}
+	advRes := testwait.Receive(t, "advisory lock waiter to acquire", advisoryDone)
+	if advRes.err != nil {
+		t.Fatalf("acquire advisory lock while the attempt timed out: %v", advRes.err)
+	}
+	runErr := testwait.Receive(t, "RetryLockTimeouts to return after the diagnosis", done)
+	runElapsed := time.Since(runBegan)
+	t.Logf("reader of a waited %s; advisory waiter waited %s; runner state during diagnosis = %q; RetryLockTimeouts returned after %s (%d dials): %v",
+		readRes.waited.Round(time.Millisecond), advRes.waited.Round(time.Millisecond), diagState, runElapsed.Round(time.Millisecond), dials.Load(), runErr)
+	bound := lockWait + allowance
+	if diagState != "idle" {
+		t.Errorf("runner state during diagnosis dial = %q, want %q: the attempt's transaction stayed open while the diagnosis ran", diagState, "idle")
+	}
+	if advRes.waited > bound {
+		t.Errorf("advisory lock waiter waited %s, longer than %s (%s lock_timeout + %s allowance): the diagnosis held the session lock during its %s sleep",
+			advRes.waited.Round(time.Millisecond), bound, lockWait, allowance, signInSleep)
+	}
+	// This check passes without the deferral too because Postgres's AbortTransaction releases a
+	// failed top-level transaction's relation locks before ROLLBACK.
+	if readRes.waited > bound {
+		t.Errorf("reader of a waited %s, longer than %s (%s lock_timeout + %s allowance)",
+			readRes.waited.Round(time.Millisecond), bound, lockWait, allowance)
+	}
+	if got := dials.Load(); got < 2 {
+		t.Errorf("signIn ran %d times, want at least 2 (the lock watch's dial and the diagnosis's)", got)
+	}
+	if runElapsed < signInSleep {
+		t.Errorf("RetryLockTimeouts returned after %s, before the diagnosis's %s signIn sleep", runElapsed.Round(time.Millisecond), signInSleep)
+	}
+	var timedOut *LockTimeoutError
+	if !errors.As(runErr, &timedOut) {
+		t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError", runErr)
+	}
+	wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
+	if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
+		t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
+	}
+	if !strings.Contains(runErr.Error(), wantDiag) {
+		t.Errorf("error %q lacks %q", runErr, wantDiag)
+	}
+	// DiagnoseLockTimeout runs the pending diagnosis once and does nothing for any other error.
+	before := dials.Load()
+	DiagnoseLockTimeout(ctx, runErr)
+	DiagnoseLockTimeout(ctx, errors.New("not a lock timeout"))
+	DiagnoseLockTimeout(ctx, nil)
+	if after := dials.Load(); after != before {
+		t.Errorf("a second DiagnoseLockTimeout dialed again (%d -> %d)", before, after)
+	}
+}
+
+// Once a run's deadline (Locking.ForRun, runBegan + RetryBudget) passes, the lock watch cancels
+// each lock wait it sees of the runner's own backend (cancelWaitQuery), whether the wait was
+// already running at the deadline or starts after it, and for a concurrent index build's wait on a
+// virtualxid too. The start fails with a *LockTimeoutError whose RunDeadline is true within the
+// cleanup bound, applies nothing (or, for a concurrent build, leaves an INVALID index that the
+// next start drops and builds again), and never cancels the holder's session.
+//
+// Control: without the watch's cancel, each row waits past its bound until the test's context ends.
+func TestARunsDeadlineCancelsALockWait(t *testing.T) {
+	t.Parallel()
+	const (
+		budget      = 1 * time.Second
+		longTimeout = 60 * time.Second
+		lateSleep   = 1500 * time.Millisecond
+	)
+	t.Run("a lock wait running at the deadline", func(t *testing.T) {
+		t.Parallel()
+		bound := budget + deadlineInterval + deadlineCleanup
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
+		defer cancel()
+		url := testpg.URL(t)
+		runner := connect(t, ctx, url)
+		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
+			t.Fatal(err)
+		}
+		holderConn := connect(t, ctx, url)
+		holder, err := holderConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
+			t.Fatal(err)
+		}
+		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
+		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		began := time.Now()
+		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+				return run.Exec(ctx, tx, migration, nil)
+			})
+		})
+		elapsed := time.Since(began)
+		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
+		var timedOut *LockTimeoutError
+		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
+			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
+		}
+		if timedOut.RetryBudget != budget {
+			t.Errorf("timedOut.RetryBudget = %v, want %v", timedOut.RetryBudget, budget)
+		}
+		if elapsed > bound {
+			t.Errorf("failed after %s, past bound %s (budget %s + deadlineInterval %s + deadlineCleanup %s)",
+				elapsed.Round(time.Millisecond), bound, budget, deadlineInterval, deadlineCleanup)
+		}
+		if timedOut.Wait == nil || timedOut.Wait.Object != "t" || timedOut.Wait.Mode != "AccessExclusiveLock" {
+			t.Errorf("timedOut.Wait = %+v, want AccessExclusiveLock on t", timedOut.Wait)
+		}
+		wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
+		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
+			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
+		}
+		for _, want := range []string{"run's deadline", "next start tries"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q lacks %q", err, want)
+			}
+		}
+		var added bool
+		if err := runner.QueryRow(ctx, `select exists(select 1 from information_schema.columns where table_schema = current_schema() and table_name = 't' and column_name = 'c')`).Scan(&added); err != nil {
+			t.Fatal(err)
+		}
+		if added {
+			t.Error("column c was added, want nothing applied")
+		}
+		var n int
+		if err := holder.QueryRow(ctx, "select count(*) from t").Scan(&n); err != nil {
+			t.Errorf("holder's transaction was ended or cancelled: %v", err)
+		}
+	})
+
+	t.Run("a lock wait that starts after the deadline", func(t *testing.T) {
+		t.Parallel()
+		bound := lateSleep + deadlineInterval + deadlineCleanup
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
+		defer cancel()
+		url := testpg.URL(t)
+		runner := connect(t, ctx, url)
+		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
+			t.Fatal(err)
+		}
+		holderConn := connect(t, ctx, url)
+		holder, err := holderConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
+			t.Fatal(err)
+		}
+		// The first statement runs past the 1 s deadline holding and waiting for no lock; the
+		// second then waits on t, and a post-deadline reading cancels it within deadlineInterval.
+		migration := Migration{
+			Version: 1,
+			Name:    "0001_sleep_then_add_c.up.sql",
+			SQL:     "select pg_sleep(1.5); alter table t add column c int",
+		}
+		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		began := time.Now()
+		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+				return run.Exec(ctx, tx, migration, nil)
+			})
+		})
+		elapsed := time.Since(began)
+		t.Logf("failed after %s (sleep %s, bound %s): %v", elapsed.Round(time.Millisecond), lateSleep, bound, err)
+		var timedOut *LockTimeoutError
+		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
+			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
+		}
+		if elapsed < lateSleep {
+			t.Errorf("failed after %s, before pg_sleep(%s) finished: the watch interrupted work that was not waiting on a lock",
+				elapsed.Round(time.Millisecond), lateSleep)
+		}
+		if elapsed > bound {
+			t.Errorf("failed after %s, past bound %s (sleep %s + deadlineInterval %s + deadlineCleanup %s)",
+				elapsed.Round(time.Millisecond), bound, lateSleep, deadlineInterval, deadlineCleanup)
+		}
+		if timedOut.Wait == nil || timedOut.Wait.Object != "t" {
+			t.Errorf("timedOut.Wait = %+v, want wait on t", timedOut.Wait)
+		}
+		var added bool
+		if err := runner.QueryRow(ctx, `select exists(select 1 from information_schema.columns where table_schema = current_schema() and table_name = 't' and column_name = 'c')`).Scan(&added); err != nil {
+			t.Fatal(err)
+		}
+		if added {
+			t.Error("column c was added, want nothing applied")
+		}
+		var n int
+		if err := holder.QueryRow(ctx, "select count(*) from t").Scan(&n); err != nil {
+			t.Errorf("holder's transaction was ended or cancelled: %v", err)
+		}
+	})
+
+	t.Run("a concurrent index build waiting on a virtualxid at the deadline", func(t *testing.T) {
+		t.Parallel()
+		// ExecNonTransactional restores session settings under diagnosisCleanupTimeout on top of
+		// deadlineCleanup.
+		bound := budget + deadlineInterval + deadlineCleanup + diagnosisCleanupTimeout
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
+		defer cancel()
+		url := testpg.URL(t)
+		runner := connect(t, ctx, url)
+		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
+			t.Fatal(err)
+		}
+		holderConn := connect(t, ctx, url)
+		holder, err := holderConn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		// Establish a snapshot on the database so the concurrent build waits for this session's
+		// virtualxid.
+		var one int
+		if err := holder.QueryRow(ctx, "select 1").Scan(&one); err != nil {
+			t.Fatal(err)
+		}
+		migration := Migration{
+			Version:          1,
+			Name:             "0001_t_id_idx.up.sql",
+			SQL:              "-- pgmigrate:non-transactional\ncreate index concurrently if not exists t_id_idx on t (id)",
+			NonTransactional: true,
+		}
+		run := Locking{IndexBuildTimeout: longTimeout, RetryBudget: budget}.ForRun()
+		began := time.Now()
+		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			return run.ExecNonTransactional(ctx, runner, migration, nil)
+		})
+		elapsed := time.Since(began)
+		t.Logf("concurrent build failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
+		var timedOut *LockTimeoutError
+		if !errors.As(err, &timedOut) || !timedOut.RunDeadline || !timedOut.NonTransactional {
+			t.Fatalf("RetryLockTimeouts = %v, want a non-transactional *LockTimeoutError with RunDeadline true", err)
+		}
+		if elapsed > bound {
+			t.Errorf("failed after %s, past bound %s", elapsed.Round(time.Millisecond), bound)
+		}
+		if timedOut.Wait == nil || timedOut.Wait.LockType != "virtualxid" {
+			t.Errorf("timedOut.Wait = %+v, want virtualxid wait", timedOut.Wait)
+		}
+		if !strings.Contains(err.Error(), "next start drops that leftover") {
+			t.Errorf("error %q lacks leftover drop wording", err)
+		}
+		var valid bool
+		if err := runner.QueryRow(ctx, `select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 't_id_idx'`).Scan(&valid); err != nil {
+			t.Fatalf("look for INVALID leftover t_id_idx: %v", err)
+		}
+		if valid {
+			t.Fatal("t_id_idx is valid after the build was cancelled at the deadline, want INVALID leftover")
+		}
+		if err := holder.QueryRow(ctx, "select 1").Scan(&one); err != nil {
+			t.Errorf("holder's transaction was ended or cancelled: %v", err)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatalf("commit holder: %v", err)
+		}
+		// The next start drops the INVALID leftover and builds the index again.
+		next := Locking{IndexBuildTimeout: longTimeout}.ForRun()
+		if err := next.ExecNonTransactional(ctx, runner, migration, nil); err != nil {
+			t.Fatalf("next start ExecNonTransactional = %v, want nil after dropping INVALID leftover", err)
+		}
+		if err := runner.QueryRow(ctx, `select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 't_id_idx'`).Scan(&valid); err != nil {
+			t.Fatalf("look for rebuilt t_id_idx: %v", err)
+		}
+		if !valid {
+			t.Error("t_id_idx is still INVALID after the next start")
+		}
+	})
 }
 
 // stringConstants appends to found every string constant of a parse tree, read from libpg_query's

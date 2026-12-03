@@ -92,18 +92,32 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 }
 
 // The census refuses ACCESS EXCLUSIVE on a held relation in each form a statement takes it, with
-// the way that fits it, and refuses nothing where the relation is not the one that exists in the
-// database the census reads, or where the migration is named in Exempt. Each row is one census of
-// its migrations over the same fixture, with asks and asks_open held, and its last migration's
-// refusals must hold each of says, or be none where says is nil.
+// the way that fits it, and refuses a migration with statements it cannot read wherever the
+// database holds any held relation (failing closed). It refuses nothing where the relation is not
+// the one that exists in the database the census reads, where no held relation exists in the
+// database, or where the migration is named in Exempt. Each row is one census of its migrations
+// over the same fixture, with asks and asks_open held unless the row names another list, and its
+// last migration's refusals must hold each of says, or be none where says is nil.
 func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	conn := fixtureDatabase(t, ctx, "pgmigrate_held", "held-relation tests", heldFixtureSQL)
 	open := HeldRelation{Name: "asks_open", Measurement: "measured in this test: read by every search"}
 	list := []HeldRelation{heldAsks, open, {Name: "fresh", Measurement: "a table no database holds"}}
+	const section = `README.md, "Relations read without a gap"`
+	unreadCommon := []string{
+		"the database holds asks, asks_open",
+		"the census cannot tell which of them the migration locks",
+		"write the change as statements the census reads instead",
+		"in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
+		"(the measurements of each relation: " + section + ")",
+	}
+	unreadRefusal := func(what string) []string {
+		return append([]string{"the census cannot read which relations " + what + " takes ACCESS EXCLUSIVE on"}, unreadCommon...)
+	}
 	for _, row := range []struct {
 		name       string
+		held       []HeldRelation
 		exempt     []string
 		migrations []string
 		says       []string
@@ -115,9 +129,38 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		{name: "two kinds on one table are one refusal", migrations: []string{"alter table asks add column c integer; alter table asks alter column kind set not null"},
 			says: []string{"alter table … add column and alter table … alter column … set not null takes ACCESS EXCLUSIVE on asks", "write the change in a form that takes no ACCESS EXCLUSIVE on asks instead"}},
 		{name: "a do block that locks the table cannot be read", migrations: []string{"do $$ begin update asks set kind = 'x'; end $$"},
-			says: []string{"the census cannot read which relations a do block takes ACCESS EXCLUSIVE on, and the migration locks asks above ACCESS SHARE", "write the change as statements the census reads"}},
+			says: unreadRefusal("a do block")},
+		{name: "a do block that clusters a held table is refused", migrations: []string{"do $$ begin cluster asks using asks_pkey; end $$"},
+			says: unreadRefusal("a do block")},
+		{name: "a do block that reindexes a held table is refused", migrations: []string{"do $$ begin reindex table asks; end $$"},
+			says: unreadRefusal("a do block")},
+		{name: "a do block that locks no held table is refused while a held relation exists", migrations: []string{"do $$ begin perform 1; end $$"},
+			says: unreadRefusal("a do block")},
+		{name: "a do block when no held relation exists in the database is admitted", held: []HeldRelation{{Name: "fresh", Measurement: "a table no database holds"}},
+			migrations: []string{"do $$ begin perform 1; end $$"}},
+		{name: "a drop function cascade whose function a trigger on asks uses is refused", migrations: []string{
+			"create function asks_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_t after insert on asks for each row execute function asks_f()",
+			"drop function asks_f() cascade",
+		}, says: unreadRefusal("a drop with cascade, whose reach the census does not read,")},
+		{name: "a call is refused", migrations: []string{"call do_work()"},
+			says: unreadRefusal("a call")},
 		{name: "a migration that does not parse cannot be read", migrations: []string{"alter table asks add column c int generated always as (1) virtual"},
-			says: []string{"the census cannot read which relations the migration, which does not parse in the census's Postgres 17 grammar, takes ACCESS EXCLUSIVE on"}},
+			says: unreadRefusal("the migration, which does not parse in the census's Postgres 17 grammar,")},
+		{name: "reindex with concurrently false is refused", migrations: []string{"reindex (concurrently false) table asks"},
+			says: []string{"reindex (through its indexes) takes ACCESS EXCLUSIVE on asks"}},
+		{name: "reindex with concurrently 0 is refused", migrations: []string{"reindex (concurrently 0) table asks"},
+			says: []string{"reindex (through its indexes) takes ACCESS EXCLUSIVE on asks"}},
+		{name: "reindex with concurrently OFF is refused", migrations: []string{"reindex (concurrently 'OFF') table asks"},
+			says: []string{"reindex (through its indexes) takes ACCESS EXCLUSIVE on asks"}},
+		{name: "reindex with an unreadable concurrently option fails closed", migrations: []string{"reindex (concurrently 2) table asks"},
+			says: []string{"reindex (through its indexes) takes ACCESS EXCLUSIVE on asks"}},
+		{name: "reindex with concurrently 1 is admitted", migrations: []string{"reindex (concurrently 1) table asks"}},
+		{name: "reindex with concurrently ON is admitted", migrations: []string{"reindex (concurrently 'ON') table asks"}},
+		{name: "vacuum with full 1 is refused", migrations: []string{"vacuum (full 1) asks"},
+			says: []string{"vacuum full takes ACCESS EXCLUSIVE on asks"}},
+		{name: "vacuum with an unreadable full option fails closed", migrations: []string{"vacuum (full 'bogus') asks"},
+			says: []string{"vacuum full takes ACCESS EXCLUSIVE on asks"}},
+		{name: "vacuum with full 0 is admitted", migrations: []string{"vacuum (full 0) asks"}},
 		{name: "a migration named in exempt is admitted", exempt: []string{"0002_held.up.sql"}, migrations: []string{"alter table asks add column c integer"}},
 		{name: "a migration not named in exempt is held", exempt: []string{"0002_held.up.sql"}, migrations: []string{"select 1", "alter table asks add column c integer"},
 			says: []string{"alter table … add column takes ACCESS EXCLUSIVE on asks"}},
@@ -127,7 +170,6 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		{name: "a table the list holds that the database does not", migrations: []string{"create table fresh (id int)", "alter table fresh add column c integer"}},
 		{name: "a table the database does not hold", migrations: []string{"alter table if exists fresh add column c integer"}},
 		{name: "a lighter lock on a held table", migrations: []string{"alter table asks alter column kind set statistics 100; create index asks_id on asks (id); comment on table asks is 'x'"}},
-		{name: "a do block that locks no held table", migrations: []string{"do $$ begin perform 1; end $$"}},
 		{name: "an idempotent drop of a trigger the table does not have", migrations: []string{"drop trigger if exists asks_t on asks"}},
 		{name: "a drop if exists of a trigger an earlier pending migration creates", migrations: []string{
 			"create function asks_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_t after insert on asks for each row execute function asks_f()",
@@ -135,7 +177,11 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		}, says: []string{"drop trigger takes ACCESS EXCLUSIVE on asks"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			report := heldCensus(t, ctx, conn, HeldRelations{Relations: list, Exempt: row.exempt, Section: `README.md, "Relations read without a gap"`}, row.migrations...)
+			relations := list
+			if row.held != nil {
+				relations = row.held
+			}
+			report := heldCensus(t, ctx, conn, HeldRelations{Relations: relations, Exempt: row.exempt, Section: section}, row.migrations...)
 			refusals := report.Pending[len(report.Pending)-1].Refusals
 			if row.says == nil {
 				if len(refusals) > 0 {
@@ -265,6 +311,7 @@ var accessExclusiveForms = []accessExclusiveForm{
 	{sql: "alter policy x_p on x using (false)", want: []string{"x"}},
 	// Rewrites and rebuilds.
 	{sql: "reindex table x", want: []string{"x"}},
+	{sql: "reindex (concurrently false) table x", want: []string{"x"}},
 	{sql: "reindex index x_z", want: []string{"x"}},
 	{sql: "cluster x using x_pkey", want: []string{"x"}},
 	{sql: "refresh materialized view m", want: []string{"m"}},
@@ -284,8 +331,11 @@ var accessExclusiveForms = []accessExclusiveForm{
 	{sql: "create index concurrently x_cic on x (z)", outside: true},
 	{sql: "drop index concurrently x_cic", outside: true},
 	{sql: "reindex index concurrently x_z", outside: true},
+	{sql: "reindex (concurrently true) index x_z", outside: true},
 	{sql: "alter table q detach partition q1 concurrently", outside: true, want: []string{"q1"}},
 	{sql: "vacuum full x", outside: true, want: []string{"x"}},
+	{sql: "vacuum (full true) x", outside: true, want: []string{"x"}},
+	{sql: "vacuum (full false) x", outside: true},
 	{sql: "vacuum x", outside: true},
 }
 

@@ -32,10 +32,11 @@ func heldExemptNames(text string) []string {
 // heldTables are the tables that the release a deploy replaces reads without a gap, so that the
 // pre-deploy census refuses every pending migration not named in heldExemptFile that takes ACCESS
 // EXCLUSIVE on one of them (pgmigrate.CensusOptions.Held). That release's searches and backlink
-// closures each hold a table for 10 to 30 s and overlap with no gap between them, and it keeps
-// serving while the new release migrates at boot, so such a migration either times out at every
-// attempt of the runner's retry budget (pgmigrate.LockTimeoutRetryBudget helps only where the
-// reads leave a gap) or holds off every read of the table until it ends.
+// closures each hold a table for 10 to 30 s, with no gap between the reads long enough for a
+// migration's lock, and it keeps serving while the new release migrates at boot, so such a
+// migration either times out at every attempt of the runner's retry budget
+// (pgmigrate.LockTimeoutRetryBudget helps only where the reads leave a gap) or holds off every
+// read of the table until it ends.
 //
 // Each entry carries what put it here, measured by one or both of the two reads that
 // cmd/dispatch/README.md ("Relations read without a gap") gives to run again: a sample of pg_locks

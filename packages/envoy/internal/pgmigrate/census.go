@@ -84,7 +84,9 @@ func (l Locking) censusSettings() []setting {
 	)
 }
 
-// The SQLSTATEs the census tells apart, beside lock.go's lockNotAvailable.
+// The SQLSTATEs the census tells apart, beside lock.go's lockNotAvailable. The lock watch tells
+// queryCanceled apart too: its own cancel of a wait past the run's deadline ends a statement with
+// it, as a statement_timeout does (watchExec).
 const (
 	undefinedTable  = "42P01"
 	undefinedColumn = "42703"
@@ -526,9 +528,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 				if err != nil {
 					return nil, fmt.Errorf("census: %s: read the relations it takes ACCESS EXCLUSIVE on: %w", migration.Name, err)
 				}
-				if err := exclusive.refuse(&entry, reading, tables, held); err != nil {
-					return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
-				}
+				exclusive.refuse(&entry, reading, held)
 			}
 		}
 		keys = append(keys, addedForeignKeys(text.code)...)

@@ -86,12 +86,12 @@ func TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits(t *testing.
 }
 
 // A migration whose lock wait outlasts its lock_timeout on every attempt fails the runner after
-// pgmigrate.LockTimeoutAttempts attempts under fewestAttempts, applies nothing, and its error names
-// the writer it was queued behind with the writer's diagnosis. Each attempt is logged.
+// three attempts under threeAttempts, applies nothing, and its error names the writer it was
+// queued behind with the writer's diagnosis. Each attempt is logged.
 func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 	ctx := context.Background()
 	store, _ := migratedToOne(t)
-	store.locking = fewestAttempts
+	store.locking = threeAttempts
 	logs := captureLogs(t)
 	_, pid := holdWrite(t, store)
 	err := store.migrate(ctx, withOwedTrigger())
@@ -114,8 +114,8 @@ func TestMigrateFailsNamingTheWriterOnceEveryAttemptTimesOut(t *testing.T) {
 		t.Errorf("schema version = %d, want 1: the migration must not apply", got)
 	}
 	out := logs.String()
-	if n := strings.Count(out, "migration=0002_things_owed.up.sql"); n != pgmigrate.LockTimeoutAttempts {
-		t.Errorf("logged %d timed-out attempts, want %d:\n%s", n, pgmigrate.LockTimeoutAttempts, out)
+	if n := strings.Count(out, "migration=0002_things_owed.up.sql"); n != threeAttemptCount {
+		t.Errorf("logged %d timed-out attempts, want %d:\n%s", n, threeAttemptCount, out)
 	}
 	if !strings.Contains(out, "on its last attempt; the runner fails") {
 		t.Errorf("logs lack the last attempt:\n%s", out)

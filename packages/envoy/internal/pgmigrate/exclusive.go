@@ -12,12 +12,14 @@ import (
 )
 
 // HeldRelations are the relations that the release a deployment replaces reads all the time, in
-// reads that each hold one far longer than a migration waits for its lock and that follow one
-// another with no gap (CensusOptions.Held). A migration that takes ACCESS EXCLUSIVE on such a
-// relation waits behind every such read and holds off every read after it: under the runner's
-// lock_timeout each attempt times out, and LockTimeoutRetryBudget only helps where the reads leave
-// a gap, so the deploy fails or every read of the relation waits behind the migration. Census
-// refuses every such pending migration whose name is not in Exempt.
+// reads that each hold one far longer than a migration waits for its lock, with no gap between the
+// reads long enough for a migration's lock (CensusOptions.Held). A migration that takes ACCESS
+// EXCLUSIVE on such a relation waits behind every such read and holds off every read after it:
+// under the runner's lock_timeout each attempt times out, and LockTimeoutRetryBudget only helps
+// where the reads leave a gap, so the deploy fails or every read of the relation waits behind the
+// migration. Census refuses every pending migration whose name is not in Exempt that takes ACCESS
+// EXCLUSIVE on such a relation, or whose every such lock it cannot read, since that one can take
+// it on any of them.
 type HeldRelations struct {
 	Relations []HeldRelation
 	// Exempt is the names (Migration.Name) of the migrations the list does not hold to it:
@@ -162,7 +164,8 @@ type exclusiveReading struct {
 // cascade, whose reach beyond the foreign keys above the census does not read: each is one the
 // census cannot read every lock of (exclusiveReading.unread), and so is a migration that does not
 // parse. Nor does the census read the body of a function a statement calls, as it reads no
-// function's body anywhere.
+// function's body anywhere. Such a migration can take ACCESS EXCLUSIVE on any relation, so the
+// census refuses it wherever the database holds a held relation (refuse).
 //
 // Names resolve in the census's transaction, which sees the catalog as it stands before any
 // pending migration applies, so a relation an earlier pending migration creates is not found, and
@@ -402,17 +405,46 @@ func (cmd alterTableCmd) constraintType() string {
 type defElems []struct {
 	DefElem struct {
 		Defname string `json:"defname"`
+		// Arg is the option's value, nil where the statement gives none. The parser gives an
+		// Integer for a whole number, whose ival the tree leaves out where it is 0, and a String
+		// for a word or a quoted string; any other node leaves both nil.
+		Arg *struct {
+			Integer *struct {
+				Ival int64 `json:"ival"`
+			} `json:"Integer"`
+			String *struct {
+				Sval string `json:"sval"`
+			} `json:"String"`
+		} `json:"arg"`
 	} `json:"DefElem"`
 }
 
-// has reports whether any option of d has the name name.
-func (d defElems) has(name string) bool {
+// boolean reads the option of d named name as Postgres's defGetBoolean reads it: true where it has
+// no value, an Integer 0 or 1 as false or true, and a String true, on, false or off, in any case,
+// as that value. Postgres reads a statement's options in turn, each one of the name setting the
+// value, so the last one gives it, and none is false. read is false where an option of the name
+// holds any other value: Postgres refuses it, and the census, which cannot read it, takes the form
+// that takes ACCESS EXCLUSIVE, so a value it cannot read never admits a statement.
+func (d defElems) boolean(name string) (value, read bool) {
 	for _, option := range d {
-		if option.DefElem.Defname == name {
-			return true
+		if option.DefElem.Defname != name {
+			continue
+		}
+		arg := option.DefElem.Arg
+		switch {
+		case arg == nil:
+			value = true
+		case arg.Integer != nil && (arg.Integer.Ival == 0 || arg.Integer.Ival == 1):
+			value = arg.Integer.Ival == 1
+		case arg.String != nil && (strings.EqualFold(arg.String.Sval, "true") || strings.EqualFold(arg.String.Sval, "on")):
+			value = true
+		case arg.String != nil && (strings.EqualFold(arg.String.Sval, "false") || strings.EqualFold(arg.String.Sval, "off")):
+			value = false
+		default:
+			return false, false
 		}
 	}
-	return false
+	return value, true
 }
 
 // shareUpdateExclusiveOptions are the storage parameters that alter table … set (…) and reset (…)
@@ -914,6 +946,7 @@ func (r *exclusiveReader) onRelation(body json.RawMessage, field, kind string) (
 
 // reindex answers the locks of a reindex (exclusiveReader says which). A reindex of a schema, the
 // system or a database, which Postgres refuses inside a transaction, reindexes every table of it.
+// A concurrently option whose value the census cannot read (defElems.boolean) is read as false.
 func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string, error) {
 	var reindex struct {
 		Kind     string   `json:"kind"`
@@ -923,7 +956,7 @@ func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string
 	if json.Unmarshal(body, &reindex) != nil {
 		return nil, "a reindex that the census cannot read", nil
 	}
-	if reindex.Params.has("concurrently") {
+	if concurrent, read := reindex.Params.boolean("concurrently"); read && concurrent {
 		return nil, "", nil
 	}
 	if reindex.Kind != "REINDEX_OBJECT_TABLE" && reindex.Kind != "REINDEX_OBJECT_INDEX" {
@@ -943,7 +976,8 @@ func (r *exclusiveReader) reindex(body json.RawMessage) ([]exclusiveLock, string
 
 // vacuum answers the locks of a vacuum: full takes ACCESS EXCLUSIVE on each relation it names, and
 // on every table without one, which Postgres refuses inside a transaction; any other vacuum, and
-// an analyze, takes SHARE UPDATE EXCLUSIVE.
+// an analyze, takes SHARE UPDATE EXCLUSIVE. A full option whose value the census cannot read
+// (defElems.boolean) is read as true.
 func (r *exclusiveReader) vacuum(body json.RawMessage) ([]exclusiveLock, string, error) {
 	var vacuum struct {
 		Options defElems `json:"options"`
@@ -957,7 +991,7 @@ func (r *exclusiveReader) vacuum(body json.RawMessage) ([]exclusiveLock, string,
 	if json.Unmarshal(body, &vacuum) != nil {
 		return nil, "a vacuum that the census cannot read", nil
 	}
-	if !vacuum.IsVacuum || !vacuum.Options.has("full") {
+	if full, read := vacuum.Options.boolean("full"); !vacuum.IsVacuum || read && !full {
 		return nil, "", nil
 	}
 	if len(vacuum.Rels) == 0 {
@@ -1184,12 +1218,13 @@ func heldRelations(ctx context.Context, tx pgx.Tx, relations []HeldRelation) (ma
 }
 
 // refuse refuses entry's migration for each held relation it takes ACCESS EXCLUSIVE on, once a
-// relation, naming every kind of statement that takes it there. Where the census cannot read every
-// such lock of the migration (exclusiveReading.unread), it also refuses each held relation that
-// tables, the census's reading of the tables the migration locks above ACCESS SHARE
-// (censusTables), holds and no lock it read reaches: the census cannot tell whether the migration
-// takes ACCESS EXCLUSIVE there.
-func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReading, tables []TouchedTable, held map[uint32]HeldRelation) error {
+// relation, naming every kind of statement that takes it there. held is never empty: Census reads a
+// migration here only where the database holds a relation of the list. Where the census cannot
+// read every such lock of the migration (exclusiveReading.unread), it refuses the migration once
+// more, naming what it cannot read and every held relation the database holds: a statement it
+// cannot read can take ACCESS EXCLUSIVE on any relation, so the census cannot tell which of them
+// the migration locks, and it fails closed.
+func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReading, held map[uint32]HeldRelation) {
 	type refusal struct {
 		held     HeldRelation
 		relation string
@@ -1229,25 +1264,19 @@ func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReadin
 		entry.Refusals = append(entry.Refusals, heldRefusal(what, found.relation, wayWords(way, found.relation), found.held, r.section))
 	}
 	if len(reading.unread) == 0 {
-		return nil
+		return
 	}
-	for _, table := range tables {
-		targets, err := r.targets(targetQuery, table.Name, false)
-		if err != nil {
-			return err
-		}
-		for _, target := range targets {
-			relation, ok := held[target.oid]
-			if !ok || byOID[target.oid] != nil {
-				continue
-			}
-			byOID[target.oid] = &refusal{held: relation, relation: target.relation}
-			what := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, and the migration locks %s above ACCESS SHARE; the release that serves reads %s without a gap, so the migration cannot get such a lock on it while that release serves", strings.Join(reading.unread, " and "), target.relation, target.relation)
-			way := fmt.Sprintf("write the change as statements the census reads, each in a form that takes no ACCESS EXCLUSIVE on %s", target.relation)
-			entry.Refusals = append(entry.Refusals, heldRefusal(what, target.relation, way, relation, r.section))
-		}
+	names := make([]string, 0, len(held))
+	for _, relation := range held {
+		names = append(names, relation.Name)
 	}
-	return nil
+	slices.Sort(names)
+	unread := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, which can be any relation; the database holds %s, which the release that serves reads without a gap, and the census cannot tell which of them the migration locks; write the change as statements the census reads instead, and in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
+		strings.Join(reading.unread, " and "), strings.Join(names, ", "))
+	if r.section != "" {
+		unread += " (the measurements of each relation: " + r.section + ")"
+	}
+	entry.Refusals = append(entry.Refusals, unread)
 }
 
 // wayWords is the form a refusal names in place of a statement that takes ACCESS EXCLUSIVE on the
@@ -1262,9 +1291,9 @@ func wayWords(way lockWay, relation string) string {
 	return fmt.Sprintf("write the change in a form that takes no ACCESS EXCLUSIVE on %s instead", relation)
 }
 
-// heldRefusal is a refusal of a migration that takes, or may take, ACCESS EXCLUSIVE on a held
-// relation: what it takes, the measurement that put the relation on the list, the form to write in
-// its place, and when the relation comes off the list, naming section in parentheses when set.
+// heldRefusal is a refusal of a migration that takes ACCESS EXCLUSIVE on a held relation: what it
+// takes, the measurement that put the relation on the list, the form to write in its place, and
+// when the relation comes off the list, naming section in parentheses when set.
 func heldRefusal(what, relation, way string, held HeldRelation, section string) string {
 	refusal := fmt.Sprintf("%s (%s); %s; %s comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again",
 		what, held.Measurement, way, relation)

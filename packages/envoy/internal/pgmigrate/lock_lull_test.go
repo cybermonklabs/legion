@@ -22,10 +22,9 @@ import (
 const asksNodeFile = "../dispatch/store/migrations/20261125163550_asks_node.up.sql"
 
 // A migration whose lock waits time out applies once its table's readers leave a lull, and no read
-// fails or waits longer than one of the migration's waits meanwhile. That is what
-// 20261125163550_asks_node met on 2026-12-03: the reads of asks by the release before it followed
-// one another back to back, and each of the boot's three attempts, about 8 s in all, timed out
-// behind them. Here four sessions read asks in transactions that each hold it for 2 s
+// fails or waits longer than one of the migration's waits meanwhile. Reads that follow one another
+// with no gap time out each of the migration's short waits, and the retry budget waits for a lull
+// in them. Here four sessions read asks in transactions that each hold it for 2 s
 // (select pg_sleep(2)), longer than the migration's own lock_timeout of 500 ms. They start one
 // transaction every 600 ms in turn, each reader on a schedule rather than right after its last, so
 // a read the migration held up delays no later start: some reader holds asks at every instant from
@@ -38,14 +37,14 @@ const asksNodeFile = "../dispatch/store/migrations/20261125163550_asks_node.up.s
 // read waits 500 ms for asks and gives up; the first after they stop applies it, the fifth, which
 // starts about 26 s in, after pauses of 2, 4, 8 and 10 s. The test holds that the migration
 // applied (both columns on both tables), that no read of the readers or the probe failed, that no
-// probe read waited longer than the migration's 500 ms and allowance (300 ms, for the round trip
-// and a loaded machine's scheduling), that the runner made more than LockTimeoutAttempts attempts,
-// and that the attempt that applied began after the readers' last transaction ended, so the
-// readers left no lull before then.
+// read of a reader or of the probe waited longer than the migration's 500 ms and allowance
+// (300 ms, for the round trip and a loaded machine's scheduling), that an attempt timed out before
+// the one that applied, and that the attempt that applied began after the readers' last
+// transaction ended, so the readers left no lull before then.
 //
-// Control: stop the runner after LockTimeoutAttempts attempts (for example with a RetryBudget
-// shorter than the first pause), and it gives up with a *LockTimeoutError about 8 s in, inside the
-// readers' 20 s.
+// Control: give the runner a RetryBudget that ends inside the readers' 20 s (for example 10 s,
+// which the fourth attempt's start, about 16 s in, outlasts), and it gives up with a
+// *LockTimeoutError while the readers still read.
 //
 // Not parallel: the probe's bound is read on the wall clock, and the package's parallel tests,
 // which start only once the sequential ones have ended, would load the server and this process
@@ -176,6 +175,7 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 	})
 	returned := time.Since(began)
 	close(probeStop)
+	bound := migrationWait + allowance
 	var lastRead time.Duration
 	for range readers {
 		r := testwait.Receive(t, "a reader to end its reads", readersDone)
@@ -183,6 +183,9 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 		t.Logf("a reader ran %d transactions, its longest read of asks waiting %s; its last ended %s in", r.transactions, r.longest.Round(time.Millisecond), r.lastEnded.Round(time.Millisecond))
 		for _, err := range r.errs {
 			t.Errorf("a reader's transaction failed: %v", err)
+		}
+		if r.longest > bound {
+			t.Errorf("a reader's longest read of asks waited %s, longer than the migration's own %s wait and %s", r.longest.Round(time.Millisecond), migrationWait, allowance)
 		}
 	}
 	probe := testwait.Receive(t, "the probe to end its reads", probeDone)
@@ -204,8 +207,8 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 	switch last := len(attempts) - 1; {
 	case runErr != nil:
 		t.Errorf("RetryLockTimeouts gave up %s after the readers began, who read for %s, after %d attempts (errors.As finds a *LockTimeoutError: %t): %v", returned.Round(time.Millisecond), readFor, len(attempts), errors.As(runErr, &gaveUp), runErr)
-	case len(attempts) <= LockTimeoutAttempts:
-		t.Errorf("the migration applied on attempt %d, within the fewest attempts (LockTimeoutAttempts = %d): the readers left a lull while they read", len(attempts), LockTimeoutAttempts)
+	case len(attempts) == 1:
+		t.Errorf("the migration applied on its first attempt, %s after the readers began: the readers held up no attempt", attempts[0].began.Round(time.Millisecond))
 	case attempts[last].began < lastRead:
 		t.Errorf("the attempt that applied the migration began %s after the readers began, before their last transaction ended at %s: the readers left a lull while they read", attempts[last].began.Round(time.Millisecond), lastRead.Round(time.Millisecond))
 	}
@@ -221,7 +224,6 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 	for _, err := range probe.errs {
 		t.Errorf("a probe read of asks failed: %v", err)
 	}
-	bound := migrationWait + allowance
 	var over, held []time.Duration
 	for _, wait := range probe.waits {
 		if wait > bound {

@@ -260,7 +260,7 @@ const versionTable = "broker_schema_migrations"
 // Deployment rolls, and its rows record no name. A lock wait that outlasts its bound rolls that
 // transaction back and tries it again after a pause on the Locking's Clock, as a migration is
 // tried (Locking.RetryVersionTableLockTimeouts), so a boot that starts while a pg_dump holds the
-// table waits it out, within the run's RetryBudget (pgmigrate.LockTimeoutRetryBudget, five
+// table waits it out, within the run's RetryBudget (pgmigrate.LockTimeoutRetryBudget, three
 // minutes, in production), rather than fail on its first wait.
 //
 // The second creates the table with those columns where there is none, judges every row before it
@@ -273,7 +273,11 @@ const versionTable = "broker_schema_migrations"
 // (requests.writtenBeforeMigration13) waits behind the ALTER until this transaction commits, a
 // wait the pending migrations bound. Each fill is logged once the transaction has committed
 // (pgmigrate.LogFixes). A fresh database commits nothing, its table included, until every
-// migration has applied.
+// migration has applied. The run's Locking (ForRun) gives each Exec the run's deadline too, so
+// from the deadline on the lock watch cancels each lock wait it sees of the runner's backend. A
+// migration's lock timeout is diagnosed once the transaction has rolled back
+// (pgmigrate.DiagnoseLockTimeout), so the diagnosis does not hold the aborted transaction open
+// while it dials and reads.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
@@ -339,6 +343,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 		}
 		return nil
 	})
+	pgmigrate.DiagnoseLockTimeout(ctx, err)
 	if err != nil {
 		return err
 	}

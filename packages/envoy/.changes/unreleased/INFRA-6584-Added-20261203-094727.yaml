@@ -3,15 +3,20 @@ body: |-
   Dispatch's pre-deploy census (`envoy-dispatch census`) refuses every pending migration except
   the 424 files `main` held at `20f7ea15e3` — which it exempts by name
   (`internal/dispatch/store/held_exempt.txt`), so a migration added later with an old version is
-  held to the list — that takes ACCESS EXCLUSIVE on a table the release before it reads without a
-  gap: 24 tables, among them `asks`, `issues`, `graph_nodes`, `graph_tuples`, `artifacts`,
-  `comments` and `messages`, each with the measurement of 2026-12-03 that put it on the list
-  (`internal/dispatch/store/held_tables.go`). The census reads each statement with
-  Postgres's own parser as PostgreSQL 18 locks it, an index's lock as its table's, and a test holds
-  that reading to the locks PostgreSQL 18.7 takes. The refusal names the statement's kind, the
-  table, the measurement and the form to write instead: a table of its own for an added column, a
-  view under a new name for a changed view, or a form that takes no ACCESS EXCLUSIVE. A table comes
-  off the list only in the pull request that makes its reads short, with the measurement run again
+  held to the list — that takes ACCESS EXCLUSIVE on a table the release before it reads with no
+  gap long enough for a migration's lock: 24 tables, among them `asks`, `issues`, `graph_nodes`,
+  `graph_tuples`, `artifacts`, `comments` and `messages`, each with the measurement of 2026-12-03
+  that put it on the list (`internal/dispatch/store/held_tables.go`). The census reads each
+  statement with Postgres's own parser as PostgreSQL 18 locks it, an index's lock as its table's,
+  reading boolean option values in `reindex` and `vacuum` as Postgres's `defGetBoolean` does and
+  failing closed on unreadable values; a test holds that reading to the locks PostgreSQL 18.7
+  takes. Statements the census cannot read (`do`, `call`, extension statements, drops with
+  `cascade`, unknown statement kinds, or a migration that does not parse) fail closed wherever
+  the database holds any listed relation, refused once naming the unread kinds and every held
+  relation present. A refusal of a known lock names the statement's kind, the table, the
+  measurement and the form to write instead: a table of its own for an added column, a view under
+  a new name for a changed view, or a form that takes no ACCESS EXCLUSIVE. A table comes off the
+  list only in the pull request that makes its reads short, with the measurement run again
   (`cmd/dispatch/README.md`, "Relations read without a gap"). The broker's census is unchanged.
 time: 2026-12-03T09:47:27Z
 custom:
