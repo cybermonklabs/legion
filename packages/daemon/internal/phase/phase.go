@@ -161,10 +161,9 @@ var backwardPairs = buildBackwardPairs()
 var movePairs = buildMovePairs()
 
 // stepPhases is every phase a step of a plan runs as but step itself: the phases of Legion's five
-// step roles (plan.RunsAs), which are Order without retro and merging, the two Legion runs after
-// every line's steps. A role may stand at two steps of one task, so a task's line can hold one of
-// these phases two times and move back from the later to the earlier; retro and merging stand once
-// each, at the end, so neither can.
+// step roles (plan.RunsAs), Order without retro and merging, the two Legion runs after every
+// line's steps. MovePairs holds the self-pair of each, a role at two steps of one task moved back;
+// retro and merging stand once each, at the end, so neither has one.
 var stepPhases = slices.DeleteFunc(slices.Clone(Order), func(p Phase) bool { return p == Retro || p == Merging })
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.

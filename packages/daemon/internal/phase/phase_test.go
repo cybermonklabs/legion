@@ -155,19 +155,11 @@ func TestADeploymentRoleLeavesTheStepPhase(t *testing.T) {
 	}
 }
 
-// MovePairs is every move the daemon counts: each pair of two different phases of Order and step,
-// step-step, and the self-pair of each phase a step runs as (stepPhases). A task in another order
-// than today's moves back by its own order (workflow's Walk.MovesBack), so a move back of one
-// task, testing-reviewing, is a forward pair of Order; a step of a role the deployment defines
-// runs as step, so its fail back to the implementer is step-implementing, and a task whose steps
-// name two roles of the deployment runs both as step, so one moves back to the other by step-step;
-// and a task that names one of Legion's own roles at two steps, of one agent as in implementer:a
-// reviewer implementer:a, moves back from step 3 to step 1 by implementing-implementing. It holds
-// BackwardPairs first, in their order, then the 21 forward pairs of Order, then the 15 pairs of
-// step, step to each phase of Order, then each phase of Order to step, then step-step, then the
-// five self-pairs. Those six self-pairs are the only pairs that hold one phase two times, and a
-// phase outside Order and step is in no pair. Retro and merging stand once at the end of every
-// line, so neither has a self-pair.
+// MovePairs is every move the daemon counts, in the order buildMovePairs builds them (explained at
+// MovePairs). This test holds it to that list: BackwardPairs first, then the forward pairs of
+// Order, then the pairs of step, then the self-pair of each phase a step runs as, and that no
+// phase outside Order and step, and no self-pair but those six, is in it. Its counts stand in the
+// assertions below.
 func TestMovePairsTakeTheStepPairs(t *testing.T) {
 	pairs := MovePairs()
 	if len(pairs) != 62 {

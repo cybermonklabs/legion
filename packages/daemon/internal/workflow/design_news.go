@@ -46,7 +46,7 @@ type News struct {
 	OpeningOwed bool
 	Items       []NewsChange
 	// Back is the phases a move back of Issue reaches where Issue stands in accepting
-	// (MoveBackTargets), which its answer names (acceptingAnswer); nil elsewhere, where nothing
+	// (MoveBackTargetsOf), which its answer names (acceptingAnswer); nil elsewhere, where nothing
 	// reads it.
 	Back []phase.Phase
 	// Members is every member of the tree, the root among them, in the order the architect's
@@ -307,7 +307,7 @@ func nothingChanged(item NewsChange) string {
 
 // holderRule is the closing paragraph of a holder's news: the rule its role's prompt carries for
 // answering it. The architect holding an issue in accepting answers by its sign-off or a move
-// back to back, the phases a move back of the issue reaches (MoveBackTargets, acceptingAnswer). The
+// back to back, the phases a move back of the issue reaches (MoveBackTargetsOf, acceptingAnswer). The
 // planner revises its plan in place when it is stale, since the plan is its own work wherever its
 // task places its step (prompts/go/planner.md), and comments when it is current. Every other phase
 // worker moves back when its work is stale, and comments when it is current.
@@ -328,7 +328,7 @@ func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 
 // acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
 // named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
-// move back reaches (MoveBackTargets), which the daemon's send reads from the task and refuses
+// move back reaches (MoveBackTargetsOf), which the daemon's send reads from the task and refuses
 // to send without. It is written once for its two readers: the closing rule of the holder form
 // (holderRule) and the root architect's line for a member it answers itself (memberWords).
 func acceptingAnswer(subject string, back []phase.Phase) string {
@@ -337,32 +337,6 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 		named[i] = string(p)
 	}
 	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
-}
-
-// MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf), before the accepting step the task stands at,
-// whose place is accepting (1-indexed; MoveBackTargetsOf reads it with Walk.placeIn, never the
-// first accepting where a role stands at two): each phase that stands once before that step, in
-// the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
-// more than one place before it, two steps of roles the deployment defines that run as step, names
-// no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
-// answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
-// has no step for it or more than one, and leaves out none a move reaches. A line that holds no
-// phase before the accepting step that a move back reaches is an error: an issue stands in
-// accepting only on a task with an acceptance after its implementer step (plan.Supported), so such
-// a line is a record the news cannot answer.
-func MoveBackTargets(line []phase.Phase, accepting int) ([]phase.Phase, error) {
-	before := line[:max(accepting-1, 0)]
-	var back []phase.Phase
-	for i, p := range before {
-		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
-			back = append(back, p)
-		}
-	}
-	if len(back) == 0 {
-		return nil, fmt.Errorf("the line %v holds no step before the acceptance at %d that a move back reaches", line, accepting)
-	}
-	return back, nil
 }
 
 // architectNews is the root architect's summary after its gate sentence: each pair of versions

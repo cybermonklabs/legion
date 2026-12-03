@@ -303,9 +303,8 @@ func Line(steps []Step) []phase.Phase {
 // of Legion's roles, a role at any number of steps (eachTakenTask), so a later release whose
 // checks take another line moves the set with them. A task can name one role at two steps of one
 // key, so `implementer:a reviewer implementer:a` moves back from implementing to reviewing, and
-// from the second implementer step to the first, implementing-implementing. No task this release
-// takes holds a step that runs as step, since register_plan and a project's default_steps judge a
-// plan against Legion's roles alone, so no pair of step is in the set. The configuration loader
+// from the second implementer step to the first, implementing-implementing. No pair of step is in
+// the set, since no task this release takes holds a step that runs as step (eachTakenTask). The configuration loader
 // takes a hook's moves from this set alone (config's readHookMoves), so no hook names a move that
 // never fires, and refuses each other pair with the reason MoveBackRefusal gives.
 func CanMoveBack(from, to phase.Phase) bool {

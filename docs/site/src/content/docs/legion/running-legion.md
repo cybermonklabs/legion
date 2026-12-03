@@ -887,15 +887,15 @@ What each part is for:
   to, one or more of `implementer`, `tester`, `reviewer`, `planner` and `merger` (`architect` is
   refused: the daemon's own wake to an architect is a notice); and the words, as `prompt` in the
   key or as `prompt_file`, a path, never both and never neither. On `work_back` a hook may also
-  name `moves`, the moves it counts, each written `<from>-<to>` of two workflow phases, which differ
-  but in `step-step` and in a phase a step runs as moved back to itself, which a role at two steps
-  of one task makes (`testing-implementing`, `reviewing-implementing`, `merging-implementing`,
-  `implementing-implementing`, or any other of the 36 moves back a task's line can make, such as
-  `testing-reviewing` on a task whose reviewer step comes before its tester step), or the word
-  `any`, which is also what a hook that leaves the key out takes. A pair that no line makes as a
-  move back is refused, since the hook would never fire: a move into `retro` or `merging`, which
-  end every line in that order, and a move into or out of `step`, the phase a role the deployment
-  defines runs as, which no task of this release makes.
+  name `moves`, the moves it counts, each written `<from>-<to>` of the two workflow phases it goes
+  from and to, a move back a task's line makes: a phase a role runs at two steps of one task moved
+  back to an earlier step, such as `implementing-reviewing`, or to itself, such as
+  `implementing-implementing`; or any other of the 36 moves back a task's line can make, such as
+  `testing-reviewing` on a task whose reviewer step comes before its tester step, and
+  `merging-retro`, the merge's move back; or the word `any`, which is also what a hook that leaves
+  the key out takes. A pair that no line makes as a move back is refused, since the hook would
+  never fire: a move into or out of `step`, the phase a role the deployment defines runs as, which
+  no task of this release holds.
   A hook fires
   when the move is one it counts and the counts of the moves it
   counts, added up, are then a whole multiple of its `every`

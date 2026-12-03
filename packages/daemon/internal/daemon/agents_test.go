@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -27,17 +25,6 @@ import (
 func newAgentsRig(t *testing.T) *ownerStepsRig {
 	t.Helper()
 	return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-}
-
-// launchSpecsOf is the spec of every launch the runtime made of token's claim, in order.
-func launchSpecsOf(rt *fake.Runtime, token claim.Token) []runtime.SpawnSpec {
-	var specs []runtime.SpawnSpec
-	for _, call := range rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-			specs = append(specs, call.Spec)
-		}
-	}
-	return specs
 }
 
 // takeTask takes c's next task, answers it and starts its turn, and reads the task's words. Unlike
@@ -134,7 +121,7 @@ func (r *ownerStepsRig) walkRoleTwice() []stepRecordRead {
 	r.finish(implementer, "implement", implementCompletion, phase.Retro)
 	r.retro()
 	r.merge()
-	if launches := launchSpecsOf(r.rt, implementer.token); len(launches) != 1 {
+	if launches := launchesOf(r.rt, implementer.token); len(launches) != 1 {
 		t.Fatalf("%s was launched %d times, want once: steps 1 and 3 and the return to step 1 run in its one session", implementer.token, len(launches))
 	}
 	return r.runsRecorded(roleTwiceRuns)

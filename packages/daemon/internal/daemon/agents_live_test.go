@@ -66,7 +66,7 @@ func (l *ownerStepsLive) roleTwiceRead() {
 // printedFirstRuns runs `dispatch steps --issue <KEY>` as the person until it prints an agent for
 // the first run of each of steps 1 to 3, holds each to the agent records names for that step, which
 // is the record of its first run, notes what the command printed and answers the three agents.
-func (l *ownerStepsLive) printedFirstRuns(records []stepRecordRead) [3]string {
+func (l *ownerStepsLive) printedFirstRuns(records []stepRecordRead) {
 	t := l.t
 	t.Helper()
 	var out string
@@ -97,7 +97,6 @@ func (l *ownerStepsLive) printedFirstRuns(records []stepRecordRead) [3]string {
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		l.note("  %s", line)
 	}
-	return agents
 }
 
 // printedAgents fills agents with the agent `dispatch steps` prints for steps 1 to 3, each of kind

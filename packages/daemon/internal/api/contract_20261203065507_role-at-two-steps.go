@@ -15,9 +15,10 @@ package api
 // `workers.<role>` serves the role's row of the step that started last. No answer changes its
 // shape, so every contract is served the same keys and values, and the entry adds no row to a
 // table.
-// A rollback past this release refuses a stored plan that names a role at two steps (`roleTwice`)
-// and fails a stored hook prompt of a self-pair move on every retry until the roll forward, so the
-// rollback lets each such task finish or stops it, and drops those moves from each hook, first
+// A release before this one refuses such a plan at `register_plan` but reruns a stored plan of a
+// finished generation without revalidating it, so a rollback needs a plan the earlier release
+// takes on each affected issue, or no rerun until the roll forward; a hook prompt of one of the
+// eight moves this release adds then fails on every retry until the roll forward
 // (`docs/kubernetes.md`, Rolling back the release that takes a role at two steps of one key).
 const roleAtTwoStepsContract = 20261203065507
 

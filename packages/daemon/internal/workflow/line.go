@@ -77,18 +77,13 @@ func (e *Engine) walk(ctx context.Context, tx pgx.Tx, issue record.Issue) (Walk,
 	return readWalk(ctx, e.store, tx, issue)
 }
 
-// LineOf is the line of phases issue's run walks (Walk.Line), as store holds it in tx: the one
-// order a reader outside the engine names the task's steps in, such as the news of an approved
-// design, whose answer for an issue in accepting names the phases a move back reaches
-// (acceptingAnswer).
-func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
-	w, err := readWalk(ctx, store, tx, issue)
-	return w.Line, err
-}
-
-// MoveBackTargetsOf is MoveBackTargets for issue standing in accepting, over the line of its task
-// and the accepting step the task stands at (placeIn), so the news from a second acceptance names
-// the phases before it, not those before the first.
+// MoveBackTargetsOf is the phases a move back of issue, standing in accepting, reaches, each once,
+// by the engine's own rule (movesBackReach over Walk.backwardPlace): the nearest earlier place of
+// every phase that stands before the accepting step the task stands at (placeIn), step left out
+// where it stands at two such places, since a move back to it names no one place. The news of an
+// approved design names them for an architect holding the issue in accepting (acceptingAnswer),
+// and the daemon's send refuses to send without one; Supported puts an implementer step before
+// every acceptance, so a taken plan always holds one.
 func MoveBackTargetsOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
 	w, err := readWalk(ctx, store, tx, issue)
 	if err != nil {
@@ -98,7 +93,30 @@ func MoveBackTargetsOf(ctx context.Context, store record.Store, tx pgx.Tx, issue
 	if !ok {
 		return nil, fmt.Errorf("the line %v of %s holds no accepting the task stands at", w.Line, issue.Key)
 	}
-	return MoveBackTargets(w.Line, at.Position)
+	back := w.movesBackReach(at)
+	if len(back) == 0 {
+		return nil, fmt.Errorf("the line %v of %s holds no phase before the acceptance at %d that a move back reaches", w.Line, issue.Key, at.Position)
+	}
+	return back, nil
+}
+
+// movesBackReach is the phases a move back from the accepting place at reaches, each once in the
+// line's order: every distinct phase that stands before at and that backwardPlace reaches, which
+// leaves out step where it stands at two places before at.
+func (w Walk) movesBackReach(at record.TaskPlace) []phase.Phase {
+	var back []phase.Phase
+	seen := make(map[phase.Phase]bool)
+	for i := 0; i+1 < at.Position; i++ {
+		p := w.Line[i]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		if _, ok, _ := w.backwardPlace(phase.Accepting, p); ok {
+			back = append(back, p)
+		}
+	}
+	return back
 }
 
 // readWalk is the walk of issue's run as store holds it in tx (walk).

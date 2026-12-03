@@ -253,18 +253,18 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two workflow
-#                                      # phases, which differ but in step-step and in a phase a
-#                                      # step runs as moved back to itself, which a role at two
-#                                      # steps of one task makes (testing-implementing,
-#                                      # reviewing-implementing, merging-implementing,
-#                                      # implementing-implementing, or any other of the 36 moves
-#                                      # back a task's line can make, such as testing-reviewing on
-#                                      # a task whose review step comes before its test step; a
-#                                      # move into retro or merging, which end every line in that
-#                                      # order, or a move of step, which no task of this release
-#                                      # makes, is refused, since it never fires), or
-#                                      # the word any, which a hook that leaves the key out takes
+#                                      # hook counts, each written <from>-<to> of
+#                                      # the two workflow phases it goes from and
+#                                      # to, a move back a task's line makes: a
+#                                      # phase a role runs at two steps of one task
+#                                      # moved back to an earlier step, such as
+#                                      # implementing-reviewing, or to itself, such
+#                                      # as implementing-implementing, or any other
+#                                      # of the 36 moves back a task's line can make,
+#                                      # such as testing-reviewing on a task whose
+#                                      # review step comes before its test step, and
+#                                      # merging-retro, the merge's move back; or the
+#                                      # word any, which a hook that leaves the key out takes
 #                                      # as well. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it

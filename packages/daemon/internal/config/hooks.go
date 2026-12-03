@@ -245,7 +245,7 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	for index, move := range moves {
 		from, to, ok := phase.ParsePair(move)
 		if !ok {
-			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", a pair phase.MovePairs holds", key, index+1)
+			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\" of two of the workflow's phases", key, index+1)
 		}
 		if why := plan.MoveBackRefusal(from, to); why != "" {
 			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)

@@ -23,13 +23,13 @@ func reportsHandoff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string
 	seedPhase(t, pool, row)
 }
 
-// signsOff is the owner's sign_off of key, by its tree root's architect, as the route builds it
-// (rootsSignOff).
-func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.Result {
+// signsOff is the owner's sign_off of key under fact id id, by its tree root's architect, as the
+// route builds it (rootsSignOff); a test that signs off more than once gives each its own id.
+func signsOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, id string) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(t.Context(), pool, "api", "sign-off-"+key, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), pool, "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
 	if err != nil {
-		t.Fatalf("the sign-off of %s: %v", key, err)
+		t.Fatalf("the sign-off %s of %s: %v", id, key, err)
 	}
 	return result
 }
@@ -66,7 +66,7 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 
-		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		if result := signsOff(t, pool, engine, root.Key, "sign-off-"+root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
@@ -88,7 +88,7 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
-		if result := signsOff(t, pool, engine, root.Key); refusalCode(result) != "SIGNOFF_CHILD_IN_WORKFLOW" {
+		if result := signsOff(t, pool, engine, root.Key, "sign-off-"+root.Key); refusalCode(result) != "SIGNOFF_CHILD_IN_WORKFLOW" {
 			t.Fatalf("the sign-off of a parent whose child runs = %+v, want SIGNOFF_CHILD_IN_WORKFLOW", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
@@ -106,7 +106,7 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, record.TaskPlace{Kind: record.PlaceStep, Position: 3})
 
-		if result := signsOff(t, pool, engine, root.Key); result.Refusal != nil {
+		if result := signsOff(t, pool, engine, root.Key, "sign-off-"+root.Key); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 4})
@@ -124,7 +124,7 @@ func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 			HandoffRecord: "implement-LEGION-208", HandoffVersion: 3, HandoffCommit: "head"})
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
 			HandoffRecord: "review-LEGION-208", HandoffVersion: 2, HandoffCommit: "head"})
-		if result := signsOff(t, pool, engine, "LEGION-208"); result.Refusal != nil {
+		if result := signsOff(t, pool, engine, "LEGION-208", "sign-off-LEGION-208"); result.Refusal != nil {
 			t.Fatalf("the sign-off was refused: %+v", result.Refusal)
 		}
 		start := lastStartOf(t, pool, "LEGION-208", claim.RoleImplementer)
