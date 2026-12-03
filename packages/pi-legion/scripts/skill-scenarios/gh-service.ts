@@ -132,6 +132,7 @@ const server = Bun.serve<Call>({
 });
 
 const endpoint = `http://127.0.0.1:${server.port}${token}`;
+const remote = `${endpoint}/git`;
 const source = await Bun.file(path.join(import.meta.dir, "command-client.ts")).text();
 const javascript = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
 // Use the real Bun by path; resolving it on PATH would run the recording wrapper again.
@@ -139,5 +140,5 @@ const script = `#!${process.execPath}\nconst endpoint = ${JSON.stringify(endpoin
 for (const command of ["gh", "bun"])
   writeFileSync(`${commands}/${command}`, script, { mode: 0o755 });
 if (existsSync(path.join(run, "remote.git")))
-  writeFileSync(`${commands}/remote`, `${endpoint}/git\n`, { mode: 0o600 });
+  writeFileSync(`${commands}/remote`, `${remote}\n`, { mode: 0o600 });
 console.log(`listening on 127.0.0.1:${server.port}`);
