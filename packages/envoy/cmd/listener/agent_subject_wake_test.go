@@ -59,12 +59,12 @@ const (
 	// today envoy-go-race's 30-minute -timeout for cmd/listener, and moves with it.
 	aloneProcessAckWait = 2 * aloneProcessWindow
 	// processStoreRequestWait is the JetStream request wait for the spent-proof bucket, session
-	// registry, known-session store, interest and role claim registry and Legion agent registry
-	// store, and each other bound main.go's storeRequestWaitBuild names, in the listener binaries
-	// these rigs start (storeRequestWaitBuild, aloneListenerBinary and send_state_test.go's
-	// secondListenerBinary), so no store call a row needs answered ends at 10 s; it is also the
-	// alone rigs' route budget (sendRequestBudgetBuild, aloneListenerBinary). It is past every guard
-	// that runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
+	// registry, known-session store, interest and role claim registry and Legion agent registry store,
+	// and each bound main.go's storeRequestWaitBuild says takes it through storeRequestWaitOr, in the
+	// listener binaries these rigs start (storeRequestWaitBuild, aloneListenerBinary and
+	// send_state_test.go's secondListenerBinary), so no store call a row needs answered ends at 10 s;
+	// it is also the alone rigs' route budget (sendRequestBudgetBuild, aloneListenerBinary). It is
+	// past every guard that runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
 	// (.github/workflows/ci-job-envoy-go-race.yaml); a guard raised to reach the value moves it.
 	processStoreRequestWait = 2 * time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
@@ -1026,15 +1026,15 @@ func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy
 // grant change came between. Row j's handler reads the session record on a clocktest.Fake, which
 // the row moves past the read's bound once the read has armed it, and no further. In every
 // in-process row the bound on the handler's wake report and the bound on the stream's
-// acknowledgement of it run on a clock nothing moves before the give-up: heldToTheGiveUp, row j's
-// fake, or row k's publisher's clocktest.Fake, which nothing moves at all. The process rigs'
-// binary bounds them by an hour (aloneListenerBinary), so no row's count of reports turns on how
-// soon an acknowledgement comes (row k). The in-process rows' clients and the process
-// rigs' publisher hold their own timers to the give-up too (bus.WithClock(heldToTheGiveUp(t))),
-// and the publisher its bound on an acknowledgement, so no bucket call, read or publish of the
-// test's process that a row needs answered ends at a bound of the bus's. The routes and the
-// delivery bounds of the listener processes run in those processes, where no clock of the test
-// reaches them.
+// acknowledgement of it run on a clock nothing moves past them before the give-up: heldToTheGiveUp;
+// row j's fake, which the row moves only past each unanswered read's bound, before the report's
+// attempt is armed; or row k's publisher's clocktest.Fake, which nothing moves at all. The process
+// rigs' binary bounds them by an hour (aloneListenerBinary), so no row's count of reports turns on
+// how soon an acknowledgement comes (row k). The in-process rows' clients and the process rigs'
+// publisher hold their own timers to the give-up too (bus.WithClock(heldToTheGiveUp(t))), and the
+// publisher its bound on an acknowledgement, so no bucket call, read or publish of the test's
+// process that a row needs answered ends at a bound of the bus's. The routes and the delivery
+// bounds of the listener processes run in those processes, where no clock of the test reaches them.
 func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	t.Parallel()
 	rig := startAloneRig(t)
