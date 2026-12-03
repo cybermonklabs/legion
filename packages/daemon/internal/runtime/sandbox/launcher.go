@@ -97,6 +97,8 @@ type launcherSession struct {
 	// own connection (shimwire.LauncherHello.ReadsWorkspace). A launcher built before it closes
 	// its connection on that frame, so the daemon asks only one that said so (workspaceReader).
 	readsWorkspace bool
+	// credentialWait is whether the hello said this launcher can wait for projected gh files.
+	credentialWait bool
 
 	mu      sync.Mutex
 	conn    net.Conn
@@ -127,7 +129,7 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -1036,7 +1038,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
 		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
-		ResumeFile: l.spec.ResumeSessionFile,
+		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
 	}
 	if !l.spec.ResumeByAgent {
 		command.ResumeSession = l.spec.ResumeSession

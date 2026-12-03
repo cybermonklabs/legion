@@ -70,6 +70,9 @@ type issueSandboxAPI struct {
 	// pod it deleted. Both are the rig's.
 	onPodReady func(pod, uid string, roles map[string]string)
 	onPodGone  func(pod string)
+	// Project a slot's Secret before starting launchers and whenever its version changes.
+	onSecret  func(pod, slot string, data map[string][]byte)
+	projected map[string]string // pod UID and Secret name to the last projected version
 	// hold, when set, holds each watch at the first event it picks until release is closed, and
 	// every event behind it with it (holdWatches): a watch the API server is slow to deliver, while
 	// the API already answers the write that event carries.
@@ -220,6 +223,11 @@ func (a *issueSandboxAPI) reconcile() {
 		roles map[string]string
 		gone  bool
 	}
+	type projection struct {
+		pod, slot string
+		data      map[string][]byte
+	}
+	var projections []projection
 	var todo []work
 	a.mu.Lock()
 	for name, object := range a.objects["sandboxes"] {
@@ -255,14 +263,41 @@ func (a *issueSandboxAPI) reconcile() {
 			todo = append(todo, work{pod: name, gone: true})
 		}
 	}
+	project := a.onSecret
+	if project != nil {
+		projected := map[string]string{}
+		for pod, object := range a.objects["pods"] {
+			meta, _ := object["metadata"].(map[string]any)
+			uid, _ := meta["uid"].(string)
+			for name, secret := range a.objects["secrets"] {
+				slot, ok := slotOfSecret(pod, name)
+				if !ok || !ownedBySandboxNamed(secret, pod) {
+					continue
+				}
+				secretMeta, _ := secret["metadata"].(map[string]any)
+				version, _ := secretMeta["resourceVersion"].(string)
+				key := uid + "/" + name
+				projected[key] = version
+				if a.projected[key] != version {
+					projections = append(projections, projection{pod: pod, slot: slot, data: secretData(secret)})
+				}
+			}
+		}
+		a.projected = projected
+	}
 	ready := a.onPodReady
 	gone := a.onPodGone
 	a.mu.Unlock()
 	for _, w := range todo {
-		switch {
-		case w.gone && gone != nil:
+		if w.gone && gone != nil {
 			gone(w.pod)
-		case !w.gone && ready != nil:
+		}
+	}
+	for _, p := range projections {
+		project(p.pod, p.slot, p.data)
+	}
+	for _, w := range todo {
+		if !w.gone && ready != nil {
 			ready(w.pod, w.uid, w.roles)
 		}
 	}
@@ -273,27 +308,50 @@ func (a *issueSandboxAPI) reconcile() {
 func (a *issueSandboxAPI) launcherTokensLocked(pod string) map[string]string {
 	roles := map[string]string{}
 	for name, object := range a.objects["secrets"] {
-		role, ok := strings.CutPrefix(name, pod+"-")
-		if !ok {
+		role, ok := slotOfSecret(pod, name)
+		if !ok || !ownedBySandboxNamed(object, pod) {
 			continue
 		}
-		// A role's Secret is named <sandbox>-<role>-boot (runtime/sandbox's roleSecretName).
-		role, ok = strings.CutSuffix(role, "-boot")
-		if !ok {
-			continue
-		}
-		data, _ := object["data"].(map[string]any)
-		encoded, _ := data["LAUNCHER_TOKEN"].(string)
-		if encoded == "" {
-			continue
-		}
-		token, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
+		token := secretData(object)["LAUNCHER_TOKEN"]
+		if len(token) == 0 {
 			continue
 		}
 		roles[role] = string(token)
 	}
 	return roles
+}
+
+func slotOfSecret(pod, name string) (string, bool) {
+	slot, ok := strings.CutPrefix(name, pod+"-")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(slot, "-boot")
+}
+
+// A name alone can match the prefix of another Sandbox's name, such as "issue-1" and "issue-1-8".
+func ownedBySandboxNamed(object map[string]any, sandbox string) bool {
+	meta, _ := object["metadata"].(map[string]any)
+	refs, _ := meta["ownerReferences"].([]any)
+	for _, ref := range refs {
+		owner, _ := ref.(map[string]any)
+		if owner["kind"] == "Sandbox" && owner["name"] == sandbox {
+			return true
+		}
+	}
+	return false
+}
+
+func secretData(secret map[string]any) map[string][]byte {
+	encoded, _ := secret["data"].(map[string]any)
+	data := make(map[string][]byte, len(encoded))
+	for key, value := range encoded {
+		text, _ := value.(string)
+		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
+			data[key] = decoded
+		}
+	}
+	return data
 }
 
 // createPodLocked makes the pod the Sandbox's podTemplate describes, Ready: the controller's own

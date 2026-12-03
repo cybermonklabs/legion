@@ -466,6 +466,8 @@ type launch struct {
 	// role Secret records (GitHubDefaultKey, launcherBound), the projection being the pod's own.
 	gitHubDirs    []string
 	gitHubDefault string
+	// gitHubCredential tells a capable launcher in a kept pod what its gh projection must hold.
+	gitHubCredential *shimwire.LauncherGitHubCredential
 	// gh is the image's real gh (Tools.GH), every agent's LEGION_GH_PATH.
 	gh string
 	// claude is what a Claude Code launch needs beyond an Oh My Pi one, resolved once in prepare

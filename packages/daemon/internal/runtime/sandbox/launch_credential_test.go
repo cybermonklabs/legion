@@ -1,0 +1,194 @@
+package sandbox
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const waitLine = "sandbox runtime: the start waits for its slot's gh files to hold its credential"
+
+func namedAppBundle(lease string) appauth.RoleCredential {
+	return func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := appauth.AppRoleFor(role, nil)
+		if err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		owner := strings.ToLower(repo.Owner())
+		token := "ghs_" + string(app) + "_" + lease
+		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
+			"acme": ghconfig.Render(token+"_read", string(app), staticCredentialExpiry),
+			owner:  ghconfig.Render(token, string(app), staticCredentialExpiry),
+		}}, nil
+	}
+}
+
+// A same-role launch into the kept pod updates the slot before it sends the start. A start with
+// the same token and role does not rewrite the Secret or log a second wait.
+func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logs, nil))
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	}))
+	root := g.spawn(rootSpec(t))
+	if got := lastStart(t, g, rootToken).GitHubCredential; got != nil {
+		t.Fatalf("the start that built the pod named %+v, want no wait", got)
+	}
+	name := root.Sandbox.Name
+	slot := roleSecretName(name, claim.RoleTester)
+	editSecret(g, slot, func(s *corev1.Secret) {
+		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale"))
+	})
+	g.clearActions()
+	spec := workerSpec(t)
+	if loc := g.spawn(spec); loc.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Fatalf("the launch started in pod %s, want %s", loc.Sandbox.PodUID, root.Sandbox.PodUID)
+	}
+	const token = "ghs_review_current"
+	if got := slotHostsToken(t, g, name, spec.Role); got != token {
+		t.Fatalf("the slot holds %q after launch, want %q", got, token)
+	}
+	if updates := secretUpdates(g.writes()); !slices.Equal(updates, []string{slot}) {
+		t.Fatalf("the launch updated %v, want only %s", updates, slot)
+	}
+	if got := g.secret(slot).Annotations[launchedRoleAnnotation]; got != launchedRecord(spec.Generation, spec.Role) {
+		t.Errorf("launch record = %q, want generation %d and role %s", got, spec.Generation, spec.Role)
+	}
+	checkStart := func(generation uint64) {
+		t.Helper()
+		start := lastStart(t, g, spec.Claim)
+		got := start.GitHubCredential
+		if start.Generation != generation || got == nil || got.HostsFile != "sjawhar/hosts.yml" || got.TokenDigest != shimwire.GitHubTokenDigest(token) {
+			t.Fatalf("generation %d names %+v, want generation %d and the new slot token's digest", start.Generation, got, generation)
+		}
+		if wait := time.Duration(got.WaitMs) * time.Millisecond; wait <= 0 || wait > g.r.startBound(g.sandbox(name)) {
+			t.Errorf("credential wait = %s, want a positive wait within the launch bound", wait)
+		}
+	}
+	checkStart(spec.Generation)
+	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 || !strings.Contains(lines[0], "slot=tester") || !strings.Contains(lines[0], "app=review") {
+		t.Fatalf("wait lines = %q, want one naming the tester slot and review App", lines)
+	}
+	g.clearActions()
+	spec.Generation++
+	g.spawn(spec)
+	if updates := secretUpdates(g.writes()); len(updates) != 0 {
+		t.Errorf("the unchanged credential caused Secret updates: %v", updates)
+	}
+	checkStart(spec.Generation)
+	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 {
+		t.Errorf("the unchanged credential caused a second wait log: %q", lines)
+	}
+}
+
+func TestALaunchIntoAKeptPodNamesNoCredentialToALauncherThatDoesNotWait(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	g := newRig(t, nil, func(g *rig, o *Options) {
+		g.legacyCredentialHello = true
+		o.Log = slog.New(slog.NewTextHandler(logs, nil))
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	})
+	root := g.spawn(rootSpec(t))
+	g.clearActions()
+	spec := workerSpec(t)
+	if loc := g.spawn(spec); loc.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Fatal("the launch did not keep the pod")
+	}
+	if credential := lastStart(t, g, spec.Claim).GitHubCredential; credential != nil {
+		t.Fatalf("the start named %+v to a launcher that did not advertise the wait", credential)
+	}
+	if lines := linesHolding(logs.String(), waitLine); len(lines) != 0 {
+		t.Errorf("the daemon logged a wait the launcher did not advertise: %q", lines)
+	}
+	if updates := secretUpdates(g.writes()); !slices.Equal(updates, []string{roleSecretName(root.Sandbox.Name, spec.Role)}) {
+		t.Errorf("the launch wrote %v, want the tester slot's Secret even without a wait", updates)
+	}
+}
+
+// A refresh cannot overwrite the token the launcher is waiting for, even if its read of the
+// Secret preceded a launch that found its token already stored and therefore wrote nothing.
+func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
+	t.Parallel()
+	for _, early := range []bool{false, true} {
+		name := "refresh begins during the wait"
+		if early {
+			name = "refresh reads the slot before the launch"
+		}
+		t.Run(name, func(t *testing.T) {
+			var g *rig
+			root := rootSpec(t)
+			spec := root
+			spec.Generation++
+			lease, earlyLaunch := "first", false
+			hold := make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			launched := make(chan error, 1)
+			launch := func() {
+				g.commandsMu.Lock()
+				g.holdStart = hold
+				g.commandsMu.Unlock()
+				go func() { _, err := g.r.Spawn(g.ctx, spec); launched <- err }()
+				testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "generation 2's start", func() bool {
+					return slices.ContainsFunc(g.sent(spec.Claim), func(frame shimwire.Frame) bool {
+						start, ok := frame.(shimwire.LauncherStart)
+						return ok && start.Generation == spec.Generation
+					})
+				})
+			}
+			g = newRig(t, nil, withOptions(func(o *Options) {
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+					if earlyLaunch && role == spec.Role {
+						earlyLaunch = false
+						launch()
+						lease = "next"
+					}
+					return namedAppBundle(lease)(ctx, role, repo)
+				})
+			}))
+			t.Cleanup(release)
+			pod := g.spawn(root).Sandbox.Name
+			if early {
+				earlyLaunch = true
+			} else {
+				launch()
+				lease = "next"
+			}
+			g.r.refreshGitHubCredentials(g.ctx)
+			if earlyLaunch {
+				t.Fatal("the refresh never reached the launch barrier")
+			}
+			const first = "ghs_review_first"
+			if start := lastStart(t, g, spec.Claim); start.Generation != spec.Generation || start.GitHubCredential == nil ||
+				start.GitHubCredential.TokenDigest != shimwire.GitHubTokenDigest(first) {
+				t.Fatalf("the start at generation %d names %+v, want generation %d and the first lease's digest", start.Generation, start.GitHubCredential, spec.Generation)
+			}
+			if got := slotHostsToken(t, g, pod, spec.Role); got != first {
+				t.Fatalf("the refresh left %q while the launcher waits for %q", got, first)
+			}
+			release()
+			if err := testwait.Receive(t, "the kept pod launch's result", launched); err != nil {
+				t.Fatal(err)
+			}
+			g.r.refreshGitHubCredentials(g.ctx)
+			if got := slotHostsToken(t, g, pod, spec.Role); got != "ghs_review_next" {
+				t.Errorf("the next refresh left %q, want the new lease", got)
+			}
+		})
+	}
+}

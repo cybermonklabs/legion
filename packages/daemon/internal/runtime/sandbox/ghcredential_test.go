@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // secretUpdates are the Secret updates among writes, by name.
@@ -56,6 +57,40 @@ func linesHolding(logged, text string) []string {
 		}
 	}
 	return held
+}
+
+// The implementer slot has a stored tester claim. Its bundle follows that claim both at
+// build and at refresh. With the same owner directories, the change of App causes no drift.
+func TestASlotsGhFilesFollowItsClaimsRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	}))
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims,
+		supervise.Claim{Token: deploymentImplementer, Role: claim.RoleTester, Issue: testTree},
+		supervise.Claim{Token: otherToken, Role: claim.RoleReviewer, Issue: testTree})
+	g.store.mu.Unlock()
+	name := g.spawn(rootSpec(t)).Sandbox.Name
+	want := "ghs_review_current"
+	if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != want {
+		t.Fatalf("build put %q in the implementer slot, want the stored tester role's %q", got, want)
+	}
+	secret := roleSecretName(name, claim.RoleImplementer)
+	editSecret(g, secret, func(s *corev1.Secret) {
+		s.Data[GitHubHostsKey(string(s.Data[GitHubDefaultKey]))] = []byte(ghconfig.Hosts("ghs_stale"))
+	})
+	g.r.refreshGitHubCredentials(g.ctx)
+	for _, slot := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleArchitect} {
+		if got := slotHostsToken(t, g, name, slot); got != want {
+			t.Errorf("refresh left %q in the %s slot, want %q", got, slot, want)
+		}
+	}
+	if pod := g.r.storedPod(name); pod == nil {
+		t.Fatalf("pod %s not in store", name)
+	} else if moved := g.r.driftedInPod(pod, claim.RoleImplementer); len(moved) != 0 {
+		t.Fatalf("the slot drifted after its App changed: %+v", moved)
+	}
 }
 
 // The refresher brings a live pod's role Secrets to the current render of each role's credential

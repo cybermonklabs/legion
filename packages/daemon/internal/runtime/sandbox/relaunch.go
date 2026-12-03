@@ -634,6 +634,25 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	// Before starting in a kept pod, write the slot's credential and hold off its refresher
+	// until the start is answered. Only a launcher that advertised the wait gets a digest.
+	// Bound its wait by the time left before the termination grace.
+	if !replace {
+		slot, _ := spec.Claim.Slot()
+		unmark, err := r.markSlotLaunch(starting, slotKey{sandbox: pod.Name, slot: slot})
+		if err != nil {
+			return fail("wait out the refresh of its slot's github credential", err)
+		}
+		defer unmark()
+		credential, err := r.writeLaunchCredential(starting, pod, spec, session.credentialWait)
+		if err != nil {
+			return fail("write its slot's github credential", err)
+		}
+		if credential != nil {
+			credential.WaitMs = int(max(deadline.Sub(r.clock.Now()), time.Millisecond).Milliseconds())
+		}
+		l.gitHubCredential = credential
+	}
 	// The start sent carries what this launch learned from the cluster since prepare measured it,
 	// so it is measured again here: a frame no launcher reads is refused as the prompt it is, which
 	// supervise charges nothing, rather than failing in the writer as a charged launch failure.
@@ -1735,11 +1754,14 @@ func (r *Runtime) waitedOut(ctx context.Context, s *sandbox) string {
 // holds (l.gitHubDirs, gitHubBundles): a key outside that projection is written and never read,
 // and the refresher keeps it current with the rest (refreshGitHubCredential), so the role's next
 // pod projects it the moment every role's bundle holds it.
+// Record the launching slot's role and generation. Every other slot's process ended with
+// the old pod, so it has no launch record until it starts.
 func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launch) error {
 	bundles, err := r.gitHubBundles(ctx, l)
 	if err != nil {
 		return err
 	}
+	launching, _ := l.spec.Claim.Slot()
 	for _, role := range l.roles {
 		token, err := launcherToken()
 		if err != nil {
@@ -1755,8 +1777,17 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 			rendered := bundle.Dirs[dir]
 			data[GitHubHostsKey(dir)], data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
+		meta := r.secretMeta(s, *l, roleSecretName(s.Name, role))
+		if meta.Annotations == nil {
+			meta.Annotations = map[string]string{}
+		}
+		launched := ""
+		if claim.Agent(role) == launching {
+			launched = launchedRecord(l.spec.Generation, l.spec.Role)
+		}
+		meta.Annotations[launchedRoleAnnotation] = launched
 		if err := r.upsertSecret(ctx, corev1.Secret{
-			ObjectMeta: r.secretMeta(s, *l, roleSecretName(s.Name, role)),
+			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,
 			Data:       data,
 		}); err != nil {
@@ -1807,14 +1838,26 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// The launch's roles run as two Apps and work the one repository, and a bundle is that pair and
-// nothing else, so the six roles of an issue pod are two bundles built once each, through one memo
-// the launch takes from the daemon's source: the launch opens with two live reads of the Apps'
-// installations rather than six serial round trips to GitHub before its first role starts.
+// A slot's bundle follows its stored claim, or its own name when no claim holds it. The launch
+// spec supplies the role of the starting claim. One memo shares a bundle between slots that use
+// the same App and repository.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
 	held := make(map[claim.Role][]string, len(l.roles))
+	var holders map[slotKey]slotHolder
+	var launching claim.Agent
+	if slices.ContainsFunc(l.roles, func(role claim.Role) bool { return role != claim.RoleController }) {
+		var err error
+		holders, err = r.slotHolders(ctx)
+		if err != nil {
+			r.log.Warn("sandbox runtime: a pod's build cannot read the stored claims; its other slots hold their own names' Apps until their launches",
+				"sandbox", l.name, "err", err)
+			holders = map[slotKey]slotHolder{}
+		}
+		launching, _ = l.spec.Claim.Slot()
+		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
+	}
 	memo := r.newGitHubBundles()
 	for i, role := range l.roles {
 		minting, cancel := call(ctx)
@@ -1823,7 +1866,14 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			bundle, err = memo.Bundle(minting, role, l.spec.Repository)
+			slot := claim.Agent(role)
+			app := r.slotAppRole(holders, l.name, slot, "")
+			// A claim of a dropped role cannot start. It must not prevent another slot
+			// from building this pod, so build its slot as if nobody holds it.
+			if slot != launching && !r.namesApp(app) {
+				app = launcherOf(slot)
+			}
+			bundle, err = memo.Bundle(minting, app, l.spec.Repository)
 		}
 		cancel()
 		switch {

@@ -136,6 +136,15 @@ type Runtime struct {
 	launcherAuth            launcherCredentials
 	now                     func() time.Time
 	log                     *slog.Logger
+	// launchedMu guards the credential writes to each slot of a kept pod. launching counts
+	// starts that have not yet returned. updating tracks a refresh update on its way to
+	// Kubernetes. launchVersion lets a refresh detect a launch that has already returned.
+	// launchedApp records which App each slot last waited for so unchanged launches log no wait.
+	launchedMu    sync.Mutex
+	launchedApp   map[slotKey]string
+	launching     map[slotKey]int
+	updating      map[slotKey]chan struct{}
+	launchVersion map[slotKey]uint64
 	// testPostgresDisk is Options.TestPostgresDisk: the size of the disk of its own an issue pod
 	// that serves the test database keeps the cluster on, nil while the cluster stays in the
 	// testpg emptyDir.
@@ -545,6 +554,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		launchedApp: map[slotKey]string{}, launching: map[slotKey]int{},
+		updating: map[slotKey]chan struct{}{}, launchVersion: map[slotKey]uint64{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -1033,6 +1044,9 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 		},
 	}
 }
+
+// launcherOf is the launcher that serves slot, named as a role in the pod template.
+func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
 
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
