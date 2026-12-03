@@ -1,25 +1,9 @@
 package cputest
 
 import (
-	"fmt"
-	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
-
-// processCPU reads the total CPU time of all goroutines, user and system, since the process
-// starts. The clock comparison does not call t.Parallel so other tests do not run beside it.
-func processCPU() time.Duration {
-	var usage syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-		panic(fmt.Sprintf("getrusage(RUSAGE_SELF): %v", err))
-	}
-	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
-}
-
-// resolution measures the smallest step of the process clock once.
-var resolution = sync.OnceValue(func() time.Duration { return smallestStep(processCPU) })
 
 // OnThread counts the work its op does on its own goroutine and leaves out the work op waits on in
 // another goroutine, which is what the api's replacement ladder rests on: there the other work is
@@ -64,9 +48,9 @@ const minBurn = 80 * time.Millisecond
 
 // onBothClocks is op's time on OnThread and the process's CPU time over the same window.
 func onBothClocks(op func()) (thread, process time.Duration) {
-	before := processCPU()
+	before := Process()
 	thread = OnThread(op)
-	return thread, processCPU() - before
+	return thread, Process() - before
 }
 
 // burnSink keeps burnFor's loop from being compiled away.
@@ -76,7 +60,7 @@ var burnSink uint64
 // nothing.
 func burnFor(d time.Duration) {
 	sum := uint64(0)
-	for start := processCPU(); processCPU()-start < d; {
+	for start := Process(); Process()-start < d; {
 		for i := range uint64(1_000_000) {
 			sum = sum*31 + i
 		}

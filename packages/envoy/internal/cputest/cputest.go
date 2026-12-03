@@ -1,20 +1,44 @@
-// Package cputest measures CPU time for tests that bound the cost of an operation. CPU time
-// excludes time spent waiting for a core. Shared caches and clock frequency still affect CPU
-// time on a busy machine, so growth checks sample each size more than once. This is an ordinary
-// package because Go cannot share test-only code across packages.
+// Package cputest reads CPU time, for the tests in this module that time a call. A
+// call's wall time counts every moment the scheduler leaves the process off a core, so a loaded
+// machine stretches it on either side of a comparison without the call doing more work; CPU time
+// leaves that out. It is not immune to load: a busy machine still slows the process's own CPU time
+// through shared caches and clock frequency, so a comparison still samples each side more than
+// once. pmdoc's one timed growth row, the api's save ladders, the api's bounds on the judgment of
+// the form of The Spec, specgraph's linear-time rows and the docs package's chained-clients row
+// time calls this way, and the docs row times them with the garbage collector stopped
+// (TimedWithoutCollections), so both live here once; it is an ordinary package rather than a
+// _test.go file because Go cannot share test-only code across packages (see internal/stacktest's
+// identical reasoning).
 //
-// The package reads the CPU clock of the OS thread a call runs on. OnThread measures the work of
-// the calling goroutine. MeasureThread measures that work per run, and Growth compares it at two sizes.
+// It reads two clocks. Process is the whole process's, every goroutine's and the garbage
+// collector's. OnThread is the clock of the one OS thread a call runs on, which counts that call's
+// goroutine alone. Growth compares the work of a call at two sizes on that thread clock.
 package cputest
 
 import (
 	"fmt"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+// Process is this process's total CPU time, user and system, since it started
+// (getrusage(RUSAGE_SELF)). It counts every goroutine, so a test that times one call by it runs
+// no other measured work beside that call: such a test does not call t.Parallel, and go test
+// starts a run's parallel tests only once every serial test of that run has ended, so none of them
+// runs beside it.
+func Process() time.Duration {
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		panic(fmt.Sprintf("getrusage(RUSAGE_SELF): %v", err))
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
+}
 
 // OnThread runs op with the calling goroutine locked to its OS thread and returns the CPU time,
 // user and system, that thread spent while op ran (clock_gettime(CLOCK_THREAD_CPUTIME_ID)). It
@@ -44,14 +68,18 @@ func thread() time.Duration {
 	return time.Duration(now.Nano())
 }
 
-// threadResolution measures the smallest step of the thread clock once. A Linux kernel advances
-// it in steps far under a millisecond. On gVisor the steps are 10 ms, so a call shorter than
-// 10 ms reads as 0 or 10 ms.
-var threadResolution = sync.OnceValue(func() time.Duration {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	return smallestStep(thread)
-})
+// resolution and threadResolution are the smallest steps Process and the thread clock move in on
+// this machine, each measured once (smallestStep). A Linux kernel moves them in steps far under a
+// millisecond; gVisor moves both in whole ticks of 10 ms, so there a call shorter than 10 ms reads
+// as 0 or 10 ms on either clock.
+var (
+	resolution       = sync.OnceValue(func() time.Duration { return smallestStep(Process) })
+	threadResolution = sync.OnceValue(func() time.Duration {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		return smallestStep(thread)
+	})
+)
 
 // smallestStep is the fewest nanoseconds between two readings of clock that differ, over
 // resolutionSamples spins.
@@ -75,21 +103,43 @@ func smallestStep(clock func() time.Duration) time.Duration {
 // of a few is the clock's own step.
 const resolutionSamples = 5
 
-// windowSteps is the minimum number of clock steps MeasureThread accepts in a timed window.
-// A reading can be off by one step at each end, so this keeps that error near 4% of the reading.
-// A single call shorter than one step can read as zero or one whole step.
+// windowSteps is how many steps of its clock's resolution a timed window must last before
+// Measure or MeasureThread divides it by its runs. A reading is off by up to one step at each end,
+// so this keeps that error near 4% of the reading, where a single call shorter than a step reads
+// as 0 or as one whole step.
 const windowSteps = 50
 
-// MeasureThread returns the thread CPU time per run of an operation. prepare builds inputs
-// outside the timed window and returns a function that runs them on the calling goroutine.
-// MeasureThread increases the number of runs until the window spans at least windowSteps clock
-// steps, then divides that window's time by its run count.
+// Measure returns the CPU time one run of an operation takes. batch runs the operation runs times
+// in one timed window and returns the window's CPU time (Process after less Process before); it
+// builds every run's input before the window opens, a fresh one for each run of an operation
+// that changes its input, and returns an error that makes the window's time meaningless. Measure
+// calls batch with more runs until a window lasts windowSteps steps of resolution, then divides
+// that window's time by its runs. A window shorter than that is discarded, never averaged in.
+func Measure(batch func(runs int) (time.Duration, error)) (time.Duration, error) {
+	return measure(resolution(), batch)
+}
+
+// MeasureThread is Measure on the thread clock (OnThread): prepare builds the input of runs runs
+// of an operation, untimed, and returns window, which runs them all on the calling goroutine.
+// MeasureThread times window on its thread and calls prepare with more runs until a window lasts
+// windowSteps steps of the thread clock's resolution, then divides that window's time by its runs.
 func MeasureThread(prepare func(runs int) (window func())) time.Duration {
-	want := windowSteps * threadResolution()
+	took, _ := measure(threadResolution(), func(runs int) (time.Duration, error) { // OnThread has no error to report
+		return OnThread(prepare(runs)), nil
+	})
+	return took
+}
+
+// measure is Measure and MeasureThread, on a clock whose resolution is resolution.
+func measure(resolution time.Duration, batch func(runs int) (time.Duration, error)) (time.Duration, error) {
+	want := windowSteps * resolution
 	for runs := 1; ; {
-		took := OnThread(prepare(runs))
+		took, err := batch(runs)
+		if err != nil {
+			return took / time.Duration(runs), err
+		}
 		if took >= want {
-			return took / time.Duration(runs)
+			return took / time.Duration(runs), nil
 		}
 		if took <= 0 {
 			runs *= 10
@@ -151,4 +201,47 @@ func Growth(samples, scale int, small, large func() (run func())) (growth float6
 // run of a window is run itself.
 func Again(run func()) func() func() {
 	return func() func() { return run }
+}
+
+// TimedWithoutCollections is the CPU time this process spends running work (Process after less
+// Process before), with the garbage collector settled before work starts and stopped while it
+// runs, so the time is work's own.
+//
+// A collection inside the window adds CPU time that depends on when it lands rather than on work.
+// Whether one lands depends on the heap goal the untimed setup and the tests before it leave
+// behind, and how long it runs depends on everything the process holds, not on work: its mark
+// workers run on every processor work leaves idle, and Process counts them. Stopping the collector
+// hides nothing a growth test asks about: work that grows faster than its input does so on its own
+// goroutines, inside the window, and allocation that grows faster still pays inside the window
+// for the fresh memory it touches.
+//
+// limit is the most memory, in bytes, the runtime may hold while the collector is stopped, unless
+// the process already runs under a lower memory limit, which is kept. Work that allocates without
+// bound is then collected rather than killing the process, and its window comes back with an
+// error naming its collections, since their time is in its reading. The collector's settings are
+// restored when work returns.
+//
+// It reports through no *testing.T, so a caller may run it on a goroutine that outlives its test
+// (testing panics the whole binary on a Fail from such a goroutine) and report the error on the
+// test's own.
+func TimedWithoutCollections(limit int64, work func()) (time.Duration, error) {
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+	limit = min(debug.SetMemoryLimit(-1), limit)
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(limit))
+	cycles := gcCycles()
+	before := Process()
+	work()
+	took := Process() - before
+	if collected := gcCycles() - cycles; collected != 0 {
+		return took, fmt.Errorf("%d collections ran inside a timed window, which grew the memory the runtime holds to the %d MiB limit; their CPU time is in its %s", collected, limit>>20, took.Round(time.Millisecond))
+	}
+	return took, nil
+}
+
+// gcCycles is how many collections this process has completed.
+func gcCycles() uint64 {
+	sample := []metrics.Sample{{Name: "/gc/cycles/total:gc-cycles"}}
+	metrics.Read(sample)
+	return sample[0].Value.Uint64()
 }

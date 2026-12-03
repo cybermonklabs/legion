@@ -7,7 +7,7 @@
  * load: a busy machine still slows this process's own CPU time through shared caches and clock
  * frequency, so a growth check samples each side more than once.
  *
- * This module ports `processCPU` and `resolution` from the tests of
+ * This module ports `Process`, `resolution` and `Measure` from the Go package
  * `packages/envoy/internal/cputest`.
  *
  * `process.cpuUsage()` counts the whole process, so a row that times a call by it runs no other
