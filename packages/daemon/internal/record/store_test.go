@@ -1355,6 +1355,146 @@ func sameInstant(got, want *time.Time) bool {
 // for a test whose issues keep no decision and queue no request: it has nothing to delete.
 var forgetNothing KeptForget = func(context.Context, pgx.Tx, string, KeptDecisions, []QueuedChanges) error { return nil }
 
+// Each step a role runs has a row of its own: the phases row is keyed by the issue, the role and
+// the step, so a later step of the role, or the implementer's retro at place 0, leaves the earlier
+// one's report standing. A second write of one step's row updates that row alone. An issue with no
+// plan rows keeps one row for each role, at no step.
+func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-292")
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0,
+			HandoffCommit: "retro-head", Entry: 3}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1,
+			HandoffRecord: "implement-record-1", HandoffVersion: 1, Entry: 1}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r", StepTask: "t", StepPlace: 2,
+			HandoffRecord: "review-record", HandoffVersion: 1, Entry: 2}))
+		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1,
+			HandoffRecord: "implement-record-1", HandoffVersion: 1, Entry: 1, Verdict: "pass"}))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := records.Phases(ctx, tx, issue.Key)
+		must(t, err)
+		type step struct {
+			role    claim.Role
+			place   int
+			record  string
+			commit  string
+			verdict string
+		}
+		var got []step
+		for _, row := range rows {
+			got = append(got, step{row.Role, row.StepPlace, row.HandoffRecord, row.HandoffCommit, row.Verdict})
+		}
+		want := []step{{claim.RoleImplementer, 0, "", "retro-head", ""}, {claim.RoleImplementer, 1, "implement-record-1", "", "pass"},
+			{claim.RoleReviewer, 2, "review-record", "", ""}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("phases = %+v, want %+v: one row for each step, in the order of role, task and place", got, want)
+		}
+	})
+}
+
+// A new generation clears the step each row ran, so the rows of one role's steps would share one
+// key: the clear folds them first, keeping the row PhaseRowOf picks, the highest entry and of two
+// on one entry the later step, which holds the number the role's next entry rises above, and then
+// clears its step and its report. The other rows are the last generation's steps, whose reports go
+// with the generation. A tree's new generation folds the rows of each of its issues the same way.
+func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		key   string
+		clear func(tx pgx.Tx, issue Issue) error
+	}{
+		{"a new generation of the issue", "LEGION-293", func(tx pgx.Tx, issue Issue) error {
+			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{"a new generation of the tree", "LEGION-294", func(tx pgx.Tx, issue Issue) error {
+			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			records := NewStore()
+			issue := issueFixture(tc.key)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				for _, row := range []PhaseRow{
+					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1", Entry: 1},
+					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0, HandoffCommit: "retro", Entry: 3},
+					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review", Entry: 2},
+					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review", Entry: 2},
+				} {
+					must(t, records.PutPhase(ctx, tx, row))
+				}
+				must(t, tc.clear(tx, issue))
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				rows, err := records.Phases(ctx, tx, issue.Key)
+				must(t, err)
+				type kept struct {
+					claim claim.Token
+					entry int64
+				}
+				got := map[claim.Role][]kept{}
+				for _, row := range rows {
+					if row.StepTask != "" || row.StepPlace != 0 || row.Completed() {
+						t.Fatalf("the %s row after the clear = %#v, want no step and no report", row.Role, row)
+					}
+					got[row.Role] = append(got[row.Role], kept{row.Claim, row.Entry})
+				}
+				want := map[claim.Role][]kept{claim.RoleImplementer: {{"a", 3}}, claim.RoleReviewer: {{"r-4", 2}}}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("the rows after the clear = %v, want %v: one row of each role, the highest entry, then the later step", got, want)
+				}
+			})
+		})
+	}
+}
+
+// A pass over many issues reads each role's row as PhaseRowOf reads it from one issue's rows, the
+// row with the highest entry, whichever row the statement reads last: here the implementer's row
+// of step 1, raised above its retro's row by a move back out of the retro, and the claim of the
+// role's worker is that row's (WorkerClaimOf).
+func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-295")
+	const first, retro claim.Token = "legion-legion-legion-295-implementer", "legion-legion-legion-295-reviewer"
+	for _, order := range [][]int{{1, 0}, {0, 1}} {
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, records.PutIssue(ctx, tx, issue))
+			for _, place := range order {
+				row := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: first, StepTask: "t", StepPlace: 1, Entry: 4}
+				if place == 0 {
+					row = PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: retro, StepTask: "t", StepPlace: 0, Entry: 3}
+				}
+				must(t, records.PutPhase(ctx, tx, row))
+			}
+			entries, err := records.PhaseEntries(ctx, tx, []string{issue.Key})
+			must(t, err)
+			if got := entries[PhaseRole{Issue: issue.Key, Role: claim.RoleImplementer}]; got.Entry != 4 || got.Claim != first {
+				t.Fatalf("written in place order %v, PhaseEntries(implementer) = %+v, want step 1's row at entry 4", order, got)
+			}
+			if got, err := WorkerClaimOf("legion", issue.Key, claim.RoleImplementer, entries); err != nil || got != first {
+				t.Fatalf("written in place order %v, WorkerClaimOf(implementer) = %q, %v, want %q", order, got, err, first)
+			}
+			_, err = tx.Exec(ctx, "delete from phases where issue = $1", issue.Key)
+			must(t, err)
+		})
+	}
+}
+
 // The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
 // which the task of a later review round names. A row the release before wrote names no such
 // column and reads back with none. A new generation clears it with the rest of the generation's
@@ -1568,7 +1708,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 			t.Fatalf("due rows while leased = %#v, want none", due)
 		}
 		must(t, records.FinishOutbox(ctx, tx, row.ID, "stale-lease"))
-		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale"))
+		must(t, records.RetryOutbox(ctx, tx, row.ID, "stale-lease", now.Add(24*time.Hour), "stale", nil))
 	})
 
 	lapsed := now.Add(2 * time.Minute)
@@ -2515,7 +2655,7 @@ func (r *catchUpDrop) claim(id int64) OutboxRow {
 func (r *catchUpDrop) retry(row OutboxRow) {
 	r.t.Helper()
 	inTx(r.t, r.st, func(tx pgx.Tx) {
-		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer"))
+		must(r.t, r.records.RetryOutbox(context.Background(), tx, row.ID, row.LeaseToken, r.claimedAt, "the listener did not answer", nil))
 	})
 }
 
@@ -2759,7 +2899,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 			switch {
 			case row.Kind != OutboxKindDispatchStatus:
 			case row.Issue == "LEGION-208":
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable"))
+				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, backoffUntil, "Dispatch unavailable", nil))
 			default:
 				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
 			}
@@ -2890,7 +3030,7 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 		"dispatch_claims":        {"key", "claimed_by", "claim_seq"},
 		"slots":                  {"issue", "index", "admitted_at"},
 		"processed_events":       {"source", "event_id", "processed_at"},
-		"outbox":                 {"id", "kind", "issue", "payload", "attempts", "next_at", "last_error", "created_at", "lease_token", "lease_until", "write_mark", "held_by_pause", "state_seq", "state_at", "state_tx"},
+		"outbox":                 {"id", "kind", "issue", "payload", "attempts", "next_at", "last_error", "created_at", "lease_token", "lease_until", "write_mark", "held_by_pause", "state_seq", "state_at", "state_tx", "awaits_pod_since"},
 		"intake_failures": {"id", "project", "consumer", "subject", "stream_seq", "stored_at", "headers", "payload", "event_source", "event_id",
 			"first_failed_at", "updated_at", "deliveries", "ended_delivery", "last_error", "given_up_at", "give_up_reason", "notice_id",
 			"replay_claimed_at", "closed_at", "closed_how", "closed_by", "discarded_at", "discarded_by", "discard_reason"},
@@ -3167,6 +3307,103 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 			t.Fatalf("the keyed claim %s queues %+v, want only the start that names it", keyed.Token, queued)
 		}
 	})
+}
+
+// Two claims hold the implementer's role of an issue holding a slot: the role's own and a keyed
+// agent's, both idle. The read of the slot holders' roles reads a queued start for the claim it
+// stands for (SuperviseRequest.ClaimOf), as RoleRuns reads a row: a start that names the keyed
+// claim is on that claim's way alone, one that names no claim is on the own claim's way alone,
+// and one that names a claim the record holds no row of yet is read on its own, as that claim's
+// issue, role and start, with neither claim beside it on its way. Each claim is read once, two
+// starts that name it on two roles included: a keyed agent's claim takes the role of each step
+// it runs.
+func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	const (
+		own        = claim.Token("legion-legion-legion-208-implementer")
+		keyed      = claim.Token("legion-legion-legion-208-implementer-2")
+		unrecorded = claim.Token("legion-legion-legion-208-implementer-3")
+	)
+	for _, tc := range []struct {
+		name  string
+		named claim.Token
+		// tester says a second start names the same claim on the tester's role.
+		tester bool
+	}{
+		{name: "a start that names the keyed claim", named: keyed},
+		{name: "a start that names no claim"},
+		{name: "a start that names a claim the record holds no row of", named: unrecorded},
+		{name: "two starts that name the keyed claim on two roles", named: keyed, tester: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, AdmittedAt: time.Now()}))
+			})
+			for _, token := range []claim.Token{own, keyed} {
+				must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+					Role: claim.RoleImplementer, Generation: issue.Generation, State: supervise.StateIdle}))
+			}
+			var queued time.Time
+			inTx(t, st, func(tx pgx.Tx) {
+				starts := []SuperviseRequest{{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+					Generation: issue.Generation, Phase: phase.Implementing, Claim: tc.named}}
+				if tc.tester {
+					starts = append(starts, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+						Generation: issue.Generation, Phase: phase.Testing, Claim: tc.named})
+				}
+				for _, start := range starts {
+					row, err := NewOutboxRow(issue.Key, start, time.Now())
+					must(t, err)
+					must(t, records.Enqueue(ctx, tx, row))
+				}
+				must(t, tx.QueryRow(ctx, "select min(created_at) from outbox where kind = $1", string(OutboxKindSupervise)).Scan(&queued))
+			})
+			var read []HolderClaim
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				read, err = records.HolderClaims(ctx, tx, "legion")
+				must(t, err)
+			})
+			// stands is the claim the start stands for: the one it names, else the role's own.
+			stands := tc.named
+			if stands == "" {
+				stands = own
+			}
+			byToken := make(map[claim.Token]HolderClaim, len(read))
+			for _, held := range read {
+				if _, twice := byToken[held.Token]; twice {
+					t.Fatalf("HolderClaims read %q twice: %+v", held.Token, read)
+				}
+				byToken[held.Token] = held
+			}
+			for _, token := range []claim.Token{own, keyed} {
+				held, found := byToken[token]
+				switch {
+				case !found:
+					t.Errorf("HolderClaims read no row of the claim %s", token)
+				case token == stands && !held.StartQueuedAt.Equal(queued):
+					t.Errorf("the claim %s, which the start stands for, reads it queued at %v, want %v", token, held.StartQueuedAt, queued)
+				case token != stands && !held.StartQueuedAt.IsZero():
+					t.Errorf("the claim %s reads a start queued at %v, want none: the start stands for %s", token, held.StartQueuedAt, stands)
+				}
+			}
+			rows := 2
+			if stands == unrecorded {
+				rows = 3
+				if held := byToken[""]; held.Issue != issue.Key || held.Role != claim.RoleImplementer || !held.StartQueuedAt.Equal(queued) {
+					t.Errorf("the start of %s, a claim the record holds no row of, reads %+v, want %s's implementer start queued at %v",
+						stands, held, issue.Key, queued)
+				}
+			}
+			if len(read) != rows {
+				t.Errorf("HolderClaims read %d rows, want %d: %+v", len(read), rows, read)
+			}
+		})
+	}
 }
 
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second

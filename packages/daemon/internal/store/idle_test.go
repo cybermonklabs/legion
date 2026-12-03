@@ -1137,6 +1137,84 @@ func TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames(t *testing.T) {
 	}
 }
 
+// Under the key by step a role can hold a phases row for each step it runs, so phasesOf reads each
+// role's row now — the one record.PhaseRowOf picks over the rows — into view.Phases, carrying that
+// row's claim and step, including a highest-entry row a new generation cleared above an older row
+// that still runs a step. heldMessageForNoClaimThisPodAnswers reads the claim a kept message names
+// (or the role's own claim where it names none) rather than the phases rows, so a kept hook prompt
+// naming no claim holds no pod while the implementer's own claim has failed, whichever phases rows
+// stand.
+func TestTheIdleViewCarriesTheRowNowAndAHookPromptNamingNoClaimIsDecidedByTheOwnClaimAlone(t *testing.T) {
+	t.Parallel()
+	own := claim.Token("legion-legion-legion-208-implementer")
+	keyed := claim.Token("legion-legion-legion-208-implementer-2")
+	// row is one phases row of the implementer, by its step, its claim and its entry.
+	type row struct {
+		stepTask  string
+		stepPlace int
+		claim     claim.Token
+		entry     int64
+	}
+	for _, tc := range []struct {
+		name string
+		rows []row
+	}{
+		{name: "the row now is a live keyed claim's highest-entry row over an older row of the failed own claim, and the prompt holds no pod",
+			rows: []row{
+				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 0, claim: own, entry: 1},
+			}},
+		{name: "rows level on one entry: the later step decides",
+			rows: []row{
+				{stepTask: "b", stepPlace: 1, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: own, entry: 2},
+			}},
+		{name: "the row now is a highest-entry row a new generation cleared over an older row that runs a step, and the prompt holds no pod",
+			rows: []row{
+				{stepTask: "", stepPlace: 0, claim: keyed, entry: 2},
+				{stepTask: "a", stepPlace: 1, claim: keyed, entry: 1},
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			for _, c := range []supervise.Claim{
+				{Token: claim.Token("legion-legion-legion-208-architect"), Role: claim.RoleArchitect, State: supervise.StateIdle},
+				{Token: own, Role: claim.RoleImplementer, State: supervise.StateFailed},
+				{Token: keyed, Role: claim.RoleImplementer, State: supervise.StateIdle},
+			} {
+				c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation, c.ServingGeneration = "legion", rootIssue, rootIssue, 1, 1, 1
+				if err := st.PutClaim(ctx, c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows := make([]record.PhaseRow, len(tc.rows))
+			for i, r := range tc.rows {
+				rows[i] = record.PhaseRow{Issue: rootIssue, Role: claim.RoleImplementer, Claim: r.claim,
+					StepTask: r.stepTask, StepPlace: r.stepPlace, Entry: r.entry}
+				if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+					values ($1, 'implementer', $2, '', 0, '', $3, $4, $5)`, rootIssue, string(r.claim), r.stepTask, r.stepPlace, r.entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queueWaitingKeptRow(t, st, keptRoleMessageRows[0].payload)
+
+			now := record.PhaseRowOf(rows, claim.RoleImplementer)
+			view := idleViewOf(t, st, rootIssue)
+			// phasesOf takes the row now, so view.Phases carries that row's claim and step.
+			if got := view.Phases[claim.RoleImplementer]; got.Claim != now.Claim || got.StepTask != now.StepTask {
+				t.Fatalf("view.Phases[implementer] = %+v, want {Claim:%q StepTask:%q}, record.PhaseRowOf's row", got, now.Claim, now.StepTask)
+			}
+			// The kept hook prompt names no claim, so heldMessageForNoClaimThisPodAnswers reads
+			// the implementer's own claim, which failed, and never the phases rows.
+			if view.Waiting {
+				t.Fatalf("view.Waiting = true, want false: the kept hook prompt names no claim and the implementer's own claim %q failed", own)
+			}
+		})
+	}
+}
+
 // A hook prompt or a phase-ended message on an issue of this project is for a claim of this
 // project. Another project's operator spawn can make a claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of

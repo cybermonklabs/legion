@@ -115,7 +115,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "the daemon reads no issue record, so it cannot say what this claim owes")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role)
+	position, err := s.handoffPosition(r.Context(), c.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -168,7 +168,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
 //
 // Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
-// row names (completionPosition's stepClaim, read in the transaction that reads the row), the one
+// row names (completionPosition.stepClaim, read from the row in the same snapshot), the one
 // rule the completion route refuses a report by (workflow's HANDOFF_NOT_THE_STEPS_WORKER). Two
 // claims of one issue can hold one role — the agent of a key on a step of another role, beside
 // that role's own claim — and the row's entry and completion are the step worker's: the other
@@ -277,12 +277,14 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		}
 	}
 	works := issue.RunsAt(issue.Phase, c.Role)
-	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	stepClaim := position.stepClaim(c.Role)
+	notTheStepsWorker := stepClaim != "" && c.Token != "" && c.Token != stepClaim
 	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)
-	if !record.PhaseOwed(serving, issue.Generation, entry, position.entry, position.completed,
+	row := position.roleRow(c.Role)
+	if !record.PhaseOwed(serving, issue.Generation, entry, row.Entry, row.Completed(),
 		record.MergeForwardHolds(position.pullRequest, issue.Phase, c.Role),
 		record.MergedInMerging(position.pullRequest, issue.Phase)) {
 		return nothing

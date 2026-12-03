@@ -20,10 +20,11 @@ import { priorityPath } from "./priority-routes";
  * `place` and `title` are the priorities read's: a priority that read does not hold, one deleted
  * since, is named by its id.
  *
- * The chip is the link's inner box, so the link can grow to the 44 px target narrow windows give
- * every link (`styles.css`) while the chip keeps its size. Below 768 px, where the untitled chip
- * stands first in the issue header's details row, the link is as wide as the chip and its 44 px
- * target is a box drawn round it (`::after`, centred on the chip) rather than room at its right:
+ * The chip is the link's inner box, so the link can meet the 44 px floor in `styles.css` below
+ * 1280 px where a pointer of the device is coarse while the chip keeps its size.
+ * Below 768 px, where the untitled chip stands first in the issue header's details row,
+ * the link is as wide as the chip and its 44 px target is a box drawn round it (`::after`,
+ * centred on the chip) rather than room at its right:
  * the row then places what follows the chip by the chip's own edge, whatever its place's digits
  * (`IssuePriorityLine`'s "+", 8 px after it).
  */

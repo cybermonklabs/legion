@@ -20,7 +20,7 @@ func TestARunWithNoPlanRowsNamesNoAgent(t *testing.T) {
 	role := phase.RoleFor(issueAt(t, pool, root.Key))
 	var row record.PhaseRow
 	onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (err error) {
-		row, err = engine.phaseRow(ctx, tx, issue.Key, role)
+		row, err = engine.phaseRow(ctx, tx, issue, role)
 		return err
 	})
 	if own := wakeTokenOf(t, root.Key, role); row.Claim != own || row.Entry != 1 || row.StepTask != "" {

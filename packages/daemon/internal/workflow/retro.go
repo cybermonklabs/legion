@@ -72,14 +72,17 @@ func (e *Engine) retroAgentRole(issue record.Issue) claim.Role {
 }
 
 // retroAgent chooses the claim the close spares and the retro's row records (retroHoldsRole).
-// It keeps the claim already recorded on the current run's step (record.RowWorkerClaim).
-// Otherwise it reads the last implementation step on the walk of the run that owes the retro.
+// It keeps the claim already recorded on the current run's step, which the role's row now names
+// (record.PhaseRowOf, record.RowWorkerClaim): the retro stands at no step of the task, so the row
+// is read as it stands rather than at the place the walk stands. Otherwise it reads the last
+// implementation step on the walk of the run that owes the retro.
 func (e *Engine) retroAgent(ctx context.Context, tx pgx.Tx, issue, stood record.Issue, role claim.Role) (claim.Token, error) {
 	if stood.Generation == issue.Generation {
-		row, err := e.phaseRow(ctx, tx, issue.Key, role)
+		rows, err := e.store.Phases(ctx, tx, issue.Key)
 		if err != nil {
 			return "", err
 		}
+		row := record.PhaseRowOf(rows, role)
 		project, err := claim.ProjectToken(issue.Project)
 		if err != nil {
 			return "", err
@@ -189,7 +192,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 		plan.kind = retroCloseQueued
 		return plan, nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, role)
+	row, err := e.phaseRowOn(ctx, tx, issue, w, role)
 	if err != nil {
 		return retroClosePlan{}, err
 	}
