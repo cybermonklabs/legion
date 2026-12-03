@@ -45,15 +45,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    # The budget is the rule's arithmetic over the longer of the two shapes measured, the export
-    # the publisher asks for: job 141803520791 of run 46405750385, the publisher's call shape
-    # rehearsed on a branch, 143 s whole, cold. Its steps: 1 s set-up, 18 s checkout, 0 s row,
-    # 10 s buildx, 92 s build, 2 s probe, 0 s record, 11 s upload, 4 s the second checkout, 5 s
-    # the post steps. (ci.yaml's call, job 141778602066 of run 46397040490, took 136 s, 90 of
-    # them the build.) The build, the probe and the two export steps carry budgets of their own,
-    # beside each; the job's is their sum plus the measured time of every step without one,
-    # 143 - 92 - 2 - 0 - 11 = 38 s -> 1 min: 2 + 2 + 2 + 2 + 1 = 9 min.
-    timeout-minutes: 9
+    # Sum of the four step limits (3 + 2 + 2 + 2 minutes), plus one minute for
+    # the checkout, recipe hash, buildx setup, and cleanup.
+    timeout-minutes: 10
     # Job-level (not workflow-level): this file is a called workflow, so its caller's run is the
     # run this group holds.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
@@ -150,12 +144,9 @@ jobs:
       # browser-image-publish.yaml's push paths to every file this build receives.
       - name: Build
         id: build
-        # 92 s measured on the export run, 90 s on ci.yaml's (49 s of it loading the image into
-        # Docker): 92 s x 1.15 = 106 s -> 2 min.
-        # A stalled mirror fails this step. The next selected CI run builds again. To recover
-        # from a publisher's mirror failure, rerun its failed jobs. An unrelated push to main
-        # does not start the publisher.
-        timeout-minutes: 2
+        # The limit includes loading the built image into Docker. Allow 15% above
+        # the observed lower bound of 120 s, rounded up to a whole minute.
+        timeout-minutes: 3
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the image: the
