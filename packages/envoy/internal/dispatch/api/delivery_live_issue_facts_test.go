@@ -1,17 +1,12 @@
 package api
 
-//ci:reads packages/envoy/internal/dispatch/delivery/*.go !**/*_test.go TestTouchedByHasAnArmForEveryChangeKind inventories the delivery package's constants.
-
 import (
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"maps"
 	"math"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -115,62 +110,6 @@ func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
 		view := viewShowingIssues(deliveryLiveSpec{kind: kind, project: change.Repo, issue: change.Ref, preset: 7}, []string{change.Ref})
 		if view.touchedBy(change, now) {
 			t.Errorf("an issue_filings change touched the %s view", kind)
-		}
-	}
-}
-
-// The two classifiers may share an arm among kinds, but a declared kind must never reach the
-// fallback for an unknown kind.
-func TestTouchedByHasAnArmForEveryChangeKind(t *testing.T) {
-	t.Parallel()
-	kinds := map[string]bool{}
-	for _, path := range packageGoFiles(t, "../delivery") {
-		for _, decl := range parseAPIFile(t, path).Decls {
-			block, ok := decl.(*ast.GenDecl)
-			if !ok || block.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range block.Specs {
-				for _, name := range spec.(*ast.ValueSpec).Names {
-					if strings.HasPrefix(name.Name, "ChangeKind") {
-						kinds[name.Name] = true
-					}
-				}
-			}
-		}
-	}
-	if len(kinds) == 0 {
-		t.Fatal("found no delivery.ChangeKind constants")
-	}
-	explicit := map[string]bool{}
-	for _, decl := range parseAPIFile(t, "delivery_live_hub_intake.go").Decls {
-		f, ok := decl.(*ast.FuncDecl)
-		if !ok || (f.Name.Name != "touchedBy" && f.Name.Name != "touchedByDeliveryRow") {
-			continue
-		}
-		for _, stmt := range f.Body.List {
-			sw, ok := stmt.(*ast.SwitchStmt)
-			if !ok {
-				continue
-			}
-			tag, ok := sw.Tag.(*ast.SelectorExpr)
-			if !ok || tag.Sel.Name != "Kind" {
-				continue
-			}
-			for _, clause := range sw.Body.List {
-				for _, expr := range clause.(*ast.CaseClause).List {
-					if sel, ok := expr.(*ast.SelectorExpr); ok {
-						if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "delivery" {
-							explicit[sel.Sel.Name] = true
-						}
-					}
-				}
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(kinds)) {
-		if !explicit[name] {
-			t.Errorf("delivery.%s has no explicit case in touchedBy or touchedByDeliveryRow", name)
 		}
 	}
 }

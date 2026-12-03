@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/token"
-	"go/types"
 	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -428,8 +424,8 @@ func renameMessages(t *testing.T, database *store.Store) {
 // searchEntryPoints is each function of this package that calls runSearch, with the source of each
 // search that reaches runSearch through it: the three routes searchAnswer answers, and the answerer
 // goingSearch searches for. TestEverySearchEntryPointWritesOneRecord drives a search of each source,
-// and TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives holds the list to the package's
-// source, so each new caller of runSearch is a search the record test must drive.
+// and the code-rule analyzer searchcallers (internal/lint/searchcallers) holds the list to the
+// package's source, so each new caller of runSearch is a search the record test must drive.
 var searchEntryPoints = map[string][]string{
 	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
 	"goingSearch":  {searchorigin.AnswererSource},
@@ -514,120 +510,13 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	}
 }
 
-// runSearchCallerProblems is what is wrong with searchEntryPoints against sources, this package's
-// non-test files by name: each function that names runSearch (a call or a method value) that the
-// list does not hold, and each the list holds that names it nowhere.
-func runSearchCallerProblems(t *testing.T, sources map[string][]byte) []string {
-	t.Helper()
-	positions := token.NewFileSet()
-	callers := map[string]string{}
-	for _, file := range parseSources(t, positions, sources) {
-		for _, declaration := range file.Decls {
-			name := "a package-level declaration"
-			if function, ok := declaration.(*ast.FuncDecl); ok {
-				name = function.Name.Name
-			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if ok && selector.Sel.Name == "runSearch" {
-					if _, seen := callers[name]; !seen {
-						callers[name] = positions.Position(selector.Pos()).String()
-					}
-				}
-				return true
-			})
-		}
-	}
-	if len(callers) == 0 {
-		t.Fatal("the package's source names runSearch nowhere: the check read nothing")
-	}
-	var problems []string
-	for name, at := range callers {
-		if _, listed := searchEntryPoints[name]; !listed {
-			problems = append(problems, fmt.Sprintf("%s calls runSearch (%s) and searchEntryPoints does not name it, so no record test drives its searches", name, at))
-		}
-	}
-	for name := range searchEntryPoints {
-		if _, calls := callers[name]; !calls {
-			problems = append(problems, fmt.Sprintf("searchEntryPoints names %s, which calls runSearch nowhere", name))
-		}
-	}
-	slices.Sort(problems)
-	return problems
-}
-
-// packageSources is this package's non-test files, by name.
-func packageSources(t *testing.T) map[string][]byte {
-	t.Helper()
-	sources := map[string][]byte{}
-	for _, name := range goFilesOfThisPackage(t) {
-		source, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		sources[name] = source
-	}
-	return sources
-}
-
-// Every function of the package that calls runSearch is one searchEntryPoints names, which
-// TestEverySearchEntryPointWritesOneRecord drives, and each it names calls runSearch. The control
-// plants a method that calls runSearch and must be named.
-func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
-	t.Parallel()
-	sources := packageSources(t)
-	if problems := runSearchCallerProblems(t, sources); len(problems) != 0 {
-		t.Fatalf("the callers of runSearch and searchEntryPoints differ:\n%s", strings.Join(problems, "\n"))
-	}
-	planted := maps.Clone(sources)
-	planted["planted_search.go"] = []byte("package api\n\nimport \"context\"\n\nfunc (s *server) plantedSearch(ctx context.Context) {\n\t_, _ = s.runSearch(ctx, directSearchOrigin(), searchParameters{})\n}\n")
-	found := runSearchCallerProblems(t, planted)
-	if len(found) != 1 || !strings.HasPrefix(found[0], "plantedSearch calls runSearch") {
-		t.Fatalf("control: with a planted caller of runSearch the check reports %q, want it named", found)
-	}
-}
-
-// plantedTypeErrors type-checks this package's non-test files with one file more, planted, under
-// the name file, each import an empty stub (lockSiteImporter), and answers every error the checker
-// reports in that file.
-func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
-	t.Helper()
-	sources := packageSources(t)
-	sources[file] = []byte(planted)
-	positions := token.NewFileSet()
-	var reported []types.Error
-	config := types.Config{Importer: lockSiteImporter{}, Error: func(err error) {
-		var typed types.Error
-		if errors.As(err, &typed) && typed.Fset.Position(typed.Pos).Filename == file {
-			reported = append(reported, typed)
-		}
-	}}
-	_, _ = config.Check("github.com/sjawhar/envoy/internal/dispatch/api", positions, parseSources(t, positions, sources), nil)
-	return reported
-}
-
 // runSearch takes the search's origin as a parameter of its own, so a call that leaves it out does
-// not build: the package's files type-checked with one more that calls s.runSearch(ctx,
-// searchParameters{}) are refused at that call, not enough arguments. The control plants the same
-// call naming an origin, which draws no count error.
+// not build. The line below builds only while runSearch's second parameter is a
+// searchorigin.Origin: where runSearch would take a call with no origin, the package's test build
+// fails, and this test with it.
 func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
 	t.Parallel()
-	const without = "package api\n\nimport \"context\"\n\nfunc plantedSearch(s *server, ctx context.Context) {\n" +
-		"\t_, _ = s.runSearch(ctx, searchParameters{})\n}\n"
-	refused := plantedTypeErrors(t, "planted_search.go", without)
-	if !slices.ContainsFunc(refused, func(err types.Error) bool {
-		return err.Fset.Position(err.Pos).Line == 6 && strings.Contains(err.Msg, "not enough arguments in call to s.runSearch")
-	}) {
-		t.Fatalf("a call of runSearch with no origin type-checks: the checker reports %v at it, want not enough arguments", refused)
-	}
-	const with = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/sjawhar/envoy/internal/dispatch/searchorigin\"\n)\n\n" +
-		"func plantedSearch(s *server, ctx context.Context, origin searchorigin.Origin) {\n" +
-		"\t_, _ = s.runSearch(ctx, origin, searchParameters{})\n}\n"
-	for _, err := range plantedTypeErrors(t, "planted_search.go", with) {
-		if strings.Contains(err.Msg, "arguments in call to s.runSearch") {
-			t.Fatalf("control: a call of runSearch naming an origin is refused as %q", err.Msg)
-		}
-	}
+	var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (model.SearchResponse, error) = (*server).runSearch
 }
 
 // The zero origin names no source, and runSearch refuses it before any statement, storing no

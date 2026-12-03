@@ -1,14 +1,5 @@
 package api
 
-import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
-	"path"
-	"testing"
-)
-
 // lockSite is whose goroutine calls a function of the mention sender that takes its lock
 // (mentionSender.mu), as the sender claim model reads it (cmCaller).
 type lockSite uint8
@@ -46,32 +37,3 @@ var mentionSenderLockSites = map[string]lockSite{
 
 // parkLockSite is the function whose Lock parkGate holds at its gate: park, a lane's.
 const parkLockSite = "park"
-
-// lockSiteImporter imports each package as an empty one, so plantedTypeErrors
-// (search_record_test.go) type-checks this package's own source in every run with nothing built
-// for its imports.
-type lockSiteImporter map[string]*types.Package
-
-func (l lockSiteImporter) Import(importPath string) (*types.Package, error) {
-	if pkg, ok := l[importPath]; ok {
-		return pkg, nil
-	}
-	pkg := types.NewPackage(importPath, path.Base(importPath))
-	pkg.MarkComplete()
-	l[importPath] = pkg
-	return pkg, nil
-}
-
-// parseSources parses sources into positions.
-func parseSources(t *testing.T, positions *token.FileSet, sources map[string][]byte) []*ast.File {
-	t.Helper()
-	var files []*ast.File
-	for name, source := range sources {
-		file, err := parser.ParseFile(positions, name, source, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		files = append(files, file)
-	}
-	return files
-}

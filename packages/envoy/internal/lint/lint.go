@@ -10,6 +10,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
+	"github.com/sjawhar/envoy/internal/lint/changekindarms"
+	"github.com/sjawhar/envoy/internal/lint/changekinds"
+	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
@@ -33,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/routefacts"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
+	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
@@ -45,6 +49,9 @@ import (
 var Analyzers = []*analysis.Analyzer{
 	appendonly.Analyzer,
 	askedofexpr.Analyzer,
+	changekindarms.Analyzer,
+	changekinds.Analyzer,
+	changelocktakers.Analyzer,
 	copyrule.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
@@ -68,6 +75,7 @@ var Analyzers = []*analysis.Analyzer{
 	routefacts.Analyzer,
 	routefiles.Analyzer,
 	schemawake.Analyzer,
+	searchcallers.Analyzer,
 	senderlocks.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
