@@ -18,6 +18,7 @@ import {
   expect,
   type Locator,
   type Page,
+  type Route,
 } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -27,6 +28,7 @@ import {
   EMPTY_STATE_LINES,
   NODE_STATE_WORDS,
   PLAN_WORDS,
+  PRESET_NAMES,
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
@@ -1992,4 +1994,533 @@ export function notCarried(
           `${where}: the words "${line.text}"${line.ids.length === 0 ? "" : ` (${line.ids.join(", ")})`}`
       ),
   ];
+}
+
+// ---------------------------------------------------------------------------------------------
+// The view row's counts, frame by frame (row A28; A5's cold-load read).
+
+/** One control of the view row in one frame: a view control (a child of the row's
+ *  `[data-testid="issue-presets"]`: the row of seven's toggles, or the one control below 1280 px)
+ *  or another control of the row (Outline, Filter, Keys). */
+export interface RowControl {
+  readonly height: number;
+  readonly kind: "other" | "view";
+  readonly left: number;
+  /** The widest stretch of its box, in px, that no word, shape or padding of its own holds: the
+   *  room a `min-width` or a grown box leaves empty, and the element that leaves it. */
+  readonly room: number;
+  readonly roomAt: string;
+  readonly top: number;
+  readonly width: number;
+  /** The words it draws, each text node trimmed, left to right: its name, then its count and
+   *  anything after it. */
+  readonly words: readonly string[];
+  /** The left edge of its first word and the right edge of its last. */
+  readonly wordsLeft: number;
+  readonly wordsRight: number;
+}
+
+/** The view row as one frame drew it (`recordViewRow`). */
+export interface RowFrame {
+  /** The frame's number, from 1 at the document's first animation frame. */
+  readonly at: number;
+  readonly controls: readonly RowControl[];
+  /** Whether the page's typeface ("Dispatch Inter") has arrived. */
+  readonly fonts: boolean;
+  /** The height the row's band publishes (`--issue-view-row-height`), null while no band is
+   *  drawn. */
+  readonly height: number | null;
+  /** The rows the view's body draws, the issue's own row and Plan's chart rows aside. */
+  readonly rows: number;
+  readonly window: { readonly height: number; readonly width: number };
+}
+
+/** What the recorder keeps: each frame that differs from the one before it, and the marks a row
+ *  put between frames. */
+export interface RowRecord {
+  readonly frames: readonly RowFrame[];
+  readonly marks: readonly { readonly at: number; readonly label: string }[];
+  readonly now: number;
+}
+
+declare global {
+  interface Window {
+    /** The frames the view row drew since the document loaded (`recordViewRow`). */
+    __rowRecord?: {
+      readonly frames: RowFrame[];
+      readonly marks: { at: number; label: string }[];
+      now(): number;
+    };
+    __markRow?: (label: string) => void;
+  }
+}
+
+/** The recorder, run in the page before its scripts: at every animation frame it reads the view
+ *  row (each control's box and words, the band's height, whether the view drew its rows, whether
+ *  the typeface has arrived) and keeps the frame where it differs from the one before. It is
+ *  written to be serialized: it holds no name of this module. */
+function recordRowFramesInPage(): void {
+  if (window.top !== window) return;
+  const frames: RowFrame[] = [];
+  const marks: { at: number; label: string }[] = [];
+  let number = 0;
+  window.__rowRecord = { frames, marks, now: () => number };
+  window.__markRow = (label: string) => {
+    marks.push({ at: number, label });
+  };
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const wordsOf = (root: Element) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const words: string[] = [];
+    let left = Number.POSITIVE_INFINITY;
+    let right = Number.NEGATIVE_INFINITY;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      const trimmed = text.trim();
+      const parent = node.parentElement;
+      if (
+        trimmed === "" ||
+        parent === null ||
+        !parent.checkVisibility({ visibilityProperty: true })
+      )
+        continue;
+      const range = document.createRange();
+      range.setStart(node, text.indexOf(trimmed));
+      range.setEnd(node, text.indexOf(trimmed) + trimmed.length);
+      const box = range.getBoundingClientRect();
+      words.push(trimmed.replace(/\s+/g, " "));
+      left = Math.min(left, box.left);
+      right = Math.max(right, box.right);
+    }
+    return { left, right, words };
+  };
+  // The boxes an element holds: its words and its child elements', a child drawn at no size
+  // none, and a `display: contents` child's own.
+  const piecesOf = (element: Element): DOMRect[] => {
+    const pieces: DOMRect[] = [];
+    for (const node of element.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = node.textContent ?? "";
+        const trimmed = text.trim();
+        if (trimmed === "") continue;
+        const range = document.createRange();
+        range.setStart(node, text.indexOf(trimmed));
+        range.setEnd(node, text.indexOf(trimmed) + trimmed.length);
+        pieces.push(range.getBoundingClientRect());
+      } else if (node instanceof Element) {
+        const display = getComputedStyle(node).display;
+        if (display === "none") continue;
+        if (display === "contents") {
+          pieces.push(...piecesOf(node));
+          continue;
+        }
+        const box = node.getBoundingClientRect();
+        if (box.width > 0 || box.height > 0) pieces.push(box);
+      }
+    }
+    return pieces;
+  };
+  // The widest empty stretch inside `root`: an element's content box (its box less its padding
+  // and border) beyond the hull of what it holds. An element that holds nothing and has a width
+  // is all room. An inline element is its words; a shape (`svg`) is its own.
+  const roomOf = (root: Element): { at: string; px: number } => {
+    let worst = { at: "", px: 0 };
+    const visit = (element: Element) => {
+      if (element instanceof SVGElement) return;
+      const style = getComputedStyle(element);
+      if (style.display !== "none" && style.display !== "contents" && style.display !== "inline") {
+        const box = element.getBoundingClientRect();
+        const frame =
+          Number.parseFloat(style.paddingLeft) +
+          Number.parseFloat(style.paddingRight) +
+          Number.parseFloat(style.borderLeftWidth) +
+          Number.parseFloat(style.borderRightWidth);
+        const pieces = piecesOf(element);
+        const hull =
+          pieces.length === 0
+            ? 0
+            : Math.max(...pieces.map((piece) => piece.right)) -
+              Math.min(...pieces.map((piece) => piece.left));
+        const room = box.width - frame - hull;
+        if (room > worst.px) {
+          const mark = [...element.attributes].find((one) => one.name.startsWith("data-"));
+          worst = {
+            at: `${element.tagName.toLowerCase()}${mark === undefined ? "" : `[${mark.name}]`}`,
+            px: round(room),
+          };
+        }
+      }
+      for (const child of element.children) visit(child);
+    };
+    visit(root);
+    return worst;
+  };
+  const controlOf = (root: Element, kind: "other" | "view") => {
+    const box = root.getBoundingClientRect();
+    const words = wordsOf(root);
+    const room = roomOf(root);
+    return {
+      height: round(box.height),
+      kind,
+      left: round(box.left),
+      room: room.px,
+      roomAt: room.at,
+      top: round(box.top),
+      width: round(box.width),
+      words: words.words,
+      wordsLeft: words.words.length === 0 ? 0 : round(words.left),
+      wordsRight: words.words.length === 0 ? 0 : round(words.right),
+    };
+  };
+  const read = () => {
+    const row = document.querySelector("[data-issue-page] [data-filter-row]");
+    const property = document.documentElement.style.getPropertyValue("--issue-view-row-height");
+    const roots: { kind: "other" | "view"; root: Element }[] = [];
+    if (row !== null) {
+      const presets = row.querySelector('[data-testid="issue-presets"]');
+      for (const child of presets?.children ?? []) {
+        if (!child.matches('[role="menu"]') && child.checkVisibility()) {
+          roots.push({ kind: "view", root: child });
+        }
+      }
+      for (const control of row.querySelectorAll("button, a, input, select")) {
+        if (
+          (presets?.contains(control) ?? false) ||
+          control.closest('[role="menu"], [role="dialog"], [hidden]') !== null ||
+          !control.checkVisibility({ visibilityProperty: true })
+        )
+          continue;
+        roots.push({ kind: "other", root: control });
+      }
+    }
+    const face = [...document.fonts].find(
+      (one) => one.family.replace(/["']/g, "") === "Dispatch Inter"
+    );
+    return {
+      controls: roots
+        .map(({ kind, root }) => controlOf(root, kind))
+        .sort((a, b) => a.left - b.left),
+      fonts: face?.status === "loaded",
+      height: property === "" ? null : Number.parseFloat(property),
+      rows: document.querySelectorAll(
+        '[data-issue-page] [data-node-row]:not([data-node-type="issue"]), [data-issue-page] [data-plan-label]'
+      ).length,
+      window: { height: window.innerHeight, width: window.innerWidth },
+    };
+  };
+  let last = "";
+  const tick = () => {
+    number += 1;
+    const frame = read();
+    const json = JSON.stringify(frame);
+    if (json !== last) {
+      last = json;
+      frames.push({ at: number, ...frame });
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/** Turns the recorder on for every document `page` loads from now: call it before the load whose
+ *  frames a row reads. */
+export async function recordViewRow(page: Page): Promise<void> {
+  await page.addInitScript(recordRowFramesInPage);
+}
+
+/** Puts a mark between the frames drawn so far and the ones to come, so a row can read the state
+ *  at an act and the frames after it. */
+export function markViewRow(page: Page, label: string): Promise<void> {
+  return page.evaluate((mark) => window.__markRow?.(mark), label);
+}
+
+/** The frames recorded once the page has drawn no different frame for `quiet` frames running (or,
+ *  at the end of 600 frames, as they stand), and two reads a poll apart agree: a page still laying
+ *  itself out records one. */
+export function viewRowRecord(page: Page, quiet = 30): Promise<RowRecord> {
+  return settledValue("the view row's frames", () =>
+    page.evaluate(async (still) => {
+      const record = window.__rowRecord;
+      if (record === undefined) throw new Error("the view row's recorder was not turned on");
+      for (let frames = 0; frames < 600; frames += 1) {
+        const drawn = Promise.withResolvers<void>();
+        requestAnimationFrame(() => drawn.resolve());
+        await drawn.promise;
+        if (record.now() - (record.frames.at(-1)?.at ?? 0) >= still) break;
+      }
+      return { frames: record.frames, marks: record.marks, now: record.now() };
+    }, quiet)
+  );
+}
+
+/** Whether the row's band has stood, with the typeface arrived, for ten frames: the state a row
+ *  that holds the page's reads waits for before it reads the frames. */
+export function rowStood(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const record = window.__rowRecord;
+    const band = record?.frames.find((frame) => frame.fonts && frame.height !== null);
+    return record !== undefined && band !== undefined && record.now() >= band.at + 10;
+  });
+}
+
+/** The newest frame recorded, once two reads a poll apart agree. */
+export function lastRowFrame(page: Page): Promise<RowFrame | undefined> {
+  return settledValue("the newest frame of the view row", () =>
+    page.evaluate(() => window.__rowRecord?.frames.at(-1))
+  );
+}
+
+/** Holds every request that matches `patterns` until the returned release is called, then lets
+ *  it and every later one go on to the server. */
+export async function holdReads(page: Page, patterns: readonly string[]): Promise<() => void> {
+  const gate = Promise.withResolvers<void>();
+  const hold = async (route: Route) => {
+    await gate.promise;
+    await route.fallback();
+  };
+  for (const pattern of patterns) await page.route(pattern, hold);
+  return () => gate.resolve();
+}
+
+/** The frames `record` holds from the frame after the typeface arrived: the state in force at
+ *  that frame, then each later frame that differs. Empty where the typeface never arrived. */
+export function framesAfterTypeface(record: RowRecord): readonly RowFrame[] {
+  const arrived = record.frames.find((frame) => frame.fonts);
+  return arrived === undefined ? [] : framesFrom(record.frames, arrived.at + 1);
+}
+
+/** The state in force at frame `at`, then each later frame that differs. */
+export function framesFrom(frames: readonly RowFrame[], at: number): readonly RowFrame[] {
+  const inForce = [...frames].reverse().find((frame) => frame.at <= at);
+  return [
+    ...(inForce === undefined ? [] : [{ ...inForce, at }]),
+    ...frames.filter((frame) => frame.at > at),
+  ];
+}
+
+/** The frames from the mark `label`, as `framesFrom` reads them, the typeface long arrived. */
+export function framesFromMark(record: RowRecord, label: string): readonly RowFrame[] {
+  const mark = record.marks.find((one) => one.label === label);
+  return mark === undefined ? [] : framesFrom(record.frames, mark.at);
+}
+
+/** A view control read as its name, its count where it draws one, and what stands after it. */
+export function readViewControl(control: RowControl): {
+  readonly added: readonly string[];
+  readonly count: string | undefined;
+  readonly name: string;
+} {
+  const [name = "", ...rest] = control.words;
+  const counted = rest[0] !== undefined && /^\d[\d,]*$/.test(rest[0]);
+  return { added: counted ? rest.slice(1) : rest, count: counted ? rest[0] : undefined, name };
+}
+
+/** The view controls of a frame, in order. */
+export function viewControlsOf(frame: RowFrame): readonly RowControl[] {
+  return frame.controls.filter((control) => control.kind === "view");
+}
+
+/** The controls' words in a frame, as one line, for a failure. */
+export function wordsLine(frame: RowFrame): string {
+  return JSON.stringify(frame.controls.map((control) => control.words.join(" ")));
+}
+
+/** The view row's boxes, in every frame of `frames` that holds a view control (design part 5,
+ *  root R2 version 194): each view control draws its name and its count and no word more; no
+ *  box holds room that no word of it, no shape and no padding of it holds; the words of each
+ *  stand as far from the box's edges as the first control's do, so each box is its name and its
+ *  count with the same padding, to 1 px; and the gaps between the view controls are equal, to
+ *  1 px. A failure is named once, with the first frame that shows it. */
+export function boxFailures(frames: readonly RowFrame[], where: string): string[] {
+  const failures = new Map<string, number>();
+  const say = (message: string, frame: RowFrame) => {
+    if (!failures.has(message)) failures.set(message, frame.at);
+  };
+  const names: readonly string[] = Object.values(PRESET_NAMES);
+  let reference: { left: number; right: number } | undefined;
+  for (const frame of frames) {
+    const controls = viewControlsOf(frame);
+    for (const control of controls) {
+      const { added, name } = readViewControl(control);
+      const holds = control.words.join(" ");
+      if (!names.includes(name)) {
+        say(`${where}: a view control draws "${holds}", which starts with no view's name`, frame);
+        continue;
+      }
+      if (added.length > 0) {
+        say(
+          `${where}: the ${name} control holds "${holds}": "${added.join(" ")}" is more than its name and its count, and stands in the view's own header`,
+          frame
+        );
+      }
+      if (control.room > 1) {
+        say(
+          `${where}: the ${name} control holds ${control.room} px of room that nothing of it fills, in its ${control.roomAt}`,
+          frame
+        );
+      }
+      const inset = {
+        left: control.wordsLeft - control.left,
+        right: control.left + control.width - control.wordsRight,
+      };
+      reference ??= inset;
+      if (
+        Math.abs(inset.left - reference.left) > 1 ||
+        Math.abs(inset.right - reference.right) > 1
+      ) {
+        say(
+          `${where}: the ${name} control's words stand ${Math.round(inset.left * 10) / 10} and ${Math.round(inset.right * 10) / 10} px from its box's edges, where the first control's stand ${Math.round(reference.left * 10) / 10} and ${Math.round(reference.right * 10) / 10}`,
+          frame
+        );
+      }
+    }
+    const gaps = controls.slice(1).map((control, at) => {
+      const before = controls[at];
+      return before === undefined ? 0 : control.left - (before.left + before.width);
+    });
+    const [first = 0] = gaps;
+    if (gaps.some((gap) => Math.abs(gap - first) > 1)) {
+      say(
+        `${where}: the gaps between the view controls are ${gaps.map((gap) => Math.round(gap * 10) / 10).join(", ")} px, not equal`,
+        frame
+      );
+    }
+  }
+  return [...failures].map(([message, at]) => `${message} (from frame ${at})`);
+}
+
+/** The first frame of `frames` that holds a control, or undefined. */
+export function firstDrawn(frames: readonly RowFrame[]): RowFrame | undefined {
+  return frames.find((frame) => frame.controls.length > 0);
+}
+
+/** Fails where a left edge of the controls moves in a frame after `drawn`: no control of the
+ *  row moves once the row has drawn, and each control keeps the words it had, but for
+ *  `movable`'s, whose count may come after. The row holds the controls it drew. */
+export function stillFailures(
+  frames: readonly RowFrame[],
+  drawn: RowFrame,
+  where: string,
+  movable: readonly string[] = []
+): string[] {
+  const failures = new Map<string, number>();
+  for (const frame of frames.filter((one) => one.at > drawn.at)) {
+    if (frame.controls.length !== drawn.controls.length) {
+      failures.set(
+        `${where}: the row drew ${wordsLine(drawn)} in frame ${drawn.at} and ${wordsLine(frame)} later`,
+        frame.at
+      );
+      continue;
+    }
+    frame.controls.forEach((control, at) => {
+      const was = drawn.controls[at];
+      if (was === undefined) return;
+      const name = was.words[0] ?? "a control";
+      if (Math.abs(control.left - was.left) > 0.5) {
+        failures.set(
+          `${where}: the ${name} control's left edge moved from ${was.left} to ${control.left} px after the row drew in frame ${drawn.at}`,
+          frame.at
+        );
+      }
+      if (!movable.includes(name) && control.words.join(" ") !== was.words.join(" ")) {
+        failures.set(
+          `${where}: the ${name} control drew "${was.words.join(" ")}" in frame ${drawn.at} and "${control.words.join(" ")}" later`,
+          frame.at
+        );
+      }
+    });
+  }
+  return [...failures].map(([message, at]) => `${message} (in frame ${at})`);
+}
+
+/** The frames at which the controls' words change, among `frames` (the first is the state
+ *  before). */
+export function wordChanges(frames: readonly RowFrame[]): RowFrame[] {
+  return frames.filter((frame, at) => {
+    const before = frames[at - 1];
+    return before !== undefined && wordsLine(before) !== wordsLine(frame);
+  });
+}
+
+/** Fails unless the controls move as design part 5's table says after a count changes, read
+ *  over `frames` (the first is the state before the change): at least one view control changes
+ *  its width; no control before the first that changes moves; each control moves at most once;
+ *  and each view control after the first that changes ends where the widths added before it put
+ *  it, to 1 px, having moved once. The controls at the row's right end are held by it and move
+ *  by nothing of the counts. */
+export function moveFailures(frames: readonly RowFrame[], where: string): string[] {
+  const first = frames[0];
+  const last = frames.at(-1);
+  if (first === undefined || last === undefined) return [`${where}: no frame was recorded`];
+  if (frames.some((frame) => frame.controls.length !== first.controls.length)) {
+    return [`${where}: the row held ${wordsLine(first)} and later ${wordsLine(last)}`];
+  }
+  const failures: string[] = [];
+  const width = first.controls.map(
+    (control, at) => (last.controls[at]?.width ?? 0) - control.width
+  );
+  const changed = width.findIndex((delta, at) => {
+    return first.controls[at]?.kind === "view" && Math.abs(delta) > 1;
+  });
+  if (changed === -1) {
+    failures.push(
+      `${where}: no view control changed its width, the row went from ${wordsLine(first)} to ${wordsLine(last)}`
+    );
+  }
+  first.controls.forEach((control, at) => {
+    const name = control.words[0] ?? "a control";
+    const moves = frames.filter((frame, index) => {
+      const before = frames[index - 1];
+      const now = frame.controls[at];
+      const was = before?.controls[at];
+      return was !== undefined && now !== undefined && Math.abs(now.left - was.left) > 0.5;
+    }).length;
+    const shift = (last.controls[at]?.left ?? control.left) - control.left;
+    if (moves > 1) {
+      failures.push(
+        `${where}: the ${name} control moved ${moves} times after the change, in frames ${frames
+          .filter((frame, index) => {
+            const was = frames[index - 1]?.controls[at];
+            const now = frame.controls[at];
+            return was !== undefined && now !== undefined && Math.abs(now.left - was.left) > 0.5;
+          })
+          .map((frame) => frame.at)
+          .join(", ")}`
+      );
+    }
+    if (changed === -1) return;
+    if (at <= changed && moves > 0) {
+      failures.push(
+        `${where}: the ${name} control moved by ${Math.round(shift * 10) / 10} px though no control before it changed its width`
+      );
+    }
+    if (at > changed && control.kind === "view") {
+      const expected = width.slice(0, at).reduce((sum, delta, index) => {
+        return first.controls[index]?.kind === "view" ? sum + delta : sum;
+      }, 0);
+      if (Math.abs(shift - expected) > 1 || (Math.abs(expected) > 1 && moves !== 1)) {
+        failures.push(
+          `${where}: the ${name} control moved ${Math.round(shift * 10) / 10} px in ${moves} moves, where the widths added before it say ${Math.round(expected * 10) / 10} px in one`
+        );
+      }
+    }
+  });
+  return failures;
+}
+
+/** The count the Threads view's header line draws ("N with new replies to you") in the page
+ *  outside the view row, each line that matches by the smallest element that holds it. */
+export function threadsHeaderCounts(page: Page): Promise<number[]> {
+  return settledValue("Threads' header line", () =>
+    page.evaluate(() => {
+      const line = /^\s*(\d+) with new replies to you\s*$/;
+      const matches = [...document.querySelectorAll("[data-issue-page] *")].filter(
+        (element) =>
+          element.closest("[data-filter-row]") === null && line.test(element.textContent ?? "")
+      );
+      return matches
+        .filter((element) => !matches.some((other) => other !== element && element.contains(other)))
+        .map((element) => Number(line.exec(element.textContent ?? "")?.[1]));
+    })
+  );
 }

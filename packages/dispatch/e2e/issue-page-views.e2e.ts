@@ -3,7 +3,7 @@
  *  session change or delete a node through the API while the page is open, so the live update
  *  and the refetch it starts must reach the page. */
 /*
- * INFRA-6968's browser rows: A1 to A26 of the design's part 8 - the new issue page's
+ * INFRA-6968's browser rows: A1 to A28 of the design's part 8 - the new issue page's
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
  * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
  * with a mouse as each row names - F1 to F6 of check `c-focus` (plan Task 11's state table,
@@ -11,7 +11,8 @@
  * `c-contents-back` (plan v22, fault (d)), where the browser's Back goes after a press of a
  * Contents entry. Each row fails at this part's base on `main` on its own rule, but A10, A15,
  * A20, A16, F2, F4 and F6, which guard what the base already does; A17 is one row for each line
- * of the design's part 3.3.
+ * of the design's part 3.3, and A28 is one row for each line of part 5's table of the view row's
+ * counts.
  *
  * What these rows read
  * ====================
@@ -22,7 +23,17 @@
  * - `button` "Outline" (`CONTROL_LABELS.outline`): the first control of the view row
  *   `[data-filter-row]` wherever the Contents pane does not stand, under every view, with its
  *   16 px icon and its word, which it keeps above about 322 px (parts 3.1 and 5). The base draws
- *   it below 1024 px on Conversation and the four filters, after the view control.
+ *   it below 1024 px on Conversation and the four filters, after the view control. Until the
+ *   frame in which the row draws its controls (part 5) the row holds no control, this one
+ *   included (A5 reads it in that frame).
+ * - The view row's view controls (A28): the children of `[data-testid="issue-presets"]` - one
+ *   toggle each of the seven views from 1280 px, the one control below it - each drawing its
+ *   name and its count, nothing more (root R2, version 194), so each box is its words and the
+ *   same padding, and the gaps between them are equal. The band the row stands in publishes its
+ *   height as `--issue-view-row-height` on the document element, which A28 reads at every frame
+ *   (`recordViewRow`, `e2e/issue-page-views.ts`) with each control's box and words. Threads'
+ *   view draws one header line at its top, "N with new replies to you" (root R37, version 194),
+ *   from the count its control draws.
  * - `button` "Filter", "Filter · <state word>" while a state is on, "Filter: <state word>" in its
  *   icon form: the view row's one Filter control, at its right end, at every width (part 5).
  * - `dialog` "Filter": the Filter control's menu, holding `searchbox` "Filter" (today's words
@@ -132,7 +143,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, type Route, test } from "@playwright/test";
-import { issueAddress } from "../web/src/features/issue-page/issue-address";
+import { issueAddress, presetPath } from "../web/src/features/issue-page/issue-address";
 import { shortDay } from "../web/src/features/issue-page/node-time";
 import {
   CONTROL_LABELS,
@@ -145,16 +156,19 @@ import {
 import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createComment,
+  createIssue,
   editArtifact,
   editAsk,
   getAsk,
   listMyReplies,
+  patchIssue,
   requestApproval,
   reviewArtifact,
 } from "./api";
 import { blockId } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { asPlanner } from "./issue-layout-seed-support";
+import { requirementBlockId } from "./issue-layout-seed-text";
 import {
   closeDetails,
   contentsPane,
@@ -165,6 +179,7 @@ import {
 } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
 import {
+  boxFailures,
   contentsEntry,
   controlTargets,
   DESKTOP,
@@ -177,18 +192,25 @@ import {
   factsReading,
   filterControl,
   filterMenu,
+  firstDrawn,
+  framesAfterTypeface,
+  framesFromMark,
   group,
   headingLine,
   headingReading,
   hideControl,
+  holdReads,
   INVENTORY_STATES,
   indentPairs,
   indexEntry,
   inShort,
   LANDSCAPE_TABLET,
+  lastRowFrame,
   listLines,
   MOUSE_SIZES,
+  markViewRow,
   mergeInventories,
+  moveFailures,
   NO_STATEMENT_GROUP,
   notCarried,
   openView,
@@ -198,9 +220,13 @@ import {
   type PageReading,
   PHONE,
   pressChord,
+  type RowFrame,
   readInventory,
+  readViewControl,
+  recordViewRow,
   rowEdges,
   rowOf,
+  rowStood,
   rowsWithoutFold,
   SECTIONS,
   STATE_WORDS,
@@ -220,20 +246,25 @@ import {
   stateChoice,
   statedLineReadings,
   stateKey,
+  stillFailures,
   stuckBands,
   TOUCH_SIZES,
   tallStandings,
   textBoxCount,
+  threadsHeaderCounts,
   VIEW_BODIES,
   VIEWS,
   type View,
   type ViewSize,
   type ViewsInventory,
+  viewControlsOf,
   viewHeader,
   viewRow,
   viewRowReading,
+  viewRowRecord,
   viewRowWidths,
   withViews,
+  wordChanges,
   wordsBox,
   wordsOf,
 } from "./issue-page-views";
@@ -250,6 +281,8 @@ import {
   LONG_LAST_WORD,
   OTHER_PERSON,
   SECOND_READER,
+  VIEWS_PROJECT,
+  VIEWS_READER,
   VIEWS_SIZES,
   type ViewsSeed,
   viewsSeedOnce,
@@ -258,6 +291,7 @@ import {
 } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
 import { touchDrag } from "./touch";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 
 // The rows share one seed of the design's part 2 sizes, which costs minutes to write
 // (`issue-page-views-seed.ts`'s head says why it is written in a `beforeAll`). The file sets no
@@ -753,6 +787,34 @@ async function expectOutlineFirst(page: Page, where: string): Promise<void> {
   ).toBe(true);
 }
 
+/** Fails unless the first control of the view row, in the frame in which the row draws its
+ *  controls (design part 5), is the Outline control with its word and inside the screen: until
+ *  that frame the row holds no control, the Outline control included, so this is the first frame
+ *  that can show it. The frame is read from the recorder (`recordViewRow`), which the row turns on
+ *  before the load. */
+async function expectOutlineInFirstFrame(page: Page, where: string): Promise<void> {
+  const record = await viewRowRecord(page);
+  const drawn = firstDrawn(record.frames);
+  expect(drawn, `the view row drew no control ${where}`).toBeDefined();
+  const [first] = drawn?.controls ?? [];
+  const words = drawn?.controls.map((control) => control.words.join(" "));
+  expect(
+    first?.words.join(" "),
+    `in the frame in which the view row draws its controls, its first control is not the Outline control ${where}: ${JSON.stringify(words)}`
+  ).toBe(CONTROL_LABELS.outline);
+  const screen = drawn?.window ?? { height: 0, width: 0 };
+  const inside =
+    first !== undefined &&
+    first.top >= 0 &&
+    first.left >= 0 &&
+    first.top + first.height <= screen.height &&
+    first.left + first.width <= screen.width;
+  expect(
+    inside,
+    `in the frame in which the view row draws its controls, the Outline control stands outside the screen ${where}: ${JSON.stringify({ first, screen })}`
+  ).toBe(true);
+}
+
 // SLOW(>=2s): the views seed, then at four widths three loads of the page, each read on a cold
 // load and after a scroll of three screens, and at 1440 px the pane hidden and the page loaded
 // again.
@@ -769,6 +831,7 @@ test("A5 the Outline control is the view row's first control, holds its word and
   ];
   for (const size of sizes) {
     await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
       for (const [view, search, state] of [
         ["conversation", "", "with no state on"],
         ["verification", "", "with no state on"],
@@ -776,18 +839,19 @@ test("A5 the Outline control is the view row's first control, holds its word and
       ] as const) {
         const where = `on ${view} ${state} at ${sizeName(size)}`;
         await openView(page, seed, view, { search });
-        await expectOutlineFirst(page, `${where}, on a cold load`);
+        await expectOutlineInFirstFrame(page, `${where}, on a cold load`);
         await scrollDocumentTo(page, size.height * 3);
         await expectOutlineFirst(page, `${where}, after a scroll of three screens`);
       }
     });
   }
   await withViews(browser, seed, DESKTOP, async (page) => {
+    await recordViewRow(page);
     await openView(page, seed, "conversation");
     await expect(hideControl(page), "the pane draws no Hide at 1440×900").toBeVisible();
     await hideControl(page).click();
     await openView(page, seed, "conversation");
-    await expectOutlineFirst(page, "with the pane hidden at 1440×900, on a cold load");
+    await expectOutlineInFirstFrame(page, "with the pane hidden at 1440×900, on a cold load");
     await scrollDocumentTo(page, DESKTOP.height * 3);
     await expectOutlineFirst(
       page,
@@ -3469,4 +3533,539 @@ test("B2 with a mouse, an entry clicked in the pane writes one history entry: Ba
       );
     }
   });
+});
+
+// Row A28 (design part 5's table "The view row's counts, state by state", root R2 version 194):
+// each view control draws its name and its count and nothing more, so each is as wide as its
+// name and count and the gaps between them are equal; the row draws as the table says, one
+// `test` a line, each read in every frame from the frame after the row's typeface has arrived.
+// The recorder (`recordViewRow`, `e2e/issue-page-views.ts`) notes each control's box and words,
+// the band's height and the view's rows at every animation frame from the load, and the rows
+// assert on that record. A row that holds the page's reads out holds them with a route (`holdReads`)
+// rather than racing them, and one that needs a read to fail refuses its route as F5 and F6 do.
+// They fail at the base, where `SIGNAL_ROOM` keeps each filter control wider than its words, the
+// controls draw their added words and the row draws its controls from the first paint.
+
+/** A28's sizes: 768×1024 and 1024×768 by touch, 1440×900 and 3840×2160 with a mouse. */
+const A28_SIZES: readonly ViewSize[] = [
+  { height: 1024, touch: true, width: 768 },
+  { height: 768, touch: true, width: 1024 },
+  { height: 900, touch: false, width: 1440 },
+  { height: 2160, touch: false, width: 3840 },
+];
+
+/** The filters, whose controls draw a count once the tree's reads have answered. */
+const COUNTED_VIEWS: readonly string[] = [
+  PRESET_NAMES.spec,
+  PRESET_NAMES.verification,
+  PRESET_NAMES.plan,
+  PRESET_NAMES.decisions,
+];
+
+/** The reads the tree's rows come from, one of which held keeps the rest of the page waiting,
+ *  and the read behind Threads' count. */
+function treeReads(key: string): string {
+  return `**/api/v1/issues/${key}/comments*`;
+}
+const WAITING_READ = "**/api/v1/me/replies*";
+
+/** The words of the view controls in a frame, for a failure. */
+function controlWords(frame: RowFrame | undefined): string {
+  return JSON.stringify(frame?.controls.map((control) => control.words.join(" ")) ?? []);
+}
+
+/** The count the control named `name` draws in the newest frame, undefined where it draws none
+ *  or the row draws no such control. */
+async function countOf(page: Page, name: string): Promise<string | undefined> {
+  const frame = await lastRowFrame(page);
+  const control =
+    frame === undefined ? undefined : viewControlsOf(frame).find((one) => one.words[0] === name);
+  return control === undefined ? undefined : readViewControl(control).count;
+}
+
+// SLOW(>=2s): the views seed, then at four sizes five loads of a view with the comments read held,
+// the row read frame by frame while the read is out, and the read let go.
+test("A28 a cold load of Conversation or a filter, its reads still out, draws the row's line at its height with no control @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const view of VIEWS) {
+        const where = `${view} at ${sizeName(size)}`;
+        const release = await holdReads(page, [treeReads(seed.key)]);
+        const traffic = watchApiRequests(page);
+        try {
+          await gotoIssue(page, presetPath(seed.key, view));
+          await expect
+            .poll(() => rowStood(page), {
+              message: `${where}: the row's line never stood, with the typeface arrived, while the comments read was held`,
+            })
+            .toBe(true);
+          await markViewRow(page, "released");
+        } finally {
+          release();
+        }
+        await expectLoadSettled(traffic);
+        const record = await viewRowRecord(page);
+        const frames = framesAfterTypeface(record);
+        const released = record.marks.find((mark) => mark.label === "released")?.at ?? 0;
+        const held = frames.filter((frame) => frame.at <= released);
+        const final = frames.at(-1);
+        if (held.every((frame) => frame.height === null)) {
+          failures.push(`${where}: the row's line stood in no frame while the reads were out`);
+        }
+        const holding = held.find((frame) => frame.controls.length > 0);
+        if (holding !== undefined) {
+          failures.push(
+            `${where}: the row held ${controlWords(holding)} in frame ${holding.at} while the reads were out`
+          );
+        }
+        if (final === undefined || final.controls.length === 0) {
+          failures.push(`${where}: the row drew no control once the reads answered`);
+        }
+        const wrong = held.find(
+          (frame) => frame.height !== null && Math.abs(frame.height - (final?.height ?? 0)) > 1
+        );
+        if (wrong !== undefined) {
+          failures.push(
+            `${where}: the row's line was ${wrong.height} px tall with no control and ${final?.height} px with its controls`
+          );
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `a view row that holds a control while its reads are out, or changes its height when they answer:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes five cold loads of a view, the row read frame by
+// frame from the typeface on.
+test("A28 once the reads of Conversation or a filter answer, every control draws in one frame with its count, in the frame of the view's first rows, and no left edge moves after @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const view of VIEWS) {
+        const where = `${view} at ${sizeName(size)}`;
+        await openView(page, seed, view);
+        const record = await viewRowRecord(page);
+        const frames = framesAfterTypeface(record);
+        failures.push(...boxFailures(frames, where));
+        const first = firstDrawn(record.frames);
+        const rows = record.frames.find((frame) => frame.rows > 0);
+        const typeface = record.frames.find((frame) => frame.fonts);
+        if (first === undefined || rows === undefined || typeface === undefined) {
+          failures.push(
+            `${where}: the row drew no control, or the view drew no rows, or the typeface never arrived (${controlWords(first)}, rows ${rows?.at}, typeface ${typeface?.at})`
+          );
+          continue;
+        }
+        if (first.at < rows.at) {
+          failures.push(
+            `${where}: the row drew ${controlWords(first)} in frame ${first.at}, before the view's first rows in frame ${rows.at}`
+          );
+        } else if (first.at < typeface.at) {
+          failures.push(
+            `${where}: the row drew its controls in frame ${first.at}, before the typeface arrived in frame ${typeface.at}`
+          );
+        } else if (typeface.at < rows.at && first.at !== rows.at) {
+          failures.push(
+            `${where}: the row drew its controls in frame ${first.at}, the view's first rows in frame ${rows.at}, the typeface having arrived in frame ${typeface.at}`
+          );
+        }
+        const drawn = firstDrawn(frames);
+        if (drawn === undefined) continue;
+        const unnamed = viewControlsOf(drawn).filter(
+          (control) =>
+            COUNTED_VIEWS.includes(control.words[0] ?? "") &&
+            readViewControl(control).count === undefined
+        );
+        if (unnamed.length > 0) {
+          failures.push(
+            `${where}: in frame ${drawn.at}, the controls ${JSON.stringify(unnamed.map((control) => control.words[0]))} draw no count: ${controlWords(drawn)}`
+          );
+        }
+        // Threads' count, whose read the view's rows do not wait for, may come after that frame:
+        // it is the last view control, so it moves no other control's left edge.
+        failures.push(...stillFailures(frames, drawn, where, [PRESET_NAMES.threads]));
+      }
+    });
+  }
+  expect(
+    failures,
+    `a view row that draws its controls other than in one frame with their counts, in the frame of the view's first rows, or moves after:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes two cold loads of a view with the tree's reads and
+// the waiting read held, the row read frame by frame while they are out, and the reads let go.
+test("A28 a cold load of Dashboard or Threads draws the controls with their names alone at the first paint @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const preset of ["dashboard", "threads"] as const) {
+        const where = `${preset} at ${sizeName(size)}`;
+        const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
+        const traffic = watchApiRequests(page);
+        try {
+          await gotoIssue(page, presetPath(seed.key, preset));
+          await expect
+            .poll(() => rowStood(page), {
+              message: `${where}: the row's line never stood, with the typeface arrived, while the reads were held`,
+            })
+            .toBe(true);
+          await markViewRow(page, "released");
+        } finally {
+          release();
+        }
+        await expectLoadSettled(traffic);
+        const record = await viewRowRecord(page);
+        const paint = record.frames.find((frame) => frame.height !== null);
+        if (paint === undefined || viewControlsOf(paint).length === 0) {
+          failures.push(
+            `${where}: the row drew no control in the frame of its first paint (frame ${paint?.at}: ${controlWords(paint)})`
+          );
+        }
+        const released = record.marks.find((mark) => mark.label === "released")?.at ?? 0;
+        const held = framesAfterTypeface(record).filter((frame) => frame.at <= released);
+        for (const frame of [...(paint === undefined ? [] : [paint]), ...held]) {
+          const counted = viewControlsOf(frame).filter((control) => control.words.length !== 1);
+          if (counted.length > 0) {
+            failures.push(
+              `${where}: in frame ${frame.at} the controls ${JSON.stringify(counted.map((control) => control.words.join(" ")))} draw more than their names while the reads are out`
+            );
+            break;
+          }
+        }
+        failures.push(...boxFailures(held, where));
+      }
+    });
+  }
+  expect(
+    failures,
+    `controls of Dashboard or Threads that draw other than their names alone at the first paint, each as wide as its name:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes two cold loads of a view with the reads held until
+// the names alone have stood, then let go, the row read frame by frame; Threads' header is read.
+test("A28 the names alone under Dashboard or Threads get every count in one frame, each control after the first that gains one moves once and none moves after @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      for (const preset of ["dashboard", "threads"] as const) {
+        const where = `${preset} at ${sizeName(size)}`;
+        const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
+        const traffic = watchApiRequests(page);
+        try {
+          await gotoIssue(page, presetPath(seed.key, preset));
+          await expect
+            .poll(() => rowStood(page), {
+              message: `${where}: the row's line never stood, with the typeface arrived, while the reads were held`,
+            })
+            .toBe(true);
+          await markViewRow(page, "released");
+        } finally {
+          release();
+        }
+        await expectLoadSettled(traffic);
+        const record = await viewRowRecord(page);
+        failures.push(...boxFailures(framesAfterTypeface(record), where));
+        const frames = framesFromMark(record, "released");
+        const [before] = frames;
+        const last = frames.at(-1);
+        if (before === undefined || last === undefined) {
+          failures.push(`${where}: no frame was recorded after the reads were let go`);
+          continue;
+        }
+        const named = viewControlsOf(before).filter((control) => control.words.length !== 1);
+        if (named.length > 0) {
+          failures.push(
+            `${where}: the controls ${JSON.stringify(named.map((control) => control.words.join(" ")))} draw more than their names before the reads answer`
+          );
+        }
+        // Dashboard draws no count of its own, so below 1280 px, where its one control is its
+        // name, no count comes.
+        const counts = viewControlsOf(last).filter(
+          (control) => readViewControl(control).count !== undefined
+        );
+        if (counts.length > 0) {
+          const changes = wordChanges(frames);
+          if (changes.length !== 1) {
+            failures.push(
+              `${where}: the counts came in ${changes.length} frames (${changes.map((frame) => frame.at).join(", ")}), not one: ${controlWords(last)}`
+            );
+          }
+          const [coming] = changes;
+          if (coming !== undefined && controlWords(coming) !== controlWords(last)) {
+            failures.push(
+              `${where}: the counts came in frame ${coming.at} as ${controlWords(coming)}, and stand as ${controlWords(last)}`
+            );
+          }
+          failures.push(...moveFailures(frames, where));
+          failures.push(...stillFailures(frames, coming ?? before, where));
+        }
+        if (preset === "threads") {
+          const control = viewControlsOf(last).find((one) => one.words[0] === PRESET_NAMES.threads);
+          const count = control === undefined ? undefined : readViewControl(control).count;
+          const headers = await threadsHeaderCounts(page);
+          if (count === undefined) {
+            failures.push(
+              `${where}: the Threads control draws no count, where its header counts ${JSON.stringify(headers)} with new replies to you`
+            );
+          } else if (headers.length !== 1) {
+            failures.push(
+              `${where}: Threads' view draws ${headers.length} header lines "N with new replies to you", not one, beside a control that counts ${count}`
+            );
+          } else if (headers[0] !== Number(count.replace(/,/g, ""))) {
+            failures.push(
+              `${where}: Threads' header counts ${headers[0]} with new replies to you, and its control counts ${count}`
+            );
+          }
+        }
+      }
+    });
+  }
+  expect(
+    failures,
+    `a view row whose counts do not come in one frame under Dashboard or Threads, or move a control more than once, or a Threads header that differs from its control:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes a load of Verification with its coverage read
+// refused, the row read frame by frame, and the failed read's line looked for.
+test("A28 with one read failing and the others answering, every control draws in the same frame, the failed read's controls with their names alone, and its line stands @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `verification, its coverage read refused, at ${sizeName(size)}`;
+      await refuseRead(page, seed.key, "coverage");
+      await openView(page, seed, "verification");
+      await expect(
+        retryOf(page, "coverage"),
+        `${where}: Verification draws no line for its refused coverage read`
+      ).toBeVisible();
+      const record = await viewRowRecord(page);
+      const frames = framesAfterTypeface(record);
+      failures.push(...boxFailures(frames, where));
+      const drawn = firstDrawn(frames);
+      const last = frames.at(-1);
+      if (drawn === undefined || last === undefined) {
+        failures.push(`${where}: the row drew no control`);
+        return;
+      }
+      const verification = viewControlsOf(last).find(
+        (control) => control.words[0] === PRESET_NAMES.verification
+      );
+      if (verification === undefined || readViewControl(verification).count !== undefined) {
+        failures.push(
+          `${where}: the Verification control draws ${JSON.stringify(verification?.words.join(" "))}, not its name alone, beside the failed read's line`
+        );
+      }
+      // Every control draws in one frame: the controls of the frame the row drew in are the
+      // controls it keeps, each where it stood, and none gains a count after it but Threads'.
+      failures.push(...stillFailures(frames, drawn, where, [PRESET_NAMES.threads]));
+    });
+  }
+  expect(
+    failures,
+    `a view row that draws its controls in more than one frame with a failed read, or draws a count the failed read gives:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** A small issue of the reader's own with nine statements, for the row that writes a tenth while
+ *  the page is open: its Spec count goes from one digit to two. */
+async function writeCountedIssue(title: string): Promise<{ key: string; specArtifactId: string }> {
+  const statement = (index: number) =>
+    `:::requirement{#${requirementBlockId(index)}}\nStatement ${index} of the counted issue holds.\n:::`;
+  const issue = await createIssue({
+    force: true,
+    project: VIEWS_PROJECT,
+    spec: `${Array.from({ length: 9 }, (_unused, at) => statement(at + 1)).join("\n\n")}\n`,
+    title,
+  });
+  await patchIssue(issue.key, { assignee: VIEWS_READER });
+  return { key: issue.key, specArtifactId: issue.primary_artifact_id ?? "" };
+}
+
+// SLOW(>=2s): at four sizes an issue of nine statements written and loaded on Spec, and another
+// session's write of a tenth waited on until the Spec control counts it.
+test("A28 another session's write through the API that changes one count gives that control its name and new count and moves only the controls after it, once @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    const issue = await writeCountedIssue(
+      `A28: another session writes a statement at ${size.width}`
+    );
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `spec at ${sizeName(size)}, a tenth statement written`;
+      await openView(page, seed, "spec", { key: issue.key });
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the nine statements`,
+        })
+        .toBe("9");
+      await markViewRow(page, "before");
+      await settleAfter(page, async () => {
+        await editArtifact(
+          issue.specArtifactId,
+          {
+            ops: [
+              {
+                after: "end",
+                markdown: `:::requirement{#${requirementBlockId(10)}}\nStatement 10 of the counted issue holds.\n:::`,
+                op: "insert",
+              },
+            ],
+          },
+          asPlanner
+        );
+      });
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the tenth statement`,
+        })
+        .toBe("10");
+      const record = await viewRowRecord(page);
+      const frames = framesFromMark(record, "before");
+      failures.push(...boxFailures(frames, where));
+      failures.push(...moveFailures(frames, where));
+    });
+  }
+  expect(
+    failures,
+    `a view row whose control does not take its new count as its box, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes a load of Spec and a words box filled with the
+// words of one statement, waited on until the Spec control counts it alone.
+test("A28 the words box narrowing a count gives that control its name and new count and moves only the controls after it, once @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `spec at ${sizeName(size)}, the words box narrowed`;
+      await openView(page, seed, "spec");
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the seed's 44 statements`,
+        })
+        .toBe(String(seeded().statements.length));
+      await filterControl(page).click();
+      await expect(wordsBox(page), `${where}: the Filter menu holds no words box`).toBeVisible();
+      await markViewRow(page, "typed");
+      await settleAfter(page, () => wordsBox(page).fill("Statement 12 of"));
+      await expect
+        .poll(() => countOf(page, PRESET_NAMES.spec), {
+          message: `${where}: the Spec control does not count the one statement that holds the words`,
+        })
+        .toBe("1");
+      const record = await viewRowRecord(page);
+      const frames = framesFromMark(record, "typed");
+      failures.push(...boxFailures(frames, where));
+      failures.push(...moveFailures(frames, where));
+    });
+  }
+  expect(
+    failures,
+    `a view row whose control does not take its narrowed count as its box, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// SLOW(>=2s): the views seed, then at four sizes a load of Verification with its coverage read
+// refused, the refusal lifted and the Retry pressed, the row read frame by frame.
+test("A28 the reader's Retry of a failed read brings its counts in one frame and moves each of their controls and the controls after them once @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of A28_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordViewRow(page);
+      const where = `verification, its coverage read retried, at ${sizeName(size)}`;
+      const lift = await refuseRead(page, seed.key, "coverage");
+      await openView(page, seed, "verification");
+      const retry = retryOf(page, "coverage");
+      await expect(
+        retry,
+        `${where}: Verification draws no line for its refused read`
+      ).toBeVisible();
+      const bare = await viewRowRecord(page);
+      const standing = framesAfterTypeface(bare).at(-1);
+      if (
+        standing === undefined ||
+        !viewControlsOf(standing).some(
+          (control) =>
+            COUNTED_VIEWS.includes(control.words[0] ?? "") &&
+            readViewControl(control).count === undefined
+        )
+      ) {
+        failures.push(
+          `${where}: no filter control draws its name alone beside the failed read's line: ${controlWords(standing)}`
+        );
+      }
+      await lift();
+      await markViewRow(page, "retry");
+      await settleAfter(page, async () => {
+        await retry.click();
+        await expect(retry, `${where}: the line stayed once its Retry answered`).toHaveCount(0);
+      });
+      const record = await viewRowRecord(page);
+      const frames = framesFromMark(record, "retry");
+      const last = frames.at(-1);
+      const changes = wordChanges(frames);
+      if (changes.length !== 1) {
+        failures.push(
+          `${where}: the counts came in ${changes.length} frames (${changes.map((frame) => frame.at).join(", ")}), not one: ${controlWords(last)}`
+        );
+      }
+      const [coming] = changes;
+      if (coming !== undefined && controlWords(coming) !== controlWords(last)) {
+        failures.push(
+          `${where}: the counts came in frame ${coming.at} as ${controlWords(coming)}, and stand as ${controlWords(last)}`
+        );
+      }
+      failures.push(...boxFailures(frames, where));
+      failures.push(...moveFailures(frames, where));
+    });
+  }
+  expect(
+    failures,
+    `a view row whose counts do not come in one frame after the Retry, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
 });
