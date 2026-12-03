@@ -4,6 +4,7 @@
 //	go run ./cmd/dispatch-modules write
 //	go run ./cmd/dispatch-modules check [--exact]
 //	go run ./cmd/dispatch-modules patterns
+//	go run ./cmd/dispatch-modules prove --rows
 //
 // write prints the depguard rules that the module notes and the source tree make, and an exclusion
 // for each line of cmd/dispatch-modules/baseline.txt, between the marker comments of
@@ -21,6 +22,11 @@
 //
 // patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
 // ... wildcard loads, in the list's order: the lint's input.
+//
+// prove --rows plants the proof's rows in two scratch trees, each a copy of the notes and of the
+// tracked files of packages/envoy, makes each tree's rules with write's code, and prints each row
+// with its expected set from Refusals; it fails where a named row's literal, Rules and write's rules,
+// or a planted file disagree. It writes nothing in the checkout and runs no golangci-lint.
 package main
 
 import (
@@ -41,6 +47,7 @@ commands:
   check [--exact] compare what the committed outputs decide with what write makes, writing nothing;
                   --exact also compares their bytes
   patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
+  prove --rows    plant the proof's rows in two scratch trees and print each with its expected refusals
 `
 
 // commands are the subcommands, each run with the working directory and its own arguments.
@@ -48,6 +55,7 @@ var commands = map[string]func(dir string, args []string, stdout io.Writer) erro
 	"write":    runWrite,
 	"check":    runCheck,
 	"patterns": runPatterns,
+	"prove":    runProve,
 }
 
 // errUsage is a command line that names no command or a wrong one.
