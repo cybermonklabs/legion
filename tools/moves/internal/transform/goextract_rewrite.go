@@ -644,3 +644,61 @@ func (e *extraction) checkDestination(out map[string][]byte) {
 		}
 	}
 }
+
+// localNames maps each import path of g to the name g refers to it by: the import's own name, or
+// the package's. A package name that is only a guess is settled by the qualifiers g uses that no
+// other import explains; one left unsettled maps to "". It is computed once per file.
+func (e *extraction) localNames(g *goFile) map[string]string {
+	if local, ok := e.local[g]; ok {
+		return local
+	}
+	local := map[string]string{}
+	qualifiers := qualifiersOf(g.f)
+	explained := map[string]bool{}
+	var unsure []string
+	for _, spec := range g.f.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			continue
+		}
+		switch n := e.names[p]; {
+		case spec.Name != nil:
+			local[p] = spec.Name.Name
+		case n.sure || n.name != "" && qualifiers[n.name]:
+			local[p] = n.name
+		default:
+			local[p] = ""
+			unsure = append(unsure, p)
+			continue
+		}
+		explained[local[p]] = true
+	}
+	if len(unsure) == 1 {
+		var left []string
+		for q := range qualifiers {
+			if !explained[q] && e.pkg.Scope().Lookup(q) == nil {
+				left = append(left, q)
+			}
+		}
+		if len(left) == 1 {
+			local[unsure[0]] = left[0]
+		}
+	}
+	e.local[g] = local
+	return local
+}
+
+// qualifiersOf is every name f uses as X in X.Sel that resolves to nothing in f itself: an
+// import's name, or a package-level declaration of another file.
+func qualifiersOf(f *ast.File) map[string]bool {
+	qualifiers := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
+				qualifiers[id.Name] = true
+			}
+		}
+		return true
+	})
+	return qualifiers
+}

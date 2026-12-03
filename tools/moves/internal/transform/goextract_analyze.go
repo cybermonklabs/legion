@@ -680,7 +680,11 @@ func (e *extraction) checkPrivateConversions() {
 		}
 		for _, md := range e.moving {
 			for _, id := range declared(md.decl) {
-				named, ok := e.info.Defs[id].Type().(*types.Named)
+				obj := e.info.Defs[id]
+				if obj == nil {
+					continue
+				}
+				named, ok := obj.Type().(*types.Named)
 				if !ok || !e.movedPrivateStruct(named) || !types.Identical(tv.Type, named.Underlying()) {
 					continue
 				}
@@ -811,64 +815,6 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 	return nil
 }
 
-// localNames maps each import path of g to the name g refers to it by: the import's own name, or
-// the package's. A package name that is only a guess is settled by the qualifiers g uses that no
-// other import explains; one left unsettled maps to "". It is computed once per file.
-func (e *extraction) localNames(g *goFile) map[string]string {
-	if local, ok := e.local[g]; ok {
-		return local
-	}
-	local := map[string]string{}
-	qualifiers := qualifiersOf(g.f)
-	explained := map[string]bool{}
-	var unsure []string
-	for _, spec := range g.f.Imports {
-		p, err := strconv.Unquote(spec.Path.Value)
-		if err != nil {
-			continue
-		}
-		switch n := e.names[p]; {
-		case spec.Name != nil:
-			local[p] = spec.Name.Name
-		case n.sure || n.name != "" && qualifiers[n.name]:
-			local[p] = n.name
-		default:
-			local[p] = ""
-			unsure = append(unsure, p)
-			continue
-		}
-		explained[local[p]] = true
-	}
-	if len(unsure) == 1 {
-		var left []string
-		for q := range qualifiers {
-			if !explained[q] && e.pkg.Scope().Lookup(q) == nil {
-				left = append(left, q)
-			}
-		}
-		if len(left) == 1 {
-			local[unsure[0]] = left[0]
-		}
-	}
-	e.local[g] = local
-	return local
-}
-
-// qualifiersOf is every name f uses as X in X.Sel that resolves to nothing in f itself: an
-// import's name, or a package-level declaration of another file.
-func qualifiersOf(f *ast.File) map[string]bool {
-	qualifiers := map[string]bool{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
-				qualifiers[id.Name] = true
-			}
-		}
-		return true
-	})
-	return qualifiers
-}
-
 // checkDestinationPackage refuses a destination package that already declares a name the move
 // brings, or whose imports would make the destination package reach itself after the move.
 func (e *extraction) checkDestinationPackage(ctx context.Context) {
@@ -882,7 +828,8 @@ func (e *extraction) checkDestinationPackage(ctx context.Context) {
 	}
 	for _, g := range e.tests {
 		clause := destName
-		if strings.HasSuffix(g.f.Name.Name, "_test") {
+		external := strings.HasSuffix(g.f.Name.Name, "_test")
+		if external {
 			clause += "_test"
 		}
 		for _, d := range g.f.Decls {
@@ -890,8 +837,9 @@ func (e *extraction) checkDestinationPackage(ctx context.Context) {
 				brought[clause][id.Name] = true
 			}
 		}
-	}
-	for _, g := range e.tests {
+		if external {
+			continue
+		}
 		for _, spec := range g.f.Imports {
 			if p, err := strconv.Unquote(spec.Path.Value); err == nil && e.packageReaches(p, e.x.DestPackage, false) {
 				e.findings = append(e.findings, g.finding("import-cycle", spec.Pos(), fmt.Sprintf("%s imports %s, which reaches %s after the move", g.path, p, e.x.DestPackage)))
@@ -900,15 +848,15 @@ func (e *extraction) checkDestinationPackage(ctx context.Context) {
 	}
 	sourceImportsDest := e.sourceImportsDestination()
 	for _, g := range e.others {
-		if g.f.Name.Name == destName+"_test" || constrained(g) {
-			continue
-		}
 		for _, d := range g.f.Decls {
 			for _, id := range declared(d) {
 				if brought[g.f.Name.Name][id.Name] && id.Name != "_" && id.Name != "init" {
 					e.findings = append(e.findings, g.finding("occupied-destination", id.Pos(), fmt.Sprintf("%s already declares %s, which map %s moves into %s", g.path, id.Name, e.x.ID, e.x.DestPackage)))
 				}
 			}
+		}
+		if g.f.Name.Name != destName || constrained(g) {
+			continue
 		}
 		for _, spec := range g.f.Imports {
 			p, err := strconv.Unquote(spec.Path.Value)

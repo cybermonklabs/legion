@@ -844,3 +844,65 @@ func TestGoExtractSecondReviewRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestGoExtractThirdReviewRegressions(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	const movedExternal = modelDir + "/anchor_ext_test.go"
+	withMovedExternal := func(m manifest.Manifest) manifest.Manifest {
+		m.Sources = append(m.Sources, movedExternal)
+		m.Destinations = append(m.Destinations, anchorsDir+"/anchor_ext_test.go")
+		return m
+	}
+
+	t.Run("a moved external test and a destination external test cannot both declare a name", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                     "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":       "package model\n\ntype Anchor struct{}\n",
+			movedExternal:                "package model_test\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\n",
+			anchorsDir + "/main_test.go": "package anchors_test\n\nimport \"testing\"\n\nfunc TestMain(m *testing.M) { m.Run() }\n",
+		}
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, withMovedExternal(extractMap([]string{"Anchor"}, nil, true)))
+		refusedAs(t, err, "occupied-destination", anchorsDir+"/main_test.go:5")
+	})
+
+	t.Run("a build-constrained destination file cannot declare a moved name", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                       "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":         "package model\n\ntype Anchor struct{}\n",
+			anchorsDir + "/other_linux.go": "//go:build linux\n\npackage anchors\n\ntype Anchor struct{}\n",
+		}
+		r, _, tree := repo(t, files)
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true))
+		refusedAs(t, err, "occupied-destination", anchorsDir+"/other_linux.go:5")
+	})
+
+	t.Run("a moved external test may import the destination", func(t *testing.T) {
+		files := map[string]string{
+			"go.mod":                 "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":   "package model\n\ntype Anchor struct{}\n",
+			movedExternal:            "package model_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/m/wire/anchors\"\n)\n\nfunc TestExisting(t *testing.T) { _ = anchors.Existing{} }\n",
+			anchorsDir + "/other.go": "package anchors\n\ntype Existing struct{}\n",
+		}
+		r, dir, tree := repo(t, files)
+		got, err := transform.Apply(ctx, r, tree, withMovedExternal(extractMap([]string{"Anchor"}, nil, true)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, dir, got))
+	})
+
+	t.Run("a moved name declared twice beside an unnamed private struct does not panic", func(t *testing.T) {
+		r, _, tree := repo(t, map[string]string{
+			"go.mod":                "module example.com/m\n\ngo 1.27\n",
+			modelDir + "/model.go":  "package model\n\ntype Anchor struct{ private string }\n\nvar _ struct{ private string } = struct{ private string }{}\n",
+			modelDir + "/model2.go": "package model\n\ntype Anchor struct{ other string }\n",
+		})
+		_, err := transform.Apply(ctx, r, tree, extractMap([]string{"Anchor"}, nil, true))
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("want a refusal, got %v", err)
+		}
+	})
+}

@@ -44,21 +44,21 @@ func Apply(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) 
 
 // composeError identifies the map that could not be applied while retaining its cause.
 type composeError struct {
-	mapID string
-	err   error
+	m   manifest.Manifest
+	err error
 }
 
-func (e *composeError) Error() string { return fmt.Sprintf("map %s: %v", e.mapID, e.err) }
+func (e *composeError) Error() string { return fmt.Sprintf("map %s: %v", e.m.ID, e.err) }
 
 func (e *composeError) Unwrap() error { return e.err }
 
 // FailedMap returns the map whose transform failed within a Compose call.
-func FailedMap(err error) (string, bool) {
+func FailedMap(err error) (manifest.Manifest, bool) {
 	var failed *composeError
 	if errors.As(err, &failed) {
-		return failed.mapID, true
+		return failed.m, true
 	}
-	return "", false
+	return manifest.Manifest{}, false
 }
 
 // Compose applies each map of ms to tree in order, the first map first, and returns the result.
@@ -66,7 +66,7 @@ func Compose(ctx context.Context, r *gitx.Repo, tree string, ms []manifest.Loade
 	for _, m := range ms {
 		next, err := Apply(ctx, r, tree, m.Manifest)
 		if err != nil {
-			return "", &composeError{mapID: m.ID, err: err}
+			return "", &composeError{m: m.Manifest, err: err}
 		}
 		tree = next
 	}

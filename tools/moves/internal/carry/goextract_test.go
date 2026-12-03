@@ -425,5 +425,10 @@ func TestCarryExplainsMoveBaseRefusal(t *testing.T) {
 	refused(t, o, "unkeyed-literal", dir, head, "")
 	testrepo.Contains(t, "the base refusal", o.printed,
 		"merge base "+gitx.Short(base),
-		"Next: legion-carry "+gitx.Short(fixed)+" && legion-carry")
+		"Next: legion-carry "+gitx.Short(fixed)+" && legion-carry main")
+
+	withBase := runCarry(t, carry.Options{Dir: dir, Target: "main", Base: base})
+	refused(t, withBase, "unkeyed-literal", dir, head, "")
+	testrepo.Contains(t, "the base refusal of a --base run", withBase.printed,
+		"Next: legion-carry --base "+base+" "+gitx.Short(fixed)+" && legion-carry main")
 }

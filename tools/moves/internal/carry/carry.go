@@ -95,7 +95,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
 		if baseSide, err = transform.Compose(ctx, r, base+"^{tree}", moves); err != nil {
-			return result, baseTransformRefusal(ctx, r, base, upstream, target, err)
+			return result, baseTransformRefusal(ctx, r, base, upstream, o, err)
 		}
 		if headSide, err = transform.Compose(ctx, r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
@@ -138,30 +138,36 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 }
 
 // baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and
-// gives the branch author a commit they can merge before carrying again.
-func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream, _ string, err error) error {
+// gives the branch author the carry to the move's parent, P, that clears it: B cannot take a map
+// that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
+func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream string, o Options, err error) error {
 	var original *refuse.Refusal
-	mapID, mapped := transform.FailedMap(err)
+	m, mapped := transform.FailedMap(err)
 	if !mapped || !errors.As(err, &original) {
 		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
 	}
 	if original.Kind == "unsupported-kind" || original.Kind == "invalid-map" {
 		return original
 	}
-	parent, parentErr := moveParent(ctx, r, base, upstream, mapID)
+	parent, parentErr := moveParent(ctx, r, base, upstream, m.ID)
 	if parentErr != nil {
 		return fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
 	}
-	m, readErr := manifest.Read(ctx, r, upstream, mapID)
-	if readErr != nil {
-		return original
-	}
-	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m.Manifest); applyErr != nil {
-		return original
-	}
 	refusal := *original
-	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), mapID, original.Reason)
-	refusal.Next = fmt.Sprintf("legion-carry %s && legion-carry", gitx.Short(parent))
+	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), m.ID, original.Reason)
+	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m); applyErr != nil {
+		refusal.Next = fmt.Sprintf("merge %s, the parent of the commit that added map %s, into your branch by hand (git merge %s), then run legion-carry again", gitx.Short(parent), m.ID, gitx.Short(parent))
+		return &refusal
+	}
+	first := "legion-carry " + gitx.Short(parent)
+	if o.Base != "" {
+		first = "legion-carry --base " + o.Base + " " + gitx.Short(parent)
+	}
+	second := "legion-carry"
+	if o.Target != "" {
+		second += " " + o.Target
+	}
+	refusal.Next = first + " && " + second
 	return &refusal
 }
 
