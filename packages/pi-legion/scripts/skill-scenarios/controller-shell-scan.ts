@@ -6,9 +6,15 @@ export interface ShellWord {
   value: string;
   raw: string;
   dynamic?: true;
-  globs?: readonly number[];
-  alternatives?: readonly ShellWord[];
+  glob?: true;
+  alternatives?: readonly WordAlternative[];
   substitutions?: readonly Substitution[];
+}
+
+interface WordAlternative {
+  word: ShellWord;
+  // Position of the expansion marker when this is an explicit parameter arm.
+  at?: number;
 }
 
 interface Substitution {
@@ -155,7 +161,12 @@ class Scanner {
     docs.length = 0;
   }
 
-  #parameter(script: ShellScript, depth: number, globQuoted: boolean): ShellWord[] {
+  #parameter(
+    script: ShellScript,
+    depth: number,
+    globQuoted: boolean,
+    at: number
+  ): WordAlternative[] {
     PARAMETER_ARM.lastIndex = this.#at;
     const operator = PARAMETER_ARM.exec(this.source)?.[1];
     if (operator !== undefined) this.#at = PARAMETER_ARM.lastIndex;
@@ -168,7 +179,7 @@ class Scanner {
       arms.push(this.#word(script, depth, "}", false, globQuoted));
     }
     if (this.source[this.#at] === "}") this.#at++;
-    return arms;
+    return arms.map((word) => (operator === undefined ? { word } : { word, at }));
   }
 
   #word(
@@ -184,8 +195,8 @@ class Scanner {
     let quote: "'" | '"' | undefined;
     let quoted = false;
     let dynamic = false;
-    let globs: number[] | undefined;
-    let alternatives: ShellWord[] | undefined;
+    let glob = false;
+    let alternatives: WordAlternative[] | undefined;
     let substitutions: Substitution[] | undefined;
     const parameterArm = end === "}" || end === "/";
     const substitute = (close: ")" | "`", receivesInput: boolean) => {
@@ -246,7 +257,9 @@ class Scanner {
           break;
         }
         alternatives ??= [];
-        alternatives.push(...this.#parameter(script, depth + 1, globQuoted || quote === '"'));
+        alternatives.push(
+          ...this.#parameter(script, depth + 1, globQuoted || quote === '"', value.length)
+        );
         dynamic = true;
         value += UNKNOWN_WORD;
       } else if (!delimiter && char === "$" && EXPANSION_CHAR.test(next)) {
@@ -257,17 +270,14 @@ class Scanner {
           while (/\w/.test(source.charAt(this.#at)));
           const raw = source.slice(name, this.#at);
           alternatives ??= [];
-          alternatives.push({ value: raw, raw });
+          alternatives.push({ word: { value: raw, raw } });
         } else this.#at++;
         dynamic = true;
         value += UNKNOWN_WORD;
       } else {
         if (!delimiter && quote === undefined && !globQuoted && /[*?[{}~]/.test(char)) {
           dynamic = true;
-          if (GLOB_CHAR.test(char)) {
-            globs ??= [];
-            globs.push(value.length);
-          }
+          glob ||= GLOB_CHAR.test(char);
         }
         value += char;
       }
@@ -276,7 +286,7 @@ class Scanner {
       value,
       raw: source.slice(start, this.#at),
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
-      ...(globs !== undefined && { globs }),
+      ...(glob && { glob: true }),
       ...(substitutions !== undefined && { substitutions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
@@ -354,8 +364,8 @@ class Scanner {
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
-      // Conditional tests and compounds can contain `)` without closing a substitution.
-      if (!conditionalTest && char === close && (close === "`" || blocks.length === 0)) {
+      // A conditional or compound can contain `)`, but not a closing backtick.
+      if (char === close && (close === "`" || (!conditionalTest && blocks.length === 0))) {
         this.#at++;
         break;
       }
@@ -378,7 +388,7 @@ class Scanner {
         break;
       }
       if (conditionalTest && char !== "\n") {
-        const word = this.#word(currentScript(), depth);
+        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined);
         if (word.raw === "]]") conditionalTest = false;
         if (word.raw === "") this.#at++;
         else command.words.push(word);
@@ -524,7 +534,7 @@ class Scanner {
 
 function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
   for (const substitution of word.substitutions ?? []) into.push(substitution.script);
-  for (const arm of word.alternatives ?? []) detachedExpansions(arm, into);
+  for (const alternative of word.alternatives ?? []) detachedExpansions(alternative.word, into);
 }
 
 export function scanShell(source: string, depth = 0): ShellScript {
