@@ -77,11 +77,7 @@ func List(ctx context.Context, db DB, bounds Bounds) ([]Table, error) {
 		if err != nil {
 			return err
 		}
-		tables, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Table, error) {
-			var listed Table
-			err := row.Scan(&listed.OID, &listed.Schema, &listed.Name, &listed.Live, &listed.Dead)
-			return listed, err
-		})
+		tables, err = pgx.CollectRows(rows, pgx.RowToStructByPos[Table])
 		return err
 	})
 	return tables, err
@@ -113,20 +109,14 @@ func ReadTotal(ctx context.Context, db DB, bounds Bounds) (database string, tota
 	return database, total, err
 }
 
-// bounded runs read in a transaction of its own, which sets bounds first, and commits it.
+// bounded runs read in a transaction of its own, which sets bounds first: pgx.BeginFunc commits
+// it once read returns nil and rolls it back otherwise, so a failed statement leaves its
+// connection ready for the next read.
 func bounded(ctx context.Context, db DB, bounds Bounds, read func(tx pgx.Tx) error) error {
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	// After a commit the rollback does nothing. After a statement that failed it ends the
-	// aborted transaction, so the connection goes back to its pool ready for the next read.
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, setBounds, bounds.LockTimeout, bounds.StatementTimeout); err != nil {
-		return err
-	}
-	if err := read(tx); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, setBounds, bounds.LockTimeout, bounds.StatementTimeout); err != nil {
+			return err
+		}
+		return read(tx)
+	})
 }

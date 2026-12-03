@@ -339,8 +339,7 @@ func alwaysServes(pass func(context.Context)) func(context.Context) bool {
 
 // exclusiveOn is ExclusiveServing with the bound of each lease statement - the take, the period
 // read, the record and the free - on c (LeaseCallOn, FreeSessionLockOn), so a test can hold those
-// bounds still on a clocktest.Fake while it holds a lock the statements wait on. Exclusive calls
-// it with its pass adapted to one that always reports it served its period (alwaysServes).
+// bounds still on a clocktest.Fake while it holds a lock the statements wait on.
 func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context) bool) bool {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -429,9 +428,6 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		logTo(logger).Info("dispatch duty: leased pass did not serve its period; its period is left unserved", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
-	// Only a pass that served its period is recorded: a pass Exclusive runs reports nothing and
-	// serves its period whenever shutdown did not cut it short, and one ExclusiveServing runs says
-	// whether it did.
 	recordPassOn(c, logger, conn, name, boundary, period)
 	// The boundary is the period this pass served. A row whose own run time passes its period
 	// leaves the next honest pass in the next period, so a reader counting passes over a whole

@@ -12,7 +12,7 @@
 //
 // # The loop
 //
-// RunOn ticks every hour (Interval) on a clock.Ticker, the first tick at its start, and hands each
+// Run ticks every hour (Interval) on a clock.Ticker, the first tick at its start, and hands each
 // tick to duty.ExclusiveServing with the moment the tick was due and a period of exactly 24 hours
 // (Period). duty places a tick in the period that starts a whole number of periods after the Unix
 // epoch, which for 24 hours is the UTC midnight that begins the tick's UTC day, so every tick of
@@ -132,7 +132,7 @@ const (
 )
 
 // lockTimeout is how long a statement of the census waits for a lock, and statementTimeout how
-// long it runs (R2; the package documentation says why).
+// long it runs (the package documentation, "The reads", says why).
 const (
 	lockTimeout      = "1s"
 	statementTimeout = "1min"
@@ -145,7 +145,7 @@ const gone = "gone: the table was dropped after the census listed it"
 type DB = censusstore.DB
 
 // census is one process's census: what it reads through, the logger its lines go to, and the
-// seams a test of this package sets in place of RunOn's production values.
+// seams a test of this package sets in place of Run's production values.
 type census struct {
 	db  DB
 	log *slog.Logger
@@ -160,7 +160,7 @@ type census struct {
 	reported func(served bool) bool
 }
 
-// newCensus is the census RunOn runs: every seam at its production value.
+// newCensus is the census Run runs: every seam at its production value.
 func newCensus(db DB, log *slog.Logger) *census {
 	return &census{
 		db:          db,
@@ -171,21 +171,17 @@ func newCensus(db DB, log *slog.Logger) *census {
 	}
 }
 
-// Run is RunOn on clock.Real().
-func Run(ctx context.Context, db DB, leases duty.Leases, log *slog.Logger) {
-	RunOn(ctx, clock.Real(), db, leases, log)
-}
-
-// RunOn runs the census until ctx ends: a tick every Interval on c, the first at once, each
-// handed to duty.ExclusiveServing under Lease with its due time and Period, whose pass reads
+// Run runs the census until ctx ends: a tick every Interval on clock.Real(), the first at once,
+// each handed to duty.ExclusiveServing under Lease with its due time and Period, whose pass reads
 // through db and writes its lines to log. duty's own lines, of a tick skipped or a pass that ran,
-// go to the default logger. The lease's own statements are bounded on clock.Real() inside duty,
-// so a test may move c by whole hours and days.
-func RunOn(ctx context.Context, c clock.Clock, db DB, leases duty.Leases, log *slog.Logger) {
-	newCensus(db, log).run(ctx, c, leases)
+// go to the default logger.
+func Run(ctx context.Context, db DB, leases duty.Leases, log *slog.Logger) {
+	newCensus(db, log).run(ctx, clock.Real(), leases)
 }
 
-// run is the loop of clock.Ticker's documentation, whose work is one tick of the census.
+// run is the loop of clock.Ticker's documentation, whose work is one tick of the census, on clk.
+// The lease's own statements are bounded on clock.Real() inside duty, so a test may move clk by
+// whole hours and days.
 func (c *census) run(ctx context.Context, clk clock.Clock, leases duty.Leases) {
 	ticks := clock.NewTicker(clk, Interval, true)
 	defer ticks.Stop()

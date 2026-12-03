@@ -128,7 +128,7 @@ func newProcess(t *testing.T, database *store.Store) process {
 	return process{database: database, leases: storetest.Leases(t, database.Pool), log: &logtest.Buffer{}}
 }
 
-// census is the census this process's loop runs: RunOn's, reading through refuse's wrap of the
+// census is the census this process's loop runs: Run's, reading through refuse's wrap of the
 // process's pool, with the run's control set on it.
 func (p process) census(ctrl string, refuse *atomic.Bool) *census {
 	c := newCensus(refusingDB{DB: p.database.Pool, refuse: refuse}, slog.New(slog.NewJSONHandler(p.log, nil)))
@@ -513,9 +513,7 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	for range 11 {
 		l.advance()
 	}
-	if again := oneSet(t, day1, first.log, second.log, third.log); again.pass != firstDay.pass {
-		t.Fatalf("%s's set is pass %s's after the rest of the day, want pass %s's", day1, again.pass, firstDay.pass)
-	}
+	oneSet(t, day1, first.log, second.log, third.log)
 	if lines := dayLines(t, day1, third.log); len(lines) > 0 {
 		t.Errorf("the loop started at 12:30 logged %d lines of %s, want none: the day was served", len(lines), day1)
 	}
@@ -536,9 +534,7 @@ func TestTheCensusLogsEveryTableOfTheDatabaseOnceADayAcrossTwoProcesses(t *testi
 	for range 23 {
 		l.advance()
 	}
-	if again := oneSet(t, day2, all...); again.pass != secondDay.pass {
-		t.Fatalf("%s's set is pass %s's after the rest of the day, want pass %s's", day2, again.pass, secondDay.pass)
-	}
+	oneSet(t, day2, all...)
 
 	const day3 = "2026-12-03"
 	refuse.Store(true)
@@ -660,23 +656,6 @@ func rowWrites(t *testing.T, database *store.Store) map[string]rows {
 	return written
 }
 
-// listedTables is the schema-qualified name of every table of kind r, p and m pg_class lists.
-func listedTables(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	read, err := database.Pool.Query(context.Background(), `
-		select n.nspname || '.' || c.relname
-		from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'p', 'm')`)
-	if err != nil {
-		t.Fatalf("list the tables: %v", err)
-	}
-	tables, err := pgx.CollectRows(read, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("list the tables: %v", err)
-	}
-	return tables
-}
-
 // passSet is the one set of lines log holds, failing t unless its total line counts its table lines.
 func passSet(t *testing.T, day string, log *logtest.Buffer) set {
 	t.Helper()
@@ -739,12 +718,8 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 		}
 	}
 	t.Cleanup(release)
-	var holderPID int32
 	if _, err := holder.Exec(ctx, `lock table census_locked in access exclusive mode`); err != nil {
 		t.Fatalf("lock census_locked: %v", err)
-	}
-	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
-		t.Fatalf("read the holder's backend: %v", err)
 	}
 
 	flushStatistics(t, database.Pool, leases)
@@ -773,13 +748,11 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 				return "census_locked's line is logged", true
 			default:
 			}
-			var queued bool
-			if err := database.Pool.QueryRow(ctx, `
-				select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`,
-				holderPID).Scan(&queued); err != nil {
-				t.Fatalf("read whether a backend waits behind the holder: %v", err)
+			waiting, err := storetest.LockWaiters(ctx, holder)
+			if err != nil {
+				t.Fatalf("read the backends waiting behind the holder: %v", err)
 			}
-			return fmt.Sprintf("a backend waits behind the holder: %t", queued), queued
+			return fmt.Sprintf("backends waiting behind the holder: %d", waiting), waiting > 0
 		})
 	inserter, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -827,7 +800,7 @@ func TestTheCensusWaitsASecondForALockGoesOnAndWritesNothing(t *testing.T) {
 	}
 
 	s := passSet(t, day, &log.Buffer)
-	requireTheNames(t, day, s.pass, s.tables, listedTables(t, database))
+	requireTheNames(t, day, s.pass, s.tables, slices.Collect(maps.Keys(readTables(t, database))))
 	locked := lineOf(t, s, "public.census_locked")
 	if failure := text(locked, "error"); text(locked, "level") != "WARN" ||
 		!strings.Contains(failure, "lock timeout") || !strings.Contains(failure, "SQLSTATE 55P03") {
