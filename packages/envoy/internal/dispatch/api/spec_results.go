@@ -53,13 +53,14 @@ type specCheckResults struct {
 	Results []model.SpecCheckResult `json:"results"`
 }
 
-// recordSpecCheckResult is POST /api/v1/projects/{key}/results. The checks run in this order,
-// each before anything is read of GitHub that it does not need: the credential is a results
-// token; the body names the four fields alone, well formed; its commit is the run's; the run's
-// repository is the project's default repository; GitHub names the run's check run at that
-// commit; the graph logic takes the files at that commit; the files hold the check; and the
-// workflow file the run's job ran, at the commit of it that ran, shows the check run to be a run
-// of the check's job (specresults.Reads.JobOfCheckRun).
+// recordSpecCheckResult is POST /api/v1/projects/{key}/results. The route's caller rule has held
+// the credential to a CI job's results token, which names the run it was minted for, before this
+// runs (callerResultsToken, gateCallerRuleLate). The checks here run in this order, each before
+// anything is read of GitHub that it does not need: the body names the four fields alone, well
+// formed; its commit is the run's; the run's repository is the project's default repository;
+// GitHub names the run's check run at that commit; the graph logic takes the files at that
+// commit; the files hold the check; and the workflow file the run's job ran, at the commit of it
+// that ran, shows the check run to be a run of the check's job (specresults.Reads.JobOfCheckRun).
 // GitHub's 403 or 404 for the check run or the workflow file is a final refusal (githubReadRefusal),
 // and any other failure of GitHub's, the spec files' read among them, a 503 that asks for the write
 // again (githubUnanswered). The project check of the path is withinProjectScope's, which register
@@ -68,11 +69,6 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if actor.Credential == nil || !actor.Credential.ResultsOnly || actor.Credential.CI == nil {
-		writeError(w, r, apicode.ResultsScopeRequired,
-			"only a CI job's results token writes the result of a spec check, and this request's credential is not one")
 		return
 	}
 	run := *actor.Credential.CI

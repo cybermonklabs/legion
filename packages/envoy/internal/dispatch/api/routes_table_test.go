@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -174,7 +175,8 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Caller.Kind {
-		case callerNone, callerSignedIn, callerBearer, callerBrowser, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon:
+		case callerNone, callerSignedIn, callerBearer, callerBrowser, callerPerson, callerPersonApprove, callerOwnSession, callerLegionDaemon,
+			callerResultsToken, callerAuthor:
 		default:
 			t.Fatalf("route %q has caller rule %s", key, route.Caller.Kind)
 		}
@@ -809,6 +811,11 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 // admits the token holding `person` and `approve`, and on every `any` row that names no scope,
 // where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
 // probe meets the check a priority of 0 makes.
+//
+// A row whose rule admits a CI job's results token alone (callerResultsToken) refuses the
+// cookie, the shared token and the person's token with its rule's code, and a row whose rule
+// admits a credential that names an author (callerAuthor) admits the cookie and the person's
+// token and refuses the shared token, which names nobody, with its rule's code.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -862,6 +869,20 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 			t.Fatalf("%s %s needs %v but answers a %s caller %d %s", route.Method, route.Pattern, route.Caller.scopes(), credential, response.Code, response.Body.String())
 		}
 	}
+	// A results token's rule and an author's rule answer the callers they refuse with the route's
+	// own code (callerRule.Refusal), which no auth cell names: the cell of each is any.
+	expectRuleRefusal := func(t *testing.T, route apiRoute, credential string) {
+		t.Helper()
+		response := probe(t, route, credential)
+		name, _, _ := codePair(cmp.Or(route.Version, apiV1), route.Caller.Refusal)
+		var body struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &body)
+		if response.Code != http.StatusForbidden || body.Code != name {
+			t.Fatalf("%s %s is %s but answers a %s caller %d %s, want 403 %s", route.Method, route.Pattern, route.Caller.Kind, credential, response.Code, response.Body.String(), name)
+		}
+	}
 	for _, route := range (&server{}).routes() {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			switch route.Caller.auth() {
@@ -869,6 +890,20 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectAdmitted(t, route, "anonymous")
 			case "any":
 				expectRefused(t, route, "anonymous")
+				switch route.Caller.Kind {
+				case callerResultsToken:
+					// No probe holds a CI job's results token, the one credential the rule admits.
+					expectRuleRefusal(t, route, "cookie")
+					expectRuleRefusal(t, route, "bearer")
+					expectRuleRefusal(t, route, personal)
+					return
+				case callerAuthor:
+					// The shared token names no author; a person does.
+					expectAdmitted(t, route, "cookie")
+					expectRuleRefusal(t, route, "bearer")
+					expectAdmitted(t, route, personal)
+					return
+				}
 				expectAdmitted(t, route, "cookie")
 				if scopes := route.Caller.scopes(); len(scopes) > 0 || slices.ContainsFunc(route.Authorities, func(rule authorityRule) bool { return rule.Absent }) {
 					expectScopeRefusal(t, route, "bearer")

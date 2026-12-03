@@ -56,7 +56,7 @@ var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured from, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "5e92b0fca83a3481857f8f6a9d4c556fc4bfe300"
+	callerAnswersBaseCommit = "c9c6e2ac3b70d2ba1a9dd629f44c3331a0c2b69d"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
@@ -530,23 +530,28 @@ var callerRefusalRules = map[string]string{
 		"(refuseLimitedToken); 403 OAUTH_SCOPE_REQUIRED whose challenge names a scope the route declares (gateRouteScopes); 403 " +
 		"SESSION_SCOPE on a route whose path names its one session and that declares no scope (withinSessionScope, on the raw path " +
 		"value); the 403 a route of auth bearer gives a caller that presents no Authorization header (requireBearerCaller, and the " +
-		"header checks of the reply, accept and handoff handlers); and the 403 STEP_WRITER or ROLE_HOLDER_FORBIDDEN a Legion " +
-		"daemon's route gives a person at a browser or a credential that holds person (isIssueDaemon).",
-	refusalLate: "The base refuses the caller once the body is read, for a session or an actor the body names, in a check that the late " +
-		"part of a session's or a daemon's rule takes over: 403 SESSION_SCOPE on a route whose decoded body names the sessions it " +
-		"writes into (gateV2Authorities); 403 ACTOR_SESSION_MISMATCH on a Legion daemon's route or a route of the caller's own " +
-		"session (bearerSessionActor, for an actor that is not the session the credential proved); and the 403 STEP_WRITER or " +
-		"ROLE_HOLDER_FORBIDDEN a Legion daemon's route gives a credential that does not hold person (isIssueDaemon, for the actor " +
-		"the body names).",
+		"header checks of the reply, accept and handoff handlers); the 403 STEP_WRITER or ROLE_HOLDER_FORBIDDEN a Legion " +
+		"daemon's route gives a person at a browser or a credential that holds person (isIssueDaemon); and 403 " +
+		"GOING_ASKER_NAMES_NOBODY on a going request, for a credential that names no author (goingAsker, which an author's rule " +
+		"takes over).",
+	refusalLate: "The base refuses the caller behind the project check, in a check that the late part of a caller rule takes over: " +
+		"once the body is read, for a session or an actor the body names, 403 SESSION_SCOPE on a route whose decoded body names " +
+		"the sessions it writes into (gateV2Authorities); 403 ACTOR_SESSION_MISMATCH on a Legion daemon's route or a route of the " +
+		"caller's own session (bearerSessionActor, for an actor that is not the session the credential proved); the 403 " +
+		"STEP_WRITER or ROLE_HOLDER_FORBIDDEN a Legion daemon's route gives a credential that does not hold person (isIssueDaemon, " +
+		"for the actor the body names); 403 FOLLOWER_FORBIDDEN on a follower's route, for a credential that holds no person " +
+		"and acts as another session than the path's (askFollowerActor, which the follower rule takes over); and, reading no " +
+		"body, 403 RESULTS_SCOPE_REQUIRED on the route a CI job writes a spec check's result with, for every credential but a " +
+		"results token (recordSpecCheckResult, which the results token's rule takes over). Each of the last two waits for the " +
+		"project check, which answers a credential of another project than the path's 403 PROJECT_SCOPE first, as at the base.",
 	refusalNone: "No caller rule refuses the caller: every answer below 400; every answer of 400 and above but 401 and 403, which answers " +
 		"the request or the item it names; and a 403 that a layer or a handler gives for a value the request names or the item it " +
 		"finds, in a check that stays where the base makes it: 403 OAUTH_SCOPE_REQUIRED whose challenge names a scope the route " +
 		"does not declare (an authority rule of gateV2Authorities, or a handler's check of one value); 403 APPROVE_ONLY_TOKEN on a " +
 		"route the approve list names (gateApproveOnlyStates, gateApproveOnlyAskAnswer); 403 ACTOR_SESSION_MISMATCH on a route of " +
 		"neither a daemon nor the caller's own session (the handler builds the actor it records); " + callerCodeList(callerItemRefusals) + ".",
-	refusalUnknown: "The base refuses the caller for who it is in a handler's own check that no kind of caller rule states, so the route's " +
-		"rule is the implementer's to decide: " + callerCodeList(callerHandlerRefusals) + "; and any other 403, whose code none of " +
-		"these rules names.",
+	refusalUnknown: "The base refuses the caller with a 403 whose code none of these rules names, so the route's rule is the " +
+		"implementer's to decide. Pass (b) fails each such row until the rule or the lists here state its check.",
 }
 
 // callerItemRefusals are the 403 codes a layer or a handler of the base gives for a value the
@@ -557,16 +562,8 @@ var callerItemRefusals = map[apicode.Code]string{
 	apicode.ProjectScopeDeployment: "withinProjectScope, for a write of the deployment's from a credential that names one project",
 	apicode.NotAuthor:              "the handler's check that the caller is the author of the comment or the message, or the asking session of the ask",
 	apicode.RetractionForbidden:    "the handler's check that the caller recorded the result, holds the claim of its issue or is a person",
-}
-
-// callerHandlerRefusals are the 403 codes a handler of the base refuses a caller with for who it
-// is, each with the check that gives it, where no kind of caller rule of the plan states that
-// check: its row's refusal is unknown, as is that of a 403 whose code no rule here names.
-var callerHandlerRefusals = map[apicode.Code]string{
-	apicode.ResultsScopeRequired:  "recordSpecCheckResult, which refuses every credential but a CI job's results token before it reads the body",
-	apicode.GoingAskerNamesNobody: "the going request's handler, which refuses a credential that names nobody before it reads the body",
-	apicode.FollowerForbidden: "askFollowerActor, which refuses a session that follows or unfollows for another session than itself on a " +
-		"credential that does not hold person",
+	apicode.SearchRecordNotYours: "the opened hits' check that the caller is the owner of the search record the path names, a row the " +
+		"handler has read",
 }
 
 // callerCodeList is each code of codes under its status, with its check, in the order of the
@@ -630,6 +627,11 @@ func (mount callerMount) refusal(kind capturedCaller, reply callerReply, daemon 
 		return refusalLate
 	case route.Caller.Kind == callerBearer && !kind.bearer:
 		return refusalEarly
+	case route.Caller.Kind == callerAuthor && answers(route.Caller.Refusal):
+		return refusalEarly
+	case route.Caller.Kind == callerResultsToken && answers(route.Caller.Refusal),
+		route.Caller.Kind == callerOwnSession && route.Caller.Refusal == apicode.FollowerForbidden && answers(apicode.FollowerForbidden):
+		return refusalLate
 	}
 	for code := range callerItemRefusals {
 		if answers(code) {
@@ -1076,11 +1078,10 @@ func (run *callerRun) probeKind(t *testing.T, world *callerWorld, chain http.Han
 
 // judgeProbes is pass (b) for one row: a caller refused at or before the caller gate at the base
 // (early) reaches neither probe; one refused by a late part of its rule (late) passes the gate's
-// and not the handler's; one its rule admits (none) passes the gate's, but on a route of
+// and not the handler's; and one its rule admits (none) passes the gate's, but on a route of
 // callerNone, which mounts no gate, and the handler's unless a layer after the gate answered,
-// which answers as the base did; and one refused by a handler's own check that no rule states
-// yet (unknown: the results token's, the going request's author, a follower and a search record
-// another caller made) passes both, since that check stays in the handler for now. Each refusal
+// which answers as the base did. A row refused by a check no rule and no list of
+// callerRefusalRules states (unknown) fails: who may call its route is undecided. Each refusal
 // answers through the probe chain as the base did.
 func (run *callerRun) judgeProbes(where string, mount callerMount, want callerAnswer, reply callerReply, seen callerSeen) {
 	gate := seen.passed(chainCallerGate)
@@ -1098,9 +1099,8 @@ func (run *callerRun) judgeProbes(where string, mount callerMount, want callerAn
 			run.fail(passProbes, "%s was admitted by its rule at the base (%s), and through the probe chain %s: the caller gate's probe did not run", where, want.answered(), seen)
 		}
 	case refusalUnknown:
-		if !gate || !seen.handler {
-			run.fail(passProbes, "%s was refused by its handler's own check at the base (%s), which stays in the handler for now, and through the probe chain %s: want the caller gate and the handler's probe", where, want.answered(), seen)
-		}
+		run.fail(passProbes, "%s was refused at the base (%s) by a check that no caller rule and no list of callerRefusalRules states, and through the probe chain %s: state the route's rule, or class the check",
+			where, want.answered(), seen)
 	}
 	if !seen.handler && !reply.same(want) {
 		run.fail(passProbes, "%s answered %d %s through the probe chain before its handler, and the base answered %s", where, reply.status, cmp.Or(reply.code, "with no code"), want.answered())
@@ -1168,7 +1168,9 @@ func (mount callerMount) malformed(send sweepSend) []callerMalformed {
 // caller's refusal, and no layer that reads the query, the body or a path id, and no handler,
 // ran. A caller only a late part of its rule refuses (late) was refused after a body decoder ran
 // and before the handler (seen, its valid request's), and its request with a malformed body is
-// answered 400 by that decoder, as R1 allows.
+// answered 400 by that decoder, as R1 allows. The results token's rule is late and reads no body
+// (gateCallerRuleLate): a caller it refuses was refused with no body decoder run, and its request
+// with a malformed body is answered the same refusal.
 func (run *callerRun) judgeMalformed(t *testing.T, world *callerWorld, chain http.Handler, where string, mount callerMount, kind capturedCaller, built sweepSend, want callerAnswer, seen callerSeen) {
 	t.Helper()
 	switch want.Refusal {
@@ -1184,6 +1186,20 @@ func (run *callerRun) judgeMalformed(t *testing.T, world *callerWorld, chain htt
 			run.count(passMalformed, "refused early, with a malformed "+variant.part)
 		}
 	case refusalLate:
+		if mount.rule().Kind == callerResultsToken {
+			if seen.passed(chainBody) || seen.handler {
+				run.fail(passMalformed, "%s was refused by the results token's rule, which reads no body (%s), and %s: want no body decoder and not the handler", where, want.answered(), seen)
+			}
+			spoiled := built
+			spoiled.body, spoiled.raw, spoiled.contentType = nil, []byte(callerMalformedBody), "application/json"
+			reply, body := run.probe(t, world, chain, mount, kind, spoiled)
+			if reply.status != want.Status || reply.code != want.Code || body.passed(chainBody) || body.handler {
+				run.fail(passMalformed, "%s with a malformed body answered %d %s and %s: want the caller's refusal, %s, with no body decoder and not the handler",
+					where, reply.status, cmp.Or(reply.code, "with no code"), body, want.answered())
+			}
+			run.count(passMalformed, "refused late with no body read, valid and with a malformed body")
+			return
+		}
 		if !seen.passed(chainBody) || seen.handler {
 			run.fail(passMalformed, "%s was refused by a late part of its rule (%s), and %s: want a body decoder and not the handler", where, want.answered(), seen)
 		}
@@ -1203,7 +1219,10 @@ func (run *callerRun) judgeMalformed(t *testing.T, world *callerWorld, chain htt
 // route with Deps.LegionStatusScope on are rows it holds none of, and the base's answer for them
 // is read off putIssueRoleHoldersFrom and requireIssueDaemon at the base: with the setting on, a
 // publication of role holders is refused every credential but a daemon's own broker token, 403
-// ROLE_HOLDER_FORBIDDEN, and the steps and plans do not read the setting.
+// ROLE_HOLDER_FORBIDDEN, and the steps and plans do not read the setting. On a follower's route
+// (FOLLOWER_FORBIDDEN) another session is refused by the late part, behind the project check,
+// where the base refused it FOLLOWER_FORBIDDEN, and is otherwise answered as the base answered it
+// before it judged the session: a /api/v1 route's 415 for a request that sends no JSON body.
 func (run *callerRun) judgeOwners(where string, server callerServer, mount callerMount, kind capturedCaller, want callerAnswer, held bool, reply callerReply, seen callerSeen) {
 	rule := mount.rule()
 	gate, body, handler := seen.passed(chainCallerGate), seen.passed(chainBody), seen.handler
@@ -1213,6 +1232,14 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 	var verdict string
 	var ok bool
 	switch {
+	case rule.Kind == callerOwnSession && rule.Refusal == apicode.FollowerForbidden && kind.id == "session-other":
+		if held && want.Code == mount.refusalName(rule.Refusal) {
+			verdict = "refused by the late part with the rule's code: its token proves another session than the path names, and it holds no person"
+			ok = gate && !handler && refused(rule.Refusal)
+			break
+		}
+		verdict = "answered as the base answered it before it judged the session"
+		ok = gate && (handler || held && reply.same(want))
 	case rule.Kind == callerOwnSession && kind.id == "session-other":
 		verdict = "refused by the early part, 403 SESSION_SCOPE: its token proves another session than the path names"
 		ok = !gate && !handler && refused(apicode.SessionScope)
@@ -1266,12 +1293,11 @@ func (run *callerRun) judgeOwners(where string, server callerServer, mount calle
 //     callers whose answers its rule decides, with Deps.LegionStatusScope on and off for a
 //     daemon's (judgeOwners).
 //
-// Five routes keep their handlers' own caller checks for now, and a later commit gives them rule
-// values of their own: the results token's (recordSpecCheckResult), the going request's author
-// (goingAsker, both versions) and a follower's (askFollowerActor, both methods). Their rows'
-// refusal is unknown, and pass (b) holds them to their handler's refusal, as it holds the
-// opened hits' SEARCH_RECORD_NOT_YOURS, a check of the search record the path names that stays in
-// the handler; the test says so in its output.
+// Pass (b) fails every row whose refusal is unknown, a refusal no caller rule and no list of
+// callerRefusalRules states, and the test names in its output each row answered the code its
+// route's rule names (callerRule.Refusal) with the part of the rule that refuses it. The table's
+// head must name callerAnswersBaseCommit and state callerRefusalRules, so the rows' classes and
+// the words that decide them cannot drift apart.
 //
 // With -capture-caller-answers the test writes that table from the answers it gets, with the
 // kind of each refusal (callerRefusalRules), and the bodies GET /api/v1 and GET /api/v2 answer
@@ -1292,7 +1318,15 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	run := &callerRun{rig: newCallerRig(t), capture: *captureCallerAnswers, failures: map[string][]string{}, counts: map[string]map[string]int{}}
 	if !run.capture {
 		run.want, run.held = map[callerRow]callerAnswer{}, map[callerRow]bool{}
-		for _, row := range readCallerAnswers(t).Rows {
+		table := readCallerAnswers(t)
+		if table.BaseCommit != callerAnswersBaseCommit {
+			t.Errorf("%s names base %s, and the table is captured at %s (callerAnswersBaseCommit)", callerAnswersPath, table.BaseCommit, callerAnswersBaseCommit)
+		}
+		if !maps.Equal(table.Refusal, callerRefusalRules) {
+			t.Errorf("%s's head states the kinds of refusal as %q, and callerRefusalRules as %q: write the head from callerRefusalRules",
+				callerAnswersPath, table.Refusal, callerRefusalRules)
+		}
+		for _, row := range table.Rows {
 			if _, twice := run.want[row.row()]; twice {
 				t.Fatalf("%s holds two rows for %+v", callerAnswersPath, row.row())
 			}
@@ -1345,7 +1379,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				requireTheBaseRows(t, rows)
 			}
 			if pass == passProbes {
-				t.Logf("held to their handler's own refusal for now, since no rule states it yet (refusal unknown): %s", callerUnknownRows(rows))
+				t.Logf("answered the code of their route's caller rule, by the part of the rule that refuses them: %s", callerRuleRefusalRows(rows, mounts))
 			}
 			failures := slices.Sorted(slices.Values(run.failures[pass]))
 			for _, failure := range failures {
@@ -1366,18 +1400,24 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 }
 
-// callerUnknownRows is the rows whose refusal is unknown, by mount and answer, with how many
-// callers each.
-func callerUnknownRows(rows []callerAnswer) string {
+// callerRuleRefusalRows is the rows answered the code their mount's caller rule names
+// (callerRule.Refusal), by mount, answer and kind of refusal, with how many callers each.
+func callerRuleRefusalRows(rows []callerAnswer, mounts []callerMount) string {
+	byName := map[string]callerMount{}
+	for _, mount := range mounts {
+		byName[mount.method+" "+mount.pattern] = mount
+	}
 	counted := map[string]int{}
 	for _, row := range rows {
-		if row.Refusal == refusalUnknown {
-			counted[fmt.Sprintf("%s %s %d %s", row.Method, row.Pattern, row.Status, row.Code)]++
+		mount, ok := byName[row.Method+" "+row.Pattern]
+		if !ok || mount.rule().Refusal.IsZero() || row.Status != http.StatusForbidden || row.Code != mount.refusalName(mount.rule().Refusal) {
+			continue
 		}
+		counted[fmt.Sprintf("%s %s %d %s, %s (%s)", row.Method, row.Pattern, row.Status, row.Code, row.Refusal, mount.rule().Kind)]++
 	}
 	var listed []string
 	for _, name := range slices.Sorted(maps.Keys(counted)) {
-		listed = append(listed, fmt.Sprintf("%s (%d callers)", name, counted[name]))
+		listed = append(listed, fmt.Sprintf("%s: %d callers", name, counted[name]))
 	}
 	return strings.Join(listed, "; ")
 }

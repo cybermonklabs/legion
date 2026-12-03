@@ -180,6 +180,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		hook    = "POST /api/v1/writes/_test/slow"
 		bearer  = "POST /api/v1/comments/{id}/reply"
 		daemon  = "PUT /api/v1/issues/{key}/steps/{id}"
+		results = "POST /api/v1/projects/{key}/results"
+		author  = "POST /api/v1/going/requests"
 	)
 	undeclared := func(route *routeDecl) { route.Caller = callerRule{} }
 	unrefused := func(route *routeDecl) { route.Caller.Refusal = apicode.Code{} }
@@ -192,6 +194,8 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{why: "a socket with no rule", socket: true, named: []string{"the socket GET " + liveSocketPattern}},
 		{why: "a bearer rule with no refusal", declarations: []routeChange{{bearer, unrefused}}, named: []string{bearer}},
 		{why: "a Legion daemon's rule with no refusal", declarations: []routeChange{{daemon, unrefused}}, named: []string{daemon}},
+		{why: "a results token's rule with no refusal", declarations: []routeChange{{results, unrefused}}, named: []string{results}},
+		{why: "an author's rule with no refusal", declarations: []routeChange{{author, unrefused}}, named: []string{author}},
 	}
 	for _, plant := range plants {
 		t.Run(plant.why, func(t *testing.T) { requireCallerRuleRefusals(t, plant) })

@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/comments/{id}/followers/{session_id}",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Caller:      callerRule{Kind: callerOwnSession, Refusal: apicode.FollowerForbidden},
 	Description: "Leave the comment thread a comment is in, so a person's later replies there no longer reach the session, as a writer in the thread, of its document or of the issue's spec; a reply that mentions it still does, the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins it (a credential holding the person scope for any session; every other for its own session alone). A comment in an ask's thread answers 409 ASK_THREAD: unfollow the ask.",
 	Handler:     (*server).unfollowCommentThread,
 	// No Successor: a merge on main added this route after /api/v2's freeze, and it awaits its

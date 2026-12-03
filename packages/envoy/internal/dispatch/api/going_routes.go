@@ -92,7 +92,9 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 }
 
 // goingAsker is who asks a question of either version of the route, recorded as a row holds an
-// actor, or false once it has written the refusal of a caller that may not ask.
+// actor, or false once it has written the refusal of a caller that resolves to nobody. The route's
+// caller rule has refused a credential that names no author before the handler runs (callerAuthor,
+// gateCallerRule), so no run is stored for a caller no reader of it would ever be served.
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	// The caller's own credential names the writer: this route takes no `actor`, so a question
 	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
@@ -103,19 +105,7 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	actor := caller.Recorded()
-	// A credential that names nobody asks nothing: see apicode.GoingAskerNamesNobody. The rule is
-	// graphstore.ProvesAuthor, which lives beside the store that records an author, and which
-	// every author-private read of the graph asks too, in Go and in SQL
-	// (graphstore.AuthorIsSQL): a credential this route calls nobody is the credential those
-	// reads call nobody. Refused here, before the record, so no run is stored and no quota is
-	// spent on an answer no reader of it would ever be served.
-	if !graphstore.ProvesAuthor(actor) {
-		writeError(w, r, apicode.GoingAskerNamesNobody,
-			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
-		return model.Actor{}, false
-	}
-	return actor, true
+	return caller.Recorded(), true
 }
 
 // createGoingRequestFrom records the question input asks for actor and starts its answer, the

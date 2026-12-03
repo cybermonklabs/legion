@@ -9,7 +9,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
-	Caller:      callerRule{Kind: callerSignedIn},
+	Caller:      callerRule{Kind: callerOwnSession, Refusal: apicode.FollowerForbidden},
 	Description: "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",
 	Handler:     (*server).unfollowAsk,
 	Successor:   successorIs(http.MethodDelete, "/asks/{id}/followers/{session_id}"),
