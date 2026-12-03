@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,14 +32,13 @@ func removeMiddleMigration(t *testing.T, db *store.Store) string {
 
 func holdServingRegistry(t *testing.T, db *store.Store) func() {
 	t.Helper()
-	const registryLock = int64(0x4450524F43524547) // processes.registryLock
 	ctx := testwait.Context(t)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := processes.LockRegistry(ctx, tx); err != nil {
 		t.Fatal(err)
 	}
 	return func() {
@@ -158,7 +158,12 @@ func readReleaseWrites(t *testing.T, db *store.Store, allTables bool) releaseWri
 	t.Helper()
 	rows := make(map[string]string)
 	for _, table := range releaseWriteTables {
-		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(to_jsonb(t) order by to_jsonb(t))::text, '[]') from `+table+` t`)
+		row := `to_jsonb(t)`
+		if !allTables && table == "dashboard_builds" {
+			// A process that reaches readiness may stamp these two fields when it registers.
+			row += ` - 'first_started_at' - 'last_started_at'`
+		}
+		rows[table] = migrateRead[string](t, db, `select coalesce(jsonb_agg(`+row+` order by to_jsonb(t))::text, '[]') from `+table+` t`)
 	}
 	var tables []string
 	if !allTables {
@@ -214,10 +219,37 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	instance := migrateRead[string](t, db, `select instance::text from server_processes`)
 	waitForPostgresStats(t)
 	requireReadyz(t, p.url(""), time.Second)
+	// Allow exactly one build-row update, the registration's serving start stamp.
+	before.tableStats["dashboard_builds"]++
 	assertReleaseWritesUnchanged(t, before, readReleaseWrites(t, db, false))
 	assertNoDDL()
 	if got := migrateRead[[]string](t, db, `select array_agg(instance::text) from server_processes`); len(got) != 1 || got[0] != instance {
 		t.Errorf("server processes = %v, want only the registered instance %s", got, instance)
+	}
+}
+
+func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `
+		create sequence asset_write_attempts;
+		create function witness_asset_write() returns trigger language plpgsql as $$
+		begin
+			perform nextval('asset_write_attempts');
+			return null;
+		end $$;
+		create trigger witness_asset_write before insert or update or delete on dashboard_assets
+			for each statement execute function witness_asset_write();
+		create trigger witness_link_write before insert or update or delete on dashboard_build_assets
+			for each statement execute function witness_asset_write();`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	p.Terminate(t)
+	releaseProcessExit(t, p.Process, 0)
+	if migrateRead[bool](t, db, `select is_called from asset_write_attempts`) {
+		t.Fatal("the serving process ran an asset or asset-link write statement")
 	}
 }
 
@@ -345,14 +377,17 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 			return new;
 		end $$;
 		create trigger leave_old_ask after insert on release_pass_receipts for each row execute function leave_old_ask();`)
-	releaseProcessExit(t, startForReleaseBuild(t, b, env, "migrate"), 0)
-	requireDecisionsReceipts(t, db, aID, bID)
+	// Publication commits before prune tries to take the held registry lock. Check the receipt
+	// and readiness while prune waits, then wait for migrate to exit after releasing the lock.
+	step := startForReleaseBuild(t, b, env, "migrate")
 	releaseProcessExit(t, wait, 0)
+	requireDecisionsReceipts(t, db, aID, bID)
 	waitReadyz(t, p, "registry")
 	if n := migrateRead[int](t, db, `select count(*) from asks where node_kind is null`); n != 1 {
 		t.Fatalf("unmarked legacy asks before the gate opens = %d, want one", n)
 	}
 	unlock()
+	releaseProcessExit(t, step, 0)
 	waitReadyz(t, p)
 	requireServedAsset(t, p)
 	requireReadyz(t, p.url(""), time.Second)

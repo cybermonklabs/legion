@@ -150,7 +150,7 @@ func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
 	ctx, cancel := context.WithTimeout(store.WithTransactionTracking(ctx), env.DashboardTimeout)
 	defer cancel()
 	pool := env.Database.Pool
-	published, err := dashboard.Publish(ctx, pool, env.WebDistDir, buildCommit)
+	published, err := dashboard.Publish(ctx, pool, env.WebDistDir)
 	switch {
 	case errors.Is(err, dashboard.ErrNoBuild):
 		slog.Info("dispatch: no dashboard build to publish: the web dist holds no index.html", "dir", env.WebDistDir)
@@ -166,7 +166,7 @@ func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
 
 	// Keep the builds still served by live processes. The build just published is among the
 	// newest because Publish renewed its last_started_at; this process is not registered yet.
-	pruned, err := pruneReleaseDashboard(ctx, pool)
+	pruned, err := dashboard.Prune(ctx, pool)
 	if err != nil {
 		if env.FailOnPruneError {
 			return fmt.Errorf("prune dashboard builds: %w", err)
@@ -176,12 +176,4 @@ func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
 	}
 	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
 	return nil
-}
-
-func pruneReleaseDashboard(ctx context.Context, pool *store.Pool) (dashboard.Pruned, error) {
-	live, err := api.LiveDashboardBuilds(ctx, pool)
-	if err != nil {
-		return dashboard.Pruned{}, err
-	}
-	return dashboard.Prune(ctx, pool, live)
 }

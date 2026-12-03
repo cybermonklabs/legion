@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -9,8 +10,11 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -173,4 +177,125 @@ func oneSettledBuild(t *testing.T, database *store.Store) {
 	registerProcess(t, database, "build-new", 0)
 	firstStartedAgo(t, database, "build-new", 2*time.Hour)
 	served(t, database, "build-old", 3*time.Hour, 2*time.Hour)
+}
+
+func TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage(t *testing.T) {
+	t.Parallel()
+	const (
+		candidate      = "staged-candidate"
+		candidateEntry = "/assets/index-staged.js"
+		older          = "older-build"
+		olderEntry     = "/assets/index-older.js"
+	)
+	for _, row := range []struct {
+		name      string
+		register  bool
+		republish bool
+		refuse    bool
+		rollback  bool
+		prune     bool
+	}{
+		{name: "published five hours before serving"},
+		{name: "first serve", register: true},
+		{name: "second publish", register: true, republish: true},
+		{name: "failed registration", register: true, refuse: true},
+		{name: "rollback to an old hash", register: true, rollback: true},
+		{name: "pruned before registration", register: true, prune: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newLiveSocketRig(t, testServerOptions{}, nil)
+			db := rig.database
+			ctx := t.Context()
+			publishBuild(t, db, candidate, candidateEntry)
+			publishBuild(t, db, older, olderEntry)
+			exec := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := db.Pool.Exec(ctx, sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`update dashboard_builds set first_started_at = now() - interval '5 hours',
+				last_started_at = now() - interval '5 hours'`)
+			var firstBefore, lastBefore time.Time
+			scanStarts := func(first, last *time.Time) {
+				t.Helper()
+				if err := db.Pool.QueryRow(ctx, `select first_started_at, last_started_at
+					from dashboard_builds where build = $1`, candidate).Scan(first, last); err != nil {
+					t.Fatal(err)
+				}
+			}
+			scanStarts(&firstBefore, &lastBefore)
+			if !row.register || row.refuse || row.prune {
+				registerProcess(t, db, older, 0)
+			} else {
+				served(t, db, older, 3*time.Hour, 2*time.Hour)
+			}
+			if row.rollback {
+				// The rollback's build has served before. The other build only just stopped serving.
+				served(t, db, candidate, 4*time.Hour, 3*time.Hour)
+				scanStarts(&firstBefore, &lastBefore)
+				served(t, db, older, 2*time.Hour, 10*time.Minute)
+			}
+			if row.prune {
+				exec(`delete from dashboard_builds where build = $1`, candidate)
+			}
+			if row.register {
+				var assets []string
+				if row.refuse {
+					assets = []string{"assets/index-staged.js"} // The build exists but this link does not.
+				}
+				registration, err := processes.Register(ctx, db.Pool, processes.Instance{
+					DashboardBuild: candidate, SigningKeys: []string{"fingerprint"},
+				}, processes.WithPrecondition(func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return readiness.CheckAssets(ctx, tx, candidate, assets)
+				}))
+				if registration != nil {
+					t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+				}
+				if row.refuse || row.prune {
+					if !errors.Is(err, processes.ErrNotYet) || registration != nil {
+						t.Fatalf("Register = %v, %v; want ErrNotYet and no registration", registration, err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.republish {
+				var firstServe, lastServe time.Time
+				scanStarts(&firstServe, &lastServe)
+				// Renew the same hash's retention time again without serving a new instance.
+				exec(`update dashboard_builds set last_started_at = now() where build = $1`, candidate)
+				var first, last time.Time
+				scanStarts(&first, &last)
+				if !first.Equal(firstServe) || !last.After(lastServe) {
+					t.Errorf("republish changed first serve %s to %s or did not renew retention %s to %s", firstServe, first, lastServe, last)
+				}
+			}
+			if !row.prune {
+				var first, last time.Time
+				scanStarts(&first, &last)
+				switch {
+				case !row.register || row.refuse:
+					if !first.Equal(firstBefore) || !last.Equal(lastBefore) {
+						t.Errorf("unserved build clocks changed from %s, %s to %s, %s", firstBefore, lastBefore, first, last)
+					}
+				case row.rollback:
+					if !first.Equal(firstBefore) || !last.After(lastBefore) {
+						t.Errorf("rollback clocks = %s, %s; want the original first %s and a renewed last", first, last, firstBefore)
+					}
+				default:
+					if !first.After(firstBefore) || last.Before(first) || row.republish && !last.After(first) {
+						t.Errorf("serving clocks = %s, %s; want first newer than publication %s, and last at or after it", first, last, firstBefore)
+					}
+				}
+			}
+			client := openLiveSocketAt(t, gws.DefaultDialer, liveSocketOfBuild(rig, olderEntry), asUser("alice")).
+				servedBy(db).read()
+			client.sendText(t, []byte(`{"type":"unsubscribe"}`))
+			client.refusal(t, "", "INVALID_FRAME")
+			if !client.open() {
+				t.Fatal("the page's live socket closed before the fleet served one build for an hour")
+			}
+		})
+	}
 }

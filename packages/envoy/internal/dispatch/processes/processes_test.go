@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
@@ -56,8 +57,14 @@ func quickRegistry(t *testing.T) {
 // test has.
 func register(t *testing.T, database *store.Store, commit, setting string) (*Registration, error) {
 	t.Helper()
+	build := "build-" + commit
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, '', $2)
+		on conflict do nothing`, build, store.OwnerLockProtocol); err != nil {
+		t.Fatalf("publish test build %s: %v", build, err)
+	}
 	registration, err := Register(context.Background(), database.Pool, Instance{
-		Commit: commit, DashboardBuild: "build-" + commit, SigningKeys: fingerprints(t, setting),
+		Commit: commit, DashboardBuild: build, SigningKeys: fingerprints(t, setting),
 	})
 	if err == nil {
 		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
@@ -135,6 +142,150 @@ func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
 	}
 }
 
+func TestRegistrationWritesNothingWhileItsPreconditionFails(t *testing.T) {
+	// Not parallel: a key refusal would wait on the package's heartbeat cadence.
+	setInterval(t, &HeartbeatInterval, time.Hour)
+	db := storetest.Open(t)
+	peer := mustRegister(t, db, "peer", "K1")
+	seedEarlierDashboard(t, db, "candidate")
+	first, last := dashboardStarts(t, db, "candidate")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	calls := 0
+	check := func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		calls++
+		// The callback runs under the registry lock and before even an uncommitted insert.
+		var held, unregistered bool
+		if err := tx.QueryRow(ctx, `select
+			exists (select from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and granted),
+			not exists (select from server_processes where dashboard_build = 'candidate')`).Scan(&held, &unregistered); err != nil {
+			return false, err
+		}
+		if !held || !unregistered {
+			t.Errorf("precondition held registry lock = %t, no candidate row = %t", held, unregistered)
+		}
+		return false, nil
+	}
+	r, err := Register(ctx, db.Pool, Instance{DashboardBuild: "candidate", SigningKeys: fingerprints(t, "K0")}, WithPrecondition(check))
+	if r != nil {
+		t.Cleanup(func() { _ = r.Deregister(context.Background()) })
+	}
+	if r != nil || !errors.Is(err, ErrNotYet) || calls != 1 {
+		t.Fatalf("Register = %v, %v after %d precondition calls; want ErrNotYet immediately", r, err, calls)
+	}
+	if ids := liveIDs(t, db); !slices.Equal(ids, []string{peer.ID}) {
+		t.Errorf("live processes = %v; want the existing peer alone", ids)
+	}
+	if gotFirst, gotLast := dashboardStarts(t, db, "candidate"); !gotFirst.Equal(first) || !gotLast.Equal(last) {
+		t.Errorf("a refused registration changed the serving clocks to %s, %s", gotFirst, gotLast)
+	}
+}
+
+func TestRegistrationRenewsItsBuildsServingStart(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const build = "previously-served"
+	seedEarlierDashboard(t, db, build)
+	if _, err := db.Pool.Exec(t.Context(), `
+		update dashboard_builds set last_live_at = now() - interval '3 hours' where build = $1`, build); err != nil {
+		t.Fatal(err)
+	}
+	firstBefore, lastBefore := dashboardStarts(t, db, build)
+	started := liveProcess(t, db, registerDashboard(t, db, build).ID).StartedAt
+	first, last := dashboardStarts(t, db, build)
+	if !first.Equal(firstBefore) || !last.Equal(started) || !last.After(lastBefore) {
+		t.Fatalf("serving times = %s, %s; want first %s preserved and last %s", first, last, firstBefore, started)
+	}
+}
+
+func TestTwoRegistrationsAtOnceStampTheFirstServingTimeOnce(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	const build = "published-but-unserved"
+	seedEarlierDashboard(t, db, build)
+	publication, _ := dashboardStarts(t, db, build)
+	ctx := testwait.Context(t)
+	var began time.Time
+	if err := db.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&began); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	type result struct {
+		registration *Registration
+		err          error
+	}
+	done := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			r, err := Register(ctx, db.Pool, Instance{DashboardBuild: build, SigningKeys: []string{"shared-key"}})
+			done <- result{r, err}
+		}()
+	}
+	close(start)
+	var registrations []*Registration
+	for range 2 {
+		got := testwait.Receive(t, "concurrent dashboard registration to finish", done)
+		if got.err != nil {
+			t.Error(got.err)
+			continue
+		}
+		t.Cleanup(func() { _ = got.registration.Deregister(context.Background()) })
+		registrations = append(registrations, got.registration)
+	}
+	if t.Failed() {
+		return
+	}
+	peers, err := Live(ctx, db.Pool)
+	if err != nil || len(peers) != 2 {
+		t.Fatalf("live processes = %+v, %v; want both registrations", peers, err)
+	}
+	first, last := dashboardStarts(t, db, build)
+	// Transaction timestamps need not order the two transactions as the registry lock did.
+	a, b := peers[0].StartedAt, peers[1].StartedAt
+	if first.Before(began) || !first.After(publication) ||
+		!(first.Equal(a) && last.Equal(b) || first.Equal(b) && last.Equal(a)) {
+		t.Fatalf("serving times = %s, %s, want the two registration starts %s, %s (published at %s)",
+			first, last, peers[0].StartedAt, peers[1].StartedAt, publication)
+	}
+	// A lapsed heartbeat runs admit again. It must update the registry, not either build clock.
+	ageHeartbeat(t, db, registrations[0].ID, 2*LiveWindow)
+	if refusal, err := registrations[0].renew(ctx); refusal != nil || err != nil {
+		t.Fatalf("renewing the lapsed registration: refusal %v, error %v", refusal, err)
+	}
+	if gotFirst, gotLast := dashboardStarts(t, db, build); !gotFirst.Equal(first) || !gotLast.Equal(last) {
+		t.Fatalf("times after heartbeat = %s, %s, want %s, %s", gotFirst, gotLast, first, last)
+	}
+}
+
+func seedEarlierDashboard(t *testing.T, db *store.Store, build string) {
+	t.Helper()
+	if _, err := db.Pool.Exec(t.Context(), `
+		insert into dashboard_builds (build, entry, first_started_at, last_started_at, owner_lock_protocol)
+		values ($1, '', now() - interval '5 hours', now() - interval '5 hours', $2)`, build, store.OwnerLockProtocol); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dashboardStarts(t *testing.T, db *store.Store, build string) (first, last time.Time) {
+	t.Helper()
+	if err := db.Pool.QueryRow(t.Context(), `
+		select first_started_at, last_started_at from dashboard_builds where build = $1`, build).Scan(&first, &last); err != nil {
+		t.Fatal(err)
+	}
+	return first, last
+}
+
+func registerDashboard(t *testing.T, db *store.Store, build string) *Registration {
+	t.Helper()
+	r, err := Register(t.Context(), db.Pool, Instance{Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Deregister(context.Background()) })
+	return r
+}
+
 // liveProcess is id's row as Live reads it.
 func liveProcess(t *testing.T, database *store.Store, id string) Process {
 	t.Helper()
@@ -159,6 +310,7 @@ func TestTheFleetColumnsRoundTripThroughRegisterAndLive(t *testing.T) {
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
+	seedEarlierDashboard(t, database, "build-c1")
 	registration, err := Register(context.Background(), database.Pool, Instance{
 		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: fingerprints(t, "K0"),
 		SchemaVersion: 3, SchemaCreatable: 2, EmbedderIdentity: "azure:example.openai.azure.com/embed", FileStore: true,

@@ -2,14 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -50,7 +52,8 @@ const bootProbeTimeout = 30 * time.Second
 
 // joinRegistry enters this process into the registry of live server processes (INFRA-555) as
 // instance once it holds its listener (bound, or inherited as DISPATCH_LISTEN_FD), after one
-// database probe within bootProbeTimeout. It starts the loops that run once it is registered.
+// database probe within bootProbeTimeout. Admission checks the build's stored assets under the
+// registry lock; when they are missing it waits for publication and tries again.
 // Until admission, step-off leaves requests queued on the listener and step-on serves only its
 // starting handler; neither serves application requests.
 // Registration refuses a key set a live peer does not share (processes.Register): a cookie this
@@ -65,23 +68,35 @@ const bootProbeTimeout = 30 * time.Second
 // (the process frozen, or cut from the database) or whose row was pruned checks the keys again
 // before the process counts as live once more; beside a live process whose keys it does not share
 // it refuses (Registration.Lost), and serving stops as at a signal and ends the process with 1
-// once drained (serveUntilStopped). The prune loop deletes what processes that died without
-// deregistering left behind, once overall under its lease. The announcer starts only now, so its
-// first pass counts this process among the live ones and never announces a build the fleet is
-// rolling away from.
-func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance, leases duty.Leases,
-	announcer *startup.Announcer) (*processes.Registration, error) {
+// once drained (serveUntilStopped). The caller starts the serving loops after admission.
+func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
+	assets []string, gate *readinessGate) (*processes.Registration, error) {
 	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
-	registration, err := processes.Register(ctx, database.Pool, instance)
-	if err != nil {
-		return nil, err
+	precondition := processes.WithPrecondition(func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
+	})
+	for first := true; ; first = false {
+		registration, err := processes.Register(ctx, database.Pool, instance, precondition)
+		if !errors.Is(err, processes.ErrNotYet) {
+			if err == nil {
+				slog.Info("dispatch: registered this server process", "instance", registration.ID)
+			}
+			return registration, err
+		}
+		if gate != nil {
+			gate.noteMissingAssets()
+		}
+		if first {
+			slog.Info("dispatch: waiting for this build's dashboard assets to register", "build", instance.DashboardBuild)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(readinessPollPeriod):
+		}
 	}
-	slog.Info("dispatch: registered this server process", "instance", registration.ID)
-	go processes.RunPrune(ctx, database.Pool, leases)
-	go announcer.Run(ctx)
-	return registration, nil
 }
 
 // schemaRefreshTimeout bounds one write of this process's schema numbers into its registry row

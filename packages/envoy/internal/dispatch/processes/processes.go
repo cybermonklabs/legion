@@ -75,12 +75,22 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
+// The dashboard prune takes it after its asset lock. A registry transaction must not take the
+// asset lock, so registration, renewal and the prune cannot wait on one another in a cycle.
 // It is a single 64-bit key ("DPROCREG"): every other single-key advisory lock of the server is
 // either a hashtext, which Postgres widens from 32 bits and so never reaches this value, or one of
 // three fixed keys of their own (the migration runner's 8150001 in store/store.go, the events'
 // commit order "DISPATCH" in events/broker.go and the file backfill's "LEGION52" in
 // files/backfill.go), and the two-key form other locks take is a key space of its own.
 const registryLock int64 = 0x4450524F43524547
+
+// LockRegistry takes the registry's transaction advisory lock until tx ends.
+func LockRegistry(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+		return fmt.Errorf("lock the server process registry: %w", err)
+	}
+	return nil
+}
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
@@ -91,6 +101,9 @@ const pruneLease = "server-processes"
 // had dropped out of Live as live again beside one (Registration.Lost). The error wraps it and
 // names the other process.
 var ErrKeySetMismatch = errors.New("this process's signing key set does not match a live server process's")
+
+// ErrNotYet means a prerequisite was absent, so registration wrote nothing and can be retried.
+var ErrNotYet = errors.New("this server process is not ready to register")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
 // and what the decisions over the fleet read (migration 20261101030537).
@@ -213,6 +226,22 @@ func Live(ctx context.Context, db Querier) ([]Process, error) {
 	return live, nil
 }
 
+// LiveDashboardBuilds returns the distinct non-empty dashboard build IDs from Live, in the same
+// order. With no live dashboard builds it returns an empty slice, not SQL null when bound.
+func LiveDashboardBuilds(ctx context.Context, db Querier) ([]string, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	builds := make([]string, 0, len(live))
+	for _, process := range live {
+		if process.DashboardBuild != "" && !slices.Contains(builds, process.DashboardBuild) {
+			builds = append(builds, process.DashboardBuild)
+		}
+	}
+	return builds, nil
+}
+
 // Bucketless returns the live processes (Live) with no bucket: each one started without
 // DISPATCH_FILE_STORE_BUCKET, or of a build that predates the fleet columns (PredatesFleetColumns),
 // which registers no file_store and so reads as having none. The oldest comes first.
@@ -249,8 +278,27 @@ type Registration struct {
 	lost chan error
 }
 
-// Register records this process in the registry and starts its heartbeat, unless a live process's
-// signing key set does not share this one's: then it records nothing and returns an error wrapping
+// Precondition reads whether admission may proceed in the transaction holding the registry lock.
+// It must not take the dashboard asset lock. A false result makes Register return ErrNotYet.
+type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
+
+// RegisterOption configures a registration attempt.
+type RegisterOption func(*registerOptions)
+
+type registerOptions struct {
+	precondition Precondition
+}
+
+// WithPrecondition checks a prerequisite before admission writes a registry row. A nil
+// precondition leaves admission unchanged.
+func WithPrecondition(check Precondition) RegisterOption {
+	return func(options *registerOptions) { options.precondition = check }
+}
+
+// Register records this process and starts its heartbeat. If the admission prerequisite or the
+// dashboard build row is missing, it returns ErrNotYet without recording a process.
+//
+// If a live process's signing key set does not share this one's, Register records nothing and returns an error wrapping
 // ErrKeySetMismatch. Sharing means both ways: the other process's current key (the one its new
 // cookies are signed with) is among this process's keys, and this process's current key is among
 // the other's, so a cookie either one mints verifies on the other. "K1 K0" beside "K0 K1" shares;
@@ -281,9 +329,13 @@ type Registration struct {
 // cmd/dispatch's shutdown decides that the database has stopped answering from the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
-func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
+func Register(ctx context.Context, pool *store.Pool, instance Instance, opts ...RegisterOption) (*Registration, error) {
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
+	}
+	var options registerOptions
+	for _, opt := range opts {
+		opt(&options)
 	}
 	config := pool.Config()
 	config.MaxConns = 1
@@ -294,7 +346,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, fmt.Errorf("open the server process registry's pool: %w", err)
 	}
 	id := uuid.NewString()
-	if err := waitForAdmission(ctx, own, id, instance); err != nil {
+	if err := waitForAdmission(ctx, own, id, instance, options.precondition); err != nil {
 		own.Close()
 		return nil, err
 	}
@@ -317,11 +369,14 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // that fails once ctx has ended returns an error wrapping both ctx's error and the try's: a caller
 // tells a stop from a failure by ctx's error - cmd/dispatch logs a SIGTERM during the wait as a
 // clean stop - and the log still reads what the statement hit.
-func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) error {
+func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance, check Precondition) error {
 	var giveUp time.Time
 	logged := ""
 	for {
-		refusal, err := tryRegister(ctx, pool, id, instance)
+		refusal, err := tryRegister(ctx, pool, id, instance, check)
+		if err == ErrNotYet {
+			return err
+		}
 		if err != nil {
 			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
 				return fmt.Errorf("register this server process: %w: %w", ctx.Err(), err)
@@ -351,19 +406,48 @@ func waitForAdmission(ctx context.Context, pool *pgxpool.Pool, id string, instan
 }
 
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
-// refusal, nil once the row is written, and an error when no decision was reached.
-func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
+// refusal, nil once the row is written, and an error if no decision was reached or a
+// prerequisite was missing.
+func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance, check Precondition) (refusal error, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
+	}
+	if check != nil {
+		ok, err := check(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, ErrNotYet
+		}
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
 		return refusal, err
+	}
+	if instance.DashboardBuild != "" {
+		tag, err := tx.Exec(ctx, `
+			update dashboard_builds b
+			set last_started_at = now(),
+			    first_started_at = case when last_live_at is null and not exists (
+			        select from server_processes p
+			        where p.dashboard_build = b.build and p.instance <> $2
+			          and p.heartbeat_at > now() - make_interval(secs => $3)
+			    ) then now() else first_started_at end
+			where b.build = $1`, instance.DashboardBuild, id, LiveWindow.Seconds())
+		if err != nil {
+			return nil, fmt.Errorf("stamp dashboard build %s's serving start: %w", instance.DashboardBuild, err)
+		}
+		// An older prune does not take the registry lock and can delete the build after the
+		// precondition read. Roll back the process row if its build can no longer be stamped.
+		if tag.RowsAffected() == 0 {
+			return nil, ErrNotYet
+		}
 	}
 	return nil, tx.Commit(ctx)
 }
@@ -502,7 +586,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+	if err := LockRegistry(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -210,10 +211,103 @@ func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {
 	migrateSQL(t, db, `delete from dashboard_builds`)
 	waitReadyz(t, p, "registry", "assets")
 	requireStartingRoutes(t, p)
-	releaseResult(t, env, 0, "", "migrate")
+	// The current migrate command also prunes, which needs the registry lock we still hold.
+	// Republish just the assets so /readyz observes their return before admission can continue.
+	if _, err := dashboard.Publish(t.Context(), db.Pool, env["DISPATCH_WEB_DIST"]); err != nil {
+		t.Fatal(err)
+	}
 	waitReadyz(t, p, "registry")
 	unlock()
 	waitReadyz(t, p)
+}
+
+func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	seedLegacyBootReviews(t, db, 1)
+	migrateSQL(t, db, `update search_items_fill set done = false, completed_at = null`)
+	unlock := holdServingRegistry(t, db)
+	p := stepProcess(t, db, env)
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
+	waitReadyz(t, p, "registry")
+	migrateSQL(t, db, `delete from dashboard_builds`)
+	waitReadyz(t, p, "registry", "assets")
+	unlock()
+
+	testwait.Eventually(t, "admission to refuse while the assets are absent", func() bool {
+		if p.Output.Lines("dispatch: registered this server process") != "" {
+			t.Fatal("the candidate registered while its assets were absent")
+		}
+		return p.Output.Lines("dispatch: waiting for this build's dashboard assets to register") != ""
+	})
+	requireReadyz(t, p.url(""), time.Second, "registry", "assets")
+	requireStartingRoutes(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Fatalf("%d processes registered without their build's assets", n)
+	}
+	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
+		t.Error("the review repair ran while the assets were absent")
+	}
+	if migrateRead[bool](t, db, `select done from search_items_fill`) {
+		t.Error("the search items fill ran while the assets were absent")
+	}
+
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
+		t.Errorf("registered processes after publish = %d, want 1", n)
+	}
+	testwait.Eventually(t, "the repairs and search items fill to run after registration", func() bool {
+		return migrateRead[bool](t, db, `select (select done from search_items_fill)
+			and exists (select from artifact_reviews where content_sha256_source = 'backfill')`)
+	})
+}
+
+func TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild(t *testing.T) {
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `delete from dashboard_builds`); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	p := stepProcess(t, db, env)
+	testwait.Eventually(t, "the registration stamp to wait on the older prune's row lock", func() bool {
+		if p.Output.Lines("dispatch: registered this server process") != "" {
+			t.Fatal("the candidate registered before updating its build's serving start")
+		}
+		return migrateRead[bool](t, db, `select exists (
+			select from pg_stat_activity where datname = current_database()
+			  and query like '%update dashboard_builds%last_started_at%'
+			  and $1 = any(pg_blocking_pids(pid)))`, blocker)
+	})
+	requireStartingRoutes(t, p)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.WaitForOutput(t, "dispatch: waiting for this build's dashboard assets to register")
+	waitReadyz(t, p, "registry", "assets")
+	requireStartingRoutes(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
+		t.Fatalf("registration committed %d process rows after the build disappeared", n)
+	}
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	requireServedAsset(t, p)
+	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 1 {
+		t.Errorf("registered processes after publish = %d, want 1", n)
+	}
 }
 
 func TestReadyzAnswersWithinASecondWhileTheFileStoreProbeIsHeld(t *testing.T) {

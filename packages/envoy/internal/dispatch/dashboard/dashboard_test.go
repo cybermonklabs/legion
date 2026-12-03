@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -99,7 +101,7 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 }
 
 // A build's every file is stored under the key the router asks for, and read back byte for byte;
-// the build is recorded with the entry its page names and the commit it was given.
+// the build is recorded with the entry its page names.
 func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	files := map[string][]byte{
@@ -112,7 +114,7 @@ func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	}
 	dist := writeDist(t, files)
 
-	published, err := Publish(context.Background(), pool, dist, "0123456789abcdef0123456789abcdef01234567")
+	published, err := Publish(context.Background(), pool, dist)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,15 +140,58 @@ func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	requireNoAsset(t, assets, "index.html")
 	requireNoAsset(t, assets, "favicon.svg")
 	requireNoAsset(t, assets, "assets/never-built.js")
-	var storedEntry, commit string
-	if err := pool.QueryRow(context.Background(), `select entry, commit from dashboard_builds where build = $1`, build).Scan(&storedEntry, &commit); err != nil {
+	var storedEntry string
+	if err := pool.QueryRow(context.Background(), `select entry from dashboard_builds where build = $1`, build).Scan(&storedEntry); err != nil {
 		t.Fatal(err)
 	}
-	if storedEntry != "/assets/index-a1.js" || commit != "0123456789abcdef0123456789abcdef01234567" {
-		t.Errorf("build row: entry %q commit %q", storedEntry, commit)
+	if storedEntry != "/assets/index-a1.js" {
+		t.Errorf("build row: entry %q", storedEntry)
 	}
 	if n := count(t, pool, `select count(*) from dashboard_build_assets where build = $1`, build); n != 4 {
 		t.Errorf("the build links %d assets, want 4", n)
+	}
+}
+
+func TestPublishWritesNoServerCommitAndKeepsTheColumns(t *testing.T) {
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	dist := writeDist(t, map[string][]byte{"index.html": page("/assets/index-new.js", "new")})
+	published, err := Publish(ctx, pool, dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commit string
+	var protocol int
+	if err := pool.QueryRow(ctx, `select commit, owner_lock_protocol from dashboard_builds where build = $1`,
+		published.Build).Scan(&commit, &protocol); err != nil {
+		t.Fatal(err)
+	}
+	if commit != "" {
+		t.Errorf("dashboard_builds.commit = %q, want its empty default", commit)
+	}
+	if n := count(t, pool, `select count(*) from server_processes`); n != 0 {
+		t.Errorf("Publish registered %d server processes", n)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into dashboard_builds (build, entry, commit, owner_lock_protocol)
+		values ('older-build', '/assets/index-old.js', 'older-server-commit', 0)`); err != nil {
+		t.Fatalf("publish through the older columns: %v", err)
+	}
+}
+
+func TestPublishPassesTheOwnerLockProtocolAndStampsNoLegacyMark(t *testing.T) {
+	ctx := t.Context()
+	pool := storetest.Open(t).Pool
+	dist := writeDist(t, map[string][]byte{"index.html": page("/assets/index-new.js", "new")})
+	published, err := Publish(ctx, pool, dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, pool, `select owner_lock_protocol from dashboard_builds where build = $1`, published.Build); got != store.OwnerLockProtocol {
+		t.Errorf("owner_lock_protocol = %d, want %d", got, store.OwnerLockProtocol)
+	}
+	if n := count(t, pool, `select count(*) from owner_lock_legacy_mark`); n != 0 {
+		t.Errorf("Publish wrote %d owner lock legacy marks", n)
 	}
 }
 
@@ -170,7 +215,7 @@ func TestGetAssetAnswersTheFirstKeyItHolds(t *testing.T) {
 		"assets/index-b1.js":    []byte("console.log('b1')"),
 		"assets/index-b1.js.br": []byte("console.log('b1') in brotli"),
 	}
-	if _, err := Publish(context.Background(), pool, writeDist(t, files), ""); err != nil {
+	if _, err := Publish(context.Background(), pool, writeDist(t, files)); err != nil {
 		t.Fatal(err)
 	}
 	assets := NewStore(pool)
@@ -211,7 +256,7 @@ func TestPublishOfAStoredBuildWritesNoAsset(t *testing.T) {
 		"assets/index-b1.js": []byte("console.log('b')"),
 		"assets/chunk-b1.js": []byte("export default 1"),
 	})
-	first, err := Publish(ctx, pool, dist, "")
+	first, err := Publish(ctx, pool, dist)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +280,7 @@ func TestPublishOfAStoredBuildWritesNoAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again, err := Publish(ctx, pool, dist, "")
+	again, err := Publish(ctx, pool, dist)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +311,7 @@ func TestPublishRefusesAFileOverTheLimit(t *testing.T) {
 		"assets/huge-c1.js":  bytes.Repeat([]byte("/"), 9<<20),
 	})
 
-	published, err := Publish(context.Background(), pool, dist, "")
+	published, err := Publish(context.Background(), pool, dist)
 
 	if err == nil || !strings.Contains(err.Error(), filepath.Join("assets", "huge-c1.js")) {
 		t.Fatalf("Publish = %+v, %v; want an error naming assets/huge-c1.js", published, err)
@@ -282,7 +327,7 @@ func TestPublishWithoutAnIndexPageStoresNothing(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{"assets/orphan.js": []byte("console.log('orphan')")})
 
-	published, err := Publish(context.Background(), pool, dist, "")
+	published, err := Publish(context.Background(), pool, dist)
 
 	if !errors.Is(err, ErrNoBuild) {
 		t.Fatalf("Publish = %+v, %v; want ErrNoBuild", published, err)
@@ -308,7 +353,7 @@ func TestPublishSharesAStoredPathAndKeepsItsBytes(t *testing.T) {
 		"assets/yjs-0.js":    shared,
 		"assets/clash-0.js":  []byte("the first build's bytes"),
 	})
-	if _, err := Publish(ctx, pool, first, ""); err != nil {
+	if _, err := Publish(ctx, pool, first); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLogs(t)
@@ -319,7 +364,7 @@ func TestPublishSharesAStoredPathAndKeepsItsBytes(t *testing.T) {
 		"assets/clash-0.js":  []byte("the second build's bytes"),
 	})
 
-	published, err := Publish(ctx, pool, second, "")
+	published, err := Publish(ctx, pool, second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +418,7 @@ func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T
 		"assets/yjs-0.js.gz": firstCopy,
 		"assets/clash-0.js":  []byte("the first build's bytes"),
 	})
-	if _, err := Publish(ctx, pool, first, ""); err != nil {
+	if _, err := Publish(ctx, pool, first); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLogs(t)
@@ -384,7 +429,7 @@ func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T
 		"assets/yjs-0.js.gz": secondCopy,
 		"assets/clash-0.js":  []byte("the second build's bytes"),
 	})
-	if _, err := Publish(ctx, pool, second, ""); err != nil {
+	if _, err := Publish(ctx, pool, second); err != nil {
 		t.Fatal(err)
 	}
 
@@ -407,7 +452,7 @@ func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 		"assets/clash-0.js":    []byte("the first build's bytes"),
 		"assets/clash-0.js.gz": []byte("the first build's bytes, compressed"),
 	})
-	if _, err := Publish(ctx, pool, first, ""); err != nil {
+	if _, err := Publish(ctx, pool, first); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLogs(t)
@@ -417,7 +462,7 @@ func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 		"assets/clash-0.js":    []byte("the second build's bytes"),
 		"assets/clash-0.js.gz": []byte("the second build's bytes, compressed"),
 	})
-	if _, err := Publish(ctx, pool, second, ""); err != nil {
+	if _, err := Publish(ctx, pool, second); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"assets/clash-0.js", "assets/clash-0.js.gz"}
@@ -438,7 +483,7 @@ func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, s
 		"assets/shared-0.js":               shared,
 		fmt.Sprintf("assets/own-%d.js", n): []byte(fmt.Sprintf("export default %d", n)),
 	})
-	published, err := Publish(ctx, pool, dist, "")
+	published, err := Publish(ctx, pool, dist)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,9 +506,14 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 		// Build 0 is the oldest, and build total-1 the newest.
 		builds[n] = publishNumbered(t, pool, n, time.Duration(total-n)*time.Hour, shared)
 	}
-	live := []string{builds[1].Build}
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `
+		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{shared-key}', $2)`, builds[1].Build, store.OwnerLockProtocol); err != nil {
+		t.Fatal(err)
+	}
 
-	pruned, err := Prune(context.Background(), pool, live)
+	pruned, err := Prune(ctx, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,11 +543,68 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	requireAsset(t, assets, "assets/shared-0.js", shared)
 
 	// With no live build, the newest KeepNewest alone stay: build 1 goes too.
-	if pruned, err := Prune(context.Background(), pool, nil); err != nil || pruned.Builds != 1 {
+	if _, err := pool.Exec(ctx, `delete from server_processes`); err != nil {
+		t.Fatal(err)
+	}
+	if pruned, err := Prune(ctx, pool); err != nil || pruned.Builds != 1 {
 		t.Errorf("Prune with no live build = %+v, %v; want build 1 pruned", pruned, err)
 	}
 	requireNoAsset(t, assets, "assets/own-1.js")
 	requireAsset(t, assets, "assets/shared-0.js", shared)
+}
+
+func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
+	ctx := testwait.Context(t)
+	pool := storetest.Open(t).Pool
+	old := publishNumbered(t, pool, 0, 24*time.Hour, []byte("shared"))
+	if _, err := pool.Exec(ctx, `
+		insert into dashboard_builds (build, entry, owner_lock_protocol)
+		select 'filler-' || n, '', $2 from generate_series(1, $1) n`, KeepNewest, store.OwnerLockProtocol); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := processes.LockRegistry(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Prune(ctx, pool)
+		done <- err
+	}()
+	testwait.Eventually(t, "Prune to wait for the registry lock", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("Prune finished without waiting for the registry lock: %v", err)
+		default:
+		}
+		return count(t, pool, `select count(*) from pg_stat_activity
+			where datname = current_database() and wait_event = 'advisory' and $1 = any(pg_blocking_pids(pid))`, blocker) == 1
+	})
+	// Commit the admission row in the session that held the registry lock. The build's old
+	// retention timestamp is unchanged, so only the newly visible live process can save it.
+	if _, err := tx.Exec(ctx, `
+		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
+		values (gen_random_uuid(), $1, '{same-key}', $2)`, old.Build, store.OwnerLockProtocol); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "Prune to finish", done); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool, `select count(*) from dashboard_builds where build = $1`, old.Build); n != 1 {
+		t.Fatal("Prune deleted the build admitted while it waited")
+	}
+	requireAsset(t, NewStore(pool), "assets/own-0.js", []byte("export default 0"))
 }
 
 // A publish and a prune started at the same moment, in either order, leave every file of the
@@ -528,7 +635,7 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 		if _, err := pool.Exec(ctx, `delete from dashboard_builds; delete from dashboard_assets`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Publish(ctx, pool, old, ""); err != nil {
+		if _, err := Publish(ctx, pool, old); err != nil {
 			t.Fatal(err)
 		}
 		// KeepNewest builds newer than the old one and older than the publish: a prune deletes the
@@ -549,12 +656,12 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, publishErr = Publish(ctx, pool, published, "")
+			_, publishErr = Publish(ctx, pool, published)
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			_, pruneErr = Prune(ctx, pool, nil)
+			_, pruneErr = Prune(ctx, pool)
 		}()
 		close(start)
 		wg.Wait()
@@ -586,7 +693,7 @@ func TestPublishPassesALargeAssetInAKindTheReleaseCounts(t *testing.T) {
 	})
 	const publish = "a build's publish"
 	reader.Begin(publish)
-	if _, err := Publish(context.Background(), pool, dist, "0123456789abcdef0123456789abcdef01234567"); err != nil {
+	if _, err := Publish(context.Background(), pool, dist); err != nil {
 		t.Fatalf("publish the build: %v", err)
 	}
 	reader.RequireLarge(t, publish)

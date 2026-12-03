@@ -499,6 +499,7 @@ func main() {
 	var listener net.Listener
 	var serveErr <-chan error
 	var gate *readinessGate
+	var registration *processes.Registration
 	stopEarlyHTTP := func() {
 		if gate != nil && gate.served.Load() == nil {
 			drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
@@ -510,6 +511,9 @@ func main() {
 	exitBoot := func() {
 		cancel()
 		stopEarlyHTTP()
+		if registration != nil {
+			deregisterAfterDrain(registration)()
+		}
 		if gate != nil && signals.Err() != nil {
 			slog.Info("dispatch: stopped before opening application routes")
 			os.Exit(0)
@@ -586,6 +590,7 @@ func main() {
 	var database *store.Store
 	var webDistDir string
 	var dashboardBuild dashboard.Published
+	var dashboardAssets []string
 	if gate != nil {
 		database = openStepDatabase(ctx, boot.DatabaseURL)
 		if database == nil {
@@ -602,6 +607,7 @@ func main() {
 			exitBoot()
 		}
 		dashboardBuild.Build, dashboardBuild.Entry = build.DashboardBuild, entry
+		dashboardAssets = build.DashboardAssets
 		go gate.poll(ctx, database.Pool, build)
 		select {
 		case <-gate.prerequisites:
@@ -713,6 +719,13 @@ func main() {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
+		if dashboardBuild.Build != "" {
+			dashboardAssets, err = dashboard.ListAssets(webDistDir)
+			if err != nil {
+				slog.Error("dispatch: list dashboard assets", "error", err)
+				os.Exit(1)
+			}
+		}
 	}
 
 	// The store's construction reads no network: credentials come with the first request.
@@ -732,7 +745,6 @@ func main() {
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
-		go signIn.Run(ctx)
 	}
 
 	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
@@ -769,7 +781,6 @@ func main() {
 	serviceTokens := serviceTokenVerifier(boot)
 	if serviceTokens != nil {
 		logServiceTokens(boot)
-		go serviceTokens.Run(ctx)
 	}
 
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
@@ -1120,6 +1131,41 @@ func main() {
 		exitBoot()
 	}
 
+	// In step-on mode the starting listener is already bound. Do not start serving loops until
+	// the registry has admitted this build with its assets present. Step-off binds later, as before.
+	join := func() (*processes.Registration, error) {
+		embedderIdentity := ""
+		if embedder != nil {
+			embedderIdentity = embedder.Identity()
+		}
+		return joinRegistry(ctx, database, processes.Instance{
+			Commit:           buildCommit,
+			DashboardBuild:   dashboardBuild.Build,
+			SigningKeys:      signingKey.Fingerprints(),
+			SchemaVersion:    pmdoc.SchemaVersion(),
+			SchemaCreatable:  pmdoc.SchemaCreatable(),
+			EmbedderIdentity: embedderIdentity,
+			FileStore:        fileStore != nil,
+		}, dashboardAssets, gate)
+	}
+	if gate != nil {
+		registration, err = join()
+		if err != nil {
+			if signals.Err() != nil {
+				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+				return
+			}
+			slog.Error("dispatch: register this server process", "error", err)
+			exitBoot()
+		}
+	}
+	if signIn != nil {
+		go signIn.Run(ctx)
+	}
+	if serviceTokens != nil {
+		go serviceTokens.Run(ctx)
+	}
+
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
 	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
 	// closed once its Run has returned - its last batch recorded and its hold released - which
@@ -1261,8 +1307,8 @@ func main() {
 	// numbers it serves now into its registry row, which every process's socket admission reads,
 	// and then closes its document sockets, so each editor connects again and its admission
 	// decides against the schema installed now, rather than writing against types this process
-	// no longer holds. The registration is made further down, once this process holds its
-	// listener, so the installer reaches it through registered.
+	// no longer holds. The installer reaches the registration through registered; step-off
+	// registers only after binding the listener below.
 	var registered atomic.Pointer[processes.Registration]
 	go (&schemanodes.Installer{
 		Store: database.Pool,
@@ -1516,9 +1562,8 @@ func main() {
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
 	// holder's and take it over. Every exit after the intakes start runs it too (exitAfterIntakes,
-	// stopIntakesOnExit, and the stop during the registry's admission wait), since each intake can
-	// hold its durable before this process serves anything. With no NATS client there is nothing
-	// to wait for.
+	// stopIntakesOnExit, and a step-off stop during admission), since an intake can hold its
+	// durable before this process serves requests. With no NATS client there is nothing to wait for.
 	waitIntakes := func() {}
 	if natsClient != nil {
 		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
@@ -1574,10 +1619,10 @@ func main() {
 
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. It runs once this process is registered, below
-	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
-	// the publish to a process whose bus answers. It announces only the commit it registers under,
-	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// announcement's commit as fleet_commit. It runs below, once this process is registered.
+	// A process without NATS announces into the database and leaves the publish to a process
+	// whose bus answers. It announces only the commit it registers under, with the relation kinds
+	// this build writes as tuples, the list graph_edges' tuple arm renders.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
@@ -1728,53 +1773,31 @@ func main() {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
-	}
-	// The registry row carries the document schema numbers this build reads and creates,
-	// which every process's document socket admission reads; the identity of its embedder, "" with
-	// none, the same string the embedding queue compares stored vectors with, from which every
-	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); and
-	// whether it stores files in a bucket, which keeps an upload's bytes in its row as well while
-	// any live process has none, and refuses backfill-files meanwhile.
-	embedderIdentity := ""
-	if embedder != nil {
-		embedderIdentity = embedder.Identity()
-	}
-	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
-	if err != nil {
-		// A deploy that stops this process while the registration waits for a refusing peer's
-		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
-		// a process that has served nothing: a clean stop, not a failed start.
-		if signals.Err() != nil && (gate != nil || errors.Is(err, context.Canceled)) {
-			stopEarlyHTTP()
-			waitIntakes()
-			waitFill()
-			waitCounts()
-			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
-			return
+		registration, err = join()
+		if err != nil {
+			// A shutdown while admission waits stops a process that has served nothing.
+			if signals.Err() != nil && errors.Is(err, context.Canceled) {
+				waitIntakes()
+				waitFill()
+				waitCounts()
+				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+				return
+			}
+			slog.Error("dispatch: register this server process", "error", err)
+			exitAfterIntakes()
 		}
-		slog.Error("dispatch: register this server process", "error", err)
-		exitAfterIntakes()
 	}
 	// From here a reinstall that moves the schema refreshes this row before it closes the
 	// document sockets; the refresh after it covers a reinstall that came after the registration
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
-	// The CI reconcile loop started before this, so it has been reading the holder and finding
-	// nothing; from here each of its passes records its counts under this process's row.
+	// Each CI reconcile pass from here records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	go processes.RunPrune(ctx, database.Pool, registryPruneLeases)
+	go announcer.Run(ctx)
 	if gate != nil {
 		if !gate.openAfterRegistration(ctx, handler) {
-			stopEarlyHTTP()
-			deregisterAfterDrain(registration)()
 			exitAfterIntakes()
 		}
 		// kept for one release: decisions-step

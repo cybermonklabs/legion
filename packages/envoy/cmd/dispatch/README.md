@@ -2014,7 +2014,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
   Each process registers the owner lock protocol it serialises those writers by (`server_processes.owner_lock_protocol`, migration `20261115100924_server_processes_owner_lock_protocol`): a build that takes the owner's row first and holds it to its commit, as every build before that migration does, reads the column's default 0, and a build that takes the owner's advisory lock first (`store.LockOwner`) registers 1.
-  A build at 1 names 1 in the `dashboard_builds` row its boot publishes too (migration `20261115200014_owner_lock_legacy_gate`), and an earlier build's row reads 0.
+  An asset publish names protocol 1 in `dashboard_builds` so it does not take the legacy arrival gate (migration `20261115200014_owner_lock_legacy_gate`).
+  It writes no server commit; readers get the server's commit and protocol from `server_processes`.
+  Both columns stay in `dashboard_builds` so earlier releases can still publish.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take, the same way.
 
 - **An earlier build in the fleet.**
@@ -3149,7 +3151,11 @@ It reads, locks and rewrites nothing that exists, and the release before it neit
 Migration `20261115051200_server_build_announcements_tuple_kinds` later adds `tuple_kinds` to `server_build_announcements`, a nullable `text[]` with no default: the relation kinds the announced build writes as tuples, from which the release that deletes an old arm of `graph_edges` reads whether the release a rollback would reach answers that arm's kinds from the store too.
 A row a build of an earlier release inserts names only `commit` and lists no kinds, which is true of it; the column rewrites no row, the release before it never reads it, and its census answers `0`.
 
-Migration `0136_dashboard_assets` creates `dashboard_builds`, `dashboard_assets` and `dashboard_build_assets`, where every server process publishes its dashboard build's assets at boot and from which it answers a page of another build that asks it for that build's chunks (`internal/dispatch/dashboard`).
+Migration `0136_dashboard_assets` creates `dashboard_builds`, `dashboard_assets` and `dashboard_build_assets`, from which a server answers a page of another build that asks for that build's chunks (`internal/dispatch/dashboard`).
+`envoy-dispatch migrate` publishes the assets when `DISPATCH_MIGRATE_STEP=on`; with the setting off or unset, the serving process publishes them at boot.
+Prune keeps the 20 most recent builds by publication or start time and every build a live process serves.
+It takes the asset lock and then the registry lock, in that order, before it reads the live builds.
+Registration checks the build and its asset links under the registry lock and does not join or start the step-on workers while they are missing.
 It creates tables and touches no row; its census answers `0`.
 The release before it never reads or writes these tables, so it serves beside `0136` unaffected while both run
 — its own pages are served from its own image, as before
@@ -6425,7 +6431,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   - The page names its build in the query parameter `web_build`, the entry chunk its `index.html` loaded (`contracts.DashboardEntryChunkPattern`).
     Its build is retired when the value is an entry chunk of at most 256 bytes, the live server processes serve exactly one dashboard build, that build's entry chunk is another, that build first started (`dashboard_builds.first_started_at`) more than an hour ago, and no other build has been served within the hour (`retiredBuild`, `api/dashboard_builds.go`).
-    A build was served at its last start (`last_started_at`, which a process's boot writes before it serves), when a process of it last left the registry (`last_live_at`, which every delete from `server_processes` stamps: a deregistration, or the prune of a process that died, which comes ten minutes or more after its last heartbeat), and at the last heartbeat of a row of it still in the registry but no longer live.
+    The fleet counts each other build's last start (`last_started_at`, renewed at publication and registration), its last departure (`last_live_at`, set by deregistration or by pruning a process that died), and the last heartbeat of its remaining registry rows.
+    Publication is not evidence that a build is live. The first serving registration starts that build's one-hour clock even if its assets were published hours earlier.
     So the hour counts from when the fleet last served two builds: a rollout that kept two builds live for longer, a rollback to a build that first served days ago, and a rollout stopped halfway and undone, whose pages loaded the build it took back, each give the pages of the other build their hour from the moment its last process left.
     The socket of a retired build is accepted and closed at once with 4002 (`contracts.LiveSocketBuildRetiredClose`, reason `build retired`), and the line `dispatch: live socket closed: its page's build is retired` names the live build's entry (`live_entry`); the upgrade's own request line names the page's (`web_build`).
     It is accepted first so the page reads the code: a refused upgrade reaches a page only as 1006.

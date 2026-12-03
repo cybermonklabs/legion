@@ -57,6 +57,7 @@ type readinessGate struct {
 	latched       bool
 	registered    bool
 	assetsMissing bool
+	assetsEpoch   uint64
 
 	prerequisites     chan struct{}
 	registeredHandler chan http.Handler
@@ -116,6 +117,15 @@ func (g *readinessGate) startingReadyz(w http.ResponseWriter, r *http.Request) {
 	writeReadyz(w, missing)
 }
 
+// noteMissingAssets records a refusal under the registry lock. A poll that started before the
+// refusal cannot clear it, since that read may have seen the build before a prune committed.
+func (g *readinessGate) noteMissingAssets() {
+	g.mu.Lock()
+	g.assetsMissing = true
+	g.assetsEpoch++
+	g.mu.Unlock()
+}
+
 // openAfterRegistration hands the poller the full handler. It makes a final asset read before it
 // opens the gate; if the assets disappeared while registration waited, it keeps polling for them.
 func (g *readinessGate) openAfterRegistration(ctx context.Context, handler http.Handler) bool {
@@ -138,7 +148,11 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		var report readiness.Report
 		var available bool
 		var err error
+		var assetsEpoch uint64
 		if g.latched { // The poller is the only writer.
+			g.mu.Lock()
+			assetsEpoch = g.assetsEpoch
+			g.mu.Unlock()
 			available, err = readiness.CheckAssets(readCtx, pool, build.DashboardBuild, build.DashboardAssets)
 		} else {
 			report, err = readiness.Check(readCtx, pool, build)
@@ -152,7 +166,9 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 		g.readFailed = err != nil
 		if err == nil {
 			if g.latched {
-				g.assetsMissing = !available
+				if assetsEpoch == g.assetsEpoch {
+					g.assetsMissing = !available
+				}
 			} else {
 				g.report = report
 				if report.Ready() {
