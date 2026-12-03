@@ -117,13 +117,14 @@ resumed a live session's id can neither take, release nor outlast that session's
 predecessor that is gone or is the claimant's own client instance (dispatch://INFRA-404, R8 and
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
 listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
-neither a model provider nor a deployment: `go` and `bun` alone, so CI runs it as a step of the
-`envoy-session-stall` job.
+neither a model provider nor a deployment, only the tools its prerequisites (below) list, so CI
+runs it as a step of the `envoy-session-stall` job.
 
-It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
-(`packages/envoy/cmd/listener`) from the checkout and runs both on loopback ports of its own, as
-[`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does, and
-drives them with real client processes:
+It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
+the directory `LEGION_ENVOY_STACK_BIN` names. It provisions the local NATS server with the copied
+buckets before starting the listener, as
+[`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
+Real client processes drive the listener on loopback:
 
 - one Bun process per Oh My Pi Envoy extension instance (`role-takeover/omp-client.ts`), each
   loading this checkout's `extensions/envoy.ts` against the stand-in host the package's own suite
@@ -234,11 +235,22 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 
 ```bash
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh
+LEGION_ENVOY_STACK_BIN=<dir> bash packages/pi-envoy/scripts/smoke-role-takeover.sh
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --base-rev main@origin   # every row passes at b601d25b
 bash packages/pi-envoy/scripts/smoke-role-takeover.sh --listener-bin <built listener>
 SMOKE_DROP_ROLE_FROM_COPY=1 bash packages/pi-envoy/scripts/smoke-role-takeover.sh \
   --listener-bin <scratch build that serves the drop route>   # the INFRA-2747 row's control
 ```
+
+`<dir>` holds `natsd`, `fixturebuckets` and `listener` built from this checkout. Build them in
+`packages/envoy`, as the `envoy-session-stall` job does:
+
+```bash
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+```
+
+The smoke uses those binaries even if you edit `packages/envoy` after the build. It refuses with
+exit 2 if the directory is not absolute or any of the three files is missing or not executable.
 
 `--base-rev <rev>` builds only the listener from that revision, leaving every client as it is in
 the working copy. Against `main@origin` at `b601d25b` (2026-11-13) none of the eighteen rows
@@ -253,9 +265,9 @@ the revision without touching the working copy (`jj --ignore-working-copy log` r
 scratch.
 
 `--listener-bin <path>` runs that built listener in place of building one, so a control can run a
-scratch build; natsd is still built from the checkout. A path that is not an executable file is
-refused with exit 2, and so is `--listener-bin` beside `--base-rev`, since each chooses the
-listener.
+scratch build; natsd and fixturebuckets still come from the checkout or the directory
+`LEGION_ENVOY_STACK_BIN` names. A path that is not an executable file is refused with exit 2,
+and so is `--listener-bin` beside `--base-rev`, since each chooses the listener.
 
 `SMOKE_DROP_ROLE_FROM_COPY=1` turns the INFRA-2747 row into its own control
 (c-live-restart of dispatch://INFRA-2747). Once the restarted process's claim is granted, the row
@@ -271,8 +283,9 @@ patch that adds it is applied to a `git archive` of the revision under `$TMPDIR`
 listener that repairs its copy within the window passes the row; one that does not lists the
 holder with no role until the window ends, and the row fails naming the two answers it last read.
 
-Prerequisites, each checked before anything starts: `bash` 5 or later, `go`, `bun` with the
-checkout's dependencies installed, `curl`, `jq`, and `jj`, `git` and `tar` for `--base-rev`.
+Prerequisites, each checked before anything starts: `bash` 5 or later, `bun` with the checkout's
+dependencies installed, `curl`, `jq`, `go` when the smoke builds either binary, and `jj`, `git`
+and `tar` for `--base-rev`.
 Everything the run writes — the binaries it builds, the JetStream store, each client's home and
 state directory, every proxy's request log — lives in one `mktemp -d` under `$TMPDIR`, which an
 exit trap removes after a pass and keeps after anything else. Nothing it starts inherits this
@@ -317,10 +330,9 @@ that failed, and 2 is a refusal.
 
 ## local-stack.sh
 
-The loopback Envoy stack the two smokes above bring up, in one sourced file: the natsd and
-listener builds (`build_natsd`, `build_listener`, each taking the `packages/envoy` directory to
-build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener from another
-revision), the argv and assignments each service is run with (`set_natsd_argv`, `set_listener_env`),
+The loopback Envoy stack the two smokes above bring up, in one sourced file: the binary builds
+(`build_natsd`, `build_fixturebuckets`, `build_listener`), NATS provisioning (`provision_natsd`),
+the argv and assignments each service is run with (`set_natsd_argv`, `set_listener_env`),
 when it is up (`natsd_serving`, `listener_healthy`, polled with `poll_until`) and the ports it
 reports it bound (`natsd_port`, `listener_addr`). Each service binds port 0 and names the port the
 kernel gave it: no port is picked free and handed to a service, since another process can take

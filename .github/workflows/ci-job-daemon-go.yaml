@@ -2,10 +2,9 @@ name: CI job daemon-go
 
 # The steps of `.github/workflows/ci.yaml#daemon-go` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the ones
-# this file carries run the stamped shape gate in plain leg 3 alone (`matrix.leg == 3`, the leg
-# that runs internal/api) and the steps no leg splits in plain leg 2 alone (`matrix.leg == 2`),
-# and let the jobs daemon-go and daemon-go-race report a failed leg (`!cancelled()`).
+# whole `if:` that decides whether these steps run, so no job here carries an `if:` of its own:
+# the steps' `if:`s run the stamped shape gate in plain leg 3 alone (`matrix.leg == 3`, the leg
+# that runs internal/api) and the steps no leg splits in plain leg 2 alone (`matrix.leg == 2`).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
 # packages/daemon but the five concurrent ones and the text checks, less the two pure table
@@ -30,9 +29,9 @@ name: CI job daemon-go
 # .github/go-legs.yaml lists for it, with the step's one text, so every leg of a kind runs in the
 # same mode, and .github/scripts/go_legs.py fails the step when that file does not run each
 # package of the module exactly once. The two steps share no package,
-# so nothing orders the legs. The jobs daemon-go and daemon-go-race wait for their kind's legs and
-# pass only when every leg passed: they carry the check-run names, `daemon-go / daemon-go` and
-# `daemon-go / daemon-go-race`, that the two steps' jobs had before the legs.
+# so nothing orders the legs. ci-ok reads them through the caller's result, which GitHub makes out
+# of every job of this file: a leg that failed or was cancelled fails it, so no job here waits for
+# the legs only to pass their result on.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 #
 # Everything here is what those steps need and nothing else, each kind of leg taking its own part,
@@ -370,46 +369,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The check run `daemon-go / daemon-go`, which the plain step's job carried before it ran in legs:
-  # it waits for every leg and passes only when all passed, so ci-ok, the merge queue and every
-  # reader of that name read what they read before. A leg's own failure has already posted its
-  # early ci-ok from the leg.
-  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
-  daemon-go:
-    needs: daemon-go-legs
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      # The ci-ok report below is an action of this repository's .github.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
-      # only follows the leg's, and read as its own it would hide the leg's.
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.daemon-go-legs.result }}" != success ]; then
-            echo "::error::daemon-go's legs ended ${{ needs.daemon-go-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "daemon-go's legs ended success"
-
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: daemon-go
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
   # The race step's legs, each over its share of .github/go-legs.yaml's daemon-go-race packages,
   # beside the plain legs. Three of them run a group of internal/daemon's tests each, from
   # .github/go-legs/packages/daemon/internal/daemon.yaml, which go_legs.py prints as the leg's
@@ -671,46 +630,6 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: daemon-go
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The check run `daemon-go / daemon-go-race`, which the race step's job carried before it ran in legs:
-  # it waits for every leg and passes only when all passed, so ci-ok, the merge queue and every
-  # reader of that name read what they read before. A leg's own failure has already posted its
-  # early ci-ok from the leg.
-  # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
-  daemon-go-race:
-    needs: daemon-go-race-legs
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      # The ci-ok report below is an action of this repository's .github.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
-      # only follows the leg's, and read as its own it would hide the leg's.
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.daemon-go-race-legs.result }}" != success ]; then
-            echo "::error::daemon-go-race's legs ended ${{ needs.daemon-go-race-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "daemon-go-race's legs ended success"
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
