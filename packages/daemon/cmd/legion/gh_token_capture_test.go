@@ -259,8 +259,8 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	for _, tc := range []struct {
 		env    []string
 		args   []string
-		owner  string // the owner whose token every request carries; "" when refused
-		refuse string // the refusal's text, exit 2 and no request
+		owner  string
+		refuse string
 	}{
 		// The first re-review's reproductions.
 		{nil, []string{"-R", "sjawhar/legion", "pr", "view", "1", "--json", "title"}, "sjawhar", ""},
@@ -765,7 +765,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		dir   string
 		env   []string
 		args  []string
-		owner string // the owner whose directory's token every request carries
+		owner string
 		reach string // what one request names: its target owner as the proxy reads it, or else its path
 	}{
 		{home, nil, []string{"repo", "view", "octocat/hello", "--json", "nameWithOwner,id"}, "acme", "octocat"},
@@ -871,8 +871,8 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		dir     string
 		args    []string
 		answers map[string]string
-		ran     string // the git subcommand the command must have run; "" for none
-		said    string // what gh must have printed; "" for anything
+		ran     string
+		said    string
 	}{
 		{"gh gist clone", t.TempDir(), []string{"gist", "clone", "0123456789abcdef"}, nil, "clone", ""},
 		{"gh repo clone", t.TempDir(), []string{"repo", "clone", "acme/widgets"}, map[string]string{"graphql RepositoryInfo": repositoryInfo}, "clone", ""},

@@ -629,10 +629,16 @@ export const secondaryButtonGroupHoverBorder =
 export const secondaryButtonGroupDisabledText =
   "group-refused:text-slate-400 dark:group-refused:text-slate-600";
 
-/** A text field that grows with its text up to half the height of the window (`field-sizing`).
- *  Past that, the field scrolls. It is the reason of Request changes, in the dialog of the
- *  document header and on the card of an ask. Each field sets its own height for an empty field. */
-export const growingField = "field-sizing-content max-h-[50vh]";
+/** A text box that grows with its text up to half the height of the window (`field-sizing`), and
+ *  past that scrolls. Below `xl` (1280 px at a 16 px default font) it is no less than two of its
+ *  lines tall: there the touch floor's `min-height: 44px` (`styles.css`) replaces the box's own
+ *  `min-h-24` and is one line, and `field-sizing: content` reads no `rows`, so an empty box, and
+ *  in WebKit an empty box even with a placeholder, is drawn one line tall. Tailwind builds
+ *  `max-xl:` as `@media (width < 80rem)`, the floor's own query, so the two switch at one width
+ *  at every default font size. The minimum is `!important` because the floor is in no cascade
+ *  layer, and `1rem + 2px` is `MentionField`'s `py-2` and `border`, so it fits a `MentionField`
+ *  box. */
+export const growingField = "field-sizing-content max-h-[50vh] max-xl:min-h-[calc(2lh+1rem+2px)]!";
 
 // ---------------------------------------------------------------------------------------------
 // The navigation rail: a deliberately constant-dark surface (unlike everything else in this
@@ -934,11 +940,10 @@ export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
   "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
 
-/** The one shape both menus of the filter row wear, the prototype's `#menu`: the presets' own at
- *  1024 px and below, and the node menu's at every width. The caller says which edge it hangs
- *  from (`left-0` or `right-0`). */
+/** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
+ *  caller says which edge it hangs from (`left-0` or `right-0`). */
 export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_rgba(28,25,23,0.18)] ${pageHairBorder} ${pagePaperBg}`;
-/** One item of those menus, the prototype's `.mi`: 14 px in the ink, the mark grey under the
+/** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
 export const pageMenuItem = `min-h-11 rounded-[7px] px-2 py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 

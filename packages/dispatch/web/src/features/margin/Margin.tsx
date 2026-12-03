@@ -44,7 +44,6 @@ export function Margin({
 }: MarginProps): ReactNode {
   const model = useMarginSheet();
   const {
-    columnShown,
     drawer,
     hasMargin,
     isCompactViewport,
@@ -113,12 +112,20 @@ export function Margin({
     return null;
   }
 
+  // Where the margin stands is CSS's, from the same `xl:` breakpoint the shell's `xl:flex` reads
+  // (`web/src/app.tsx`): the desktop column, the rail, and the compact sheet that the wrapper's
+  // `display: contents` hands to the shell. The browser applies those classes in the frame the
+  // window crosses 1280 px, and `isCompactViewport` follows a task or two later, so the state
+  // chooses what the margin holds - a column's controls, or a sheet's - and never where its box
+  // goes. A route with no margin, and a margin collapsed to its rail, draw no column; the shell
+  // pads the rail's gutter.
+  const columnShown = hasMargin && !collapsed;
   return (
     <>
       {railShown ? (
         <aside
           aria-label="Collapsed margin"
-          className={`fixed inset-y-0 right-0 z-10 flex w-14 justify-center border-l p-2 ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
         >
           <button
@@ -132,10 +139,9 @@ export function Margin({
         </aside>
       ) : null}
       <div
-        className={isCompactViewport ? "contents" : MARGIN_COLUMN_CLASS}
+        className={columnShown ? `contents xl:block ${MARGIN_COLUMN_CLASS}` : "contents xl:hidden"}
         data-testid={isCompactViewport ? undefined : "desktop-margin-shell"}
-        hidden={!isCompactViewport && !columnShown}
-        style={isCompactViewport ? undefined : { width: `${marginWidth}px` }}
+        style={{ width: `${marginWidth}px` }}
       >
         <hr
           aria-controls="review-margin"
@@ -144,11 +150,7 @@ export function Margin({
           aria-valuemax={maxWidth}
           aria-valuemin={MIN_MARGIN_WIDTH}
           aria-valuenow={marginWidth}
-          className={
-            isCompactViewport
-              ? "hidden"
-              : `absolute top-0 -left-1 z-20 h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`
-          }
+          className={`absolute top-0 -left-1 z-20 hidden h-full w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 xl:block ${borderDefault} ${focusVisibleRing}`}
           onDoubleClick={() => setClampedMarginWidth(DEFAULT_MARGIN_WIDTH)}
           onKeyDown={(event) => {
             if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
@@ -271,6 +273,8 @@ function DetailsDrawer({
     open && isPhoneViewport
       ? [
           {
+            // Closing Details gives the focus back to what opened it.
+            effect: "moves the reader",
             id: "details.close",
             keys: "Shift+M",
             label: "Open or close Details",

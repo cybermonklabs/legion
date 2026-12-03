@@ -28,9 +28,9 @@ import { CONTROL, type ControlSize, controlPadding } from "./control-names";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
-/** The fill a chip of `Chip`'s own shape takes while selected: the neutral fill, or an ask
- *  urgency's colour (the margin composer's Urgency row). At rest every tone is the same quiet
- *  outlined pill. */
+/** The fill a chip of `Chip`'s own shape or the page's pill takes while selected: the neutral
+ *  fill, or an ask urgency's colour (the margin composer's Urgency row). At rest every tone is the
+ *  same quiet outlined pill. */
 type ChipTone = "neutral" | keyof typeof askBlockPill;
 
 /** How much room `Chip`'s own shape takes in its row, inside `NoTooltips` as outside: a
@@ -46,8 +46,8 @@ type ChipSize = ControlSize | "narrow-or-short";
  *  filled with it while pressed, and on a phone drawn only while the box holds the caret. */
 type ChipPageShape = "pill" | { readonly composerKind: keyof typeof pageComposer.chipOn };
 
-/** What a chip of `Chip`'s own shape says by its colours: selected, its tone; else whether it
- *  warns or rests. */
+/** What a chip of `Chip`'s own shape or the page's pill says by its colours: selected, its tone;
+ *  else whether it warns or rests. */
 type ChipLook = ChipTone | "resting" | "warning";
 
 /** `Chip`'s own shape and type, on one line or with its words wrapping (`wraps`), where it
@@ -92,21 +92,20 @@ const pageChipColours: Record<ChipLook, string> = {
   med: "border-page-question bg-page-question text-page-paper",
 };
 
-/** The page's pill (the prototype's chip): its shape, type, focus ring and forced-colours mark,
- *  in the page's colours at rest and its ink while selected, whatever the chip's tone and
- *  whether it warns. */
+/** The page's pill (the prototype's chip): its shape, type, focus ring and forced-colours mark.
+ *  Its colours are the page's colours of the chip's look, as `Chip`'s own shape takes them inside
+ *  `NoTooltips`: at rest the page's hairline, paper and muted words, the words in its failed red
+ *  where the chip warns; selected, its ink, or the page's colour of its tone. */
 const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
-const pagePill = {
-  resting: `${pagePillShape} ${pageChipColours.resting}`,
-  selected: `${pagePillShape} ${pageChipColours.neutral}`,
-};
 
-/** The class of the page's shape a host picks: the page's pill, or the composer's kind chip,
- *  whose words `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
-function pageShapeClass(shape: ChipPageShape, selected: boolean): string {
-  if (shape === "pill") return selected ? pagePill.selected : pagePill.resting;
-  const colours = selected ? pageComposer.chipOn : pageComposer.chipOff;
-  return `${pageComposer.chip} ${pageComposerControl} ${colours[shape.composerKind]}`;
+/** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
+ *  of the chip's look, or the composer's kind chip, in its kind's colours at rest or pressed
+ *  whatever the chip's tone and whether it warns, since its kind is its tone, and whose words
+ *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
+function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
+  if (shape === "pill") return `${pagePillShape} ${colours}`;
+  const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
+  return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }
 
 /**
@@ -131,12 +130,13 @@ function pageShapeClass(shape: ChipPageShape, selected: boolean): string {
  * Its colours are the page's inside `NoTooltips`, chosen by the page's context as `SearchBox`
  * chooses `pageField`, and `main`'s elsewhere; inside `NoTooltips` it draws no title either.
  * `warns` draws the words of a value the host's act leaves out in the danger colour, the page's
- * failed red inside `NoTooltips`; the page's pill and the composer's kind chip keep colours of
- * their own, whatever the `tone` and `warns`. A chip that opens a panel - the control row's
- * `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the panel its button as the
- * anchor (`ref`). `hooks` are the host's own `data-*` attributes, which its checks find it by
- * (`data-verification-chip`, `data-plan-view`, `data-composer-kind`); the chip's `data-control`
- * stays its own.
+ * failed red inside `NoTooltips`, on the page's pill as on `Chip`'s own shape, and selected the
+ * pill takes the colour of its `tone` as that shape does. The composer's kind chip keeps the
+ * colours of its kind, whatever the `tone` and `warns`: its kind is its tone. A chip that opens a
+ * panel - the control row's `+N more` - says so (`aria-expanded`, `aria-haspopup`) and hands the
+ * panel its button as the anchor (`ref`). `hooks` are the host's own `data-*` attributes, which
+ * its checks find it by (`data-verification-chip`, `data-plan-view`, `data-composer-kind`); the
+ * chip's `data-control` stays its own.
  */
 export function Chip({
   "aria-disabled": ariaDisabled,
@@ -185,7 +185,7 @@ export function Chip({
   const className =
     shape === undefined
       ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
-      : pageShapeClass(shape, selected === true);
+      : pageShapeClass(shape, colours, selected === true);
   return (
     <button
       {...hooks}

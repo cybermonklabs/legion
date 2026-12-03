@@ -1,14 +1,12 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { DisplayMenu } from "../../components/DisplayMenu";
 import {
   pageDecisionText,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
-  pageMenu,
-  pageMenuItem,
   pagePaperBg,
 } from "../../theme/classes";
 import {
@@ -18,8 +16,9 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
-import { dialogOpen, useMediaQuery } from "../shell/useDialog";
+import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { authorText, pageChrome } from "./page-structure";
@@ -65,12 +64,16 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * says the views are one row; below it - R2's 1024 px and every width between, where the row of
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
  * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
- * opens a menu of the seven, each a `menuitemradio` that says whether it is the one on; below
- * 1024 px the Outline control stands beside it (R2, R14). One query and its negation decide the
- * two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and the row is one line
- * at every width. The one control is a WAI-ARIA menu button: Enter, Space, Down and Up open its
- * menu with the focus on the view that is on; Up and Down move in it, wrapping, and Home and End
- * go to its ends; Escape closes it and gives the focus back to the control, and Tab closes it.
+ * opens the shared display menu of the seven (`DisplayMenu`), one radio each, the one on
+ * checked; below 1024 px the Outline control stands beside it (R2, R14). One query and its
+ * negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and
+ * the row is one line at every width. The menu is placed, named and dismissed by the rules every
+ * panel of Dispatch follows (`PanelTrigger`). Enter, Space, Down and Up open it with the focus on
+ * the view that is on. A view chosen in it - by a press, or by Up and Down, which choose the
+ * previous or the next view as a radio group does - closes it and gives the focus back to the
+ * control, as a press on the view that is on does. Escape from inside it or from the control
+ * closes it with the focus on the control, Tab closes it with the focus on the control, and a
+ * press outside it closes it.
  */
 export function IssuePresets({
   active,
@@ -103,17 +106,8 @@ export function IssuePresets({
   const row = !useMediaQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
-  // The page opens at most one menu at a time, so which one is open is one value.
-  const [open, setOpen] = useState<OpenMenu>(undefined);
-  const wrapper = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
-  // The one control, a menu button (WAI-ARIA's pattern): its menu opens with the focus on the view
-  // that is on, and the control takes the focus back when the menu closes with the focus in it -
-  // on a chosen view or on Escape - since the item the focus was on goes with the menu. Tab
-  // leaves the menu from the control (`leftByTab`), so the focus stays where Tab moved it.
-  const chooser = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef<OpenMenu>(undefined);
-  const leftByTab = useRef(false);
   // The ids a control's name and signal are read by; one prefix per drawn row, since two issue
   // pages in one document would otherwise write the same ids.
   const ids = useId();
@@ -127,62 +121,6 @@ export function IssuePresets({
     return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
   };
   const activeSignal = drawnSignal(active);
-
-  useEffect(() => {
-    const opened = wasOpen.current === undefined && open === "presets";
-    const closed = wasOpen.current === "presets" && open === undefined;
-    wasOpen.current = open;
-    if (opened) {
-      wrapper.current
-        ?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
-        ?.focus();
-      return;
-    }
-    if (!closed) return;
-    if (leftByTab.current) {
-      leftByTab.current = false;
-      return;
-    }
-    const focus = document.activeElement;
-    if (focus === null || focus === document.body || wrapper.current?.contains(focus) === true) {
-      chooser.current?.focus();
-    }
-  }, [open]);
-
-  useEffect(() => {
-    if (open === undefined) return;
-    // A dialog drawn over the row - the Outline sheet - takes its own presses and its own
-    // Escape: the row's menu waits for it.
-    const inDialog = (target: EventTarget | null) =>
-      target instanceof Element && target.closest('[role="dialog"]') !== null;
-    const closeOutside = (event: PointerEvent) => {
-      if (inDialog(event.target)) return;
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setOpen(undefined);
-      }
-    };
-    // The press is the open menu's alone: the page's own Escape - Details' among them - waits for
-    // the next one. The menu reads it in the capture phase, so it marks the press before any
-    // listener of the page's that a layer under it added earlier. A dialog open over the row
-    // takes the press wherever the focus is: on the dialog itself in its first frame, on its
-    // field, or gone to the page after a press on its text. Whether one is open is `useDialog`'s
-    // registry's answer (`dialogOpen()`), which also decides which dialog the key closes, as
-    // Details' drawer asks it. An input method's Escape (`inputMethodKey`) is the input method's,
-    // and the menu stays open: the focus can be in a field while it is, as `e` opens the title's
-    // editor without closing it.
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || inputMethodKey(event) || inDialog(event.target)) return;
-      if (dialogOpen()) return;
-      event.preventDefault();
-      setOpen(undefined);
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape, true);
-    };
-  }, [open]);
 
   // A press on a view turns it on, or off where it is the one on; Conversation turns every view
   // off, and is a press that changes nothing only where Conversation is on at its own address or
@@ -205,28 +143,11 @@ export function IssuePresets({
   };
   const walk = (event: KeyboardEvent<HTMLElement>, from: Preset) => {
     const at = PRESET_ORDER.indexOf(from);
-    const to = step(event.key, at, PRESET_ORDER.length, "ArrowLeft", "ArrowRight");
+    const to = step(event.key, at, PRESET_ORDER.length);
     const next = to === undefined ? undefined : PRESET_ORDER[to];
     if (next === undefined) return;
     event.preventDefault();
     toggles.current[next]?.focus();
-  };
-  // Inside the open menu, Up and Down move between the six, wrapping, and Home and End go to
-  // the ends. Tab closes it: the focus goes back to the control first, so Tab moves on from the
-  // control, and the items take no tab stop of their own.
-  const walkMenu = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Tab") {
-      leftByTab.current = true;
-      chooser.current?.focus();
-      setOpen(undefined);
-      return;
-    }
-    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
-    const at = event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
-    const to = at < 0 ? undefined : step(event.key, at, items.length, "ArrowUp", "ArrowDown");
-    if (to === undefined) return;
-    event.preventDefault();
-    items[to]?.focus();
   };
   // The control the toolbar's one tab stop rests on, which the arrow keys move from.
   const [stop, setStop] = useState<Preset>(active);
@@ -254,81 +175,71 @@ export function IssuePresets({
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
   if (!row) {
+    // A view chosen in the menu is pressed as its toggle is.
+    const choose = (value: string) => {
+      const preset = PRESET_ORDER.find((candidate) => candidate === value);
+      if (preset !== undefined) press(preset);
+    };
     return (
       // The prototype's `#viewbar`: the one control and Outline on one line, 8 px above and
       // below, and from 761 px the small controls at its right end.
-      <div className="flex min-w-0 items-center gap-2 py-2" ref={wrapper} {...filterRow}>
+      <div className="flex min-w-0 items-center gap-2 py-2" {...filterRow}>
         {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
-            nothing holds it to a name of its own (WCAG 2.5.3). */}
+            nothing holds it to a name of its own (WCAG 2.5.3). As a toggle's press does (below),
+            a press on the control leaves the focus where it is (`keepFocusOnPress`), and the menu
+            takes it once it opens. */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
           className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
           data-testid="issue-presets"
+          onMouseDown={keepFocusOnPress}
         >
-          <button
-            aria-expanded={open === "presets"}
-            aria-haspopup="menu"
-            className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-            onClick={() => setOpen((shown) => (shown === "presets" ? undefined : "presets"))}
-            // Down and Up open the menu as Enter and Space do.
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-              event.preventDefault();
-              setOpen("presets");
-            }}
-            // As a toggle's press does (below), the press leaves the focus where it is; the
-            // menu takes it once it opens.
-            onMouseDown={(event) => event.preventDefault()}
-            ref={chooser}
-            type="button"
-          >
-            <span className="flex min-w-0 items-baseline gap-1.5">
-              <span data-preset-name="" {...pageChrome}>
-                {PRESET_NAMES[active]}
-              </span>
-              {activeSignal === undefined ? null : (
-                <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
-              )}
-            </span>
-            <MenuMark />
-          </button>
-          {open === "presets" ? (
-            <div className={`${pageMenu} left-0`} onKeyDown={walkMenu} role="menu">
-              {PRESET_ORDER.map((preset) => {
-                const drawn = drawnSignal(preset);
-                const signal = drawn?.signal;
-                return (
-                  // Named by its name and any signal it draws; checked where it is the one on.
-                  <button
-                    aria-checked={preset === active}
-                    aria-labelledby={
-                      signal === undefined
-                        ? nameId(preset)
-                        : `${nameId(preset)} ${signalId(preset)}`
-                    }
-                    className={`${pageMenuItem} flex items-baseline gap-1.5`}
-                    key={preset}
-                    onClick={() => {
-                      setOpen(undefined);
-                      if (preset !== active || preset === "conversation") press(preset);
-                    }}
-                    role="menuitemradio"
-                    tabIndex={-1}
-                    type="button"
-                  >
-                    <span aria-hidden="true" className={`w-3 shrink-0 ${pageInkText}`}>
-                      {preset === active ? "●" : ""}
-                    </span>
-                    <span id={nameId(preset)} {...pageChrome}>
-                      {PRESET_NAMES[preset]}
-                    </span>
-                    {drawn === undefined ? null : (
-                      <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
+          <DisplayMenu
+            closeOnChoice
+            label={CONTROL_LABELS.presets}
+            onOpenChange={setOpen}
+            open={open}
+            openOnArrow
+            optionClassName="min-h-11 py-[7px] md:min-h-0"
+            sections={[
+              {
+                id: "view",
+                onChange: choose,
+                // The view that is on stays on: a press of it presses Conversation again, which
+                // goes to Conversation's own address from any other address of the issue, and
+                // does nothing for any other view.
+                onChosenPress: (value) => {
+                  if (value === "conversation") press("conversation");
+                },
+                options: PRESET_ORDER.map((preset) => {
+                  const drawn = drawnSignal(preset);
+                  return {
+                    detail:
+                      drawn === undefined ? undefined : (
+                        <Signal preset={drawn.preset} signal={drawn.signal} />
+                      ),
+                    label: PRESET_NAMES[preset],
+                    value: preset,
+                  };
+                }),
+                value: active,
+              },
+            ]}
+            trigger={
+              <>
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span data-preset-name="" {...pageChrome}>
+                    {PRESET_NAMES[active]}
+                  </span>
+                  {activeSignal === undefined ? null : (
+                    <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
+                  )}
+                </span>
+                <MenuMark />
+              </>
+            }
+            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+          />
         </div>
         {/* After the one control, as the 390 px picture draws it. */}
         {outline}
@@ -343,7 +254,7 @@ export function IssuePresets({
   }
 
   return (
-    <div className="flex min-w-0 items-end gap-x-2" ref={wrapper} {...filterRow}>
+    <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
         className="flex min-w-0 items-end gap-0.5"
@@ -422,8 +333,8 @@ export function IssuePresets({
 /** The one control's ▾, drawn one em square so it takes the size of the control's text, in its
  *  colour. It is a shape and not text, as `StatusGlyph`'s are, because the page's typeface lacks
  *  ▾: as text, it is drawn in a face of the reader's own machine, at that face's width. The
- *  control's `aria-haspopup` says it opens a menu, so the shape is hidden from assistive
- *  technology. */
+ *  control's `aria-haspopup` says it opens a menu or a panel, so the shape is hidden from
+ *  assistive technology. */
 export function MenuMark(): ReactNode {
   return (
     <svg
@@ -437,24 +348,15 @@ export function MenuMark(): ReactNode {
   );
 }
 
-/** Which of the row's menus is open; the page opens at most one at a time. */
-type OpenMenu = "presets" | undefined;
-
 /** The widths the row is one control at: below 1280 px, from which R2 has the views one row.
  *  1279 px, not `80rem`: the row's widths are the reader's pixels, as the header's are. */
 const ONE_CONTROL_QUERY = "(max-width: 1279px)";
 
-/** Where a roving focus goes from `at` of `count` controls on `key`: `back` and `forward` step
- *  one, wrapping, and Home and End go to the ends; undefined for any other key. */
-function step(
-  key: string,
-  at: number,
-  count: number,
-  back: string,
-  forward: string
-): number | undefined {
-  if (key === forward) return (at + 1) % count;
-  if (key === back) return (at - 1 + count) % count;
+/** Where a roving focus goes from `at` of `count` controls on `key`: Left and Right step one,
+ *  wrapping, and Home and End go to the ends; undefined for any other key. */
+function step(key: string, at: number, count: number): number | undefined {
+  if (key === "ArrowRight") return (at + 1) % count;
+  if (key === "ArrowLeft") return (at - 1 + count) % count;
   if (key === "Home") return 0;
   if (key === "End") return count - 1;
   return undefined;
@@ -477,10 +379,12 @@ function step(
  * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px and
  * Dashboard's, which the 1168 px the row has at 1280 px (less the 56 px rail and the 28 px
  * insets) and the 1328 px it has at 1440 px hold on one line. Below 1280 px the one control's
- * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is at
- * least 260 px wide (`pageMenu`), and its widest item, Decisions with its room, takes 214 px of
- * the 246 px inside its padding and rule, so no item widens it when the signals arrive. Threads,
- * the last control of the row, holds no room (`Signal`), so these widths leave it out.
+ * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is the
+ * shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with its room,
+ * takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of padding, its
+ * 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps when the
+ * signals arrive. Threads, the last control of the row, holds no room (`Signal`), so these
+ * widths leave it out.
  */
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",

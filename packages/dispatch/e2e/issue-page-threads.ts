@@ -58,7 +58,7 @@ import {
   resolveAsk,
   userHeaders,
 } from "./api";
-import { issuePage, openMenu, presetChooser, presetRow } from "./issue-page";
+import { issuePage, presetChooser, presetMenu, presetRow } from "./issue-page";
 
 // =============================================================================================
 // The contract between these rows and the Threads view
@@ -76,7 +76,7 @@ import { issuePage, openMenu, presetChooser, presetRow } from "./issue-page";
 
 /** The view's name. From 1280 px up it names the view row's toggle `button` (`aria-pressed`),
  *  whose `[data-preset-name]` reads it. Below 1280 px it starts the name of the one control's
- *  `menuitemradio`. The control stands right after Decisions. The view itself is a `region` (a
+ *  menu `radio`. The control stands right after Decisions. The view itself is a `region` (a
  *  `section` with `aria-label`) of the same name inside `[data-issue-page]`, which holds the
  *  list column and the main column. */
 export const THREADS = "Threads";
@@ -263,9 +263,9 @@ export function threadsToggle(page: Page): Locator {
   return presetRow(page).getByRole("button", { exact: true, name: THREADS });
 }
 
-/** The one control's menu item for Threads, below 1280 px, while the menu is open. */
+/** The one control's menu choice for Threads, below 1280 px, while the menu is open. */
 export function threadsMenuItem(page: Page): Locator {
-  return openMenu(page).getByRole("menuitemradio", { name: new RegExp(`^${THREADS}( |$)`) });
+  return presetMenu(page).getByRole("radio", { name: new RegExp(`^${THREADS}( |$)`) });
 }
 
 /** The count the Threads control draws, in either shape of the row. */

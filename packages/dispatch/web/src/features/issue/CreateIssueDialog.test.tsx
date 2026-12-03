@@ -108,6 +108,13 @@ function renderDialog(
   };
 }
 
+/** The reason a refused control carries, as a reader meets it: the text of the line its
+ *  `aria-describedby` names. */
+function refusalOf(control: HTMLElement): string | null {
+  const describedBy = control.getAttribute("aria-describedby");
+  return describedBy === null ? null : (document.getElementById(describedBy)?.textContent ?? null);
+}
+
 /** Waits until the project read has answered and the dialog has picked its first project: the
  *  Project list's trigger is drawn at once with no project, and Create does nothing while no
  *  project is picked. */
@@ -415,9 +422,10 @@ test("the Create issue dialog's Project list says its projects are loading, then
 
 // The Project list is no longer disabled while it has no project to offer, so it can say why;
 // that lets nobody file an issue in no project. With no project picked - the read still out,
-// failed, or answering none - Create stays disabled whatever the title, and the form's own submit
-// sends nothing.
-test("with no project picked, Create stays disabled and the dialog files nothing", async () => {
+// failed, or answering none - Create refuses whatever the title, by `aria-disabled` with its
+// reason and never `disabled` (`RefusableButton`): a press of it sends nothing, and the form's
+// own submit sends nothing.
+test("with no project picked, Create refuses and the dialog files nothing", async () => {
   for (const [state, readProjects] of [
     ["still being read", () => new Promise<Project[]>(() => {})],
     ["failed", () => Promise.reject(new Error("projects unreachable"))],
@@ -442,10 +450,15 @@ test("with no project picked, Create stays disabled and the dialog files nothing
       expect(trigger, `with the projects ${state}`).not.toHaveAccessibleName(/·/);
       await view.user.click(screen.getByRole("textbox", { name: "Title" }));
       await view.user.paste("Nowhere to file");
-      expect(
-        screen.getByRole("button", { name: "Create" }),
-        `with the projects ${state}`
-      ).toHaveAttribute("disabled");
+      const create = screen.getByRole("button", { name: "Create" });
+      expect(create, `with the projects ${state}`).toHaveAttribute("aria-disabled", "true");
+      expect(create, `with the projects ${state}`).not.toHaveAttribute("disabled");
+      expect(refusalOf(create), `with the projects ${state}`).toBe(
+        "Pick a project and write a title."
+      );
+      // A press on a control the refusal already holds: user-event will not click what it reads
+      // as unpressable.
+      fireEvent.click(create);
       // The form's own submit: user-event has no form for it.
       fireEvent.submit(screen.getByRole("dialog", { name: "Create issue" }));
       await act(async () => {});
@@ -453,6 +466,64 @@ test("with no project picked, Create stays disabled and the dialog files nothing
     } finally {
       view.unmount();
     }
+  }
+});
+
+// A draft with no title cannot be filed, so Create refuses it: it stays in the tab order, where
+// a greyed-out button would have dropped out of it, sends nothing, and says what is missing.
+test("Create refused by an empty draft keeps focus, sends nothing and says why", async () => {
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    return issue(input, "CORE-3");
+  });
+  try {
+    await projectPicked();
+    const create = screen.getByRole("button", { name: "Create" });
+    create.focus();
+    // A press on a control the refusal already holds, with the focus the line above set:
+    // user-event will not click what it reads as unpressable, which is the row's subject.
+    fireEvent.click(create);
+
+    expect(calls).toEqual([]);
+    expect(document.activeElement).toBe(create);
+    expect(refusalOf(create)).toBe("Pick a project and write a title.");
+  } finally {
+    view.unmount();
+  }
+});
+
+// The duplicate's override is refused by the same empty draft, and the same way: the title
+// cleared after the refusal leaves nothing to file.
+test("Create anyway refused by a cleared title keeps focus, sends nothing and says why", async () => {
+  const calls: CreateIssueInput[] = [];
+  const view = renderDialog(userEvent.setup(), async (input) => {
+    calls.push(input);
+    throw new ApiError(409, {
+      code: "POSSIBLE_DUPLICATE",
+      error: "possible duplicate of CORE-1: Calibrate the astrolabe",
+    });
+  });
+  try {
+    await projectPicked();
+    const title = screen.getByRole("textbox", { name: "Title" });
+    // The title field's own `change`, written and then cleared, and presses on a refused
+    // Create: user-event has no form for a press it reads as unpressable.
+    fireEvent.change(title, { target: { value: "Astrolabe calibration" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await screen.findByRole("alert");
+    fireEvent.change(title, { target: { value: "" } });
+
+    const anyway = screen.getByRole("button", { name: "Create anyway" });
+    anyway.focus();
+    // A press on a control the refusal already holds, with the focus the line above set.
+    fireEvent.click(anyway);
+
+    expect(calls).toHaveLength(1);
+    expect(document.activeElement).toBe(anyway);
+    expect(refusalOf(anyway)).toBe("Pick a project and write a title.");
+  } finally {
+    view.unmount();
   }
 });
 

@@ -1,7 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
@@ -10,16 +10,15 @@ import type { CreateIssueInput, Issue } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
+import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -54,12 +53,11 @@ const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issu
  * could not be loaded where it failed, as the dialog does beside it.
  *
  * While the create is out, the reader's press stays where they made it. Title and Spec are held:
- * `aria-disabled` and read-only, never disabled. Create is held by `aria-disabled`. So the field
- * or the button the reader submitted from keeps the focus, and a submit then sends nothing. A
- * create that lands with no answer empties the title, and Create stays held while it has no
- * title, with the focus still on it. Create is disabled only while no project is picked, which
- * nothing the dialog sends changes. Create anyway goes at its own press, with the refusal it
- * answers, so it has nothing to hold.
+ * `aria-disabled` and read-only, never disabled. Create and Create anyway are held by
+ * `aria-disabled` (`RefusableButton`'s `busy`). So the field or the button the reader submitted
+ * from keeps the focus, and a submit then sends nothing. A create that lands with no answer
+ * empties the title, and Create then refuses with its reason while the draft has no title or no
+ * project, by `aria-disabled` too, with the focus still on it: neither button is ever `disabled`.
  */
 export function CreateIssueDialog({
   onClose,
@@ -87,6 +85,7 @@ export function CreateIssueDialog({
   const [title, setTitle] = useState("");
   const [spec, setSpec] = useState("");
   const submitGuard = useSubmitGuard();
+  const refusalId = useId();
   // The dialog shows a refusal itself, beside the draft it was refused over.
   const mutation = useKeyedWrite({
     inline: true,
@@ -122,7 +121,10 @@ export function CreateIssueDialog({
     "";
   const trimmedTitle = title.trim();
   const trimmedSpec = spec.trim();
-  const canSubmit = selectedProject !== "" && trimmedTitle !== "" && !mutation.isPending;
+  // What the draft still lacks, which refuses Create and Create anyway alike; a create already
+  // in flight is the other thing that holds them, and that one is each button's `busy`.
+  const refusal =
+    selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
   const submit = (force: boolean) =>
     submitGuard.guard(() =>
       mutation.mutate({
@@ -134,7 +136,9 @@ export function CreateIssueDialog({
     );
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (canSubmit) {
+    // Create swallows a refused click itself, but Enter in a field submits the form without
+    // passing through it, so the form owes the same check.
+    if (refusal === null && !mutation.isPending) {
       submit(false);
     }
   };
@@ -252,6 +256,13 @@ export function CreateIssueDialog({
               </p>
             )
           ) : null}
+          {/* The reason Create and Create anyway refuse, on screen beside the draft it was
+              refused over, and the description both buttons carry. */}
+          {refusal === null ? null : (
+            <p className={`text-right text-xs ${textMutedOnSurface}`} id={refusalId}>
+              {refusal}
+            </p>
+          )}
           <div className="flex items-center justify-end gap-2">
             <button
               className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
@@ -261,23 +272,25 @@ export function CreateIssueDialog({
               Cancel
             </button>
             {duplicate === undefined ? null : (
-              <button
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-                disabled={!canSubmit}
-                onClick={() => submit(true)}
-                type="button"
+              <RefusableButton
+                busy={mutation.isPending ? "Create anyway" : undefined}
+                look="secondary"
+                onPress={() => submit(true)}
+                refusal={refusal}
+                refusalShownBy={refusalId}
               >
                 Create anyway
-              </button>
+              </RefusableButton>
             )}
-            <button
-              aria-disabled={!canSubmit || undefined}
-              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={selectedProject === ""}
+            <RefusableButton
+              busy={mutation.isPending ? "Creating…" : undefined}
+              className="min-h-11"
+              refusal={refusal}
+              refusalShownBy={refusalId}
               type="submit"
             >
-              {mutation.isPending ? "Creating…" : "Create"}
-            </button>
+              Create
+            </RefusableButton>
           </div>
         </form>
       </div>

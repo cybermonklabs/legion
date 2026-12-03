@@ -57,6 +57,14 @@ const awaitingChildren: LegionIssueResponse = {
   state: { ...another.state, phase: "awaiting_children" },
 };
 
+/** `verifying`, the phase a merged issue waits in while its close is pending. No captured body
+ *  holds it, so this one is the captured `another` with only its phase changed, as
+ *  `awaiting_children` above is (`fixtures/README.md`). */
+const verifying: LegionIssueResponse = {
+  ...another,
+  state: { ...another.state, phase: "verifying" },
+};
+
 const PHASE_TABLE: readonly PhaseRow[] = [
   {
     body: planning,
@@ -92,6 +100,13 @@ const PHASE_TABLE: readonly PhaseRow[] = [
     phase: "awaiting_merge",
     row: "awaiting_merge",
     track: { marked: "merging" },
+  },
+  {
+    body: verifying,
+    configured: true,
+    phase: "verifying",
+    row: "verifying",
+    track: { marked: "merging", words: PHASE_WORDS.verifying },
   },
   {
     body: another,
@@ -148,9 +163,10 @@ test("the track's eight steps stand in R3's order, under the page's words for th
   expect([
     PHASE_WORDS.awaiting_person,
     PHASE_WORDS.integrating,
+    PHASE_WORDS.verifying,
     PHASE_WORDS.held,
     PHASE_WORDS.another,
-  ]).toEqual(["Waiting on a person", "Integrating", "Held", "In another phase"]);
+  ]).toEqual(["Waiting on a person", "Integrating", "Verifying", "Held", "In another phase"]);
 });
 
 test("no Legion state read yet is no issue Legion runs, and draws no track", () => {

@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/shellword"
@@ -173,32 +174,53 @@ func credentialsFileRefusal(file string, err error) error {
 const metadataGenericPrincipal = "this machine's or this pod's identity"
 
 // metadataToken answers the machine's own credentials, whose access tokens come from the
-// metadata server (googleidentity.AccessTokenSource), reading the first token at once so the
+// metadata server (googleidentity.AccessTokenSourceOn), reading the first token at once so the
 // source is available exactly when the server yields one. googleidentity.ErrNoMetadataServer - no
-// connection within googleidentity.ProbeTimeout, no answer within the token read's bound, or an
-// answer that is not Google's - is the absence newWriter skips; any other error is a Google
-// server that is present but could not mint a token, which stops the command. It never reads the
-// email: that is metadataPrincipal's separate, best-effort job. It is Options.MetadataToken's
-// production default.
+// connection within googleidentity.ProbeTimeout, no answer within the token read's bound
+// (googleidentity.TokenTimeout), or an answer that is not Google's - is the absence newWriter
+// skips; any other error is a Google server that is present but could not mint a token, which
+// stops the command. It never reads the email: that is metadataPrincipal's separate, best-effort
+// job. It is Options.MetadataToken's production default: MetadataTokenOn on the wall clock.
 func metadataToken(ctx context.Context) (*google.Credentials, error) {
-	source := googleidentity.AccessTokenSource()
-	first, err := source.Token()
-	if err != nil {
-		return nil, err
+	return MetadataTokenOn(clock.Real())(ctx)
+}
+
+// MetadataTokenOn is metadataToken with the token read's bound on clk
+// (googleidentity.AccessTokenSourceOn), and the connection's still on the wall clock, for a test
+// that moves the bound itself (gcptest.UseMetadataServerOn): a token read the server holds ends
+// only once the test moves clk to it.
+func MetadataTokenOn(clk clock.Clock) func(context.Context) (*google.Credentials, error) {
+	return func(context.Context) (*google.Credentials, error) {
+		source := googleidentity.AccessTokenSourceOn(clk)
+		first, err := source.Token()
+		if err != nil {
+			return nil, err
+		}
+		return &google.Credentials{TokenSource: oauth2.ReuseTokenSource(first, source)}, nil
 	}
-	return &google.Credentials{TokenSource: oauth2.ReuseTokenSource(first, source)}, nil
 }
 
 // metadataPrincipal is the account the metadata server names for this machine
-// (googleidentity.Probe, within ProbeTimeout), best effort: "" where the read fails or is slow,
+// (googleidentity.ProbeOn, within ProbeTimeout), best effort: "" where the read fails or is slow,
 // so the refusal falls back to metadataGenericPrincipal rather than making a flaky email read
-// decide whether a command runs. It is Options.MetadataPrincipal's production default.
+// decide whether a command runs. It is Options.MetadataPrincipal's production default:
+// MetadataPrincipalOn on the wall clock.
 func metadataPrincipal(ctx context.Context) string {
-	email, err := googleidentity.Probe(ctx)
-	if err != nil {
-		return ""
+	return MetadataPrincipalOn(clock.Real())(ctx)
+}
+
+// MetadataPrincipalOn is metadataPrincipal with the email read's ProbeTimeout on clk
+// (googleidentity.ProbeOn), and the connection's still on the wall clock, for a test that moves
+// the bound itself (gcptest.UseMetadataServerOn): an email read the server holds ends only once
+// the test moves clk to it.
+func MetadataPrincipalOn(clk clock.Clock) func(context.Context) string {
+	return func(ctx context.Context) string {
+		email, err := googleidentity.ProbeOn(ctx, clk)
+		if err != nil {
+			return ""
+		}
+		return email
 	}
-	return email
 }
 
 // UserinfoURL is Google's userinfo endpoint, which userinfo reads.
@@ -211,8 +233,12 @@ const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 // words: a Google error body has carried a token, and x/oauth2 keeps the token endpoint's body in
 // the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
 // test makes a network call for it.
-func userinfo(ctx context.Context, creds *google.Credentials) (string, error) {
-	httpClient := oauth2.NewClient(ctx, creds.TokenSource)
+func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
+	// The read sends with creds' token over cipherclient's transport: the one SetTransport set,
+	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport.
+	httpClient := &http.Client{Transport: &oauth2.Transport{
+		Base: cipherclient.HTTPClient().Transport, Source: oauth2.ReuseTokenSource(nil, creds.TokenSource),
+	}}
 	resp, err := httpClient.Get(UserinfoURL)
 	if err != nil {
 		return "", fmt.Errorf("read the Google sign-in's email from %s: %w", UserinfoURL, redact.Class(err))

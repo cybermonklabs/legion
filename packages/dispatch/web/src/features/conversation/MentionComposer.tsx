@@ -620,7 +620,7 @@ export interface OutlineLook {
  *  lay the line out again under the pointer and its click would land on nothing. The keyboard
  *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
  *  the document, whose events React hands to the control's own parents - is the dialog's. */
-function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
+export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
   if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
     event.preventDefault();
   }
@@ -1132,11 +1132,6 @@ export function MentionComposer({
       focusAddedOption.current = false;
     }
   }, [askOptions.length]);
-  useEffect(() => {
-    // An open picker reads the registry again the moment it opens, inside the shell poller's
-    // 15 s: a session started since the last poll is offered to the reader asking for it now.
-    if (suppliedAgents === undefined && pickerOpen) void live.refetch();
-  }, [live.refetch, pickerOpen, suppliedAgents]);
   /** Whether a send of this composer's holds its draft: out, or refused. */
   const holdsSend = outgoing.held !== undefined;
   useEffect(() => {

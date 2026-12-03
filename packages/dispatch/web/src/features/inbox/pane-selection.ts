@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
+import { placeInView } from "../doc/readers-place";
 import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
@@ -833,6 +834,8 @@ export function usePaneSelection({
   // follows on a lane of its own, and the settling effect's write of it again counts as a pick.
   // Below the column's width the reading view stands in the list's place, so there is no list to
   // keep it in.
+  // `scrollToNearest` records the page's scroll through `moveTheBox`, so a landing correction
+  // watching that box does not mistake it for the reader moving the list.
   useEffect(() => {
     const reveal = revealNext.current;
     revealNext.current = true;
@@ -855,6 +858,7 @@ export function usePaneSelection({
   // one, so the focus stays where the reader has it - in the search box, say. A row a press of
   // the bar took out of the view is that press's to hand on (`landHandOff`): the list comes
   // back with the focus where the bar's landing sends it, not on the row that is leaving.
+  // For an ordinary return, `placeInView` records the page's scroll.
   const lastSelected = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const left = lastSelected.current;
@@ -866,8 +870,11 @@ export function usePaneSelection({
     returnTo.current = undefined;
     if (focusTo.current?.acted.has(left) === true) return;
     const row = rowElement(left) ?? (back === undefined ? null : rowElement(back));
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView?.({ block: "center" });
+    if (row === null) {
+      return;
+    }
+    row.focus({ preventScroll: true });
+    placeInView(row, { block: "center" });
   });
 
   // A landed hand-off's watch on the reader's next press goes with the list.

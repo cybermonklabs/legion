@@ -11,6 +11,7 @@ import {
 
 import type { Actor, CheckBlock } from "../../../api/types";
 import { Chip } from "../../../components/Chip";
+import { shortCommit } from "../../../lib/commits";
 import {
   pageFailedText,
   pageGuideBg,
@@ -72,7 +73,6 @@ import {
   type CheckReading,
   STATEMENT_STATES,
   type StatementReading,
-  shortCommit,
   statementCounts,
   type VerificationReading,
   verificationReading,

@@ -11,11 +11,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
-import { EnclosingPanel, type HoldPanel } from "./panel-nesting";
+import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 
 /** The panel's widest, before the 8 px margin it keeps from each viewport edge. */
 const PANEL_WIDTH = 256;
@@ -29,7 +31,9 @@ const PANEL_WIDTH = 256;
  * Version list presses its options rather than the bar drawn over them. Only the browser's top
  * layer is above it, a modal `<dialog>` (the picture lightbox), which no panel is opened over. A
  * panel opened inside another stands in the same layer, after it in the body, so over it. Any
- * press outside a panel closes it, so nothing it covers is left under it for long.
+ * press outside a panel closes it, so nothing it covers is left under it for long, and a dialog
+ * that opens while it is open closes it first, so no dialog opens under it but one of its own
+ * (`closeUnderDialogs`).
  */
 const PANEL_LAYER = 300;
 
@@ -73,8 +77,14 @@ export function shownSpan(box: Element): Span {
  *  it opens on or makes active by arrow keys or by an update (`MultiSelect`'s `showOption`,
  *  including `showOption(activeRow)`) all end here. */
 export function scrollToShow(box: Element, span: Span, shown: Span): void {
-  if (span.top < shown.top) box.scrollTop -= shown.top - span.top;
-  else if (span.bottom > shown.bottom) box.scrollTop += span.bottom - shown.bottom;
+  let by = 0;
+  if (span.top < shown.top) by = span.top - shown.top;
+  else if (span.bottom > shown.bottom) by = span.bottom - shown.bottom;
+  // Every box this scrolls is an open panel's own, fixed over the page with a scroll box of its
+  // own (`scrollPanelToShow`'s panel, and the shared list's in `MultiSelect`'s `showOption`):
+  // this brings a control or an option into that box, and moves no box the page's
+  // place-keeping watches.
+  if (by !== 0) box.scrollTop += by;
 }
 
 /** The side of its panel `child` sticks to, `top` or `bottom`, as the shared list's text box and
@@ -171,20 +181,24 @@ function leastHeight(panel: HTMLElement): number {
  * around it that is `fixed` or `sticky`: a scroll of what holds that box need not move the anchor,
  * and would move the page under a panel that stays where it stood.
  */
-function moveAnchor(anchor: Element, by: number): void {
+function moveAnchor(anchor: HTMLElement, by: number): void {
   let left = by;
-  for (let box: Element | null = anchor; box !== null && left !== 0; box = box.parentElement) {
+  for (let box: HTMLElement | null = anchor; box !== null && left !== 0; box = box.parentElement) {
     const { overflowY, position } = getComputedStyle(box);
-    const page = box === document.scrollingElement;
+    // The page itself is the root element, which is what scrolls the page in this app's
+    // standards-mode document; the page's scroll is read and written as the page's (`null`).
+    const page = box === document.documentElement;
     if (box !== anchor && (page || overflowY === "auto" || overflowY === "scroll")) {
+      const scroller = page ? null : box;
       const shown = page ? { bottom: window.innerHeight, top: 0 } : uncoveredSpan(box, anchor);
       const at = anchor.getBoundingClientRect();
+      const scrolled = whereTheReaderIs(scroller);
       const step =
         left > 0
-          ? Math.min(left, box.scrollHeight - box.clientHeight - box.scrollTop, at.top - shown.top)
-          : Math.max(left, -box.scrollTop, at.bottom - shown.bottom);
+          ? Math.min(left, box.scrollHeight - box.clientHeight - scrolled, at.top - shown.top)
+          : Math.max(left, -scrolled, at.bottom - shown.bottom);
       if (Math.sign(step) === Math.sign(left)) {
-        box.scrollTop += step;
+        moveTheBox(scroller, step);
         left -= at.top - anchor.getBoundingClientRect().top;
       }
     }
@@ -193,11 +207,11 @@ function moveAnchor(anchor: Element, by: number): void {
 }
 
 /** What dismissed a panel, which `onDismiss` hands its host: Escape, Tab or Shift+Tab past its
- *  last or first control, a pointer press outside it and its anchor, or its anchor gone from the
- *  page or drawn nowhere. A host whose next move depends on how the reader left - the Agents
- *  composer's Issue list, whose Escape is one level out to the row - reads it; any other host
- *  ignores it. */
-export type PanelDismissal = "escape" | "gone" | "press" | "tab";
+ *  last or first control, a pointer press outside it and its anchor, its anchor gone from the
+ *  page or drawn nowhere, or a dialog opening over it (`closeUnderDialogs`). A host whose next
+ *  move depends on how the reader left - the Agents composer's Issue list, whose Escape is one
+ *  level out to the row - reads it; any other host ignores it. */
+export type PanelDismissal = "dialog" | "escape" | "gone" | "press" | "tab";
 
 /**
  * The one panel that hangs off a control: portalled to the body so no ancestor can clip it,
@@ -205,9 +219,10 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  * on the roomier side where it has room on neither, so it never covers its anchor - and kept
  * there while the page resizes or scrolls, and dismissed by the same rules everywhere — a
  * pointer press outside it or its anchor, Escape, or Tab or Shift+Tab past its last or first
- * control, the last three of which also return focus to the anchor. Opening moves focus to the
- * panel's first control that takes it, by the rule its edges and every dialog's trap follow
- * (`focusableIn`), else to the panel itself, unless the host opens it without (`focusOnOpen`).
+ * control, the last three of which also return focus to the anchor, or a dialog opening over it.
+ * Opening moves focus to the panel's first control that takes it, by the rule its edges and every
+ * dialog's trap follow (`focusableIn`), else to the panel itself, unless the host opens it
+ * without (`focusOnOpen`).
  *
  * A cut panel is never cut below its least height (`leastHeight`): the shared list's text box,
  * one option and its Clear foot. Where the roomier side has less room than that, the panel takes
@@ -233,6 +248,11 @@ export type PanelDismissal = "escape" | "gone" | "press" | "tab";
  * too, but a press there is no press outside this panel: the reader picking a value is still in
  * the panel they picked it from. Escape and Tab stay each panel's own, so Escape in the inner
  * list closes that list alone.
+ *
+ * A dialog that opens while the panel is open (`useDialog`) and is not its own closes it first,
+ * as a press outside it does, and the panel tells its host `"dialog"` (`closeUnderDialogs`, the
+ * rule `usePanelDismiss`'s popovers follow too). While a dialog drawn inside the panel stands
+ * open, Escape is that dialog's (`dialogOpenWithin`).
  *
  * A control the focus reaches inside the panel stands whole in the part of the panel's box no
  * sticky child of the panel covers, which scrolls the least that shows it, in every engine
@@ -307,11 +327,25 @@ export function AnchoredPanel({
     },
     [enclosing, inner]
   );
-  useEffect(() => {
+  // Counted by the panel this one was opened from inside, for as long as it stands open. A layout
+  // effect, so a dialog drawn after this panel that opens in the commit that opens it finds it
+  // counted already, and it stays open as part of that panel (`closeUnderDialogs`).
+  useLayoutEffect(() => {
     const panel = panelRef.current;
     if (panel === null || enclosing === null) return;
     return enclosing(panel);
   }, [enclosing]);
+
+  // A dialog that opens while this panel is open closes it, unless the dialog is this panel's own
+  // (`closeUnderDialogs`). It is heard in the layout phase of the commit that opens it, before it
+  // reads where the focus is, so the focus handed to the anchor there is the focus it gives back.
+  // A layout effect, so a panel that the same commit closes stops hearing before the dialog
+  // opens, and its host is told nothing.
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (panel === null) return;
+    return closeUnderDialogs(panel, anchorRef, inner, () => dismiss.current("dialog"));
+  }, [anchorRef, inner]);
 
   // Placed after every render - the anchor moves when its own row reflows - and on resize and
   // scroll, which is when the viewport coordinates it is placed at change. A scroll inside the
@@ -496,16 +530,19 @@ export function AnchoredPanel({
       // cancels what the reader was composing in the panel's text box, and the panel stays open.
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       // Escape belongs to whatever the reader is in. This panel takes it only while the press
-      // comes from inside the panel or from its anchor; a press in the command bar opened over
-      // the panel, or in any other layer, travels on to whoever owns that layer. The listener
-      // is still at the document's capture phase, so a panel inside a dialog closes itself and
-      // leaves the dialog open.
+      // comes from inside the panel or from its anchor; a press in any other layer - the dialog
+      // the panel was opened from, a panel opened from inside this one - travels on to whoever
+      // owns that layer. The listener is still at the document's capture phase, so a panel inside
+      // a dialog closes itself and leaves the dialog open.
       const target = event.target;
       const mine =
         target instanceof Node &&
         (panelRef.current?.contains(target) === true ||
           anchorRef.current?.contains(target) === true);
       if (!mine) return;
+      // A dialog drawn inside the panel was opened from it and stands in front of it while it is
+      // open: its Escape is its own (`dialogOpenWithin`), and the panel stays open behind it.
+      if (dialogOpenWithin([panelRef.current])) return;
       event.preventDefault();
       event.stopPropagation();
       anchorRef.current?.focus();

@@ -2662,6 +2662,7 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
   await expect(documentEditor(page)).toBeFocused();
   await page.keyboard.press(`${await modKey(page)}+k`);
   await expect(scope).toHaveText(/Harbour notes/);
+  await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(scope, "the Tab key").toHaveText(/The sextant sights the horizon/);
   await page.keyboard.press("Escape");
@@ -3368,6 +3369,7 @@ test("every table with no controls draws its rows in the shared markup and offer
   await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
   await setSignIns([
     {
+      approve: false,
       created_at: "2026-10-28T09:00:00Z",
       last_used_at: "2026-11-01T18:30:00Z",
       machine: "workstations@example-project.iam.gserviceaccount.com",
@@ -3643,27 +3645,28 @@ async function drawnItems(items: Locator, list: string): Promise<DrawnItem[]> {
 }
 
 /**
- * What R8's four lists drew at commit bdbce69a7da8c48fa5aa5b6d26373f65cae53514, the merge base,
- * `fork_point(main@origin | @)`, since the forward merge 702816d8 brought that main commit in, in
+ * What R8's four lists drew at commit 9286c1c06c7d256a4760a2e55b38be759a9335d9, the merge base,
+ * `fork_point(main@origin | @)`, since the forward merge b3e82776 brought that main commit in, in
  * each project the row runs in: `chromium` at 1440x900 and `iphone` at its own 390x664. Every
- * value is the one the first reading took at the earlier merge base,
- * 6ef60ff0ceeba4ccaf285f06f5bbe9b859b2e4d8: the two readings drew the same parts and the same
- * sizes, item by item, in both projects.
+ * value but the List's widths (below) is the one the first reading took at the earlier merge base,
+ * 6ef60ff0ceeba4ccaf285f06f5bbe9b859b2e4d8, and the one a reading took at the merge base bdbce69a
+ * (builds Job `infra-3135-krows-base-swts8`, 2026-11-23): the readings drew the same parts and the
+ * same sizes, item by item, in both projects.
  *
  * The List's widths were read again at the merge base 69a99304 (main's #5224 widened the List's
  * rows by 16 px) in builds Job `infra-3135-l-base2-9s2gg` on 2026-11-28, the same way, and every
  * other size there equals this record.
  *
- * Measured, not written from the code, in builds Job `infra-3135-krows-base-swts8` on
- * 2026-11-23. The merge base's `packages/dispatch/web` was built in that Job by `vite build` over
- * the head's install; outside `packages/dispatch/web` and `e2e` only `packages/dispatch/AGENTS.md`
- * differed between the merge base and the head the reading ran at, `868402ec`, so the server,
- * the contracts and the build tools were that head's own. The build was served to this row in
- * place of `web/dist` by `DISPATCH_E2E_SERVER_WEB_DIST` (e2e/run-server.sh), over the row's own
- * seed, and the row was run over it in both projects, with a line that printed each list's last
- * reading (`drawnItems`, and `linedHeights` for the lists whose heights the fonts decide). The
- * Delivery list's rows are found by `tbody tr[aria-rowindex]`, because the base's carry no
- * `data-pr-row`: both builds write `aria-rowindex` on each pull request's row in the list's body.
+ * Measured, not written from the code, in builds Job `infra-3135-m68-krows-wlz7r` on 2026-12-02,
+ * a Job of the lane's run at the head `b3e82776`. The merge base's `packages/dispatch/web` and
+ * `packages/contracts/src` were built in that Job by `vite build` and the contracts' own build
+ * over the head's install, so the server and the build tools were that head's own. The build was
+ * served to this row in place of `web/dist` by `DISPATCH_E2E_SERVER_WEB_DIST` (e2e/run-server.sh),
+ * over the row's own seed, and the row was run over it in both projects, with a line that printed
+ * each list's last reading (`drawnItems`, and `linedHeights` for the lists whose heights the fonts
+ * decide). The Delivery list's rows are found by `tbody tr[aria-rowindex]`, because the rows of
+ * the merge base bdbce69a carry no `data-pr-row`: every build read writes `aria-rowindex` on each
+ * pull request's row in the list's body.
  *
  * Every size kept as a number is one the CSS fixes, which a runner with other fonts draws the
  * same: none moved when this pod drew the lists in three other fonts (`linedHeights`). The Board

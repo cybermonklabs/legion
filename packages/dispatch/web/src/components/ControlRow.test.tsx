@@ -9,7 +9,13 @@ import { controlBar, layOutBar, layOutLine, withCss, wordsOf } from "../__tests_
 import { precedes } from "../__tests__/document-order";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { expectSameElements } from "../__tests__/same-elements";
-import { installResizeObserver, layOutPanel, stacked } from "../__tests__/scroll-box";
+import {
+  installResizeObserver,
+  layOutPanel,
+  stacked,
+  type WatchedScroll,
+  watchScrolls,
+} from "../__tests__/scroll-box";
 import { tableFilterActive } from "../theme/classes";
 import { primaryButtonBg } from "../theme/shell-classes";
 import type { BarActionProps } from "./BarAction";
@@ -1410,7 +1416,9 @@ test("a chip the focus reaches in the panel of +N more stands whole in the panel
   const names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"];
   const restore = layOutLine({ width: 300 }, Object.fromEntries(names.map((name) => [name, 100])));
   const view = render(<ChipsBar names={names} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
+  // Every scroll the page is asked for. The panel scrolls its own box, which `walked` reads.
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     await user.click(screen.getByRole("button", { name: "5 more filters" }));
     const panel = screen.getByRole("dialog", { name: "5 more filters" });
@@ -1433,9 +1441,14 @@ test("a chip the focus reaches in the panel of +N more stands whole in the panel
       ["Delta", 60],
       ["Gamma", 8],
     ]);
-    expect(scrolls).not.toHaveBeenCalled();
+    // Each by what scrolled and how, so a failed match prints a line rather than a whole tree.
+    expect(
+      scrolls
+        .filter(({ element }) => element !== panel)
+        .map(({ element, how }) => `${how} of ${element?.tagName ?? "the page"}`)
+    ).toEqual([]);
   } finally {
-    scrolls.mockRestore();
+    stopWatching();
     view.unmount();
     restore();
   }
@@ -1776,6 +1789,8 @@ function PanelInBar() {
 test("a control of a panel the bar opens hands its focus to no control of the bar", async () => {
   const user = userEvent.setup();
   const view = render(<PanelInBar />);
+  const scrolls: WatchedScroll[] = [];
+  const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
     const panel = screen.getByRole("dialog", { name: "Session groups" });
     const deleteGroup = within(panel).getByRole("button", { name: "Delete group" });
@@ -1784,7 +1799,9 @@ test("a control of a panel the bar opens hands its focus to no control of the ba
     expect(screen.queryByRole("button", { name: "Delete group" })).toBeNull();
     expect(row().contains(document.activeElement)).toBe(false);
     expect(panel.contains(document.activeElement)).toBe(true);
+    expect(scrolls).toEqual([]);
   } finally {
+    stopWatching();
     view.unmount();
   }
 });

@@ -49,9 +49,9 @@ const phoneTagged = tagged("phone");
 //
 // The pair is a selector, not a skip. Each of these rows used to be scheduled in the desktop
 // project and call `test.skip` against `testInfo.project.name` in its own body, so the report
-// named a row that was never going to run; the tag lets the project that owns the row select it
-// (dispatch://INFRA-1410). Playwright reads an array of patterns as OR, so a phone project
-// names both tags and takes a row carrying either.
+// named a row that was never going to run; the tag lets the project that owns the row select it.
+// Playwright reads an array of patterns as OR, so a phone project names both tags and takes a row
+// carrying either.
 const phoneOnlyTagged = tagged("phone-only");
 const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 // `delivery-live.e2e.ts`'s one phone row, which `webkit-iphone` owns by itself: it carries no
@@ -227,7 +227,7 @@ const testTimeout = 60_000;
 // The per-action deadline, and the one timeout Playwright leaves at 0 by default - no deadline at
 // all, so an action whose target has gone runs until the row's budget ends and is reported at
 // whatever line the row's `finally` holds rather than at the call that hung. A 60 ms product race
-// cost 120 s twice that way, at `await context.close()` (dispatch://INFRA-2452). It bounds one
+// cost 120 s twice that way, at `await context.close()`. It bounds one
 // action - a click, a fill, a press - and not a row: an `expect` carries `expectTimeout`, a whole
 // row `testTimeout` above, and a navigation its own `navigationTimeout`, which is set apart from
 // this one and stays 0 (node_modules/.bun/playwright@1.64.1/node_modules/playwright-core/lib/
@@ -425,33 +425,33 @@ const parallelProjects = [
   // WebKit writes each space of the name it read from `filename*` as `_`, which the row of a name
   // with spaces reads.
   // The following tester rows are in `table-controls` and `table-controls-interactions`.
-  // Round 25 of INFRA-3135, each measured in this engine: the
+  // The rows the round-25 tester pinned, each measured in this engine: the
   // rows that the issue header's Status list keeps the option its arrows mark active inside its
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
   // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
-  // Round 26 of INFRA-3135, each measured in this engine: the
+  // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
   // narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
   // project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
   // the read they count answers, that a double click on a marked row's held control and the List
   // bar's partly cut landing leave the focus where it belongs, and that a Board move whose dry run
   // is out leaves the focus where the reader's click put it.
-  // Round 27 of INFRA-3135, each measured in this engine: the
+  // The rows the round-27 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters draw each count the
   // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
   // out leaves the focus on the moved card, and that the selection bar's return shows its landing
   // whole by the least scroll: to a row the table has not drawn, to a row at the place cut by 70%,
   // and at 390 to a checkbox cut by the window's bottom edge.
-  // Round 28 of INFRA-3135, each measured in this engine: the
+  // The rows the round-28 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters keep each count the
   // list does not decide while a later poll of the list is out, and that the selection bar's
   // return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
   // marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
   // and at 390 on the List after Take out of epic with the rows marked last far below the view.
-  // Round 29 of INFRA-3135, each measured in this engine: the
+  // The rows the round-29 tester pinned, each measured in this engine: the
   // rows that with the agent list refilling from the start the project List still says the list is
   // refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
   // owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
@@ -466,11 +466,16 @@ const parallelProjects = [
   // The events the engine fires for a socket the server closes right after the handshake, where
   // an `error` before the `close` would hide the close code the page stops on: `live-socket`'s
   // retired-build row, whose socket Dispatch closes with 4002 as it opens.
+  // The view chooser's rows in `issue-page-d`, each closing its menu with the focus on the control
+  // it belongs to: Space on its checked choice, for which this engine sends no click; a second
+  // press on its control, whose press and click this engine orders by its own focus rule for a
+  // pressed button; and Outline pressed while its menu is open, the press taking no focus as
+  // Safari's takes none, so the sheet's Escape reads where this engine leaves the focus.
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
   // is what keeps the three clock-read files to the `-alone` projects at the end of this list and
-  // out of every project above them (sjawhar/legion#2612), here and in the three other projects
+  // out of every project above them, here and in the three other projects
   // that name it.
   {
     name: "webkit",
@@ -488,10 +493,17 @@ const parallelProjects = [
   // The live view's phone layout (its keyboard cap, gutter and scroll locks), its model
   // pill's ellipsis (the two engines lay out a flex child's min-width differently), the
   // header's model and thinking pickers on a phone, what the Conversation's floating pills
-  // cover on a phone, and the one-socket invariant also run in WebKit, the engine iOS Safari
-  // uses. So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
-  // the two Snooze refusals that must wrap without widening the page, and the phone reading view
-  // row that answers, reviews and hands on a question.
+  // cover on a phone, the decision card's phone layout on Dashboard
+  // (`decision-card-first-line.e2e.ts`'s phone row), which WebKit lays out from its own flex and
+  // container-query engine, and the one-socket invariant also run in WebKit, the engine iOS
+  // Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
+  // placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
+  // reason box and answer box.
+  // So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
+  // the two Snooze refusals that must wrap without widening the page, the phone reading view
+  // row that answers, reviews and hands on a question, and the three rows in which a dialog meets
+  // More (the search bar opened over it, Request changes and Reviews opened in it), as on an
+  // iPhone.
   // This project keeps its file `testMatch` and its title `grep` rather than an engine tag. The
   // titles select only those rows. Playwright reads an array of regexes as OR
   // (`createTitleMatcher` answers on the first that matches), so adding a tag beside the titles
@@ -502,12 +514,12 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch:
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
     grep: [
-      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
+      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
       webkitPhoneDeliveryRow,
       /on a phone the Inbox lists its first row/,
-      /on a phone an opened item's words start/,
+      /on a phone an opened item's card body starts/,
       /on a phone with the keyboard up an opened item/,
       /on a phone the navigation is one tap away while the Inbox loads/,
       /on a phone a narrowed Inbox shows its filter chips/,
@@ -515,6 +527,9 @@ const parallelProjects = [
       /on a phone an opened item's strip comes first in the focus order/,
       /on a phone f opens the search and h opens More/,
       /on a phone a question withdrawn while the reader answers it/,
+      /on a phone the search bar's key over an open More/,
+      /on a phone Escape in Request changes opened from More/,
+      /on a phone the approval chip and Request changes, pressed in More/,
       /a refused snooze wraps beside its own control and never widens the page:/,
       /on a phone the reading view answers a decision block/,
     ],
@@ -578,32 +593,32 @@ const parallelProjects = [
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
   // The following tester rows are in `table-controls` and `table-controls-interactions`.
-  // Round 25 of INFRA-3135, each measured in this engine: the
+  // The rows the round-25 tester pinned, each measured in this engine: the
   // rows that the issue header's Status list keeps the option its arrows mark active inside its
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
   // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
-  // Round 26 of INFRA-3135, each measured in this engine: the
+  // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
   // narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
   // project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
   // the read they count answers, and that a double click on a marked row's held control and the
   // List bar's partly cut landing leave the focus where it belongs.
-  // Round 27 of INFRA-3135, each measured in this engine: the
+  // The rows the round-27 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters draw each count the
   // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
   // out leaves the focus on the moved card, and that the selection bar's return shows its landing
   // whole by the least scroll: to a row the table has not drawn, to a row at the place cut by 70%,
   // and at 390 to a checkbox cut by the window's bottom edge.
-  // Round 28 of INFRA-3135, each measured in this engine: the
+  // The rows the round-28 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters keep each count the
   // list does not decide while a later poll of the list is out, and that the selection bar's
   // return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
   // marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
   // and at 390 on the List after Take out of epic with the rows marked last far below the view.
-  // Round 29 of INFRA-3135, each measured in this engine: the
+  // The rows the round-29 tester pinned, each measured in this engine: the
   // rows that with the agent list refilling from the start the project List still says the list is
   // refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
   // owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
@@ -615,6 +630,10 @@ const parallelProjects = [
   // HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
   // grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
   // priorities table by its grip and reads the order back.
+  // The view chooser's rows in `issue-page-d`, each closing its menu with the focus on its control:
+  // Space on its checked choice, for which this engine sends the press's click where Chromium and
+  // WebKit send none, and a second press on its control, whose press and click this engine orders
+  // by its own focus rule for a pressed button.
   // The `testIgnore` is `chromium`'s, for the reason given above `webkit`.
   {
     name: "firefox",
@@ -679,8 +698,8 @@ const parallelProjects = [
  * theirs.
  *
  * That field is also what keeps a file filter cheap, and it replaced something that did not.
- * Each of these projects named every project before it in `dependencies` until
- * dispatch://INFRA-1280: that ordered the run, and it also pulled the whole suite in behind any
+ * Each of these projects named every project before it in `dependencies`: that ordered the run,
+ * and it also pulled the whole suite in behind any
  * command naming one of their three files, because a filter narrows a project it selects and
  * never a project selected to run before it. With no dependency and no place in the default
  * selection, such a command now selects nothing at all, so the configuration refuses it at the
@@ -712,8 +731,8 @@ const parallelProjects = [
  * `webkit`, for the reasons written above those projects, and runs here in all three;
  * `nested-directive.e2e.ts` ran in `chromium` alone and runs in `chromium-alone` alone, as does
  * `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
- * engine the timed halves are claimed for (INFRA-812's D14; the untimed halves of those checks
- * stay in `chromium` and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+ * engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
+ * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
  *
  * These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
  * their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
@@ -794,7 +813,7 @@ const busProjects = [
  * one the committed baseline refused, 20 times of 20. Every difference was at x 832 or right of
  * it, which is the main column's left edge plus one 512 px tile, and main's build of that page
  * varied the same way on the other side of that edge. With the flag the same 20 shots gave one
- * rendering in light and one in dark, and the same two with LayerTree on (dispatch://INFRA-3135).
+ * rendering in light and one in dark, and the same two with LayerTree on.
  * The flag changes what is captured, not what is compared: the spec's comparison and its
  * tolerance are as before.
  */
@@ -925,8 +944,7 @@ const stubProjects = [
   // phone row alone carries ` @phone-only` beside its `@phone`, which this project greps and
   // `stub` inverts - the second tag, and not the first, is the one a desktop project may
   // invert. Those rows used to say it in their own bodies instead, with a `test.skip` against
-  // `testInfo.project.name`, so `stub` scheduled a row it was never going to run
-  // (dispatch://INFRA-1410).
+  // `testInfo.project.name`, so `stub` scheduled a row it was never going to run.
   {
     name: "stub-phone",
     retries: 0,

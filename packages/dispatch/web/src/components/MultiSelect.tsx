@@ -80,7 +80,7 @@ type Awaiting =
 
 /** What closed the list, which `onOpenChange` hands its host with the close: a single pick's
  *  pick, its trigger pressed again, or what dismisses the panel it stands in - Escape, Tab or
- *  Shift+Tab, a press outside it, its trigger gone (`PanelDismissal`). */
+ *  Shift+Tab, a press outside it, its trigger gone, a dialog opening over it (`PanelDismissal`). */
 export type ListClosing = PanelDismissal | "pick" | "trigger";
 
 /** `data-*` attributes a host writes on the list's own elements, for its own code to find
