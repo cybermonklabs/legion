@@ -220,16 +220,6 @@ const INVENTORY: Readonly<Record<string, ClassifiedSite>> = {
     reason:
       "Prefix invalidation of ['issue', owner.issueKey] reaches shared and both page entries.",
   },
-  "features/doc/ApprovalChip.tsx#ApprovalChip": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', key] reaches shared and both page entries.",
-  },
-  "features/inbox/owner-reads.ts#invalidateOwnerReads": {
-    allowedCallees: ["invalidateQueries"],
-    classification: "writer-prefix",
-    reason: "Prefix invalidation of ['issue', ask.issue_key] reaches shared and both page entries.",
-  },
   "features/issue/IssueHeader.tsx#IssueHeader": {
     allowedCallees: ["invalidateQueries"],
     classification: "writer-prefix",
