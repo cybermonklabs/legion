@@ -30,7 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
@@ -554,7 +554,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	db := connectToBroker(t, databaseURL)
 	binary := buildBroker(t)
 	key := proofKey(t)
-	oldPrincipal, movedPrincipal := exchange.AccountPrincipal(podAccount), exchange.AccountPrincipal(pairedPodAccount)
+	oldPrincipal, movedPrincipal := kubernetes.Principal(podAccount), kubernetes.Principal(pairedPodAccount)
 	// Each account's one pod, which its deployment's daemon registers for the name before it
 	// trades under it.
 	podUIDs := map[string]string{podAccount: "pod-uid-old", pairedPodAccount: "pod-uid-moved", listedAccount: "pod-uid-unpaired"}
@@ -657,7 +657,7 @@ func TestAPairedAccountsPodThatExchangedFirstEnrolsAndReadsItsPairsGrant(t *test
 	if status != http.StatusOK || body["access_token"] == nil {
 		t.Fatalf("the moved account's pod trading under %s = %d %v, want 200 with an access token: a paired account takes the name its pair holds", pairedSession, status, body)
 	}
-	movedPrincipal := exchange.AccountPrincipal(pairedPodAccount)
+	movedPrincipal := kubernetes.Principal(pairedPodAccount)
 	if holder, _ := sessionHolder(t, rig.db, pairedSession); holder != movedPrincipal {
 		t.Fatalf("after the trade the name %s is held by %q, want the moved account %q", pairedSession, holder, movedPrincipal)
 	}
@@ -692,7 +692,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 
 	t.Log("--- before any exchange, the old account's pod enrols under the name the read entry fixes")
 	paired.pods.enroll(paired.launcher, "pod-uid-old", podAccount, readerSession)
-	held := exchange.AccountPrincipal(podAccount)
+	held := kubernetes.Principal(podAccount)
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the old account's enrolment the name %s is held by %q (the configuration's hold: %t), want %q, an ordinary claim", readerSession, holder, fixed, held)
 	}
@@ -1959,14 +1959,15 @@ func (l *liveBroker) registered(t *testing.T, podToken, session, bearer string) 
 
 // brokerCall is one request to the live broker as send makes it: the method and path, the body
 // and the content type it is sent under (empty for a request that carries neither), the bearer
-// whose Authorization header goes on when it is not empty, and the request half as the transcript
-// shows it, with every credential named rather than repeated.
+// whose Authorization header goes on when it is not empty, extra headers, and the request half
+// as the transcript shows it, with every credential named rather than repeated.
 type brokerCall struct {
 	method      string
 	path        string
 	contentType string
 	body        string
 	bearer      string
+	header      http.Header
 	shown       string
 }
 
@@ -1979,6 +1980,9 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 	request, err := http.NewRequest(call.method, l.base+call.path, strings.NewReader(call.body))
 	if err != nil {
 		t.Fatal(err)
+	}
+	for name, values := range call.header {
+		request.Header[http.CanonicalHeaderKey(name)] = slices.Clone(values)
 	}
 	if call.contentType != "" {
 		request.Header.Set("Content-Type", call.contentType)
@@ -2000,12 +2004,16 @@ func (l *liveBroker) send(t *testing.T, client *http.Client, call brokerCall) (i
 }
 
 // post sends one form to the broker and answers the status and the JSON body it gave.
-func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string) (int, map[string]any) {
+func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form url.Values, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
-	status, answer := l.send(t, client, brokerCall{
+	call := brokerCall{
 		method: http.MethodPost, path: path, contentType: formContentType,
 		body: form.Encode(), bearer: bearer, shown: shownForm(form),
-	})
+	}
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, client, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
 		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
@@ -2015,7 +2023,7 @@ func (l *liveBroker) post(t *testing.T, client *http.Client, path string, form u
 
 // postJSON sends one JSON body to the broker, with no DPoP proof, every credential in the body
 // named in the transcript rather than repeated.
-func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string) (int, map[string]any) {
+func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, bearer string, header ...http.Header) (int, map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(fields)
 	if err != nil {
@@ -2029,10 +2037,14 @@ func (l *liveBroker) postJSON(t *testing.T, path string, fields map[string]any, 
 		}
 		shown[name] = value
 	}
-	status, answer := l.send(t, l.plain, brokerCall{
+	call := brokerCall{
 		method: http.MethodPost, path: path, contentType: "application/json",
 		body: string(encoded), bearer: bearer, shown: fmt.Sprint(shown),
-	})
+	}
+	if len(header) != 0 {
+		call.header = header[0]
+	}
+	status, answer := l.send(t, l.plain, call)
 	var body map[string]any
 	if err := json.Unmarshal(answer, &body); err != nil {
 		t.Fatalf("POST %s answered %d %s, which is not JSON: %v", path, status, answer, err)
@@ -2045,7 +2057,7 @@ const formContentType = "application/x-www-form-urlencoded"
 
 // credentialFields are the request fields whose value is a credential; the transcript names those
 // and shows every other field in full, since a refusal's own sentence is the evidence.
-var credentialFields = map[string]bool{"subject_token": true, "token": true, "client_secret": true}
+var credentialFields = map[string]bool{"subject_token": true, "actor_token": true, "token": true, "client_secret": true}
 
 // shownForm is a request's form as the transcript shows it.
 func shownForm(form url.Values) string {

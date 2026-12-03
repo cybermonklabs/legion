@@ -30,6 +30,9 @@ func PendingKey(at time.Time, guid string) string { return pendingKey(at, guid) 
 // test reads the margin from here so it cannot drift from the one the sweep keeps.
 const CursorOverlap = cursorOverlap
 
+// Backoff is the pause on which the sweep bases the next request's due time.
+var Backoff = backoff
+
 // RunUnderLease is Run with exclusive in place of duty.Exclusive and no lease pool, for a test of
 // the loop alone: its waits, the moment each sweep is due and what each sweep reports, with no
 // statement of a real lease between them.

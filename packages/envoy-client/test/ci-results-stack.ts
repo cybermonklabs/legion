@@ -62,8 +62,9 @@ const { PATH: SHELL_PATH = "" } = process.env;
 const PROJECT = "ACME";
 /** The repository whose runs the result entry takes. */
 const REPOSITORY = "local-org/local-repo";
-/** The workflow the result entry lists, as ci-results.yaml is listed in production. */
-const WORKFLOW = ".github/workflows/ci-results.yaml";
+/** The workflow the result entry lists, as ci-results.yaml is listed in production, and the file
+ *  Dispatch reads at a run's commit to know which job makes a check run. */
+export const WORKFLOW = ".github/workflows/ci-results.yaml";
 /** The ref the result entry takes {@link WORKFLOW} at: the repository's default branch, whose copy
  *  the workflow on each run's branch calls as a reusable workflow, so each run's job is written in
  *  that copy (its token's `job_workflow_ref`). */
@@ -86,7 +87,7 @@ jobs:
 `;
 /** The refs the entry takes: every branch of two segments, such as `refs/heads/topic/one`. */
 const REF_PATTERN = "refs/heads/*/*";
-/** The person the entry acts for, which a result entry needs (`exchange.checkGrant`) and which no
+/** The person the entry acts for, which a result entry needs (`exchange.CheckGrant`) and which no
  *  stored result, no answer of Dispatch and no output of `dispatch result --project` names. */
 const PERSON = "ada@example.com";
 /** The audience a job asks its runner to mint its token for, which the broker requires. */
@@ -195,11 +196,20 @@ export interface StoredResult {
   readonly id: string;
   readonly seq: number;
   readonly attestation: {
+    readonly subject: readonly { readonly digest: { readonly gitCommit: string } }[];
     readonly predicate: {
       readonly check: string;
+      readonly procedure_digest: string;
       readonly verdict: string;
       readonly observed: string;
-      readonly run: { readonly check_run_id: string };
+      readonly job: string;
+      readonly leg: string;
+      readonly recorded_at: string;
+      readonly run: {
+        readonly run_id: string;
+        readonly attempt: number;
+        readonly check_run_id: string;
+      };
     };
   };
 }

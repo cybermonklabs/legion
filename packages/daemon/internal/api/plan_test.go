@@ -590,8 +590,8 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 		name    string
 		blocks  []dispatch.DocumentBlock
 		bound   int
-		reasons int    // the reasons the answer holds
-		counts  []int  // what the reasons that count the rest of a kind count
+		reasons int
+		counts  []int
 		cut     string // the mark of a value quoted in part, which the sentence holds
 	}{
 		{"262,144 needs words that name no task", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), strings.Join(words, " "))},
@@ -688,7 +688,7 @@ func TestRegisterPlanQuotesNoByteOfAURLsCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		blocks []dispatch.DocumentBlock
-		task   string // the task of the reason that quotes the word
+		task   string
 		quote  string
 	}{
 		{"a need", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), plantedURL)}, "a", quote},
@@ -955,8 +955,9 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
 // another key, (c) no step implementer, (d) a review step before any implementer and (f) an
 // acceptance with no step before it. Family (a) has no row of a role of the deployment or of a
-// role a plan defines: this release's configuration defines no role, and plan.Supported refuses
-// every role block, so no plan defines one.
+// role a plan defines: register_plan judges a plan against Legion's own roles (plan.BuiltinRoles),
+// since no caller gives it a role of the deployment yet, and plan.Supported refuses every role
+// block, so no plan defines one.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.

@@ -101,7 +101,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		if servedBootCall(t, w, r, own[:strings.Index(own, "-")]) {
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+own) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+own) || strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+own) {
 			ownOnce.Do(func() { close(ownRun) })
 		}
 		if strings.Contains(r.URL.Path, other) {
@@ -582,7 +582,7 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 			return records.ClearGeneration(ctx, tx, record.Issue{Key: key, Tree: key}, forgetNothing)
 		}},
 		{"ClearTreeGeneration", "OTHERPROJECT-9", "LEGION-9", func(tx pgx.Tx, key string) ([]string, error) {
-			return records.ClearTreeGeneration(ctx, tx, key, forgetNothing)
+			return records.ClearTreeGeneration(ctx, tx, key, 0, forgetNothing)
 		}},
 	} {
 		t.Run(generation.name, func(t *testing.T) {
