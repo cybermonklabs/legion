@@ -150,7 +150,7 @@ func TestTheSearchIndexesWaitForTheFill(t *testing.T) {
 
 	t.Run("the census answers for the guard and keeps the index build's exception", func(t *testing.T) {
 		t.Parallel()
-		store := openMigratedTestStore(t, searchItemsQueueVersion)
+		store := openMigratedTestStore(t, migrationBefore(t, searchItemsFillGuardVersion))
 		seedSearchItemsProject(t, store)
 		seedSearchItemsIssue(t, store, 1, "Stored after the search table")
 		drainSearchItems(t, store)
