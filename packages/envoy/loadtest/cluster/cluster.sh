@@ -73,7 +73,8 @@
 #   cluster.sh redeploy --namespace NS --dispatch-commit SHA   Dispatch's image only, then a reset.
 #       With LOADTEST_CLUSTER_CHECKER set, that file becomes the run's stored-order checker for SHA
 #       (Prebuilt binaries, below), so the steps after the redeploy check with SHA's renderer.
-#   cluster.sh rollout --namespace NS --to-commit SHA   Dispatch's image rolled to SHA in place,
+#   cluster.sh rollout --namespace NS --to-commit SHA [--to-image REF@sha256]   Dispatch's image
+#       rolled to SHA in place,
 #       with no scale to zero and no reset (dispatch.yaml's RollingUpdate maxSurge 1
 #       maxUnavailable 0), so a replay-mix window keeps its replicas and the clone's database
 #       through the roll (the --rollout-at arm). With LOADTEST_CLUSTER_CHECKER set, that file
@@ -109,8 +110,10 @@
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
-#                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder] [--rollout-at OFFSET --to-commit SHA]
-#                 [--fleet SHAa:N,SHAb:N [--drain-at OFFSET --drain SHA]] [--rollback-after-ddl SHA]
+#                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder]
+#                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
+#                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
+#                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
 #       Only for a --database cloudsql run whose copy is up (its Dispatch scaled above 0). Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
 #       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
@@ -138,8 +141,10 @@
 #       whether it serves (its /healthz answer, or the refusal it logged and its exit). images.json
 #       and loadgen fleet-peers run for every run, a --fleet run's two builds or the one build. Each
 #       build's image comes from image_for_commit, the route up uses, which reads GitHub (gh api) to
-#       walk to an image; the run's Job has no GitHub credential, so a cluster run must take each
-#       build's image by digest as a flag instead -- a mode a later round adds; this names it.
+#       walk to an image; in in-cluster mode, which has no GitHub credential, each build's image
+#       comes by digest as a flag instead (--fleet-image <sha>=<ref@sha256> per --fleet build,
+#       --to-image for a --rollout-at or --rollback-after-ddl build), refused by name when missing
+#       before anything is applied; tenfold passes these through.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -493,7 +498,7 @@ RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # --fleet build's image by digest.
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
 INCLUSTER_LOADGEN=/usr/local/bin/loadgen
-# The images a fleet or rollout arm names by digest (--fleet-image), by build commit, so
+# The images a fleet or rollout arm names by digest (--fleet-image, --to-image), by build commit, so
 # image_for_commit answers from flags rather than gh in in-cluster mode.
 declare -A INCLUSTER_IMAGES=()
 # run-job: the ServiceAccount the run's Job runs as -- the one manifest that names one
@@ -855,6 +860,47 @@ image_for_commit() {
     fi
   done
   die "no image $ENVOY_IMAGE_REPO:$commit, and none of its 100 newest first-parent ancestors on $LEGION_REPO has one"
+}
+
+# incluster_arm_image CMD COMMIT FLAG: in in-cluster mode, record the image OPT[FLAG] gives for
+# COMMIT in INCLUSTER_IMAGES, so image_for_commit answers it (in-cluster has no gh to walk);
+# required and validated by name before anything is applied. Outside in-cluster mode, FLAG is
+# refused, since image_for_commit walks to the image there.
+incluster_arm_image() {
+  local cmd=$1 commit=$2 flag=$3 val=${OPT[$3]:-}
+  if [ -n "$IN_CLUSTER" ]; then
+    [ -n "$val" ] || die "$cmd (in-cluster): --$flag <ref@sha256> is required for commit $commit: in-cluster mode has no GitHub credential to walk to its image"
+    valid image "$val" || die "$cmd: --$flag '$val' is not registry/repository@sha256:<digest>"
+    INCLUSTER_IMAGES[$commit]=$val
+  else
+    [ -z "$val" ] || die "$cmd: --$flag is only for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it image_for_commit walks to the image"
+  fi
+}
+
+# incluster_fleet_images SPEC: in in-cluster mode, record each --fleet build's image by digest from
+# --fleet-image (<sha>=<ref@sha256>,<sha>=<ref@sha256>) in INCLUSTER_IMAGES, refusing by name a pair
+# that is malformed, names a commit SPEC does not, or leaves a build with no image; outside
+# in-cluster mode --fleet-image is refused, since image_for_commit walks. Refuses before anything is
+# applied.
+incluster_fleet_images() {
+  local spec=$1 fi=${OPT[fleet-image]:-} pairs pair sha ref
+  if [ -z "$IN_CLUSTER" ]; then
+    [ -z "$fi" ] || die "replay-mix: --fleet-image is only for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it image_for_commit walks to each build's image"
+    return 0
+  fi
+  [ -n "$fi" ] || die "replay-mix (in-cluster): --fleet-image <sha>=<ref@sha256>,... is required: in-cluster mode has no GitHub credential to walk to each --fleet build's image"
+  IFS=, read -r -a pairs <<<"$fi"
+  for pair in "${pairs[@]}"; do
+    sha=${pair%%=*} ref=${pair#*=}
+    { [ "$sha" != "$pair" ] && [ -n "$ref" ]; } || die "replay-mix: --fleet-image '$pair' is not <sha>=<ref@sha256>"
+    valid commit "$sha" || die "replay-mix: --fleet-image '$pair' names '$sha', which is not a full 40-hex commit sha"
+    valid image "$ref" || die "replay-mix: --fleet-image '$pair' image '$ref' is not registry/repository@sha256:<digest>"
+    replay_fleet_has "$spec" "$sha" || die "replay-mix: --fleet-image names build $sha, which is no build of --fleet ($spec)"
+    INCLUSTER_IMAGES[$sha]=$ref
+  done
+  while read -r sha _; do
+    [ -n "${INCLUSTER_IMAGES[$sha]:-}" ] || die "replay-mix (in-cluster): --fleet build $sha has no --fleet-image; give each build's image by digest (--fleet-image $sha=<ref@sha256>)"
+  done < <(replay_fleet_builds "$spec")
 }
 
 # production_file PATH: PATH on the production repository's main (--production-repo).
@@ -4717,11 +4763,12 @@ cmd_redeploy() {
 # so a replay-mix window keeps its replicas and the clone's database through the roll (the
 # --rollout-at arm). Unlike redeploy, which stops Dispatch and resets the copy.
 cmd_rollout() {
-  parse "namespace run to-commit" "" "$@"
+  parse "namespace run to-commit to-image" "" "$@"
   positional 0 "no positional arguments"
   local commit=${OPT[to-commit]:-} image
   [ -n "$commit" ] || die "rollout: --to-commit is required: the 40-hex commit whose envoy image Dispatch rolls to"
   valid commit "$commit" || die "rollout: --to-commit '$commit' is not a full 40-hex commit sha"
+  incluster_arm_image rollout "$commit" to-image
   use_run
   require_own_issuer
   prebuilt_valid LOADTEST_CLUSTER_CHECKER rollout
@@ -4778,7 +4825,7 @@ cmd_copy() {
 # the runner so the judge's input and the final metrics lines reach the Job's log; the judge itself
 # is no cluster.sh command (loadgen judge, in the issue pod, reads that log).
 cmd_replay_mix() {
-  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit drain-at drain rollback-after-ddl fleet" "" "$@"
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -4826,7 +4873,10 @@ replay_mix_validate_arms() {
     [ "${OPT[kill]}" = dispatch-pod ] || [ "${OPT[kill]}" = outbox-holder ] ||
       die "replay-mix: --kill '${OPT[kill]}' is not dispatch-pod (one Dispatch pod) or outbox-holder (the pod holding the outbox publisher's lease)"
   fi
-  [ -z "$fleet" ] || replay_fleet_parse "$fleet"
+  if [ -n "$fleet" ]; then
+    replay_fleet_parse "$fleet"
+    incluster_fleet_images "$fleet"
+  fi
   if [ -n "${OPT[drain-at]:-}" ] || [ -n "${OPT[drain]:-}" ]; then
     [ -n "${OPT[drain-at]:-}" ] && [ -n "${OPT[drain]:-}" ] || die "replay-mix: --drain-at <offset> and --drain <sha> go together"
     [ -n "$fleet" ] || die "replay-mix: --drain-at and --drain belong to --fleet: --drain names the fleet build scaled to 0 at --drain-at"
@@ -4839,15 +4889,19 @@ replay_mix_validate_arms() {
     [ -z "$fleet" ] || die "replay-mix: --rollout-at and --fleet both change the running build; give one"
     valid offset "${OPT[rollout-at]}" || die "replay-mix: --rollout-at '${OPT[rollout-at]}' is not an offset (0, or a whole number of s, m or h)"
     [ -n "${OPT[to-commit]:-}" ] || die "replay-mix: --rollout-at needs --to-commit <sha>: the commit whose envoy image Dispatch rolls to at that offset"
+    incluster_arm_image replay-mix "${OPT[to-commit]}" to-image
   fi
   if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
     valid commit "${OPT[rollback-after-ddl]}" || die "replay-mix: --rollback-after-ddl '${OPT[rollback-after-ddl]}' is not a full 40-hex commit sha"
+    incluster_arm_image replay-mix "${OPT[rollback-after-ddl]}" to-image
     [ -z "${OPT[rollout-at]:-}" ] || die "replay-mix: give --rollout-at or --rollback-after-ddl, not both: each rolls the server once"
   fi
   if [ -n "${OPT[to-commit]:-}" ]; then
     [ -n "${OPT[rollout-at]:-}" ] || die "replay-mix: --to-commit is used only by --rollout-at"
     valid commit "${OPT[to-commit]}" || die "replay-mix: --to-commit '${OPT[to-commit]}' is not a full 40-hex commit sha"
   fi
+  [ -z "${OPT[fleet-image]:-}" ] || [ -n "$fleet" ] || die "replay-mix: --fleet-image is used only with --fleet"
+  [ -z "${OPT[to-image]:-}" ] || [ -n "${OPT[rollout-at]:-}${OPT[rollback-after-ddl]:-}" ] || die "replay-mix: --to-image is used only with --rollout-at or --rollback-after-ddl"
 }
 
 # replay_fleet_parse SPEC: refuse a --fleet SPEC that is not '<shaA>:<n>,<shaB>:<n>' -- two builds
@@ -5599,7 +5653,7 @@ reuse_check_complete() {
 # Any exit after up runs down. up's, copy's and replay-mix's flags all reach it; --reuse-copy takes
 # the place of copy's flags, and --name names the replay-mix step (default tenfold).
 cmd_tenfold() {
-  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume listener-image database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key multiple private-projects rank-dsn-secret recovery-point reuse-copy name mix rate-multiple session-multiple mix-hour duration probe" "" "$@"
+  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume listener-image database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key multiple private-projects rank-dsn-secret recovery-point reuse-copy name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image" "" "$@"
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} key
   local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-}
@@ -5642,6 +5696,9 @@ cmd_tenfold() {
     [ -n "$recovery" ] || die "tenfold: --recovery-point <RFC3339 UTC> is required unless --reuse-copy is given"
     valid rfc3339 "$recovery" || die "tenfold: --recovery-point '$recovery' is not an RFC3339 UTC timestamp"
   fi
+  # replay-mix's arms (the fleet/rollout/rollback images among them) pass through tenfold, validated
+  # and recorded before anything is applied, as cmd_replay_mix validates them.
+  replay_mix_validate_arms
   RUN_TAKEN=""
   trap tenfold_exit EXIT
   up_run
