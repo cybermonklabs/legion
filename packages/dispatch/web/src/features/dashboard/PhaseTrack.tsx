@@ -2,18 +2,11 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { LegionIssueResponse } from "../../api/types";
-import {
-  pageHairBorder,
-  pageInkBorder,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  pageRowHoverBg,
-  pageStateText,
-} from "../../theme/classes";
+import { pageHairBorder, pageInkBorder, pageRowHoverBg, pageStateText } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import { phaseTrack, TRACK_STEPS, type TrackStep } from "./phase-track";
 import { type RoundHandoff, roundCounts, type StepRounds } from "./round-counts";
 

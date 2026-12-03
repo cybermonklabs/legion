@@ -71,6 +71,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
+	c.start_phase, c.start_generation,
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
 	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
@@ -486,6 +487,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		{"generation of its resume by Oh My Pi's own lookup", c.AgentResumeGeneration},
 		{"generation of its reviewer's launch head", c.ReviewLaunchGeneration},
 		{"serving retro run", uint64(c.ServingRetroRun)},
+		{"start's run", c.Start.Generation},
 	} {
 		if fit.value > math.MaxInt64 {
 			return refusedRow(supervise.RuleBigintFit, "put claim %s: its %s %d does not fit a bigint", c.Token, fit.what, fit.value)
@@ -572,10 +574,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		working_repository, working_repository_incarnation,
 		last_death_at, last_start_failure_at, last_death_digest, last_start_failure_digest, session_run, held_for,
 		review_launch_head, review_launch_generation,
+		start_phase, start_generation,
 		retired_at_write_mark)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
-		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72,
+		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74,
 		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end)
 		on conflict (token) do update set project = excluded.project, tree = excluded.tree,
 		issue = excluded.issue, role = excluded.role, generation = excluded.generation, tree_epoch = excluded.tree_epoch,
@@ -637,6 +640,8 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		handshake_generation = excluded.handshake_generation,
 		handshake_queued_at = excluded.handshake_queued_at,
 		handshake_confirmed_at = excluded.handshake_confirmed_at,
+		start_phase = excluded.start_phase,
+		start_generation = excluded.start_generation,
 		-- The four activity columns (activity_at, activity_background, activity_kinds,
 		-- activity_next_reminder_at) and the eight step columns (step_at, turn_started_at,
 		-- step_tool, step_call_id, step_args_bytes, step_args_hash, step_started_at,
@@ -682,6 +687,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		causeDigest(c.LastDeathCause, c.LastDeathAt), causeDigest(c.LastStartFailure, c.LastStartFailureAt), sessionRun,
 		heldFor(c),
 		c.ReviewLaunchHead, int64(c.ReviewLaunchGeneration),
+		string(c.Start.Phase), int64(c.Start.Generation),
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -984,7 +990,9 @@ func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.
 // claim's previous delivery held it under; the write that records the confirmation tells them.
 // The news a prompt of it carried (Delivery.Carried) is the delivery's credit while the row holds
 // a confirmation, which the readers of what an audience took read from the row; the write of a
-// final credit (Delivery.Ran) folds it into the told rows (settleDesignNews).
+// final credit (Delivery.Ran) folds it into the told rows (settleDesignNews). Each rendering of its
+// news takes the next mark of the order of opening writes when it is first written, and the copy
+// keeps the mark of the rendering it copies (deliveryMarks).
 // All of it is in the caller's transaction, so no row is ever held by a delivery the store does
 // not hold, and no confirmation commits without telling what it confirmed.
 //
@@ -1013,7 +1021,11 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 			return err
 		}
 	}
-	if err := settleDesignNews(ctx, tx, token, d, carried); err != nil {
+	newsMark, carriedMark, err := deliveryMarks(ctx, tx, token, news, carried)
+	if err != nil {
+		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
+	}
+	if err := settleDesignNews(ctx, tx, token, d, carried, carriedMark); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task,
@@ -1021,9 +1033,10 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
-		news_only, round_named, retro_run, look_id)
+		news_only, round_named, retro_run, look_id, news_mark, carried_mark)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28, nullif($29::text, ''))
+		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28, nullif($29::text, ''),
+		$30, $31)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
@@ -1037,13 +1050,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		provider_error_note = excluded.provider_error_note, resume = excluded.resume,
 		design_news = excluded.design_news, carried_news = excluded.carried_news,
 		carried_ran = excluded.carried_ran, news_only = excluded.news_only,
-		round_named = excluded.round_named, look_id = excluded.look_id`,
+		round_named = excluded.round_named, look_id = excluded.look_id,
+		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
 		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed, int64(d.RetroRun),
-		d.LookID,
+		d.LookID, newsMark, carriedMark,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1189,6 +1203,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		stepStarted, stepEnded      *time.Time
 		reportedAt, reminderAt      *time.Time
 		kinds, lookID               string
+		startPhase                  string
+		startGeneration             int64
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &treeEpoch, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
@@ -1209,6 +1225,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
 		&reportedAt, &c.ActivityBackground, &kinds, &reminderAt,
+		&startPhase, &startGeneration,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
 		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
@@ -1285,6 +1302,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	// activity_next_reminder_at. The kinds are stored comma-joined in the order the session sent
 	// them, and a claim that named none keeps the nil slice rather than one empty kind.
 	c.ActivityAt, c.ActivityNextReminderAt = orZero(reportedAt), orZero(reminderAt)
+	c.Start = supervise.StartWork{Phase: phase.Phase(startPhase), Generation: uint64(startGeneration)}
 	if kinds != "" {
 		c.ActivityKinds = strings.Split(kinds, ",")
 	}

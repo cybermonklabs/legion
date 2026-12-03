@@ -290,7 +290,7 @@ row.
 ![An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. The line above it shows the kind of ask, who asked, and when, and the
-   question uses the full width of the card. The copy button under the card's form copies the
+   question uses the full width of the card. The copy button at the end of that line copies the
    ask's `dispatch://` reference.
 2. Pick an option. When the ask allows more than one, the options are checkboxes. To answer in your
    own words, pick **Other** and type your answer; Other needs text.
@@ -460,27 +460,26 @@ first line and shows the first two lines of the question under its issue or docu
 thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
-list, the item's issue, document or agent on one line, its urgency and approval state where it
-has them, **‹** and **›** to the previous and the next item, and **⋯**, which opens the item's
-controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button,
-**Dismiss**, and **Approve** and **Request changes** for an approval. The strip slides away as
+list, the item's title on one line, the question's urgency, **‹** and **›** to the previous and
+the next item, and **⋯** (More), which opens the item's controls over it: **Open page**,
+**Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and
+**Request changes** for an approval. The strip slides away as
 you scroll the item down and comes back as you scroll up, or as you move the focus into it; it
 stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
 is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
 search box.
 
-The strip's approval state depends on how many documents the request lists:
+Under the question of an opened approval, the item shows the name and version of the one
+document known to await you, or a count if several documents wait.
+A request for one document shows its approval chip there; once every document in a larger
+request is approved at its listed version, the item shows the lead document's chip instead.
 
-- For one document, the strip shows its approval chip. Tap it to open the document's reviews.
-- For several documents, the strip shows the name and version of the one known to await your
-  approval. If more than one is known to wait, the strip shows how many.
-- Once all documents are approved at the listed versions, the strip shows the first document's
-  approval chip.
-
-The strip's controls always fit on the screen, down to 320 px. Where the line has no room for
-everything, the item's issue is cut first: its title, then its key, each ending in an ellipsis,
-down to the key's first three characters, as in "INF…".
-Only then is the approval state cut: its words end in an ellipsis, and a version it names stays
-whole, as in "Verifi… v12" or "Appro… v3". A screen reader still reads every word in full.
+The strip's controls always fit on the screen, down to 320 px, and no letter is drawn cut.
+Where the line has no room for everything, the item's issue gives way: its title, then
+its key, each ending in an ellipsis, down to the key's first three characters, as in "INF…".
+A key of five characters or fewer, such as "TSK-4", stays whole at this step.
+Where the line still has no room, even a short key ends in an ellipsis after fewer characters,
+down to its first character, as in "W…". No part of the strip covers another part or a control.
+A screen reader still reads every word in full.
 
 The [keyboard shortcuts](/legion/dispatch/keyboard/#inbox) page lists the Inbox's keys.

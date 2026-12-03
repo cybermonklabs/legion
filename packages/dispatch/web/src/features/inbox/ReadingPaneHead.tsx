@@ -3,22 +3,18 @@ import { Link } from "react-router-dom";
 
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import {
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkHoverText, linkText, secondaryButtonCompact } from "../../theme/shell-classes";
 import { EarlierApproval } from "../ask-body/EarlierApproval";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { buildIssuePath, buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import {
   ApprovalRequestReview,
-  RequestAwaits,
   requestDocumentsApproved,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -185,25 +181,13 @@ export function ReadingPaneHead({
   const page = openPagePath(ask, sectionBlockId);
   const reference = itemRoute("ask", ask, ask.document);
   const approval = ask.kind === "approval" ? ask.approval : undefined;
-  // More lists the requested documents. It shows the earlier approval only after every
-  // document is confirmed approved at its requested version.
+  // The head lists the requested documents (`ApprovalRequestReview`) and shows the earlier
+  // approval only once every one reads approved at its requested version.
   const requestDocuments = useRequestDocuments(approval, artifact !== undefined);
   const allApproved = requestDocumentsApproved(requestDocuments);
-  // One document keeps its compact chip. For several, name what waits or show the lead chip
-  // only when all are approved. RequestAwaits draws nothing if no read confirms a wait.
-  const showChip = requestDocuments.length === 1 || allApproved;
 
   return (
-    <PaneHead
-      // The strip mark is drawn only on a phone.
-      mark={
-        artifact === undefined || approval === undefined ? undefined : showChip ? (
-          <ApprovalChip artifact={artifact} fitStrip size="compact" />
-        ) : (
-          <RequestAwaits documents={requestDocuments} />
-        )
-      }
-    >
+    <PaneHead>
       <InboxOwnerLink ask={ask} rowOwner />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>

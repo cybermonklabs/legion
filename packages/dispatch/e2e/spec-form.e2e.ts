@@ -408,7 +408,6 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto(inboxAt(askId));
     const pane = inboxPane(page);
-    // The same named control on main writes a document review instead of answering the request.
     await pane.getByRole("button", { exact: true, name: "Approve" }).click();
 
     const alert = pane.getByRole("alert");

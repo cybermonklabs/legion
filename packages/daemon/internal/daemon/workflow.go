@@ -67,6 +67,8 @@ type workflowRuntime struct {
 	admission *admit.Admission
 	handlers  []intake.Handler
 	dispatch  dispatch.Client
+	// Nil for a workflow that authenticates with dispatch_token_file.
+	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -95,6 +97,9 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
+	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
+	// knownIdentity read each role's App over (appauth.AppRoleFor).
+	deployed appauth.DeploymentApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -656,13 +661,23 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // after GitHub's rate limit, waited out on the start's waits (appAttempt); any other failure is
 // refused at once. An attempt after one App's login was read reads only the other's, as the key
 // proof skips an App it proved (proveAppKeys): in token mode each read of an App is a run of its
-// token_command, which may wait on a person's approval of a grant. It returns the review App's
-// login: the engine tells the review App's reviews from every other account's by the login that
-// authored them, and the reviewer's own among those by the session their Legion footer names,
-// which must be the one the reviewer's claim records (workflow's byReviewer), so one App
-// configured for both roles would submit every role's review under the one login, and is
-// refused, as is a review App that names no login.
-func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits, log *slog.Logger) (string, error) {
+// token_command, which may wait on a person's approval of a grant.
+//
+// It returns the review App's login, which the engine reads every push and review against
+// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
+// names the session the reviewer's claim records (byReviewer) and the pull request's current head
+// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
+// review's whole body and never asks GitHub for its author's write access (reviewBody,
+// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (config.GitHubApps), so one login for both roles is refused, unless the file sets
+// github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
+// for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
+// under it the one login is taken for both roles, every push and review of the one App is then
+// read as the review App's, and two different logins are refused, naming the setting, since the
+// loader took the file only for one App id. A review App that names no login is refused with or
+// without the setting: an empty login is no one's (byReviewApp), so no review would ever be the
+// reviewer's own.
+func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRoles bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
@@ -681,10 +696,16 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits
 	if err != nil {
 		return "", err
 	}
-	if logins[appauth.Review] == "" || logins[appauth.Review] == logins[appauth.Implement] {
-		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps", logins[appauth.Review], logins[appauth.Implement])
+	review, implement := logins[appauth.Review], logins[appauth.Implement]
+	switch {
+	case !oneAppForBothRoles && (review == "" || review == implement):
+		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps", review, implement)
+	case oneAppForBothRoles && review == "":
+		return "", fmt.Errorf("the review App names no bot login (the implement App names %q): github_apps.one_app_for_both_roles takes one login for both roles, never none, since the engine tells the reviewer's reviews by it", implement)
+	case oneAppForBothRoles && review != implement:
+		return "", fmt.Errorf("github_apps.one_app_for_both_roles is true, but the review App names bot login %q and the implement App %q: the setting runs one App in both roles", review, implement)
 	}
-	return logins[appauth.Review], nil
+	return review, nil
 }
 
 // proveAppKeys proves each role App's key with GitHub's App-level read of its installations
@@ -833,8 +854,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if !ok {
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
+	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: daemonDispatchClient(cfg, dispatchTransport, release), repositories: repos,
+		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
@@ -852,7 +874,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// One policy and one clock for every wait of the start for GitHub's rate limit: the App logins
 	// read, then the key proof (appCallBounds.rateLimits).
 	waits := newStartWaits(w.callBounds())
-	reviewAppLogin, err := appLoginsAtBoot(ctx, logins, waits, log)
+	reviewAppLogin, err := appLoginsAtBoot(ctx, logins, cfg.GitHubApps.OneAppForBothRoles, waits, log)
 	if err != nil {
 		return nil, err
 	}
@@ -938,6 +960,13 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	if err := w.queueRoleHoldersPublish(ctx); err != nil {
 		return nil, err
 	}
+	if cfg.DispatchTokenBroker {
+		w.putProjectController = client.PutProjectController
+		st.PublishProjectController(projectID, w.enqueueProjectController)
+		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
+			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)
+		}
+	}
 	return w, nil
 }
 
@@ -1017,6 +1046,11 @@ func (w *workflowRuntime) queueGatedStepsPublish(ctx context.Context) error {
 		return fmt.Errorf("queue the gated-steps publish of %s: %w", w.dispatchProject, err)
 	}
 	return nil
+}
+
+// enqueueProjectController runs at boot and inside each controller mint or registration.
+func (w *workflowRuntime) enqueueProjectController(ctx context.Context, tx pgx.Tx) error {
+	return w.records.EnqueueProjectController(ctx, tx, w.dispatchProject, time.Now().UTC())
 }
 
 // queueRecordedGatesPublish queues one design-gates publication for each recorded issue that
@@ -1483,12 +1517,16 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 // a composing the repository the issue's record holds and the phase's worker
 // (workflow.WorkingCopy), and at a send the one the claim's process works
 // (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A record that holds no repository, or one that does not parse, is not asked of
-// the runtime: no launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task
-// names the branch alone. The runtime answers the zero Repository as its launch does: tmux places
-// such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox runtime refuses it
-// (workspace.Location). A repository the runtime refuses names no directory, and the task names
-// the branch alone.
+// claim's role. A task on a branch of its own asks it for the name of its working copy,
+// <KEY>.<part>, in place of the key: every role but the reviewer gets that name's directory
+// beside the issue's workspace, in the same directory of workspaces (workspace.Location), and the
+// reviewer that name's directory beside its own clone of the issue (workspace.ReviewLocation). A
+// record that holds no repository, or one that does not parse, is not asked of the runtime: no
+// launch of it reaches the runtime (specs.workerSpawnSpec refuses it), so its task names the
+// branch alone. The runtime answers the zero Repository as its
+// launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`, and the Sandbox
+// runtime refuses it (workspace.Location). A repository the runtime refuses names no directory,
+// and the task names the branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
@@ -1641,25 +1679,25 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // (api's servedRetroRun, on the record's entry). A retro the close started instead (Entry 0) is
 // sent its own task of no phase, and the retro phase's task stays dropped, so the agent is not
 // handed the retro twice.
-func (w *workflowRuntime) phaseHolds(ctx context.Context, key string, queuedFor phase.Phase, generation uint64) (bool, error) {
+func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	var issue *record.Issue
 	var retro *record.RunRetro
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if issue, err = w.records.Issue(ctx, tx, key); err != nil || issue == nil {
+		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
 			return err
 		}
-		if queuedFor == phase.Retro && generation > 0 && !record.PhaseHolds(issue, queuedFor, generation) {
-			retro, err = w.records.RunRetro(ctx, tx, key, generation)
+		if d.Phase == phase.Retro && d.Generation > 0 && !record.PhaseHolds(issue, d.Phase, d.Generation) {
+			retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation)
 		}
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read %s for the phase of its task: %w", key, err)
+		return false, fmt.Errorf("read %s for the phase of its task: %w", c.Issue, err)
 	}
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	return record.PhaseHolds(issue, queuedFor, generation), nil
+	return record.PhaseHolds(issue, d.Phase, d.Generation), nil
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -1724,13 +1762,15 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 	return open, nil
 }
 
-// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
-// phase (workflow.OpenPhaseRole), which the pod start gate puts first among the starts no request
+// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
+// step that takes work (workflow.FirstOpenStep, which reads the running steps with the issue),
+// which the pod start gate puts first among the starts no request
 // raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
 // has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
-// daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
-// role works.
+// daemon does not record, which has no phase: the answer is "" for both, as it is for an issue no
+// step of which takes work. The gate orders one role first, so of several running steps the first
+// in task id order is its.
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)
 	if err != nil {
@@ -1739,7 +1779,10 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	return workflow.OpenPhaseRole(issue.Phase), nil
+	if open, ok := workflow.FirstOpenStep(*issue); ok {
+		return open.Role, nil
+	}
+	return "", nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
@@ -2348,9 +2391,27 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	return refused, nil
 }
 
-// identity is the bot a role's commits are authored by: its App's, from the lease the token
-// source mints for the owner whose installation holds the repository the role works (the identity
-// is fetched once per App and cached).
+// deploymentApps is each role the deployment defines with the App its github_app names: the
+// implement App for `implement`, the review App otherwise, review being the setting's default.
+// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
+// decision.
+func deploymentApps(roles []config.Role) appauth.DeploymentApps {
+	apps := make(appauth.DeploymentApps, len(roles))
+	for _, role := range roles {
+		app := appauth.Review
+		if role.GitHubApp == config.RoleAppImplement {
+			app = appauth.Implement
+		}
+		apps[role.Name] = app
+	}
+	return apps
+}
+
+// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
+// deployment's roles), from the lease the token source mints for the owner whose installation
+// holds the repository the role works (the identity is fetched once per App and cached). A role
+// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
+// is that error.
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
@@ -2361,10 +2422,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 // adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
 // every launch of a tree open at the transfer.
 func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	served := w.repositories.serving(recorded)
-	lease, err := w.tokens.Token(ctx, appauth.AppRoleFor(role), served.Owner())
+	app, err := appauth.AppRoleFor(role, w.deployed)
 	if err != nil {
-		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", appauth.AppRoleFor(role), role, served, err)
+		return runtime.GitIdentity{}, err
+	}
+	served := w.repositories.serving(recorded)
+	lease, err := w.tokens.Token(ctx, app, served.Owner())
+	if err != nil {
+		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil
 }
@@ -2375,13 +2440,17 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
 // needs no repository. A launch's table of every role's identity reads it for the roles of the
 // other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity.
+// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
 func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
 		return runtime.GitIdentity{}, false
 	}
-	return known.KnownIdentity(appauth.AppRoleFor(role))
+	app, err := appauth.AppRoleFor(role, w.deployed)
+	if err != nil {
+		return runtime.GitIdentity{}, false
+	}
+	return known.KnownIdentity(app)
 }
 
 // ensureWorkspace provisions an issue's workspace on the daemon's host when a launch finds it
@@ -2520,6 +2589,13 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
+func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, tools map[string]string, controllerLaunched bool) *outbox {
+	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
+		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, tools, controllerLaunched, w.log)
+	runner.putProjectController = w.putProjectController
+	return runner
+}
+
 // attach gives the workflow what only supervision has: the outbox, built on its supervisor and
 // its runtime, and the deployment's budget limits, which a failed claim's fact carries to the
 // workflow engine (applyTerminal). The pace a paced catch-up's wake line names is the
@@ -2540,10 +2616,9 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 // which also drops that repository (podEndsOn).
 func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = newOutbox(w.pool, w.records, w.dispatch, notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]), supervision.supervisor,
-		supervision.supervisor.store, w.tokens, w.handlers, supervision.cfg.Gates.Steps(),
-		w.projectID, w.dispatchProject, w.stateDir, w.githubAPI,
-		w.repositories, supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon, w.log)
+	w.outbox = w.newOutbox(notify.New(supervision.cfg.EnvoyURL, supervision.plan.secrets["ENVOY_TOKEN"]),
+		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
+		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
@@ -2560,8 +2635,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	supervision.applySweepFacts = w.applySweepFacts
 	supervision.openRuns = w.openRuns
 	if w.pauses != nil {
-		// The flag is read again at each sweep (decision 18), so a pause made or ended through
-		// another daemon of a rolling restart reaches this daemon's machines within one sweep.
+		// The flag is read again at each sweep (decision 18), so a pause made or ended through a
+		// daemon of an earlier release during an upgrade, which takes no project hold, reaches this
+		// daemon's machines within one sweep.
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}
 	w.attachIdleRelease(supervision)

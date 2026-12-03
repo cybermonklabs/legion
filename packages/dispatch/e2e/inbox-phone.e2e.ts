@@ -34,8 +34,7 @@ const session = {
  *  bars leave of it. */
 const PHONE_SCREEN = { height: 844, width: 390 };
 /** How far down the screen the first row's content or an opened question's card body may start.
- *  The body starts with the first line, above the question's words
- *  (dispatch://INFRA-6757/spec#b-r-source-line). */
+ *  The body starts with the first line, above the question's words. */
 const CONTENT_STARTS_BY = 56;
 /** The most of a phone's screen the Inbox may hold still, top and foot together: one strip of one
  *  control's height. */
@@ -275,7 +274,7 @@ test("on a phone the Inbox lists its first row within 56 px of the top, under on
 // The numbers are read first, before any check of the design.
 // SLOW(>=2s): two questions and a thread seeded, then three opened items, two scrolls and the
 // arrows through all three.
-test("on a phone an opened item's words start within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
+test("on a phone an opened item's card body starts within 56 px of the top, under one strip of 44 px that slides away on scroll @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   const seed = await seedPhoneInbox();

@@ -426,6 +426,11 @@ type Client struct {
 	base string
 	http *http.Client
 	now  func() time.Time
+	// oneTrip sends a request as one round trip of http's transport, which follows no redirect and
+	// reads no Location of one: the way both requests of ArtifactZip are sent, GitHub's and
+	// storage's (fromStorage), so that net/http parses the redirect of neither (roundTrip). Built
+	// once by New.
+	oneTrip *roundTrip
 	// limits is the shared rate limits request obeys and records; nil is no shared limit.
 	limits Limits
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
@@ -578,6 +583,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		counted.Transport = c.rate.Transport(counted.Transport)
 		c.http = &counted
 	}
+	transport := c.http.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	c.oneTrip = &roundTrip{transport: transport}
 	nowFunc := func() time.Time { return c.now() }
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
@@ -1027,7 +1037,7 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 	}
 	installation := c.TokenScope(token)
 	target := c.base + "/graphql"
-	body, status, header, err := c.send(ctx, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
+	body, status, header, err := c.send(ctx, c.http, installation, http.MethodPost, target, "Bearer "+token, mediaTypeJSON, "", bytes.NewReader(payload), responseLimit)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1279,6 +1289,15 @@ func (c *Client) TokenScope(token string) string {
 	return ""
 }
 
+// RateBucket validates a reading against this process's established counter window.
+// A client without a Counter returns the reading unchanged.
+func (c *Client) RateBucket(installationID int64, resource string, bucket githubrate.Bucket) (githubrate.Bucket, error) {
+	if c == nil || c.rate == nil {
+		return bucket, nil
+	}
+	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
+}
+
 // OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
 // caller kind, since each counter's last reset (githubrate.Counter.Own): the calls of every
 // client that counts on this client's Counter, which in Dispatch is the whole process's. Both are
@@ -1316,12 +1335,20 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 // ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //
-// It is send with GitHub's own REST limit read, once (keepAnsweredLimit). Every REST call of this
-// package goes through here but ReadPastHold's, which keeps the limit its answer names the same
-// way. GraphQL calls send itself and reads, notes and records the limit in its answer itself,
-// which is another detection and another scope (recordGraphQLLimit).
+// It is send with GitHub's own REST limit read, once (keepAnsweredLimit), through the client's
+// http (requestVia). Every REST call of this package goes through here but ReadPastHold's, which
+// keeps the limit its answer names the same way, and ArtifactZip's, which goes through requestVia
+// with oneTrip. GraphQL calls send itself and reads, notes and records the limit in its answer
+// itself, which is another detection and another scope (recordGraphQLLimit).
 func (c *Client) request(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
-	responseBody, status, header, err := c.send(ctx, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+	return c.requestVia(ctx, c.http, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
+}
+
+// requestVia is request through via, what send sends the call through: send, then
+// keepAnsweredLimit on an answer it read. request's via is the client's http and ArtifactZip's
+// oneTrip.
+func (c *Client) requestVia(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
+	responseBody, status, header, err := c.send(ctx, via, scope, method, target, authorization, accept, ifNoneMatch, body, limit)
 	if err != nil {
 		return responseBody, status, header, err
 	}
@@ -1376,7 +1403,7 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	scope := c.TokenScope(token)
 	// No scope, so send obeys no shared limit; the limit the answer names is kept under the
 	// token's own scope below.
-	body, status, header, err := c.send(ctx, "", http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
+	body, status, header, err := c.send(ctx, c.http, "", http.MethodGet, target, "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1402,10 +1429,14 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 // held limit (noted, though nothing was sent), a 5xx and a 401. A context with no attempt changes
 // nothing.
 //
+// via is what the request goes through: the client's http, which follows a redirect as Go does,
+// for every read but ArtifactZip's, which sends through oneTrip, one round trip of http's
+// transport, and follows GitHub's redirect itself.
+//
 // Each error send words itself names target as ShownBody shows it. A target holds names Dispatch
 // keeps and text GitHub gave (a blob's sha from a tree answer, a next page link), so none of them
 // passes the bound in send's errors.
-func (c *Client) send(ctx context.Context, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, via doer, scope, method, target, authorization, accept, ifNoneMatch string, body io.Reader, limit int64) ([]byte, int, http.Header, error) {
 	if c.limits != nil && scope != "" {
 		wait, recorded, err := c.limitWait(ctx, scope)
 		switch {
@@ -1432,7 +1463,7 @@ func (c *Client) send(ctx context.Context, scope, method, target, authorization,
 		request.Header.Set("Content-Type", "application/json")
 	}
 	githubreads.NoteSent(ctx)
-	response, err := c.http.Do(request)
+	response, err := via.Do(request)
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
@@ -1459,6 +1490,11 @@ func (c *Client) send(ctx context.Context, scope, method, target, authorization,
 		noteFailure(ctx, &failedAnswer[[]byte]{method: method, target: target, status: status, detail: responseBody})
 	}
 	return responseBody, response.StatusCode, response.Header, nil
+}
+
+// doer is what send sends a request through: an *http.Client, or ArtifactZip's roundTrip.
+type doer interface {
+	Do(*http.Request) (*http.Response, error)
 }
 
 // noteFailure notes err on the attempt ctx carries (githubreads) while ctx, the caller's own

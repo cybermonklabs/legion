@@ -1,12 +1,14 @@
-import { inboxThreadRow } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
-import { linkHoverText, linkText, textMutedOnCanvas } from "../../theme/classes";
-import { referenceTriggerProps } from "../refs/RefPreview";
-import { buildIssuePath, buildProjectPath } from "../refs/routes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
 
@@ -14,28 +16,35 @@ import { threadOwner } from "./list-row";
 // The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
 const stripTitleWidth = "w-0 min-w-full!";
 
-/** The strip's owner in a grid of one cell, beside a ghost of its label's first three characters
- *  and "…" in the label's own type: the label takes no width of its own (`stripTitleWidth`), so
- *  the ghost's width is the strip title's minimum. The ghost comes after the label, so the
- *  label's text stays the title's first text, where a reader of the strip starts. */
+/** A strip label's floor: its first three characters and "…" ("INF…"). */
+function stripPrefix(label: string): string {
+  return `${label.slice(0, 3)}…`;
+}
+
+/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
+ *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
+ *  sets its max-content width. The real label fills the cell without sizing it, and the
+ *  generated text adds nothing to the label or its accessible name. */
 function StripTitle({
   children,
-  label,
+  floor,
   weight = "font-semibold",
 }: {
   children: ReactNode;
-  label: string;
+  floor: string;
   weight?: string;
 }): ReactNode {
   return (
     <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
       {children}
-      <span
-        aria-hidden="true"
-        className={`invisible h-0 whitespace-nowrap pe-px text-sm ${weight}`}
-      >
-        {`${label.slice(0, 3)}…`}
-      </span>
+      <StripMeasure
+        className={`whitespace-nowrap pe-px text-sm ${weight}`}
+        text={`${firstGrapheme(floor)}…`}
+      />
+      <StripMeasure
+        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
+        text={floor}
+      />
     </span>
   );
 }
@@ -50,14 +59,12 @@ function StripTitle({
  *  and name, and a title would draw a second tooltip over that card.
  *
  *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
- *  one line with the item's mark and four 44 px controls: the issue's title gives up its width
- *  first, down to nothing, and then the key ends in an ellipsis, down to its first three
- *  characters and the ellipsis ("INF…"), which `StripTitle` keeps as the title's minimum before
- *  the mark gives way (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83).
- *  There the link carries its whole text as a native title, as INFRA-6757's architect decided
- *  (dispatch://INFRA-6757/comment/f20c9d77-1261-4b24-a9d5-a69069e5f815): a touch press opens no
- *  hover card, and a mouse or keyboard reader of a window below 768 px gets the card and the
- *  title both. */
+ *  one line with a question's urgency and four 44 px controls. The title wraps out of sight when
+ *  it cannot show a letter and an ellipsis. The key shortens to three characters and an ellipsis
+ *  ("INF…"), or stays whole if it has five characters or fewer. Where the strip still needs
+ *  room, the key can shorten to one character and an ellipsis.
+ *  There the link carries its whole text as a native title because a touch press opens no hover
+ *  card. A mouse or keyboard reader of a window below 768 px gets the card and the title both. */
 export function AskOwnerLink({
   askId,
   className = "",
@@ -81,7 +88,7 @@ export function AskOwnerLink({
     const { key, title } = issue;
     const link = (
       <Link
-        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${fitStrip ? "overflow-hidden " : ""}${className}`}
+        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
         data-inbox-owner={marker}
         title={fitStrip ? `${key} ${title}` : undefined}
         to={buildIssuePath(
@@ -89,13 +96,23 @@ export function AskOwnerLink({
         )}
         {...referenceTriggerProps({ key, kind: "issue" })}
       >
-        <span className={`shrink-0 font-semibold${fitStrip ? " max-w-full truncate" : ""}`}>
-          {key}
-        </span>
-        <TruncatedText>{title}</TruncatedText>
+        {fitStrip ? (
+          <span className={`${stripTextLine} min-w-0 grow gap-x-2`}>
+            <span className="max-w-full shrink-0 truncate font-semibold">{key}</span>
+            {title === "" ? null : <StripText>{title}</StripText>}
+          </span>
+        ) : (
+          <>
+            <span className="shrink-0 font-semibold">{key}</span>
+            <TruncatedText>{title}</TruncatedText>
+          </>
+        )}
       </Link>
     );
-    return fitStrip ? <StripTitle label={key}>{link}</StripTitle> : link;
+    // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
+    // 3 px and drop the number that names the item.
+    const floor = key.length <= 5 ? key : stripPrefix(key);
+    return fitStrip ? <StripTitle floor={floor}>{link}</StripTitle> : link;
   }
   const document = owner.document;
   // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
@@ -118,7 +135,7 @@ export function AskOwnerLink({
       <TruncatedText>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? <StripTitle label={label}>{link}</StripTitle> : link;
+  return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
 }
 
 /** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
@@ -143,7 +160,7 @@ export function InboxOwnerLink({
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle label={label} weight="font-normal">
+      <StripTitle floor={stripPrefix(label)} weight="font-normal">
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>

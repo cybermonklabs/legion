@@ -12,8 +12,10 @@ import (
 
 // instructionsCopies is the daemon's copy, under its state directory, of each instructions file
 // its configuration names: the deployment's own (`instructions`) and each declared arm's, the
-// `memory` block's among them. A launch's prompt ends with these copies (runtime.ComposePrompt),
-// never with the operator's files, which a pod cannot read.
+// `memory` block's among them, and of the prompt file of each role of `roles`. A launch's prompt
+// ends with the instructions' copies (runtime.ComposePrompt), and a launch of a role of `roles`
+// holds its prompt's copy among its role parts (prompts.Composer.ComposeStep), never the
+// operator's files, which a pod cannot read.
 //
 // Boot writes each copy from the file it read with its other refusals (writeInstructionsCopies),
 // and every launch reads each file again first (refresh), so an edit of one reaches the next
@@ -21,7 +23,8 @@ import (
 // the kubelet updates such a mount in place. A role already running keeps the prompt it launched
 // with, and an edit opens no update round, since no pod records the text (the Sandbox runtime's
 // drift reads none of it). The set of files is boot's: a file the configuration starts or stops
-// naming is a change of `legion.yaml`, which still needs a restart.
+// naming is a change of `legion.yaml`, which still needs a restart. A role's prompt file is logged
+// in the lines an instructions file is (refresh).
 type instructionsCopies struct {
 	log *slog.Logger
 	// mu holds one refresh at a time: launches build their specs at once, and each one compares
@@ -36,7 +39,8 @@ type instructionsCopy struct {
 	source string
 	// read is source read with boot's refusal of it, and write the copy replaced whole, so a
 	// launch composing its prompt beside a refresh reads the old copy or the new one, never half
-	// of one (config.WriteDeploymentInstructions, config.WriteVariantInstructions).
+	// of one (config.WriteDeploymentInstructions, config.WriteVariantInstructions,
+	// config.WriteRolePrompt).
 	read  func() ([]byte, error)
 	write func([]byte) error
 	// contents is what the copy holds, and failure the refusal last logged for this file: "" while
@@ -57,14 +61,15 @@ func readArmInstructions(experiment string, variant config.Variant) ([]byte, err
 	return config.ReadVariantInstructions(experiment, variant.Name, variant.InstructionsPath)
 }
 
-// writeInstructionsCopies writes the copy of each instructions file boot read (readBoot) before
-// the first pane opens, and returns the copies a launch refreshes with the path of the
-// deployment's own, "" when the configuration names none. The deployment's copy is
+// writeInstructionsCopies writes the copy of each instructions file and of each role's prompt file
+// boot read (readBoot) before the first pane opens, and returns the copies a launch refreshes with
+// the path of the deployment's own, "" when the configuration names none. The deployment's copy is
 // config.DeploymentInstructionsCopy; each arm's is under its
 // experiment's own directory, since two names may hold `-` and neither may hold `/`, and the
 // `memory` block's arm at the block's own `memory-instructions.md`
 // (config.VariantInstructionsFile, where a launch's arms read the copies back from:
-// experiment.Launch).
+// experiment.Launch); each role's is config.RolePromptCopy, where a launch of the role reads it
+// back from (specs.rolePromptPaths).
 func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logger) (*instructionsCopies, string, error) {
 	copies := &instructionsCopies{log: log}
 	keep := func(file instructionsCopy) error {
@@ -96,6 +101,22 @@ func writeInstructionsCopies(cfg config.Config, reads bootReads, log *slog.Logge
 			read:     func() ([]byte, error) { return readArmInstructions(experiment, variant) },
 			write: func(contents []byte) error {
 				return config.WriteVariantInstructions(contents, cfg.StateDir, cfg.Project, experiment, variant)
+			},
+		}); err != nil {
+			return nil, "", err
+		}
+	}
+	for _, prompt := range reads.rolePrompts {
+		role := prompt.role
+		if err := keep(instructionsCopy{
+			source:   role.PromptFile,
+			contents: []byte(prompt.words),
+			read: func() ([]byte, error) {
+				words, err := config.ReadRolePrompt(role)
+				return []byte(words), err
+			},
+			write: func(contents []byte) error {
+				return config.WriteRolePrompt(contents, cfg.StateDir, role.Name)
 			},
 		}); err != nil {
 			return nil, "", err

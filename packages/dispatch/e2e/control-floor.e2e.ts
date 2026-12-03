@@ -1,10 +1,10 @@
 /**
- * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse
- * (dispatch://INFRA-6757/spec#b-r-floor): with a mouse alone each control takes the size its own
- * classes give it, as at 1280 px. With touch the floor holds, and from 1280 px nothing changes.
+ * The 44 px floor of `styles.css` below 1280 px holds only where a pointer of the device is coarse.
+ * With a mouse alone each control takes the size its own classes give it, as at 1280 px.
+ * With touch the floor holds, and from 1280 px nothing changes.
  *
  * The size checks read a seeded issue's Conversation opened at `?issue_page=new`, the one view
- * that draws the outline and its Contents list. Below 1280 px they also read today's Inbox.
+ * that draws the outline and its Contents list. They also read today's Inbox.
  * The controls they read, with the size their own classes give them:
  *
  * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
@@ -13,7 +13,9 @@
  *   (`IssuePresets.tsx`): `pageMenuItem`, whose `md:min-h-0` leaves `py-[7px]` and `text-sm` at
  *   20 px, 34 px tall from 768 px;
  * - the owner link of a row of today's Inbox list, whose height at 1280 px is the one its classes
- *   give it, read there.
+ *   give it, read there;
+ * - with a mouse, the seeded question's answer box in the reading pane or reading view, whose
+ *   height at 1280 px is the one its classes give it, read there.
  *
  * The touch row reads the view row's menu items, not its one dialog, Keys. The dialog's controls
  * are already 44 px tall by their own `min-h-11`, so measuring them does not test the floor.
@@ -25,11 +27,11 @@
  * `:not([role="menu"] *):not([role="dialog"] *)`.
  */
 
-import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { createAsk, createIssue, createProject } from "./api";
-import { inboxRow } from "./inbox-pane";
+import { askCard, inboxRow } from "./inbox-pane";
 import {
   contentsPane,
   gotoIssue,
@@ -69,11 +71,6 @@ async function seedFloor(): Promise<FloorSeed> {
     { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" }
   );
   return { askId: ask.id, key: issue.key };
-}
-
-/** alice's context, with touch on or off: off is a desktop's mouse alone. */
-function aliceWith(browser: Browser, hasTouch: boolean): Promise<BrowserContext> {
-  return asUser(browser, "alice", { hasTouch });
 }
 
 /** The box of `control`, which must be drawn. */
@@ -116,13 +113,17 @@ async function inboxLink(page: Page, askId: string, width: number): Promise<Loca
   return inboxRow(page, askId).locator("a[data-inbox-owner]").first();
 }
 
-// SLOW(>=2s): an issue and a question seeded, and each control read at three widths.
+// SLOW(>=2s): seed an issue and a question, then read controls and open the question at three widths.
 test("with a mouse below 1280 px a control takes its 1280 px height", async ({ browser }) => {
   const seed = await seedFloor();
-  const context = await aliceWith(browser, false);
+  const context = await asUser(browser, "alice", { hasTouch: false });
   try {
     const page = await context.newPage();
     const atDesktop = await box(await inboxLink(page, seed.askId, 1280), "the Inbox link at 1280");
+    const answerAtDesktop = await box(
+      (await askCard(page, seed.askId)).locator("[data-ask-answer]"),
+      "the answer box at 1280"
+    );
     for (const width of [1024, 1100]) {
       const toggle = await box(
         await focusToggle(page, seed.key, width),
@@ -145,6 +146,14 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
         atDesktop.height,
         0
       );
+      const answer = await box(
+        (await askCard(page, seed.askId)).locator("[data-ask-answer]"),
+        `the answer box at ${width}`
+      );
+      expect(answer.height, `the answer box at ${width} px is not its 1280 px height`).toBeCloseTo(
+        answerAtDesktop.height,
+        0
+      );
     }
   } finally {
     await context.close();
@@ -155,7 +164,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
 test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
-  const context = await aliceWith(browser, true);
+  const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
     // Soft, so a run reports every control under the floor, the menu's items after the toggle.
@@ -188,10 +197,9 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   }
 });
 
-/** The heights at 1280 and 1440 px at the base, `7844ebbb` (`main` before this part), which the
- *  row below read there, with a mouse and with touch alike (builds Job `e2e-rows-9bjpk`): Focus
- *  branch's, then each of the seven toggles' of the view row's toolbar, in order, to a tenth of a
- *  pixel. */
+/** The heights these controls' own classes give them at 1280 and 1440 px, with a mouse and with
+ *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
+ *  a pixel. */
 const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
   1280: [24, 33, 33, 33, 33, 33, 33, 33],
   1440: [24, 33, 33, 33, 33, 33, 33, 33],
@@ -202,7 +210,7 @@ test("at 1280 px and above nothing changes", async ({ browser }) => {
   const seed = await seedFloor();
   for (const hasTouch of [false, true]) {
     const pointer = hasTouch ? "touch" : "a mouse";
-    const context = await aliceWith(browser, hasTouch);
+    const context = await asUser(browser, "alice", { hasTouch });
     try {
       const page = await context.newPage();
       for (const width of [1280, 1440] as const) {
@@ -238,7 +246,9 @@ function legacyWidth(condition: string): string {
   return condition.replace(/\(width\s*<=\s*(\d+px)\)/g, "(max-width: $1)");
 }
 
-const COARSE_FLOOR = "(max-width: 1279px) and (any-pointer: coarse)";
+// The stylesheet's `(width < 80rem) and (any-pointer: coarse)`, as the CSSOM serializes it
+// (`CSSMediaRule.conditionText`).
+const COARSE_FLOOR = "(not (min-width: 80rem)) and (any-pointer: coarse)";
 const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
 const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 
@@ -335,7 +345,7 @@ function mediaPath(media: readonly string[]): string {
 // SLOW(>=2s): seeds an issue and loads its page to read the built stylesheets.
 test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
   const seed = await seedFloor();
-  const context = await aliceWith(browser, false);
+  const context = await asUser(browser, "alice", { hasTouch: false });
   try {
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seed.key}?issue_page=new`);

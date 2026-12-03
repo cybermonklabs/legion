@@ -13,7 +13,8 @@ import {
 } from "react";
 
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/classes";
+import { canvasText, card } from "../../theme/shell-classes";
+import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { type InboxListRow, rowId } from "./list-row";
@@ -35,20 +36,16 @@ export interface PhoneMore {
   readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
-/** The open item's title on a phone's strip: the issue, document or session it belongs to, as
- *  the list's row names it, on one line that ends in an ellipsis. Its flex basis of 0 gives it
- *  only the room the strip leaves beside the mark, so it gives way first. An ask's title keeps,
- *  as its minimum, the width of its key's first three characters and an ellipsis in the key's
- *  own type ("INF…", `AskOwnerLink`'s `StripTitle`), and only then does the mark give way
- *  (dispatch://INFRA-6757/comment/d2a302b4-10de-4a13-b033-d65b36882f83). Beside a whole
- *  "Verification v12" a ten-character key has 42.4 px at 390 px, 12.4 px at 360 px and none at
- *  320 px (builds Job e2e-rows-99kzk), so the mark stays whole at 390 px and gives way below it.
- *  A thread's title draws no mark beside it, so it keeps `min-w-0`: its own text would otherwise
- *  be its minimum. */
+/** The phone strip's title shares one line with the question's urgency mark. An ask's title
+ *  has the key's first three characters and an ellipsis ("INF…") as its flex basis, or a key
+ *  of five characters or fewer whole ("TSK-4"; `AskOwnerLink`'s `StripTitle`). Only when the
+ *  strip cannot hold that does the key give way down to its first character and an ellipsis.
+ *  The whole text stays its accessible name and title. A thread's title keeps a zero basis and
+ *  `min-w-0`. */
 function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
   return (
     <div
-      className={`flex flex-1 items-center text-sm${row.kind === "thread" ? " min-w-0" : ""}`}
+      className={`flex items-center text-sm ${row.kind === "ask" ? "flex-auto" : "flex-1 min-w-0"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
@@ -74,7 +71,7 @@ function keepTypingInView(): KeyboardWrites {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const box = document.activeElement;
-        if (box instanceof HTMLTextAreaElement) box.scrollIntoView({ block: "nearest" });
+        if (box instanceof HTMLTextAreaElement) placeInView(box, { block: "nearest" });
       });
     },
   };
@@ -90,17 +87,19 @@ const SCROLL_SLACK = 4;
  * the whole height, scrolling in itself with its answer box, under one strip of 44 px that lies
  * over its top. In this order, which is also the order of the focus and of a screen reader:
  *
- * - **Strip**, one line that never wraps: Back, the item's title, the item's marks (`StripMark`:
- *   a question's urgency or an approval's state), Previous, Next, and **More**. The title shortens
- *   first, then the approval mark shortens if needed. The four buttons keep their
- *   width and show shapes rather than words (`phoneControl`). The strip slides away on scroll
- *   down and returns on scroll up or focus. It stays while More is open and shows for each new row.
+ * - **Strip**, one line that never wraps: Back, the item's title, which is the one element that
+ *   shortens, the item's marks (`StripMark`: a question's urgency), the previous and the next
+ *   item, and **More**. Each control is a shape and no word
+ *   (`phoneControl`). It slides away as the reader scrolls the item down and comes back as they
+ *   scroll up or as the focus enters it; it stays while More is open, and each row opens with it
+ *   in place.
  * - **More**: the pane head's controls (`PaneHead`), in a panel over the item under the strip. A
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
  *   is open. The Inbox shows it through `more` for a key that reaches one of its controls.
  * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
- *   card draws a short top (`AskCard`), so the item's words start right under the strip.
+ *   card draws a short top (`AskCard`), so the item's words start right under the strip. An
+ *   approval's state draws in the item, under its question, where it wraps (`ApprovalBody`).
  */
 export function PhoneReadingView({
   children,
@@ -122,8 +121,6 @@ export function PhoneReadingView({
   const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
-  // More is open for one row, and the strip hidden for one row: another row closes the one and
-  // shows the other.
   const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
   const menuOpen = menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
@@ -198,7 +195,7 @@ export function PhoneReadingView({
       ? undefined
       : () => {
           const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-          if (scroller !== null && scroller !== undefined) scroller.scrollTop = 0;
+          if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
           go();
         };
   const previous = step(steps.previous);
@@ -228,7 +225,7 @@ export function PhoneReadingView({
           <PhoneShape shape="back" />
         </button>
         <ReadingViewTitle row={row} />
-        <span className="flex min-w-0 items-center gap-1 empty:hidden" ref={setMark} />
+        <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
         <button
           aria-label="Previous item"
           className={phoneControl}

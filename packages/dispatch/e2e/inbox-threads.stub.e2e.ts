@@ -216,7 +216,7 @@ deletedRoot(
     // Below 1280 px with touch on, the title's link is an `inline-flex` touch target, so the
     // deleted line is a flex item of it, which the link's own ellipsis does not reach: the line
     // cuts itself. With a mouse the link keeps the display its own classes give it, and its own
-    // ellipsis cuts the line, drawn inline as its text (dispatch://INFRA-6757/spec#b-r-floor).
+    // ellipsis cuts the line, drawn inline as its text.
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto("/");
     const line = page.locator(`[data-inbox-row="${scene.row}"] a [data-post-deleted]`);

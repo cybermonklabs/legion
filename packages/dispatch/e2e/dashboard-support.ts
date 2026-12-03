@@ -4,7 +4,7 @@
  *  reads R8 names for its first load, told apart from the shell's own, and what the rows that
  *  press the phase track read before the press. */
 
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   type DashboardSeed,
   type HandoffPhase,

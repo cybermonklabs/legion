@@ -10,7 +10,7 @@ import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "../issue-page/page
 import { DASHBOARD_WORDS, PHASE_WORDS } from "../issue-page/page-words";
 import { offPageColours, splitToken, tokens } from "../issue-page/shared-controls-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { buildIssuePath } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
 import handoffsBody from "./fixtures/handoffs.json";
 import configuredFalse from "./fixtures/legion-issue/configured-false.json";
 import done from "./fixtures/legion-issue/done.json";

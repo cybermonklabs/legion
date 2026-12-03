@@ -76,10 +76,10 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Browser, expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, test } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, settledPageHeight, settledScrollTop } from "./frames";
 import {
   listedRequests,
   phoneShotRoutes,
@@ -168,26 +168,6 @@ function readVisualSeed(path: string): VisualSeed {
     );
   }
   return { ...seed, readMarks, seededAt };
-}
-
-/** Reads the page height after ten unchanged frames, or returns the last height at the bound.
- *  Like `settledScrollTop`, it gives a delayed frame 100 ms and stops after 200 frames. */
-function settledPageHeight(page: Page): Promise<number> {
-  return page.evaluate(async () => {
-    const needed = 10;
-    const root = document.documentElement;
-    let last = root.scrollHeight;
-    for (let still = 0, frames = 0; still < needed && frames < needed * 20; frames++) {
-      const drawn = Promise.withResolvers<void>();
-      requestAnimationFrame(() => drawn.resolve());
-      setTimeout(drawn.resolve, 100);
-      await drawn.promise;
-      const height = root.scrollHeight;
-      still = height === last ? still + 1 : 0;
-      last = height;
-    }
-    return last;
-  });
 }
 
 /** One row's work, which the desktop and the phone rows share: the project they run in is the
@@ -394,26 +374,22 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
 
       // Chromium's capture beyond the viewport lays the page out without touch emulation, so
       // the page drawn for it loses `(any-pointer: coarse)`: its 44 px floor, and each control
-      // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. Every phone row of CI
-      // run 46419021218 lost the floor in light and dark, while the live page kept it. So a touch
-      // row takes only shots that fit the viewport, which keep touch on, in one of two ways, and
-      // one measurement picks between them: after each resize, read the height once it has
-      // held for 10 frames. The issues table re-fits in a React render after the resize event.
-      // Two frames were too soon in CI run 46490090024: the light scheme read 2993, 4090,
-      // 4090 px and took one shot before the table grew again.
+      // that `(hover: none)` shows, such as an Inbox thread row's Dismiss. A touch row takes
+      // only shots that fit the viewport, which keep touch on, in one of two ways. One
+      // measurement picks between them: after each resize, read the height once it has held for
+      // 10 frames. The issues table re-fits in a React render after the resize event.
       //
       // - The page's height holds once the viewport takes it (read again after each resize, at
       //   most `TOUCH_HEIGHT_READS` times): one shot of the whole page at that height. Its cost is
       //   that a layout that reads the viewport's height draws at the grown height, as no phone
-      //   draws it: the review sheet fixed to the viewport's bottom stands at the page's foot
-      //   (CI run 46453779805's `issue-spec` row).
+      //   draws it: the review sheet fixed to the viewport's bottom stands at the page's foot.
       // - The page's height follows its viewport's and never holds: the issues table takes all
       //   the room the window leaves under its pager (`table-layout.ts`, `boxHeightNow`), so the
-      //   `priority` page stood 1,097 px taller than each viewport it was given (CI run
-      //   46453779805). Then the viewport stays the phone's, and the page is shot one screen at a
-      //   time down its height, the last screen aligned to its foot, each with a baseline of its
-      //   own, `<route>-<scheme>-<n>.png`. The page keeps the layout a phone gives it; a fixed or
-      //   sticky element draws again in each screen. At most `TOUCH_SCREENS` screens.
+      //   `priority` page stays taller than its viewport. The viewport stays the phone's, and the
+      //   page is shot one screen at a time down its height, the last screen aligned to its foot,
+      //   each with its own baseline, `<route>-<scheme>-<n>.png`. The page keeps the layout a
+      //   phone gives it; a fixed or sticky element draws again in each screen. At most
+      //   `TOUCH_SCREENS` screens.
       const heights: number[] = [];
       let held = false;
       try {

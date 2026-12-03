@@ -339,8 +339,6 @@ func changesRequestedSince(ctx context.Context, q Queryer, review model.Artifact
 	return requested, nil
 }
 
-// reviewedArtifact reads the document a review names as QueueReview takes it: its id, name and
-// issue.
 func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.Artifact, error) {
 	artifact := model.Artifact{ID: artifactID}
 	if err := q.QueryRow(ctx, `select name, issue_key from artifacts where id = $1`, artifactID).Scan(&artifact.Name, &artifact.IssueKey); err != nil {

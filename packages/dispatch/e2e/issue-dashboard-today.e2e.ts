@@ -54,7 +54,7 @@ import {
   checkStanding,
   namedCommit,
 } from "../web/src/features/issue-page/statement-rules";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import {
   getArtifact,
   getAsk,
@@ -705,6 +705,18 @@ test("the four tiles count what the reads hold and open their lists", async ({ p
       expect(linking(hrefs, id), `the ${name} list does not link ${id} once`).toHaveLength(1);
     }
     linked[tile] = hrefs;
+    if (tile === "questions") {
+      // Each open question is named by its own words, never by its citation, which reads the
+      // same for every question one asker asked.
+      const questions = new Map(
+        (await listIssueAsks(seed.key)).map((ask) => [ask.id, ask.question])
+      );
+      await expect
+        .poll(async () => (await links.allTextContents()).sort(), {
+          message: `the ${name} list does not name each ask by its question`,
+        })
+        .toEqual(ids.map((id) => questions.get(id)).sort());
+    }
   }
 
   // R6: the statement whose two checks passed at different commits. Its older check reads Passed

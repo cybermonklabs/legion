@@ -73,6 +73,7 @@ import { focusHolder } from "./focus";
 import { nextFrames, settledScrollTop } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { seedLegionDaemon } from "./legion-seed";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledValue } from "./settled";
@@ -1910,6 +1911,7 @@ test("the search bar keeps its narrowings, its groups, its count, its recent ite
   await expect(documentEditor(page)).toBeFocused();
   await page.keyboard.press("Control+k");
   await expect(scope).toHaveText(/Harbour notes/);
+  await expect(box).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(scope, "the Tab key").toHaveText(/The sextant sights the horizon/);
   await page.keyboard.press("Escape");
@@ -2317,6 +2319,7 @@ test("every table with no controls draws its rows in the shared markup and offer
   await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
   await setSignIns([
     {
+      approve: false,
       created_at: "2026-10-28T09:00:00Z",
       last_used_at: "2026-11-01T18:30:00Z",
       machine: "workstations@example-project.iam.gserviceaccount.com",
@@ -2459,8 +2462,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
     if (how === "typed" && browserName === "webkit") continue;
     await page.goto("/");
     // The Inbox heading can draw before KeymapProvider binds window keydown in its passive
-    // effect. In CI run 46528127093, WebKit pressed Control+k 17 ms after the heading drew and
-    // no Search dialog opened. This seed has no Inbox rows, so the empty state draws after the
+    // effect. This seed has no Inbox rows, so the empty state draws after the
     // Inbox queries finish. React runs the shell's pending passive effects before that later render.
     await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
     await page.keyboard.press("Control+k");
@@ -3500,7 +3502,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         if (request.method() !== "PATCH") return route.fallback();
         writing = true;
         answers.push({ response: await route.fetch(), route });
-        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-model.ts), so
+        // The action sends its writes together (`WRITES_IN_FLIGHT`, issues-table-limits.ts), so
         // the second answer is the last one.
         if (answers.length < taken.length) return;
         await context.setOffline(true);
@@ -3667,7 +3669,7 @@ test("the Delivery page's Filter panel draws no count beside a verdict before th
   // One route for the page's live socket, whose mode each load sets: open passes it through to
   // the server, held opens it and answers nothing, closed drops it as a network would.
   let mode: "open" | "held" | "closed" = "open";
-  await page.routeWebSocket(/\/ws\/live$/u, (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     if (mode === "open") socket.connectToServer();
     if (mode === "closed") void socket.close({ code: 1011, reason: "test network drop" });
   });
@@ -4069,7 +4071,7 @@ test("the Delivery page's session-groups editor draws no count from the previous
   // `holding` keeps each timeline subscribe the page sends, so the new window has no answer.
   let holding = false;
   const held: (() => void)[] = [];
-  await page.routeWebSocket(/\/ws\/live$/u, (socket) => {
+  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
     const server = socket.connectToServer();
     socket.onMessage((message) => {
       if (holding && timelineSubscribe(message)) {

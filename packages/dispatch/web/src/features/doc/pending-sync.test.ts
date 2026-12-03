@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 import * as Y from "yjs";
@@ -966,6 +967,67 @@ test("an edit typed in the editor is kept, and the editor's repair beside it is 
     expect(topElements(server)).toEqual(["paragraph", "future_block"]);
     expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed. Known text.");
   } finally {
+    await editor.destroy();
+    root.remove();
+  }
+});
+
+// The editor builds a document a batch of blocks at a time, and takes the reader's typing from its
+// first batch (`@legion/proof-editor`'s `progressive-build.ts`). An edit typed before the last
+// batch lands is a person's edit like any other: the browser keeps it until the server has it, so
+// a socket that drops it, or a page closed before it was sent, loses nothing a reload cannot send.
+test("an edit typed in a block the batches have built, before the last batch lands, is kept", async () => {
+  const server = new Y.Doc();
+  server.clientID = 100;
+  server.getXmlFragment("prosemirror").insert(
+    0,
+    Array.from({ length: 40 }, (_, index) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute("blockId", `block-${index}`);
+      paragraph.insert(0, [new Y.XmlText(`Paragraph ${index}.`)]);
+      return paragraph;
+    })
+  );
+  const { artifact, doc } = await scripted(artifactId(), Y.encodeStateAsUpdate(server));
+  const root = document.body.appendChild(document.createElement("div"));
+  const firstBatch = Promise.withResolvers<void>();
+  const lastBatches = Promise.withResolvers<void>();
+  let view: EditorView | undefined;
+  const building = createEditor(root, {
+    awareness: null,
+    beforeBuild: (constructed) => {
+      view = constructed;
+    },
+    // The build waits after its first batch until the row has typed, so the edit is made while
+    // most of the document is still to be built.
+    betweenBatches: async (batchesDone) => {
+      if (batchesDone === 1) {
+        firstBatch.resolve();
+        await lastBatches.promise;
+      }
+    },
+    blockSchema: compiledBlockSchema,
+    // This row reads the document the browser keeps, never its decision blocks.
+    onAskBlockHosts: () => {},
+    // No picture in this row's document, so nothing ever asks for a latest version.
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: doc,
+  });
+  try {
+    await firstBatch.promise;
+    if (view === undefined) throw new Error("the editor was never constructed");
+    view.dispatch(view.state.tr.insertText("Typed. ", 1));
+    expect(doc.getXmlFragment("prosemirror").toString()).toContain("Typed. Paragraph 0.");
+
+    await waitFor(async () => expect((await rowsOf(artifact)).length).toBeGreaterThan(0));
+    for (const row of await (await storeFor(artifact, -1)).restoreRows()) {
+      Y.applyUpdate(server, row.update);
+    }
+    expect(server.getXmlFragment("prosemirror").toString()).toContain("Typed. Paragraph 0.");
+  } finally {
+    lastBatches.resolve();
+    const editor = await building;
     await editor.destroy();
     root.remove();
   }

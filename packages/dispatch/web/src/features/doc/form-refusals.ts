@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
-import type { ArtifactApproval } from "../../api/types";
+import type { Artifact, ArtifactApproval, AskApproval, AskApprovalDocument } from "../../api/types";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the
@@ -50,7 +50,7 @@ export function requestRefusalKey(askId: string): string {
  *  (`requestRefusalKey`) while that request awaits an answer, or else the document's own. With no
  *  request open, `approval.ask_id` names the request of the latest review, which is answered, and
  *  a refusal kept under it would show on that request's completed card. */
-export function approvalRefusalKey(
+function approvalRefusalKey(
   approval: Pick<ArtifactApproval, "ask_id" | "state"> | undefined,
   artifactId: string
 ): string {
@@ -79,6 +79,38 @@ export function requestVersions(
       .join(",");
   }
   return single.version === undefined ? undefined : `${single.artifact_id}@${single.version}`;
+}
+
+/** The key and versions that the document's chip reads for a form refusal. */
+export function approvalRefusalRead(artifact: Artifact): {
+  readonly key: string;
+  readonly versions: string | undefined;
+} {
+  const { approval, id } = artifact;
+  return {
+    key: approvalRefusalKey(approval, id),
+    versions: requestVersions(approval?.documents, {
+      artifact_id: id,
+      version: approval?.latest_version,
+    }),
+  };
+}
+
+/** The documents an approval request covers, or its lead document when it lists none. */
+export function approvalDocuments(
+  approval: AskApproval | undefined
+): readonly AskApprovalDocument[] {
+  if (approval === undefined) return [];
+  const { documents } = approval;
+  if (documents !== null && documents !== undefined && documents.length > 0) return documents;
+  return [
+    {
+      artifact_id: approval.artifact_id,
+      name: approval.name,
+      requested_version: approval.requested_version,
+      version: approval.version,
+    },
+  ];
 }
 
 /** One press of Approve: the surface where the person pressed it (`useRefusalSurface`), when,
