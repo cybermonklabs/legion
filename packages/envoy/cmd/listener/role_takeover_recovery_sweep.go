@@ -68,7 +68,7 @@ func logTakeoverRecoveryBudget(cfg listenerDeliveryHandlerConfig, phase string, 
 	if cfg.logger == nil {
 		return
 	}
-	cfg.logger.LogEvent(slog.LevelDebug, "listener takeover recovery budget",
+	cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery budget",
 		slog.String("phase", phase),
 		slog.String("budget", fmt.Sprintf("%p", budget)),
 		slog.Int("used", budget.used()))
