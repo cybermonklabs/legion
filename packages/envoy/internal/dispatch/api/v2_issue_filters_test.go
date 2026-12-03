@@ -1,10 +1,13 @@
 package api
 
 import (
+	"cmp"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,15 +18,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // baseListIssuesV2PageSQL is the plain paged /api/v2 issue-list statement of main at 20f7ea15e309
@@ -753,12 +762,14 @@ func TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames(t *testing.T) {
 	})
 }
 
-// TestEachV2IssueFilterReadsOnlyItsOwnRows measures every statement sent by ancestor= and key=
-// requests (alone, per project, with priority=/advances=, and with ref=) over AccessTree and
-// Production on both custom and generic plans via EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). Every
-// scan of `issues` must belong to one of R1's allowed parts (starting set, parent chain, or page
-// item's own keyed reads) and stay within its row bound. Controls prove that the plain list's
-// `parent=` arm and a project-scanning text fail the same measurement.
+// TestEachV2IssueFilterReadsOnlyItsOwnRows measures every statement sent by ancestor=, key= and
+// changed_after= requests (alone, per project, with priority=/advances=, with ref= and with
+// route_status) over AccessTree, Production and the changed_after fixture (changedAfterFixture) on
+// both custom and generic plans via EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). Every scan of `issues`
+// must belong to one of R1's allowed parts (starting set, parent chain, or page item's own keyed
+// reads) and stay within its row bound; a changed_after statement examines at most 1,000 issues,
+// and a dense page of 50 at most 51 index entries. Controls prove that the plain list's `parent=`
+// arm and a project-scanning text fail the same measurement.
 //
 // Base verdict: fails at the base commit (filters are 400 QUERY_KEY_UNKNOWN).
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
@@ -892,7 +903,11 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 		}
 
 		// 6. key=A&ref=B with unrelated A and B: ref= reads B's row (1 row), intersection is empty,
-		// no other issue row read.
+		// no other issue row read. The row's one read is an index-only scan, so the table is vacuumed
+		// first: a heap fetch where the visibility map is behind would count B's row twice.
+		if _, err := database.Pool.Exec(ctx, `vacuum (analyze) issues`); err != nil {
+			t.Fatalf("vacuum issues: %v", err)
+		}
 		targetUnrelated := "/api/v2/issues?key=" + corpus.Root + "&ref=" + corpus.ChainTop
 		respUnrelated, repUnrelated := rig.measureRequest(t, get(targetUnrelated))
 		if p := decodeV2IssueListPage(t, respUnrelated); len(p.Items) != 0 {
@@ -1018,6 +1033,145 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("ChangedAfter", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+		if err != nil {
+			t.Fatalf("seed AccessTree: %v", err)
+		}
+		fixture := newChangedAfterFixture(t, database, corpus)
+		roster := &fakeRoster{}
+		roster.set("ses_changed_after_live", changedAfterLiveRole)
+		rig := newV2IssueScanRig(t, database, testServerOptions{
+			envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held(), settle: pastTheRun,
+		}, false)
+		rig.handler = underTheSharedWaitCounted(t, "a changed_after read", rig.handler)
+		measure := func(target string) (v2ChangedAfterTestPage, issueScanReport) {
+			t.Helper()
+			resp, rep := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, corpus.Owner))
+			return decodeChangedAfterPage(t, resp), rep
+		}
+
+		// limit=50 over 1,000 readable changes: at most 51 index entries, through
+		// issues_last_event_id, and with project= through issues_project_last_event_id.
+		cursor := fixture.maxEventID()
+		fixture.change(fixture.flat[:changedAfterBound]...)
+		for _, row := range []struct{ target, index string }{
+			{"/api/v2/issues?limit=50", "issues_last_event_id"},
+			{"/api/v2/issues?project=P02&limit=50", "issues_project_last_event_id"},
+			{"/api/v2/projects/P02/issues?limit=50", "issues_project_last_event_id"},
+		} {
+			page, rep := measure(fromCursor(row.target, cursor))
+			if len(page.Items) != 50 {
+				t.Fatalf("%s answered %d items, want a full page of 50", row.target, len(page.Items))
+			}
+			requireExaminedAtMost(t, row.target, rep, 51)
+			requireIndexEntriesAtMost(t, row.target, rep, row.index, 51)
+		}
+
+		// status=retro, a filter no index orders, over 1,500 changes: at most 1,000 examined.
+		cursor = fixture.maxEventID()
+		fixture.change(fixture.flat...)
+		_, rep := measure(fromCursor("/api/v2/issues?status=retro&limit=50", cursor))
+		requireExaminedAtMost(t, "status=retro", rep, changedAfterBound)
+		for _, kind := range []string{"custom", "generic"} {
+			if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
+				t.Errorf("status=retro (%s): a statement read %.0f index entries, want at most %d\n%s", kind, start, changedAfterBound, rep.summary())
+			}
+		}
+
+		// ancestor= of 1,500 changed descendants: at most 1,000 examined; beside them the subtree's
+		// rows and the page's own rows alone.
+		cursor = fixture.maxEventID()
+		fixture.change(fixture.descendants...)
+		_, rep = measure(fromCursor("/api/v2/issues?ancestor="+fixture.anchor+"&limit=50", cursor))
+		requireExaminedAtMost(t, "ancestor= of 1,500", rep, changedAfterBound)
+		for _, kind := range []string{"custom", "generic"} {
+			if start := rep.maxStatementRows(kind, issueScanStart); start > float64(len(fixture.descendants)+2) {
+				t.Errorf("ancestor= of 1,500 (%s): a statement read %.0f rows of the subtree, want at most %d and the anchor\n%s", kind, start, len(fixture.descendants), rep.summary())
+			}
+			if chain := rep.rowsByPart(kind)[issueScanChain]; chain > 0 {
+				t.Errorf("ancestor= of 1,500 (%s): read %.0f chain rows of issues, want none past the walk's own (the anchor is a root)\n%s", kind, chain, rep.summary())
+			}
+		}
+
+		// priority=1 and advances=<id>, each resolved through a parent by 1 of 1,500 changes: at
+		// most 1,000 examined, beside them the examined issues' chains alone.
+		for _, row := range []struct{ query, match string }{
+			{"priority=1", fixture.priorityChild},
+			{"advances=" + fixture.advancesPriority, fixture.advancesChild},
+		} {
+			cursor = fixture.maxEventID()
+			fixture.change(append(append(slices.Clone(fixture.flat[:1200]), row.match), fixture.flat[1200:1499]...)...)
+			_, rep = measure(fromCursor("/api/v2/issues?"+row.query+"&limit=50", cursor))
+			requireExaminedAtMost(t, row.query, rep, changedAfterBound)
+			for _, kind := range []string{"custom", "generic"} {
+				if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
+					t.Errorf("%s (%s): a statement read %.0f index entries, want at most %d\n%s", row.query, kind, start, changedAfterBound, rep.summary())
+				}
+			}
+		}
+
+		// key= of the one key behind 1,500 other changes: that key's row and its chain alone.
+		cursor = fixture.maxEventID()
+		fixture.change(fixture.flat...)
+		fixture.change(fixture.priorityChild)
+		_, rep = measure(fromCursor("/api/v2/issues?key="+fixture.priorityChild, cursor))
+		requireExaminedAtMost(t, "key= behind 1,500", rep, 1)
+		for _, kind := range []string{"custom", "generic"} {
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
+				t.Errorf("key= behind 1,500 (%s): a statement read %.0f rows of its key, %.0f issue rows in all, want the key's row and its chain alone\n%s", kind, start, read, rep.summary())
+			}
+		}
+
+		// key= of the parent of 99 changed children: those children for progress and no other row.
+		cursor = fixture.maxEventID()
+		fixture.change(fixture.children99...)
+		fixture.change(fixture.parentOf99)
+		_, rep = measure(fromCursor("/api/v2/issues?key="+fixture.parentOf99, cursor))
+		requireExaminedAtMost(t, "key= of the parent of 99", rep, 1)
+		for _, kind := range []string{"custom", "generic"} {
+			parts := rep.rowsByPart(kind)
+			if parts[issueScanPageItem] > float64(1+len(fixture.children99)) || rep.maxStatementRows(kind, issueScanStart) > 1 || parts[issueScanChain] > 1 {
+				t.Errorf("key= of the parent of 99 (%s): read %v, want the key's row, its 99 children for progress and no other issue row\n%s", kind, parts, rep.summary())
+			}
+		}
+
+		// route_status=no_holder over a changed parent whose route is live: the roster drops it, so
+		// no statement reads its children.
+		cursor = fixture.maxEventID()
+		fixture.change(fixture.routedParent)
+		page, rep := measure(fromCursor("/api/v2/issues?route_status=no_holder", cursor))
+		if len(page.Items) != 0 || !page.ChangedComplete {
+			t.Fatalf("route_status=no_holder over %s, whose route is live: %v changed_complete=%v, want no item and true", fixture.routedParent, page.keys(), page.ChangedComplete)
+		}
+		assertNoUnclassified(t, "route_status=no_holder", rep)
+		for _, kind := range []string{"custom", "generic"} {
+			if items := rep.rowsByPart(kind)[issueScanPageItem]; items > 0 {
+				t.Errorf("route_status=no_holder (%s): read %.0f rows for page items, want none: the dropped parent's children are not read\n%s", kind, items, rep.summary())
+			}
+		}
+
+		// changed_after=0&key=A&ref=B with A and B unrelated: ref='s resolution reads B's row, the
+		// read starts from the empty set the two share, and no other issue row is read. The rows
+		// above changed B many times, so the table is vacuumed first: the lookup is an index-only
+		// scan, which would otherwise visit each version of B's row.
+		if _, err := database.Pool.Exec(ctx, `vacuum (analyze) issues`); err != nil {
+			t.Fatalf("vacuum issues: %v", err)
+		}
+		page, rep = measure("/api/v2/issues?changed_after=0&key=" + fixture.flat[0] + "&ref=" + fixture.flat[1])
+		if len(page.Items) != 0 || !page.ChangedComplete {
+			t.Fatalf("changed_after=0&key=%s&ref=%s: %v changed_complete=%v, want no item and true", fixture.flat[0], fixture.flat[1], page.keys(), page.ChangedComplete)
+		}
+		assertNoUnclassified(t, "changed_after=0&key=A&ref=B", rep)
+		for _, kind := range []string{"custom", "generic"} {
+			if read := totalIssueRows(rep, kind); read > 1 {
+				t.Errorf("changed_after=0&key=A&ref=B (%s): read %.0f issue rows, want B's ref lookup alone\n%s", kind, read, rep.summary())
+			}
+		}
+	})
 }
 
 // TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead is the inventory test of the /api/v2
@@ -1084,6 +1238,10 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 	}
 	roster.set("ses_access_live", "access-live")
+	// The two routed and pinned issues change after the corpus's cursor, so every changed_after
+	// text has rows of both projects to answer.
+	changedCursor := corpus.ChangedAfter
+	(&changedAfterFixture{t: t, database: database}).change(paDesc, pbDesc)
 
 	// Reload oracle after fixture setup.
 	issues = loadStoredIssues(t, database)
@@ -1192,10 +1350,13 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	// Build the inventory table covering every text the /api/v2 builder writes.
 	keyPair := url.Values{"key": {paDesc, pbDesc}}.Encode()
 	type textRow struct {
-		name     string
-		target   string
-		pinned   bool
-		expected func(c accessCred) []storedIssueMeta
+		name   string
+		target string
+		pinned bool
+		// changedAfter reads target's changed_after pages from changedCursor, each from the page
+		// before's changed_through, and expected is in the order of last_event_id, then key.
+		changedAfter bool
+		expected     func(c accessCred) []storedIssueMeta
 	}
 	filterOracle := func(c accessCred, pred func(storedIssueMeta) bool) []storedIssueMeta {
 		var out []storedIssueMeta
@@ -1321,6 +1482,45 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 			},
 		},
 	}
+	isKeyPair := func(m storedIssueMeta) bool { return m.Key == paDesc || m.Key == pbDesc }
+	for _, set := range []struct {
+		prefix, query string
+		keep          func(storedIssueMeta) bool
+	}{
+		{"changed_after", "", func(storedIssueMeta) bool { return true }},
+		{"changed_after_project", "project=" + corpus.PublicProject, func(m storedIssueMeta) bool { return m.Project == corpus.PublicProject }},
+		{"key_changed_after", keyPair, isKeyPair},
+		{"ancestor_changed_after", "ancestor=" + corpus.Root, func(m storedIssueMeta) bool { return rootSub[m.Key] }},
+		{"ancestor_key_changed_after", "ancestor=" + corpus.Root + "&" + keyPair, func(m storedIssueMeta) bool { return rootSub[m.Key] && isKeyPair(m) }},
+	} {
+		// The examined text runs where a page did not fill, as each row's last page does.
+		for _, variant := range []struct {
+			suffix, query string
+			pinned, live  bool
+		}{
+			{"_paged", "", false, false},
+			{"_pinned_paged", "pinned=true", true, false},
+			{"_routes", "route_status=live", false, true},
+			{"_pinned_routes", "pinned=true&route_status=live", true, true},
+			{"_examined", "", false, false},
+		} {
+			target := withQuery("/api/v2/issues", "limit=250")
+			for _, query := range []string{set.query, variant.query} {
+				if query != "" {
+					target = withQuery(target, query)
+				}
+			}
+			inventory = append(inventory, textRow{
+				name: set.prefix + variant.suffix, target: target, pinned: variant.pinned, changedAfter: true,
+				expected: func(c accessCred) []storedIssueMeta {
+					return changedOracle(issues, changedCursor, math.MaxInt64, func(m storedIssueMeta) bool {
+						return (m.Project != corpus.PrivateProject || c.seesPB) && set.keep(m) &&
+							(!variant.pinned || isPinned(c, m)) && (!variant.live || isLiveRoute(m))
+					})
+				},
+			})
+		}
+	}
 
 	// Read every text the /api/v2 builder writes via reflection so the test compiles at base too.
 	builtTexts := map[string]string{}
@@ -1356,7 +1556,15 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						return
 					}
 					before := len(sent.Statements())
-					got, total := fetchAllV2IssuePages(t, cred.send, row.target, 250)
+					var got []v2IssueListTestItem
+					total := -1
+					if row.changedAfter {
+						got, _ = readChangedPages(t, func(target string) v2ChangedAfterTestPage {
+							return decodeChangedAfterPage(t, cred.send(target))
+						}, row.target, changedCursor)
+					} else {
+						got, total = fetchAllV2IssuePages(t, cred.send, row.target, 250)
+					}
 					if wantSQL != "" {
 						for _, st := range sent.Statements()[before:] {
 							if st.SQL == wantSQL {
@@ -1366,7 +1574,7 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 						}
 					}
 					want := row.expected(cred)
-					if total != len(want) || len(got) != len(want) {
+					if (!row.changedAfter && total != len(want)) || len(got) != len(want) {
 						t.Fatalf("%s as %s: got %d (total=%d), want %d", row.target, cred.name, len(got), total, len(want))
 					}
 					for i, item := range got {
@@ -1441,9 +1649,9 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 // with each new filter, refuse as_of= with 400 QUERY_KEY_UNKNOWN naming as_of, and refuse a
 // read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
 //
-// Base verdict: fails at the base commit (ancestor= and key= are themselves unknown query keys,
-// so a request carrying ancestor=&as_of= or key=&as_of= can refuse ancestor before as_of, and a
-// cut token on ancestor=/key= fails or lacks the filters).
+// Base verdict: fails at the base commit (ancestor=, key= and changed_after= are themselves unknown
+// query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of, and a cut
+// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut).
 func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1474,6 +1682,9 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 		{"ancestor", "ancestor=" + corpus.Root},
 		{"key", "key=" + corpus.Root},
 		{"ancestor+key", "ancestor=" + corpus.Root + "&key=" + corpus.VisibleChild},
+		{"changed_after", "changed_after=0"},
+		{"changed_after+key", "changed_after=0&key=" + corpus.Root},
+		{"changed_after+ancestor", "ancestor=" + corpus.Root + "&changed_after=0"},
 	}
 
 	for _, route := range routes {
@@ -1506,4 +1717,1110 @@ func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 			})
 		}
 	}
+}
+
+// v2ChangedAfterTestPage decodes one changed_after page of the /api/v2 issue list: its items, a
+// total that is null, and the two cursor members beside items.
+type v2ChangedAfterTestPage struct {
+	Items           []v2IssueListTestItem `json:"items"`
+	Total           *int                  `json:"total"`
+	Limit           int                   `json:"limit"`
+	Offset          int                   `json:"offset"`
+	ChangedThrough  int64                 `json:"changed_through"`
+	ChangedComplete bool                  `json:"changed_complete"`
+}
+
+// keys are the page's item keys in its order.
+func (p v2ChangedAfterTestPage) keys() []string {
+	keys := make([]string, len(p.Items))
+	for i, item := range p.Items {
+		keys[i] = item.Key
+	}
+	return keys
+}
+
+// compareChanged orders two items of a changed_after page: by last_event_id, then by key.
+func compareChanged(a, b v2IssueListTestItem) int {
+	if c := cmp.Compare(*a.LastEventID, *b.LastEventID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
+// decodeChangedAfterPage decodes resp as a changed_after page and fails unless it answered 200
+// with changed_through and changed_complete, a total that is null, and items each carrying its
+// last_event_id, in the order of last_event_id, then key.
+func decodeChangedAfterPage(t *testing.T, resp *httptest.ResponseRecorder) v2ChangedAfterTestPage {
+	t.Helper()
+	if resp.Code != http.StatusOK {
+		t.Fatalf("changed_after page: status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(resp.Body.Bytes(), &members); err != nil {
+		t.Fatalf("decode changed_after page: %v body=%s", err, resp.Body.String())
+	}
+	for _, member := range []string{"changed_through", "changed_complete", "total"} {
+		if _, ok := members[member]; !ok {
+			t.Fatalf("changed_after page omits %s: %s", member, resp.Body.String())
+		}
+	}
+	if string(members["total"]) != "null" {
+		t.Fatalf("changed_after page total=%s, want null: %s", members["total"], resp.Body.String())
+	}
+	decodeV2IssueListPage(t, resp)
+	page := decodeBody[v2ChangedAfterTestPage](t, resp)
+	for i, item := range page.Items {
+		if item.LastEventID == nil {
+			t.Fatalf("changed_after item %s has last_event_id null: %s", item.Key, resp.Body.String())
+		}
+		if i > 0 && compareChanged(page.Items[i-1], item) >= 0 {
+			t.Fatalf("changed_after item %s (%d) follows %s (%d): not in the order of last_event_id, then key",
+				item.Key, *item.LastEventID, page.Items[i-1].Key, *page.Items[i-1].LastEventID)
+		}
+	}
+	return page
+}
+
+// withQuery is target with query added to its query string.
+func withQuery(target, query string) string {
+	if strings.Contains(target, "?") {
+		return target + "&" + query
+	}
+	return target + "?" + query
+}
+
+// fromCursor is target read with changed_after=cursor.
+func fromCursor(target string, cursor int64) string {
+	return withQuery(target, "changed_after="+strconv.FormatInt(cursor, 10))
+}
+
+// maxChangedPages bounds how many pages readChangedPages reads before it fails.
+const maxChangedPages = 60
+
+// readChangedPages reads target's changed_after pages from cursor, each from the changed_through of
+// the page before, until one answers changed_complete, and answers every item joined and every
+// page. It fails on an item answered twice, on an item at or below the cursor its page was read
+// from, on a page that did not move a cursor it left incomplete, and past maxChangedPages pages.
+func readChangedPages(t *testing.T, read func(target string) v2ChangedAfterTestPage, target string, cursor int64) ([]v2IssueListTestItem, []v2ChangedAfterTestPage) {
+	t.Helper()
+	var items []v2IssueListTestItem
+	var pages []v2ChangedAfterTestPage
+	seen := map[string]bool{}
+	for len(pages) < maxChangedPages {
+		page := read(fromCursor(target, cursor))
+		pages = append(pages, page)
+		for _, item := range page.Items {
+			if *item.LastEventID <= cursor {
+				t.Fatalf("%s from changed_after=%d answered %s at last_event_id %d, not after the cursor", target, cursor, item.Key, *item.LastEventID)
+			}
+			if seen[item.Key] {
+				t.Fatalf("%s answered %s twice across its pages", target, item.Key)
+			}
+			seen[item.Key] = true
+			items = append(items, item)
+		}
+		if page.ChangedComplete {
+			return items, pages
+		}
+		if page.ChangedThrough <= cursor {
+			t.Fatalf("%s from changed_after=%d answered changed_through %d and changed_complete false: the cursor did not move", target, cursor, page.ChangedThrough)
+		}
+		cursor = page.ChangedThrough
+	}
+	t.Fatalf("%s read %d changed_after pages and none answered changed_complete", target, len(pages))
+	return nil, nil
+}
+
+// changedOracle is every issue of issues whose newest event (max(events.id), read from the log
+// apart from issues.last_event_id) is above cursor and not above horizon, and that keep accepts
+// (every one where keep is nil), in the order of that id, then key.
+func changedOracle(issues map[string]storedIssueMeta, cursor, horizon int64, keep func(storedIssueMeta) bool) []storedIssueMeta {
+	var want []storedIssueMeta
+	for _, m := range issues {
+		if m.LastEventID == nil || *m.LastEventID <= cursor || *m.LastEventID > horizon {
+			continue
+		}
+		if keep != nil && !keep(m) {
+			continue
+		}
+		want = append(want, m)
+	}
+	slices.SortFunc(want, func(a, b storedIssueMeta) int {
+		if c := cmp.Compare(*a.LastEventID, *b.LastEventID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	return want
+}
+
+// requireChangedItems fails unless got holds exactly want's issues, in want's order, each with the
+// oracle's last_event_id.
+func requireChangedItems(t *testing.T, label string, got []v2IssueListTestItem, want []storedIssueMeta) {
+	t.Helper()
+	if len(got) != len(want) {
+		gotKeys := make([]string, len(got))
+		for i, item := range got {
+			gotKeys[i] = item.Key
+		}
+		wantKeys := make([]string, len(want))
+		for i, m := range want {
+			wantKeys[i] = m.Key
+		}
+		t.Fatalf("%s: answered %d issues, want %d\ngot  %v\nwant %v", label, len(got), len(want), gotKeys, wantKeys)
+	}
+	for i, item := range got {
+		if item.Key != want[i].Key || *item.LastEventID != *want[i].LastEventID {
+			t.Fatalf("%s: item[%d] = %s at %d, want %s at %d", label, i, item.Key, *item.LastEventID, want[i].Key, *want[i].LastEventID)
+		}
+	}
+}
+
+// underTheSharedWaitCounted is underTheSharedWait (references_test.go) keeping the request's
+// countedRead mark, so a read measured through v2IssueScanRig.measureRequest of a server on a held
+// clock waits for the horizon under the shared wait and has its statements traced still.
+func underTheSharedWaitCounted(t *testing.T, what string, handler http.Handler) http.Handler {
+	ctx := testwait.Context(t)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestContext := ctx
+		if mark := r.Context().Value(countedRead{}); mark != nil {
+			requestContext = context.WithValue(ctx, countedRead{}, mark)
+		}
+		handler.ServeHTTP(w, r.WithContext(requestContext))
+		if ctx.Err() != nil {
+			t.Errorf("%s: the read still waited for the horizon at the shared wait's give-up (%v)", what, ctx.Err())
+		}
+	})
+}
+
+// requireExaminedAtMost fails unless every statement of rep that examined through changed_candidates
+// examined at most bound issues, under both plans, and rep holds no scan of issues outside R1's
+// parts.
+func requireExaminedAtMost(t *testing.T, label string, rep issueScanReport, bound float64) {
+	t.Helper()
+	if bad := rep.unclassified(); len(bad) > 0 {
+		t.Errorf("%s has %d unclassified scans of issues:\n%s\noutlines:\n%s", label, len(bad), rep.summary(), strings.Join(rep.Outlines, "\n"))
+	}
+	examined, ok := rep.maxExamined()
+	if !ok {
+		t.Errorf("%s: no statement examined issues through changed_candidates\n%s", label, strings.Join(rep.Outlines, "\n"))
+		return
+	}
+	if examined > bound {
+		t.Errorf("%s: a statement examined %.0f issues, want at most %.0f\n%s", label, examined, bound, strings.Join(rep.Outlines, "\n"))
+	}
+}
+
+// requireIndexEntriesAtMost fails unless, under each plan, rep's statements scan the starting set
+// through index alone and read at most bound of its entries.
+func requireIndexEntriesAtMost(t *testing.T, label string, rep issueScanReport, index string, bound float64) {
+	t.Helper()
+	for kind, scans := range map[string][]issueScanRecord{"custom": rep.Custom, "generic": rep.Generic} {
+		read, through := 0.0, 0
+		for _, s := range scans {
+			if s.Part != issueScanStart {
+				continue
+			}
+			if s.Node.Index != index {
+				t.Errorf("%s (%s): the starting set is scanned through %q, want %s\n%s", label, kind, s.Node.Index, index, rep.summary())
+				continue
+			}
+			read += s.RowsRead
+			through++
+		}
+		if through == 0 {
+			t.Errorf("%s (%s): no scan of %s\n%s", label, kind, index, rep.summary())
+		}
+		if read > bound {
+			t.Errorf("%s (%s): read %.0f entries of %s, want at most %.0f\n%s", label, kind, read, index, bound, rep.summary())
+		}
+	}
+}
+
+// totalIssueRows sums every scan of issues under planKind, whatever part it fits.
+func totalIssueRows(rep issueScanReport, planKind string) float64 {
+	total := 0.0
+	for _, rows := range rep.rowsByPart(planKind) {
+		total += rows
+	}
+	return total
+}
+
+// builtV2IssueListTexts reads every text the /api/v2 builder writes, by its inventory name, from
+// served (server.V2IssueListTexts), through reflection, so the test compiles at the base too,
+// where the builder does not exist and the map is empty.
+func builtV2IssueListTexts(served any) map[string]string {
+	if method := reflect.ValueOf(served).MethodByName("V2IssueListTexts"); method.IsValid() {
+		return method.Call(nil)[0].Interface().(map[string]string)
+	}
+	return map[string]string{}
+}
+
+// changedStatement is the one statement of rep whose text is texts' text named name.
+func changedStatement(t *testing.T, rep issueScanReport, texts map[string]string, name string) speedStatement {
+	t.Helper()
+	text, ok := texts[name]
+	if !ok {
+		t.Fatalf("the /api/v2 builder writes no text %q", name)
+	}
+	for _, statement := range rep.Statements {
+		if statement.sql == text {
+			return statement
+		}
+	}
+	t.Fatalf("the request sent no %s statement", name)
+	return speedStatement{}
+}
+
+// changedAfterBound is the most issues one changed_after read examines: the spec's 1,000 (spec
+// v11's rule), which the tests hold the server to as the spec states it.
+const changedAfterBound = 1000
+
+// changedAfterLiveRole is the role the changed_after tests route issues to, which their fake
+// listener's roster holds, so those routes are live.
+const changedAfterLiveRole = "changed-after-live"
+
+// changedAfterFixture is what the changed_after tests write beside AccessTree, by SQL as the seed
+// writes its rows (issuelistseed), and each row's changes after a cursor of its own (change). None
+// of its issues has an event until a row changes it.
+type changedAfterFixture struct {
+	t        *testing.T
+	database *store.Store
+	// flat are 1,500 open issues of P02 with no parent, priority, route or relation, the changes
+	// another issue's change hides behind; retro, the 1,201st, stands in retro and the rest in todo.
+	flat  []string
+	retro string
+	// anchor is the root of P03's tree: 30 children with 49 children each, the 1,500 descendants.
+	anchor      string
+	descendants []string
+	// priorityChild, of P04, has no priority of its own and sits under priorityParent, of priority 1.
+	priorityParent, priorityChild string
+	// advancesChild is the AccessTree issue that inherits advancesPriority from its parent, the
+	// tree root's first child, which states it.
+	advancesChild, advancesPriority string
+	// parentOf99, of P05, has 99 children.
+	parentOf99 string
+	children99 []string
+	// referenced is the P06 issue ghRef, a GitHub reference, links.
+	referenced, ghRef string
+	// live is a P06 issue routed to changedAfterLiveRole, and routedParent another, with five
+	// children of its own.
+	live, routedParent string
+	routedChildren     []string
+	// hidden are 1,000 issues of the private project.
+	hidden []string
+}
+
+// fixtureIssue is one issue changedAfterFixture writes.
+type fixtureIssue struct {
+	key, project, status string
+	number               int
+	parent, route        *string
+	priority             *int16
+}
+
+// newChangedAfterFixture writes the fixture's projects and issues over a database AccessTree is
+// seeded on, and analyzes it.
+func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelistseed.Corpus) *changedAfterFixture {
+	t.Helper()
+	ctx := t.Context()
+	f := &changedAfterFixture{t: t, database: database, ghRef: "example-org/example-repo#4243"}
+	var rows []fixtureIssue
+	add := func(project string, number int, status, parent, route string, priority *int16) string {
+		row := fixtureIssue{key: fmt.Sprintf("%s-%d", project, number), project: project, status: status, number: number, priority: priority}
+		if parent != "" {
+			row.parent = &parent
+		}
+		if route != "" {
+			row.route = &route
+		}
+		rows = append(rows, row)
+		return row.key
+	}
+	for n := 1; n <= 1500; n++ {
+		status := "todo"
+		if n == 1201 {
+			status = "retro"
+		}
+		f.flat = append(f.flat, add("P02", n, status, "", "", nil))
+	}
+	f.retro = f.flat[1200]
+	f.anchor = add("P03", 1, "todo", "", "", nil)
+	number := 1
+	for range 30 {
+		number++
+		child := add("P03", number, "todo", f.anchor, "", nil)
+		f.descendants = append(f.descendants, child)
+		for range 49 {
+			number++
+			f.descendants = append(f.descendants, add("P03", number, "todo", child, "", nil))
+		}
+	}
+	one := int16(1)
+	f.priorityParent = add("P04", 1, "todo", "", "", &one)
+	f.priorityChild = add("P04", 2, "todo", f.priorityParent, "", nil)
+	f.parentOf99 = add("P05", 1, "todo", "", "", nil)
+	for n := 2; n <= 100; n++ {
+		f.children99 = append(f.children99, add("P05", n, "todo", f.parentOf99, "", nil))
+	}
+	route := "role:" + changedAfterLiveRole
+	f.referenced = add("P06", 1, "todo", "", "", nil)
+	f.live = add("P06", 2, "todo", "", route, nil)
+	f.routedParent = add("P06", 3, "todo", "", route, nil)
+	for n := 4; n <= 8; n++ {
+		f.routedChildren = append(f.routedChildren, add("P06", n, "todo", f.routedParent, "", nil))
+	}
+	for n := 100001; n <= 101000; n++ {
+		f.hidden = append(f.hidden, add(corpus.PrivateProject, n, "todo", "", "", nil))
+	}
+
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, next_number)
+		select key, 'Changed-after fixture ' || key, 'person-0', 2000 from unnest($1::text[]) as p(key)
+	`, []string{"P02", "P03", "P04", "P05", "P06"}); err != nil {
+		t.Fatalf("write the fixture's projects: %v", err)
+	}
+	keys, projects, statuses := make([]string, len(rows)), make([]string, len(rows)), make([]string, len(rows))
+	numbers := make([]int32, len(rows))
+	parents, routes := make([]*string, len(rows)), make([]*string, len(rows))
+	priorities := make([]*int16, len(rows))
+	for i, row := range rows {
+		keys[i], projects[i], statuses[i], numbers[i] = row.key, row.project, row.status, int32(row.number)
+		parents[i], routes[i], priorities[i] = row.parent, row.route, row.priority
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, parent_key, route, priority, created_by, rank)
+		select u.key, u.project, u.number, 'Changed-after fixture issue ' || u.key, u.status, u.parent, u.route, u.priority,
+		       '{"kind":"user","id":"person-0"}'::jsonb, lpad(u.number::text, 8, '0')
+		from unnest($1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[], $7::smallint[])
+		     as u(key, project, number, status, parent, route, priority)
+	`, keys, projects, numbers, statuses, parents, routes, priorities); err != nil {
+		t.Fatalf("write the fixture's issues: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/example-org/example-repo/issues/4243', 'github_issue')
+	`, f.referenced); err != nil {
+		t.Fatalf("link %s to %s: %v", f.referenced, f.ghRef, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		select c.key from issues c
+		where c.parent_key = (select key from issues where parent_key = $1 order by number limit 1)
+		  and c.project_key = $2
+		order by c.number limit 1
+	`, corpus.Root, corpus.PublicProject).Scan(&f.advancesChild); err != nil {
+		t.Fatalf("read the child of the first child of %s: %v", corpus.Root, err)
+	}
+	f.advancesPriority = "access-01"
+	if !slices.ContainsFunc(corpus.Priorities, func(p issuelistseed.PriorityList) bool { return p.ID == f.advancesPriority }) {
+		t.Fatalf("AccessTree holds no priority %s: %+v", f.advancesPriority, corpus.Priorities)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
+		t.Fatalf("analyze the fixture: %v", err)
+	}
+	return f
+}
+
+// maxEventID is the newest event id of the fixture's database.
+func (f *changedAfterFixture) maxEventID() int64 {
+	f.t.Helper()
+	var id int64
+	if err := f.database.Pool.QueryRow(f.t.Context(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+		f.t.Fatalf("read the newest event id: %v", err)
+	}
+	return id
+}
+
+// change appends one event to each of keys, in that order, in one statement of a transaction that
+// takes its transaction id first, as events.Broker.Append's does (the horizon's writer invariant,
+// TestOnlyTheBrokerInsertsEvents), so the events' ids rise in keys' order; each issue's last_seq
+// moves with its event's seq. It answers each event's id by its issue.
+func (f *changedAfterFixture) change(keys ...string) map[string]int64 {
+	f.t.Helper()
+	ctx := f.t.Context()
+	tx, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		f.t.Fatalf("begin the changes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		f.t.Fatalf("take the changes' transaction id: %v", err)
+	}
+	rows, err := tx.Query(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select k.key, i.last_seq + 1, 'issue.updated', '{"kind":"user","id":"person-0"}'::jsonb, '{}'::jsonb, false
+		from unnest($1::text[]) with ordinality as k(key, ord)
+		join issues i on i.key = k.key
+		order by k.ord
+		returning issue_key, id
+	`, keys)
+	if err != nil {
+		f.t.Fatalf("append the changes: %v", err)
+	}
+	ids := make(map[string]int64, len(keys))
+	for rows.Next() {
+		var key string
+		var id int64
+		if err := rows.Scan(&key, &id); err != nil {
+			f.t.Fatalf("scan a change: %v", err)
+		}
+		ids[key] = id
+	}
+	if err := rows.Err(); err != nil {
+		f.t.Fatalf("append the changes: %v", err)
+	}
+	if len(ids) != len(keys) {
+		f.t.Fatalf("appended %d changes for %d keys", len(ids), len(keys))
+	}
+	if _, err := tx.Exec(ctx, `update issues set last_seq = last_seq + 1 where key = any($1::text[])`, keys); err != nil {
+		f.t.Fatalf("move the changed issues' last_seq: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		f.t.Fatalf("commit the changes: %v", err)
+	}
+	for i := 1; i < len(keys); i++ {
+		if ids[keys[i]] <= ids[keys[i-1]] {
+			f.t.Fatalf("change of %s drew id %d after %s's %d: the ids do not rise in the order of the keys", keys[i], ids[keys[i]], keys[i-1], ids[keys[i-1]])
+		}
+	}
+	return ids
+}
+
+// changeOutOfOrder appends one event on first through broker in a transaction it holds open (the
+// lower id, low), then one on second in a transaction it commits (high), so the higher id commits
+// first; end commits the first transaction where commit says so and rolls it back otherwise.
+func changeOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker, first, second string) (low, high int64, end func(commit bool)) {
+	t.Helper()
+	ctx := t.Context()
+	open, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lower id's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = open.Rollback(context.Background()) })
+	appendOn := func(tx pgx.Tx, key string) int64 {
+		t.Helper()
+		event, err := broker.Append(ctx, tx, model.Event{
+			IssueKey: new(key), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "person-0"}, Payload: map[string]any{},
+		})
+		if err != nil {
+			t.Fatalf("append on %s: %v", key, err)
+		}
+		return event.ID
+	}
+	low = appendOn(open, first)
+	committed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the higher id's transaction: %v", err)
+	}
+	defer func() { _ = committed.Rollback(context.Background()) }()
+	high = appendOn(committed, second)
+	if err := committed.Commit(ctx); err != nil {
+		t.Fatalf("commit the higher id: %v", err)
+	}
+	if high <= low {
+		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so the row proves nothing", low, high)
+	}
+	return low, high, func(commit bool) {
+		t.Helper()
+		if !commit {
+			if err := open.Rollback(ctx); err != nil {
+				t.Fatalf("roll back the lower id: %v", err)
+			}
+			return
+		}
+		if err := open.Commit(ctx); err != nil {
+			t.Fatalf("commit the lower id: %v", err)
+		}
+	}
+}
+
+// cutChangedAfterRead sends the changed_after read target to handler, whose server runs on fake,
+// and answers it once the read has waited out referencesSinceWait on fake, as cutSinceRead does for
+// a since read (references_test.go): once the read has armed its wait for the horizon
+// (sinceHorizon), due referencesSinceWait past fake's present, the test moves fake to that
+// deadline, and the read answers at the horizon it then finds (Horizon.Safe). A read that answers
+// before the move did not wait for the horizon, which fails the test.
+func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handler, target, what string) v2ChangedAfterTestPage {
+	t.Helper()
+	due := fake.Now().Add(referencesSinceWait)
+	answered := startRead(t, handler, target)
+	answeredEarly := func() {
+		select {
+		case early := <-answered:
+			t.Fatalf("%s answered (status=%d body=%s) before the server's clock reached the end of its wait for the horizon, %s: it did not wait for the horizon",
+				what, early.Code, early.Body.String(), due)
+		default:
+		}
+	}
+	testwait.Until(t, fmt.Sprintf("%s to arm its wait for the horizon on the server's clock, due at %s", what, due), func() ([]time.Time, bool) {
+		answeredEarly()
+		armed := fake.Armed()
+		return armed, slices.ContainsFunc(armed, due.Equal)
+	})
+	answeredEarly()
+	fake.Set(due)
+	return decodeChangedAfterPage(t, testwait.Receive(t, what+", once the server's clock reached the end of its wait for the horizon", answered))
+}
+
+// TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor holds changed_after= on both
+// /api/v2 issue-list routes to the cursor's contract (spec v8 to v11) over AccessTree and the
+// changed_after fixture (changedAfterFixture), one row after another, each with its own cursor:
+// the exact set and order, total null and last_event_id on each item, a read from changed_through,
+// an issue changed twice, changed_after=0, pages that fill and reads that examine every issue up to
+// the horizon, the sparse status=retro read over 1,500 changes, hidden issues among the 1,000,
+// ancestor=, inherited priority= and advances=, key= and ref= behind 1,500 changes, a dense page, a
+// parent of 99 children, a cursor above the horizon, route_status=live past the first 1,000, the
+// offset and the cursor's refusals, child.added, a task-progress reconciliation, and the horizon
+// held by a lower event id open while a higher one commits, then committed or rolled back. Reads
+// whose rows the rule bounds are replayed under EXPLAIN (v2IssueScanRig). The negative controls: a
+// text with no limit of 1,000 examines all 1,500 changes of the sparse row, the project-wide
+// priority terms read every issue of the project, and a scan of every issue's changes in order for
+// key= reads the 1,500 other changes; the count names each.
+//
+// Base verdict: fails at the base commit (changed_after is 400 QUERY_KEY_UNKNOWN, and no item
+// carries last_event_id).
+func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	roster := &fakeRoster{}
+	listenerURL := newFakeListenerServer(t, roster)
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree: %v", err)
+	}
+	fixture := newChangedAfterFixture(t, database, corpus)
+	roster.set("ses_changed_after_live", changedAfterLiveRole)
+
+	sent := &storetest.SentStatements{}
+	trace := &speedTrace{}
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
+		store: storetest.SentStore(t, database, sent), tracer: trace,
+		envoyURL: listenerURL, clock: clocktest.Held(), settle: pastTheRun,
+	})
+	served.rosters.ttl, served.rosters.silenceTTL = 0, 0
+	rig := &v2IssueScanRig{database: database, handler: underTheSharedWaitCounted(t, "a changed_after read", handler), sent: sent, trace: trace}
+	owner, outsider, member := corpus.Owner, corpus.Outsider, corpus.Member
+
+	read := func(t *testing.T, login, target string) v2ChangedAfterTestPage {
+		t.Helper()
+		resp := httptest.NewRecorder()
+		rig.handler.ServeHTTP(resp, newDispatchRequest(t, http.MethodGet, target, nil, login))
+		return decodeChangedAfterPage(t, resp)
+	}
+	readAs := func(t *testing.T, login string) func(string) v2ChangedAfterTestPage {
+		return func(target string) v2ChangedAfterTestPage { return read(t, login, target) }
+	}
+	measured := func(t *testing.T, login, target string) (v2ChangedAfterTestPage, issueScanReport) {
+		t.Helper()
+		resp, rep := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, login))
+		return decodeChangedAfterPage(t, resp), rep
+	}
+	visibleTo := func(login string) func(storedIssueMeta) bool {
+		return func(m storedIssueMeta) bool { return login != outsider || m.Project != corpus.PrivateProject }
+	}
+
+	t.Run("the exact set and order, pages that fill and reads that examine every issue up to the horizon", func(t *testing.T) {
+		issues := loadStoredIssues(t, database)
+		var pa []string
+		for _, key := range corpus.Keys {
+			if issues[key].Project == corpus.PublicProject && len(pa) < 10 {
+				pa = append(pa, key)
+			}
+		}
+		cursor := fixture.maxEventID()
+		// The P02 issues change in the reverse of their keys' order, the PA ones between them.
+		var order []string
+		for i := 29; i >= 0; i-- {
+			order = append(order, fixture.flat[i])
+			if i%3 == 0 {
+				order = append(order, pa[i/3])
+			}
+		}
+		fixture.change(order...)
+		twice := []string{fixture.flat[25], fixture.flat[3], pa[2], fixture.flat[17]}
+		second := fixture.change(twice...)
+		horizon := fixture.maxEventID()
+		issues = loadStoredIssues(t, database)
+		all := changedOracle(issues, cursor, horizon, nil)
+		if len(all) != 40 {
+			t.Fatalf("the row changed %d issues, want 40", len(all))
+		}
+
+		page := read(t, owner, fromCursor("/api/v2/issues?limit=250", cursor))
+		requireChangedItems(t, "one page of 250", page.Items, all)
+		if !page.ChangedComplete || page.ChangedThrough != horizon {
+			t.Fatalf("one page of 250: changed_through=%d changed_complete=%v, want the horizon %d and true", page.ChangedThrough, page.ChangedComplete, horizon)
+		}
+		for _, key := range twice {
+			for _, item := range page.Items {
+				if item.Key == key && *item.LastEventID != second[key] {
+					t.Fatalf("%s, changed twice, answered at %d, want its newest change %d", key, *item.LastEventID, second[key])
+				}
+			}
+		}
+
+		items, pages := readChangedPages(t, readAs(t, owner), "/api/v2/issues?limit=10", cursor)
+		requireChangedItems(t, "pages of 10", items, all)
+		if len(pages) != 4 {
+			t.Fatalf("pages of 10 read %d pages, want 4", len(pages))
+		}
+		for i, p := range pages {
+			last := *p.Items[len(p.Items)-1].LastEventID
+			switch {
+			case len(p.Items) != 10:
+				t.Fatalf("page %d holds %d items, want 10", i, len(p.Items))
+			case i < 3 && (p.ChangedComplete || p.ChangedThrough != last):
+				t.Fatalf("page %d filled with more changes after it: changed_through=%d changed_complete=%v, want its last item's %d and false", i, p.ChangedThrough, p.ChangedComplete, last)
+			case i == 3 && (!p.ChangedComplete || p.ChangedThrough != horizon || last != horizon):
+				t.Fatalf("the last page filled at the horizon %d: changed_through=%d changed_complete=%v last item %d, want the horizon and true", horizon, p.ChangedThrough, p.ChangedComplete, last)
+			}
+		}
+		unfilled := read(t, owner, fromCursor("/api/v2/issues?limit=41", cursor))
+		if len(unfilled.Items) != 40 || !unfilled.ChangedComplete || unfilled.ChangedThrough != horizon {
+			t.Fatalf("limit=41 over 40 changes: %d items, changed_through=%d changed_complete=%v, want 40, the horizon %d and true",
+				len(unfilled.Items), unfilled.ChangedThrough, unfilled.ChangedComplete, horizon)
+		}
+		afterFirst := read(t, owner, fromCursor("/api/v2/issues?limit=250", pages[0].ChangedThrough))
+		requireChangedItems(t, "a read from the first page's changed_through", afterFirst.Items, all[10:])
+
+		inP02 := changedOracle(issues, cursor, horizon, func(m storedIssueMeta) bool { return m.Project == "P02" })
+		for _, target := range []string{"/api/v2/issues?project=P02&limit=250", "/api/v2/projects/P02/issues?limit=250"} {
+			page := read(t, owner, fromCursor(target, cursor))
+			requireChangedItems(t, target, page.Items, inP02)
+			if !page.ChangedComplete || page.ChangedThrough != horizon {
+				t.Fatalf("%s: changed_through=%d changed_complete=%v, want the horizon %d and true", target, page.ChangedThrough, page.ChangedComplete, horizon)
+			}
+		}
+		projectItems, _ := readChangedPages(t, readAs(t, owner), "/api/v2/projects/P02/issues?limit=7", cursor)
+		requireChangedItems(t, "the project route in pages of 7", projectItems, inP02)
+	})
+
+	t.Run("changed_after=0 answers every issue with an event and not the one with none", func(t *testing.T) {
+		horizon := fixture.maxEventID()
+		issues := loadStoredIssues(t, database)
+		if issues[corpus.Eventless].LastEventID != nil {
+			t.Fatalf("%s has an event, so the row proves nothing", corpus.Eventless)
+		}
+		for _, login := range []string{owner, outsider} {
+			items, _ := readChangedPages(t, readAs(t, login), "/api/v2/issues?limit=250", 0)
+			requireChangedItems(t, "changed_after=0 as "+login, items, changedOracle(issues, 0, horizon, visibleTo(login)))
+		}
+		eventless := decodeV2IssueListPage(t, func() *httptest.ResponseRecorder {
+			resp := httptest.NewRecorder()
+			rig.handler.ServeHTTP(resp, newDispatchRequest(t, http.MethodGet, "/api/v2/issues?key="+corpus.Eventless, nil, owner))
+			return resp
+		}())
+		if len(eventless.Items) != 1 || eventless.Items[0].LastEventID != nil {
+			t.Fatalf("%s with no event: %+v, want one item with last_event_id null", corpus.Eventless, eventless.Items)
+		}
+	})
+
+	t.Run("the sparse status=retro read over 1,500 changed issues", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		ids := fixture.change(fixture.flat...)
+		horizon := fixture.maxEventID()
+		const target = "/api/v2/issues?status=retro&limit=50"
+		first, rep := measured(t, owner, fromCursor(target, cursor))
+		requireExaminedAtMost(t, "the first read", rep, changedAfterBound)
+		if len(first.Items) != 0 || first.ChangedComplete || first.ChangedThrough != ids[fixture.flat[changedAfterBound-1]] {
+			t.Fatalf("the first read: %v changed_through=%d changed_complete=%v, want no item, the 1,000th change %d and false",
+				first.keys(), first.ChangedThrough, first.ChangedComplete, ids[fixture.flat[changedAfterBound-1]])
+		}
+		next, nextRep := measured(t, owner, fromCursor(target, first.ChangedThrough))
+		requireExaminedAtMost(t, "the read from its changed_through", nextRep, changedAfterBound)
+		if !slices.Equal(next.keys(), []string{fixture.retro}) || !next.ChangedComplete || next.ChangedThrough != horizon {
+			t.Fatalf("the read from changed_through: %v changed_through=%d changed_complete=%v, want [%s], the horizon %d and true",
+				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
+		}
+
+		// The control: the page statement with no limit of 1,000 (its walk's bound raised past every
+		// change) goes on until its page fills.
+		statement := changedStatement(t, rep, builtV2IssueListTexts(served), "changed_after_paged")
+		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
+		unbounded := strings.Replace(statement.sql, bound, "w.examined < 1000000000", 1)
+		if unbounded == statement.sql {
+			t.Fatalf("the page statement holds no %q to take out", bound)
+		}
+		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: unbounded, arguments: statement.arguments}}, false)
+		if examined, _ := control.maxExamined(); examined < float64(len(fixture.flat)) {
+			t.Errorf("control: the text with no limit of 1,000 examined %.0f issues, want all %d, so the count cannot tell it", examined, len(fixture.flat))
+		} else {
+			t.Logf("control: the text with no limit of 1,000 examined %.0f issues, which the count of %d flags", examined, changedAfterBound)
+		}
+	})
+
+	t.Run("hidden issues count among the 1,000", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		ids := fixture.change(fixture.hidden...)
+		fixture.change(fixture.flat[0])
+		horizon := fixture.maxEventID()
+		first := read(t, outsider, fromCursor("/api/v2/issues?limit=50", cursor))
+		if len(first.Items) != 0 || first.ChangedComplete || first.ChangedThrough != ids[fixture.hidden[changedAfterBound-1]] {
+			t.Fatalf("the outsider's first read: %v changed_through=%d changed_complete=%v, want no item, the 1,000th hidden change %d and false",
+				first.keys(), first.ChangedThrough, first.ChangedComplete, ids[fixture.hidden[changedAfterBound-1]])
+		}
+		next := read(t, outsider, fromCursor("/api/v2/issues?limit=50", first.ChangedThrough))
+		if !slices.Equal(next.keys(), []string{fixture.flat[0]}) || !next.ChangedComplete || next.ChangedThrough != horizon {
+			t.Fatalf("the outsider's next read: %v changed_through=%d changed_complete=%v, want [%s], the horizon %d and true",
+				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.flat[0], horizon)
+		}
+		members := read(t, member, fromCursor("/api/v2/issues?limit=50", cursor))
+		if !slices.Equal(members.keys(), fixture.hidden[:50]) || members.ChangedComplete {
+			t.Fatalf("the member's first read: %v changed_complete=%v, want the first 50 hidden changes and false", members.keys(), members.ChangedComplete)
+		}
+	})
+
+	t.Run("ancestor= of 1,500 changed descendants", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		reversed := slices.Clone(fixture.descendants)
+		slices.Reverse(reversed)
+		fixture.change(reversed...)
+		horizon := fixture.maxEventID()
+		subtree := map[string]bool{}
+		for _, key := range fixture.descendants {
+			subtree[key] = true
+		}
+		want := changedOracle(loadStoredIssues(t, database), cursor, horizon, func(m storedIssueMeta) bool { return subtree[m.Key] })
+		var items []v2IssueListTestItem
+		from := cursor
+		for pages := 0; ; pages++ {
+			if pages == maxChangedPages {
+				t.Fatalf("ancestor= read %d pages and none answered changed_complete", pages)
+			}
+			page, rep := measured(t, owner, fromCursor("/api/v2/issues?ancestor="+fixture.anchor+"&limit=250", from))
+			label := fmt.Sprintf("ancestor= page %d", pages)
+			requireExaminedAtMost(t, label, rep, changedAfterBound)
+			for _, kind := range []string{"custom", "generic"} {
+				if start := rep.maxStatementRows(kind, issueScanStart); start > float64(len(fixture.descendants)+2) {
+					t.Errorf("%s (%s): a statement read %.0f rows of its starting set, want at most the subtree's %d and the anchor\n%s",
+						label, kind, start, len(fixture.descendants), rep.summary())
+				}
+			}
+			items = append(items, page.Items...)
+			if page.ChangedComplete {
+				if page.ChangedThrough != horizon {
+					t.Fatalf("%s: complete at changed_through %d, want the horizon %d", label, page.ChangedThrough, horizon)
+				}
+				break
+			}
+			from = page.ChangedThrough
+		}
+		requireChangedItems(t, "ancestor= joined", items, want)
+	})
+
+	t.Run("priority=1 and advances= inherited by 1 of 1,500 changed issues", func(t *testing.T) {
+		for _, row := range []struct{ name, query, match string }{
+			{"priority=1", "priority=1", fixture.priorityChild},
+			{"advances=" + fixture.advancesPriority, "advances=" + fixture.advancesPriority, fixture.advancesChild},
+		} {
+			cursor := fixture.maxEventID()
+			order := append(slices.Clone(fixture.flat[:1200]), row.match)
+			fixture.change(append(order, fixture.flat[1200:1499]...)...)
+			horizon := fixture.maxEventID()
+			var keys []string
+			from := cursor
+			for pages := 0; ; pages++ {
+				if pages == maxChangedPages {
+					t.Fatalf("%s read %d pages and none answered changed_complete", row.name, pages)
+				}
+				page, rep := measured(t, owner, fromCursor("/api/v2/issues?"+row.query+"&limit=50", from))
+				label := fmt.Sprintf("%s page %d", row.name, pages)
+				requireExaminedAtMost(t, label, rep, changedAfterBound)
+				for _, kind := range []string{"custom", "generic"} {
+					if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
+						t.Errorf("%s (%s): a statement read %.0f index entries, want at most %d\n%s", label, kind, start, changedAfterBound, rep.summary())
+					}
+				}
+				keys = append(keys, page.keys()...)
+				if page.ChangedComplete {
+					if page.ChangedThrough != horizon {
+						t.Fatalf("%s: complete at changed_through %d, want the horizon %d", label, page.ChangedThrough, horizon)
+					}
+					break
+				}
+				from = page.ChangedThrough
+			}
+			if !slices.Equal(keys, []string{row.match}) {
+				t.Fatalf("%s answered %v, want [%s], which inherits the match", row.name, keys, row.match)
+			}
+		}
+
+		// The control: the plain text tests priority= by priority_candidates, the terms over the
+		// whole project, which read every issue of P02.
+		arguments := []any{
+			[]string{"P02"}, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{1}, false,
+			(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, false, false, "", "",
+			(*time.Time)(nil), []string(nil), access.VisibilityArgument(model.Viewer{All: true, Open: true}), 50, 0,
+		}
+		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: listIssuesV2PageQuery, arguments: arguments}}, false)
+		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) || len(control.unclassified()) == 0 {
+			t.Errorf("control: the project-wide priority terms read %.0f issue rows with %d scans outside the rule, want every issue of P02 (%d) and a flagged scan\n%s",
+				read, len(control.unclassified()), len(fixture.flat), control.summary())
+		} else {
+			t.Logf("control: the project-wide priority terms read %.0f issue rows, which the count flags", read)
+		}
+	})
+
+	t.Run("key= of one issue behind 1,500 other changes", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		fixture.change(fixture.flat...)
+		fixture.change(fixture.priorityChild)
+		horizon := fixture.maxEventID()
+		page, rep := measured(t, owner, fromCursor("/api/v2/issues?key="+fixture.priorityChild, cursor))
+		if !slices.Equal(page.keys(), []string{fixture.priorityChild}) || !page.ChangedComplete || page.ChangedThrough != horizon {
+			t.Fatalf("key=%s: %v changed_through=%d changed_complete=%v, want the key, the horizon %d and true",
+				fixture.priorityChild, page.keys(), page.ChangedThrough, page.ChangedComplete, horizon)
+		}
+		requireExaminedAtMost(t, "key= behind 1,500", rep, 1)
+		for _, kind := range []string{"custom", "generic"} {
+			// The key's row in each statement, its chain of itself and its parent, and the item's own row.
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
+				t.Errorf("key= behind 1,500 (%s): a statement read %.0f rows of its key, %.0f issue rows in all, want the key's row and its chain alone\n%s",
+					kind, start, read, rep.summary())
+			}
+		}
+
+		// The control: a read that scans every issue's changes in order for the key.
+		control := analyzeStatementsIssuesScans(t, database, []speedStatement{{sql: `
+			with changed_candidates as materialized (
+				select i.key, i.last_event_id from issues i
+				where i.last_event_id > $1 and i.last_event_id <= $2 and (i.key || '') = any($3::text[])
+				order by i.last_event_id, i.key
+				limit 1000
+			)
+			select key from changed_candidates`, arguments: []any{cursor, horizon, []string{fixture.priorityChild}}}}, false)
+		if read := totalIssueRows(control, "custom"); read < float64(len(fixture.flat)) {
+			t.Errorf("control: the scan of every issue's changes read %.0f issue rows, want the %d other changes, so the count cannot tell it\n%s", read, len(fixture.flat), control.summary())
+		} else {
+			t.Logf("control: the scan of every issue's changes read %.0f issue rows, which the count flags", read)
+		}
+	})
+
+	t.Run("ref= alone behind 1,500 unrelated changes", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		fixture.change(fixture.flat...)
+		fixture.change(fixture.referenced)
+		horizon := fixture.maxEventID()
+		page, rep := measured(t, owner, fromCursor("/api/v2/issues?ref="+url.QueryEscape(fixture.ghRef), cursor))
+		if !slices.Equal(page.keys(), []string{fixture.referenced}) || !page.ChangedComplete || page.ChangedThrough != horizon {
+			t.Fatalf("ref=%s: %v changed_through=%d changed_complete=%v, want [%s], the horizon %d and true",
+				fixture.ghRef, page.keys(), page.ChangedThrough, page.ChangedComplete, fixture.referenced, horizon)
+		}
+		requireExaminedAtMost(t, "ref= behind 1,500", rep, 1)
+		for _, kind := range []string{"custom", "generic"} {
+			if start, read := rep.maxStatementRows(kind, issueScanStart), totalIssueRows(rep, kind); start > 1 || read > 5 {
+				t.Errorf("ref= behind 1,500 (%s): a statement read %.0f rows of its set, %.0f issue rows in all, want the referenced issue's rows alone\n%s",
+					kind, start, read, rep.summary())
+			}
+		}
+	})
+
+	t.Run("a dense page of 1,000 readable changes reads at most 51 index entries", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		ids := fixture.change(fixture.flat[:changedAfterBound]...)
+		for _, row := range []struct{ target, index string }{
+			{"/api/v2/issues?limit=50", "issues_last_event_id"},
+			{"/api/v2/projects/P02/issues?limit=50", "issues_project_last_event_id"},
+			{"/api/v2/issues?project=P02&limit=50", "issues_project_last_event_id"},
+		} {
+			page, rep := measured(t, owner, fromCursor(row.target, cursor))
+			if !slices.Equal(page.keys(), fixture.flat[:50]) || page.ChangedComplete || page.ChangedThrough != ids[fixture.flat[49]] {
+				t.Fatalf("%s: %v changed_through=%d changed_complete=%v, want the first 50 changes, the 50th's %d and false",
+					row.target, page.keys(), page.ChangedThrough, page.ChangedComplete, ids[fixture.flat[49]])
+			}
+			requireExaminedAtMost(t, row.target, rep, 51)
+			requireIndexEntriesAtMost(t, row.target, rep, row.index, 51)
+		}
+	})
+
+	t.Run("key= of a parent of 99 changed children", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		fixture.change(fixture.children99...)
+		fixture.change(fixture.parentOf99)
+		page, rep := measured(t, owner, fromCursor("/api/v2/issues?key="+fixture.parentOf99, cursor))
+		if !slices.Equal(page.keys(), []string{fixture.parentOf99}) {
+			t.Fatalf("key=%s answered %v, want the parent alone", fixture.parentOf99, page.keys())
+		}
+		if children := page.Items[0].Progress.Children; children == nil || children.Total != len(fixture.children99) {
+			t.Fatalf("key=%s progress children = %+v, want %d", fixture.parentOf99, children, len(fixture.children99))
+		}
+		requireExaminedAtMost(t, "key= of the parent of 99", rep, 1)
+		for _, kind := range []string{"custom", "generic"} {
+			parts := rep.rowsByPart(kind)
+			if parts[issueScanPageItem] > float64(1+len(fixture.children99)) || rep.maxStatementRows(kind, issueScanStart) > 1 || parts[issueScanChain] > 1 {
+				t.Errorf("key= of the parent of 99 (%s): read %v, want the key's row, its 99 children for progress and no other issue row\n%s", kind, parts, rep.summary())
+			}
+		}
+	})
+
+	t.Run("a cursor above the horizon", func(t *testing.T) {
+		horizon := fixture.maxEventID()
+		for _, target := range []string{"/api/v2/issues", "/api/v2/projects/P02/issues", "/api/v2/issues?key=" + fixture.flat[0], "/api/v2/issues?ancestor=" + fixture.anchor} {
+			page := read(t, owner, fromCursor(target, horizon+50))
+			if len(page.Items) != 0 || !page.ChangedComplete || page.ChangedThrough != horizon {
+				t.Fatalf("%s from changed_after=%d with the horizon at %d: %v changed_through=%d changed_complete=%v, want no item, the horizon and true",
+					target, horizon+50, horizon, page.keys(), page.ChangedThrough, page.ChangedComplete)
+			}
+		}
+	})
+
+	t.Run("route_status=live whose one match comes after the first 1,000 changes", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		ids := fixture.change(fixture.flat[:changedAfterBound]...)
+		fixture.change(fixture.live)
+		horizon := fixture.maxEventID()
+		first, rep := measured(t, owner, fromCursor("/api/v2/issues?route_status=live", cursor))
+		if len(first.Items) != 0 || first.Total != nil || first.ChangedComplete || first.ChangedThrough != ids[fixture.flat[changedAfterBound-1]] {
+			t.Fatalf("route_status=live first read: %v total=%v changed_through=%d changed_complete=%v, want no item, a null total, the 1,000th change %d and false",
+				first.keys(), first.Total, first.ChangedThrough, first.ChangedComplete, ids[fixture.flat[changedAfterBound-1]])
+		}
+		requireExaminedAtMost(t, "route_status=live", rep, changedAfterBound)
+		for _, kind := range []string{"custom", "generic"} {
+			if start := rep.maxStatementRows(kind, issueScanStart); start > changedAfterBound {
+				t.Errorf("route_status=live (%s): a statement read %.0f index entries, want none past the 1,000 examined\n%s", kind, start, rep.summary())
+			}
+		}
+		next := read(t, owner, fromCursor("/api/v2/issues?route_status=live", first.ChangedThrough))
+		if !slices.Equal(next.keys(), []string{fixture.live}) || !next.ChangedComplete || next.ChangedThrough != horizon {
+			t.Fatalf("route_status=live from changed_through: %v changed_through=%d changed_complete=%v, want [%s], the horizon %d and true",
+				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.live, horizon)
+		}
+		if status := next.Items[0].RouteStatus; status == nil || *status != model.RouteLive {
+			t.Fatalf("%s route_status = %v, want live", fixture.live, status)
+		}
+	})
+
+	t.Run("the offset and the cursor's refusals", func(t *testing.T) {
+		cursor := fixture.maxEventID()
+		fixture.change(fixture.flat[:20]...)
+		plain := read(t, owner, fromCursor("/api/v2/issues?limit=10", cursor))
+		zero := read(t, owner, fromCursor("/api/v2/issues?limit=10&offset=0", cursor))
+		if !slices.Equal(plain.keys(), zero.keys()) || plain.ChangedThrough != zero.ChangedThrough || plain.ChangedComplete != zero.ChangedComplete {
+			t.Fatalf("offset=0 answered %v through %d, want what no offset answers, %v through %d", zero.keys(), zero.ChangedThrough, plain.keys(), plain.ChangedThrough)
+		}
+		for _, query := range []string{"changed_after=0&offset=1", "changed_after=-1", "changed_after=x"} {
+			for _, route := range []string{"/api/v2/issues", "/api/v2/projects/P02/issues"} {
+				resp := httptest.NewRecorder()
+				rig.handler.ServeHTTP(resp, newDispatchRequest(t, http.MethodGet, route+"?"+query, nil, owner))
+				if code, msg := refusalOf(t, resp); resp.Code != http.StatusBadRequest || code != apicode.InvalidQuery.Name() {
+					t.Fatalf("%s?%s: status=%d code=%s msg=%q, want 400 INVALID_QUERY", route, query, resp.Code, code, msg)
+				}
+			}
+		}
+	})
+
+	t.Run("a child.added on the parent moves the parent", func(t *testing.T) {
+		parent := fixture.flat[5]
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": "P02", "title": "A child the parent's log names once it is attached", "force": true}, owner)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the child: status=%d body=%s", created.Code, created.Body.String())
+		}
+		child := decodeBody[model.Issue](t, created)
+		cursor := fixture.maxEventID()
+		attached := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": parent}, owner)
+		if attached.Code != http.StatusOK {
+			t.Fatalf("attach %s under %s: status=%d body=%s", child.Key, parent, attached.Code, attached.Body.String())
+		}
+		var childAdded int64
+		if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events where issue_key = $1 and type = 'child.added'`, parent).Scan(&childAdded); err != nil {
+			t.Fatalf("read %s's child.added: %v", parent, err)
+		}
+		if childAdded <= cursor {
+			t.Fatalf("attaching %s appended no child.added on %s after %d", child.Key, parent, cursor)
+		}
+		horizon := fixture.maxEventID()
+		issues := loadStoredIssues(t, database)
+		page := read(t, owner, fromCursor("/api/v2/issues?limit=250", cursor))
+		requireChangedItems(t, "the read after the attach", page.Items, changedOracle(issues, cursor, horizon, nil))
+		moved := false
+		for _, item := range page.Items {
+			if item.Key == parent {
+				moved = *item.LastEventID >= childAdded
+			}
+		}
+		if !moved || !slices.Contains(page.keys(), child.Key) {
+			t.Fatalf("after %s's child.added (%d) the read answered %v, want the parent at or past it and the child %s", parent, childAdded, page.keys(), child.Key)
+		}
+	})
+
+	t.Run("a task-progress reconciliation that writes no event moves nothing", func(t *testing.T) {
+		target := fixture.flat[7]
+		cursor := fixture.maxEventID()
+		var before *int64
+		if err := database.Pool.QueryRow(ctx, `select last_event_id from issues where key = $1`, target).Scan(&before); err != nil {
+			t.Fatalf("read %s's last_event_id: %v", target, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `update issues set tasks_done = null, tasks_total = null, tasks_version = null where key = $1`, target); err != nil {
+			t.Fatalf("clear %s's task count: %v", target, err)
+		}
+		reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+		var after *int64
+		var version *int32
+		if err := database.Pool.QueryRow(ctx, `select last_event_id, tasks_version from issues where key = $1`, target).Scan(&after, &version); err != nil {
+			t.Fatalf("read %s after the reconciliation: %v", target, err)
+		}
+		if version == nil {
+			t.Fatalf("the reconciliation left %s uncounted, so the row proves nothing", target)
+		}
+		if (before == nil) != (after == nil) || (before != nil && *before != *after) {
+			t.Fatalf("the reconciliation moved %s's last_event_id from %v to %v", target, before, after)
+		}
+		page := read(t, owner, fromCursor("/api/v2/issues", cursor))
+		if len(page.Items) != 0 || !page.ChangedComplete {
+			t.Fatalf("after the reconciliation changed_after=%d answered %v changed_complete=%v, want no item and true", cursor, page.keys(), page.ChangedComplete)
+		}
+	})
+
+	t.Run("the horizon held by a lower event id open while a higher one commits", func(t *testing.T) {
+		fake := clocktest.New(time.Now())
+		heldHandler, heldDatabase, heldDeps := newTestServer(t, testServerOptions{clock: fake, settle: pastTheRun})
+		heldFixture := &changedAfterFixture{t: t, database: heldDatabase}
+		if _, err := heldDatabase.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, next_number) values ('P01', 'Horizon rows', 'alice', 10)`); err != nil {
+			t.Fatalf("write the horizon rows' project: %v", err)
+		}
+		if _, err := heldDatabase.Pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			select 'P01-' || n, 'P01', n, 'Horizon row issue ' || n, 'todo', '{"kind":"user","id":"alice"}'::jsonb, lpad(n::text, 8, '0')
+			from generate_series(1, 4) as n
+		`); err != nil {
+			t.Fatalf("write the horizon rows' issues: %v", err)
+		}
+		heldFixture.change("P01-1", "P01-2", "P01-3", "P01-4")
+		whole := func(target, what string) v2ChangedAfterTestPage {
+			return decodeChangedAfterPage(t, dispatchRequest(t, underTheSharedWait(t, what, heldHandler), http.MethodGet, target, nil, "alice"))
+		}
+		for _, row := range []struct {
+			name          string
+			commit        bool
+			first, second string
+		}{
+			{"committed", true, "P01-1", "P01-2"},
+			{"rolled back", false, "P01-3", "P01-4"},
+		} {
+			cursor := heldFixture.maxEventID()
+			// A whole read first proves the horizon past every event before the row's two, so the
+			// read cut while the lower id is open answers a cursor at or past the row's own.
+			if proven := whole(fromCursor("/api/v2/issues?limit=250", 0), row.name+": the read that proves the horizon past the rows' issues"); proven.ChangedThrough != cursor {
+				t.Fatalf("%s: the horizon stands at %d before the row, want the newest event %d", row.name, proven.ChangedThrough, cursor)
+			}
+			low, high, end := changeOutOfOrder(t, heldDatabase, heldDeps.Events, row.first, row.second)
+			what := fmt.Sprintf("%s: the read while event %d is open", row.name, low)
+			held := cutChangedAfterRead(t, fake, heldHandler, fromCursor("/api/v2/issues", cursor), what)
+			if len(held.Items) != 0 || held.ChangedThrough >= low || held.ChangedThrough < cursor || !held.ChangedComplete {
+				t.Fatalf("%s answered %v changed_through=%d changed_complete=%v, want no item, not even %s at the committed %d, a cursor from %d below the open %d, and true",
+					what, held.keys(), held.ChangedThrough, held.ChangedComplete, row.second, high, cursor, low)
+			}
+			end(row.commit)
+			after := whole(fromCursor("/api/v2/issues", held.ChangedThrough), row.name+": the read once the lower id ended")
+			want := []string{row.first, row.second}
+			if !row.commit {
+				want = []string{row.second}
+			}
+			if !slices.Equal(after.keys(), want) || !after.ChangedComplete {
+				t.Fatalf("%s: the read from %d answered %v changed_complete=%v, want %v and true: no issue lost", row.name, held.ChangedThrough, after.keys(), after.ChangedComplete, want)
+			}
+		}
+	})
 }

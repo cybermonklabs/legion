@@ -57,12 +57,57 @@ func (r issueScanRecord) String() string {
 }
 
 // issueScanReport holds every scan of `issues` across every statement a request sent, under both
-// the custom plan and the generic plan.
+// the custom plan and the generic plan, and, for each plan of a changed_after statement, how many
+// issues its changed_candidates term examined (Examined).
 type issueScanReport struct {
 	Statements []speedStatement
 	Custom     []issueScanRecord
 	Generic    []issueScanRecord
+	Examined   []examinedRecord
 	Outlines   []string
+}
+
+// examinedRecord is the rows the plan of one statement took from its changed_candidates term (the
+// term's own plan, actual rows times loops): how many issues a changed_after statement examined.
+type examinedRecord struct {
+	PlanKind  string
+	Statement int
+	Rows      float64
+}
+
+// statementRows sums RowsRead of planKind's scans of part in the one statement numbered statement.
+func (rep issueScanReport) statementRows(planKind string, statement int, part issueScanPart) float64 {
+	scans := rep.Custom
+	if planKind == "generic" {
+		scans = rep.Generic
+	}
+	total := 0.0
+	for _, s := range scans {
+		if s.Statement == statement && s.Part == part {
+			total += s.RowsRead
+		}
+	}
+	return total
+}
+
+// maxStatementRows is the most RowsRead of part that any one statement of the request read under
+// planKind: a bound each statement holds on its own.
+func (rep issueScanReport) maxStatementRows(planKind string, part issueScanPart) float64 {
+	most := 0.0
+	for statement := range rep.Statements {
+		most = max(most, rep.statementRows(planKind, statement+1, part))
+	}
+	return most
+}
+
+// maxExamined is the most issues any changed_after statement of the request examined, under
+// either plan, and whether any statement had a changed_candidates term.
+func (rep issueScanReport) maxExamined() (float64, bool) {
+	most := 0.0
+	for _, record := range rep.Examined {
+		most = max(most, record.Rows)
+	}
+	return most, len(rep.Examined) > 0
 }
 
 // rowsByPart sums RowsRead across scans for planKind ("custom" or "generic") grouped by part.
@@ -141,8 +186,10 @@ func newV2IssueScanRig(t *testing.T, database *store.Store, extra testServerOpti
 }
 
 // measureRequest sends req through the rig's handler (requiring 200 OK), verifies every wire
-// statement recorded by SentStatements matches the traced statements, and replays each query
-// under custom and generic EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON).
+// statement recorded by SentStatements matches the traced statements, and replays each query that
+// names `issues` under custom and generic EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON). A statement that
+// names no `issues` scans none: the event horizon's observation, which a changed_after read runs on
+// the request's own context (sinceHorizon), is traced and left unmeasured.
 func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*httptest.ResponseRecorder, issueScanReport) {
 	t.Helper()
 	rig.trace.take()
@@ -173,20 +220,20 @@ func (rig *v2IssueScanRig) measureRequest(t *testing.T, req *http.Request) (*htt
 		if trimmed == "" || trimmed == storetest.PoolPing || isTxControlSQL(trimmed) {
 			continue
 		}
+		namesIssues := strings.Contains(strings.ToLower(trimmed), "issues")
 		matched := false
 		for j := tracedIdx; j < len(traced); j++ {
 			if strings.TrimSpace(traced[j].sql) == trimmed {
-				measured = append(measured, traced[j])
+				if namesIssues {
+					measured = append(measured, traced[j])
+				}
 				tracedIdx = j + 1
 				matched = true
 				break
 			}
 		}
-		if !matched {
-			lower := strings.ToLower(trimmed)
-			if strings.Contains(lower, "issues") {
-				t.Fatalf("untraced wire statement touched issues: %q (traced had %d entries)", trimmed, len(traced))
-			}
+		if !matched && namesIssues {
+			t.Fatalf("untraced wire statement touched issues: %q (traced had %d entries)", trimmed, len(traced))
 		}
 	}
 	if len(measured) == 0 {
@@ -226,6 +273,7 @@ func analyzeStatementsIssuesScans(t *testing.T, database *store.Store, stmts []s
 	for i, stmt := range stmts {
 		customPlan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, stmt.sql, settings, stmt.arguments...)
 		report.Custom = append(report.Custom, collectIssueScans(t, "custom", i+1, stmt.sql, customPlan)...)
+		report.Examined = append(report.Examined, collectExamined(t, "custom", i+1, customPlan)...)
 		report.Outlines = append(report.Outlines, fmt.Sprintf("custom stmt#%d:\n%s", i+1, explaintest.Outline(t, customPlan)))
 
 		if len(stmt.arguments) > 0 {
@@ -233,6 +281,7 @@ func analyzeStatementsIssuesScans(t *testing.T, database *store.Store, stmts []s
 			name := fmt.Sprintf("v2_scan_generic_%d", i+1)
 			genericPlan := explaintest.AnalyzedGenericPlan(t, ctx, conn, name, stmt.sql, params, literals, settings...)
 			report.Generic = append(report.Generic, collectIssueScans(t, "generic", i+1, stmt.sql, genericPlan)...)
+			report.Examined = append(report.Examined, collectExamined(t, "generic", i+1, genericPlan)...)
 			report.Outlines = append(report.Outlines, fmt.Sprintf("generic stmt#%d:\n%s", i+1, explaintest.Outline(t, genericPlan)))
 		} else {
 			// Parameterless statement has one plan; mirror custom into generic for uniform checks.
@@ -242,6 +291,20 @@ func analyzeStatementsIssuesScans(t *testing.T, database *store.Store, stmts []s
 		}
 	}
 	return report
+}
+
+// collectExamined reads, from planJSON, the rows the plan of its changed_candidates term answered
+// (the node whose subplan name is that CTE), actual rows times loops: the issues a changed_after
+// statement examined. A statement with no such term answers none.
+func collectExamined(t *testing.T, planKind string, stmtNum int, planJSON json.RawMessage) []examinedRecord {
+	t.Helper()
+	var records []examinedRecord
+	for _, node := range explaintest.Nodes(t, planJSON) {
+		if node.SubplanName == "CTE changed_candidates" {
+			records = append(records, examinedRecord{PlanKind: planKind, Statement: stmtNum, Rows: math.Round(node.Loops * node.Rows)})
+		}
+	}
+	return records
 }
 
 // collectIssueScans walks planJSON, extracts every node scanning `issues`, computes its rowsRead,

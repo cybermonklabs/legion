@@ -160,6 +160,14 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"issue under a hidden parent; a leaf or unknown key answers an empty page). key=<key>, repeatable, "+
 	"keeps those issues alone, at most %d occurrences counted before deduplication (more is 400 INVALID_QUERY "+
 	"naming %d); an unknown or unreadable key adds no item, and no key matching answers an empty page. "+
+	"changed_after=<event id>, an integer of 0 or more, keeps the issues whose last_event_id is above it and not "+
+	"above the commit-safe horizon, in the order of last_event_id, then key, in place of the lifecycle order; each "+
+	"such read examines at most %d issues after the cursor in that order, whatever filters it combines, and answers "+
+	"beside items changed_through, the caller's next cursor (the last item's last_event_id where the page filled, "+
+	"else the largest last_event_id it examined, or the horizon where it examined every issue up to the horizon), "+
+	"and changed_complete, true where it examined every issue up to the horizon; total is null, changed_after=0 "+
+	"reads every issue that has an event, an offset other than 0 beside it is 400 INVALID_QUERY, and the largest "+
+	"last_event_id of a page changed_after did not order is no cursor. "+
 	"status=, repeatable, keeps the issues standing in any of those statuses (a "+
 	"blank value names none, and a value is matched as written, so a status the lifecycle does not hold matches no "+
 	"issue); parent=<key> an issue's children; label=, repeatable, the issues carrying every label named; priority=, "+
@@ -182,8 +190,8 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
-	"offset; total counting every readable issue the filters match (null on cursor pages).",
-	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit,
+	"offset; total counting every readable issue the filters match (null under changed_after).",
+	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
 
 // issueClaimText is what the claim routes' descriptions say of their answer.
@@ -233,6 +241,10 @@ type issueFiltersV2 struct {
 	Ancestor *string `query:"ancestor"`
 	// Key, repeated, keeps the issues named, at most contracts.MaxIssuePageLimit raw occurrences.
 	Key []string `query:"key"`
+	// ChangedAfter keeps the issues whose last_event_id is above this event id and not above the
+	// commit-safe horizon, in the order of last_event_id, then key, each read examining at most
+	// changedAfterExamined of them (answerChangedAfterIssueListV2).
+	ChangedAfter *int64 `query:"changed_after" min:"0"`
 }
 
 // issueListV2Query is GET /api/v2/issues's query.
@@ -647,8 +659,9 @@ func (s *server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 // answerIssueListV2 answers one page of the readable issues of projects — every project viewer sees
 // where projects names none — that filters keep, intersected with refKeys (ref=), filters.Key
-// (key=) and filters.Ancestor (ancestor=). The caller has already been authenticated and resolved
-// to viewer once per request.
+// (key=) and filters.Ancestor (ancestor=), and under filters.ChangedAfter the cursor page of the
+// issues changed after it (answerChangedAfterIssueListV2). The caller has already been
+// authenticated and resolved to viewer once per request.
 func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects, refKeys []string, filters issueFiltersV2) {
 	login := ""
 	if filters.Pinned {
@@ -660,6 +673,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	if err := checkV2KeyBound(filters.Key); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if filters.ChangedAfter != nil && filters.Offset != 0 {
+		writeError(w, r, apicode.InvalidQuery, "changed_after reads a cursor page, which takes no offset: read the next page from the page's changed_through")
 		return
 	}
 	labels, err := normalizeLabels(filters.Label, labelFilterLimit)
@@ -717,21 +734,33 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filterSet.Key = true
 		keySet = refKeys
 	}
-	if filterSet.Key && len(keySet) == 0 {
+	filterSet.ChangedAfter = filters.ChangedAfter != nil
+	if filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
 		return
 	}
 	if filterSet.hasFilter() {
-		s.answerFilteredIssueListV2(
-			w, r, filterSet, anchor, keySet,
-			projects, statuses, labels, parent,
-			filters.UpdatedFrom, filters.UpdatedTo, filters.ClosedFrom, filters.ClosedTo,
-			open, priorities, unsetPriority,
-			advances, noAdvances, anyAdvances,
-			filters.Moved, filters.Own, filters.Pinned,
-			labelsFrom, labelsTo, viewerArg,
-			login, routeStatus, filters.pageQuery,
-		)
+		read := v2IssueListRead{
+			filters: filterSet,
+			common: []any{
+				projects, statuses, parent,
+				store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+				priorities, unsetPriority,
+				store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+				advances, noAdvances, anyAdvances,
+				filters.Moved, filters.Own, labelsFrom, labelsTo,
+				store.MicrosecondCeiling(filters.UpdatedTo),
+				viewerArg,
+			},
+			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+			moved: filters.Moved, pinned: filters.Pinned, login: login,
+			routeStatus: routeStatus, page: filters.pageQuery,
+		}
+		if filterSet.ChangedAfter {
+			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
+			return
+		}
+		s.answerFilteredIssueListV2(w, r, read)
 		return
 	}
 
@@ -759,7 +788,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, filters.pageQuery))
 		return
 	}
-	items, err := s.scanIssueSummariesV2(r.Context(), listQuery, arguments)
+	items, err := scanIssueSummariesV2(r.Context(), s.deps.Store.Pool, listQuery, arguments)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
