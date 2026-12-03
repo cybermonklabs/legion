@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,6 +66,13 @@ type Walk struct {
 	// the plan holds several tasks (record.PlanTask.HeldStart); zero where the task holds none and
 	// where the run has no plan rows.
 	HeldStart record.HeldStart
+	// Wait and WaitSince are what the step at the task's place waits for before its start is
+	// delivered, and since when (record.PlanTask.StepWait, StepWaitSince): none for a step whose
+	// start was delivered, and its agent for a step whose agent does a step of another task
+	// (Engine.start, waitForAgent). A step that waits stands in no step (standingStep): nothing of
+	// it started. None where the run has no plan rows.
+	Wait      record.StepWait
+	WaitSince *time.Time
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
@@ -144,7 +152,8 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, mer
 	}
 	return Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: steps, Needs: task.Needs,
 		Line: line, Merges: merges, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
-		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Version: stored.Version}, nil
+		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
+		Version: stored.Version}, nil
 }
 
 // oneStepOfStep refuses a line that holds the phase step at two places: two steps of roles the
@@ -185,6 +194,29 @@ func (w Walk) endingRole(from phase.Phase) claim.Role {
 		return claim.Role(w.Steps[w.Place.Position-1].Role)
 	}
 	return RoleFor(from)
+}
+
+// stepAt is the plan step whose agent does the work of place on w, as an issue's running steps read
+// it (pods.RunningColumn): for a step, that step, so the steps of one key are one agent; for the
+// retro, the task's last step of the type implementation, which runs it. A walk with no plan rows
+// holds none, and neither does the merge or a place the task does not hold.
+func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
+	if !w.Stored {
+		return record.PlanStep{}, false
+	}
+	switch place.Kind {
+	case record.PlaceStep:
+		if place.Position >= 1 && place.Position <= len(w.Steps) {
+			return w.Steps[place.Position-1], true
+		}
+	case record.PlaceRetro:
+		for i := len(w.Steps) - 1; i >= 0; i-- {
+			if w.Steps[i].Type == plan.TypeImplementation {
+				return w.Steps[i], true
+			}
+		}
+	}
+	return record.PlanStep{}, false
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge
@@ -309,10 +341,13 @@ func orderRank(p phase.Phase) int {
 // a task moved to no act, done or left. The steps are read with no hold, whatever hold the copy
 // carries into the move: each caller clears that hold after the move, or sets one from the phase
 // the move reached, and a hold from that phase reads the same steps. s's walk then stands where the
-// task does, for whatever the caller reads of it after the move. A run with no plan rows has no
-// task to move: its copy's phase is to, as it always was, and its one running step stands at to
-// (record.RunningOf). A move to where the task already stands writes nothing. s's copy and walk are
-// moved together, so no move of a task is written on a bare issue.
+// task does, for whatever the caller reads of it after the move. No move writes a wait of the step
+// it moves to: the store's move ends any wait the task had, and the start that follows the move
+// (Engine.start) writes the wait of a step whose agent does a step of another task, so the moved
+// task's step is a running step until that start. A run with no plan rows has no task to move: its
+// copy's phase is to, as it always was, and its one running step stands at to (record.RunningOf). A
+// move to where the task already stands writes nothing. s's copy and walk are moved together, so no
+// move of a task is written on a bare issue.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, state record.TaskState) error {
 	issue, w := &s.issue, &s.walk
 	if !w.Stored {
@@ -336,7 +371,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		if err := e.store.MoveTask(ctx, tx, issue.Key, issue.Generation, w.Task, place, state); err != nil {
 			return err
 		}
-		w.Place, w.State = place, state
+		w.Place, w.State, w.Wait, w.WaitSince = place, state, record.StepWaitNone, nil
 	}
 	issue.Phase = record.PhaseAt(w.Line, place, state)
 	running, err := e.store.RunningSteps(ctx, tx, unheld(*issue))
