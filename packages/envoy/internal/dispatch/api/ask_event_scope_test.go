@@ -110,7 +110,7 @@ type scopedAsk struct {
 // since is ask with after set to the newest event the fixture holds now.
 func (f *askScopeFixture) since(t *testing.T, ask scopedAsk) scopedAsk {
 	t.Helper()
-	ask.after = latestEventID(t, f.database)
+	ask.after = eventHead(t, f.database)
 	return ask
 }
 
@@ -647,7 +647,7 @@ type storedAskEvent struct {
 	payload map[string]json.RawMessage
 }
 
-// askEventsAfter reads every eventType event of ask after the event id after, from the events
+// storedAskEventsAfter reads every eventType event of ask after the event id after, from the events
 // table itself, which every reader of an event reads.
 func storedAskEventsAfter(t *testing.T, database *store.Store, eventType, ask string, after int64) []storedAskEvent {
 	t.Helper()
@@ -676,16 +676,6 @@ func storedAskEventsAfter(t *testing.T, database *store.Store, eventType, ask st
 		t.Fatalf("read the %s events of ask %s: %v", eventType, ask, err)
 	}
 	return stored
-}
-
-// latestEventID is the id of the newest event the database holds.
-func latestEventID(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	var id int64
-	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
-		t.Fatalf("read the newest event: %v", err)
-	}
-	return id
 }
 
 // scopeOf is the scope_artifact_id a stored payload or an answer holds, and whether it holds one.
@@ -765,7 +755,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	results := map[string]ran{}
 	for _, name := range scenarioOrder {
 		scenario := askScopeScenarios[name]
-		after := latestEventID(t, f.database)
+		after := eventHead(t, f.database)
 		var asks map[byte]scopedAsk
 		if !t.Run(name, func(t *testing.T) { asks = scenario.run(t, f) }) {
 			t.FailNow()
@@ -926,7 +916,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}
 		kept = bytes.Replace(bytes.Replace(kept, append([]byte{','}, field...), nil, 1), field, nil, 1)
 		seedExec(t, f.database, "keep the answer without the field", `update request_keys set response = $2 where idempotency_key = $1`, key, kept)
-		events := latestEventID(t, f.database)
+		events := eventHead(t, f.database)
 		repeated := keyedRequest(t, f.handler, http.MethodPost, target, body, "alice", key)
 		if repeated.Code != http.StatusCreated {
 			t.Fatalf("the keyed repeat: status=%d body=%s", repeated.Code, repeated.Body.String())
@@ -937,7 +927,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		if _, present := scopeOf(t, decodeBody[map[string]json.RawMessage](t, repeated), "the keyed repeat"); present {
 			t.Fatalf("the keyed repeat carries scope_artifact_id, which its kept answer does not")
 		}
-		if after := latestEventID(t, f.database); after != events {
+		if after := eventHead(t, f.database); after != events {
 			t.Fatalf("the keyed repeat appended events %d to %d", events+1, after)
 		}
 	})

@@ -31,9 +31,7 @@ const (
 	pollsAnchoredAskCount   = 100
 	pollsMessageCount       = 100
 	pollsSessionCount       = 400 // 200 empty windows, 200 populated windows
-	pollsFullWindowCount    = 200
-	pollsEmptyWindowCount   = 200
-	pollsPassingWindowMin   = 20 // windows whose total text passes max_chars=8000
+	pollsPassingWindowMin   = 20  // windows whose total text passes max_chars=8000
 	pollsAnswersMaxChars    = 8000
 	pollsCopyDocName        = "polls-copy-q1.md"
 	pollsSettleTimeout      = 15 * time.Minute
@@ -41,7 +39,7 @@ const (
 )
 
 // pollsSeed is polls-seed.json, written beside seed.json under $LOADTEST_ROOT by `loadgen
-// seed-polls`, read by `loadgen run` for the K4 route-mix placeholders, by `stack.sh seed --polls`
+// seed-polls`, read by `loadgen run` for the polls route-mix placeholders, by `stack.sh seed --polls`
 // to link reply chains, and by `polls-check.sh` before each step window.
 type pollsSeed struct {
 	QmapDocBlocks       []string             `json:"qmap_doc_blocks"`
@@ -129,7 +127,6 @@ func readPollsSeed(path string) (*pollsSeed, error) {
 
 type pollsBlockSpecPlan struct {
 	issue     seedIssue
-	blocks    int
 	questions []pollsBlockQuestion
 }
 
@@ -186,7 +183,7 @@ func pollsQuestionBlockMarkdown(blockID, question string) string {
 	return ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
 
-// makePollsPlan builds the deterministic fixture plan for Part F1 from seed.json.
+// makePollsPlan builds the deterministic plan of the poll fixtures from seed.json.
 //
 // The first 400 issues (in sorted key order, routed to session:ses-lg-0000 .. ses-lg-0399) serve
 // the 400 polled sessions: 200 even-indexed sessions receive person comments populating their
@@ -227,7 +224,6 @@ func makePollsPlan(sf seedFile) (pollsPlan, error) {
 		}
 		p.blockSpecs = append(p.blockSpecs, pollsBlockSpecPlan{
 			issue:     is,
-			blocks:    nBlocks,
 			questions: qs,
 		})
 	}
@@ -477,7 +473,7 @@ func seedPolls(ctx context.Context, a *api, sf seedFile) (pollsSeed, error) {
 		ps.BlockDocs[i] = pollsBlockDoc{
 			IssueKey:   bs.issue.Key,
 			ArtifactID: bs.issue.ArtifactID,
-			Blocks:     bs.blocks,
+			Blocks:     len(bs.questions),
 		}
 	}
 	for i, cd := range copyDocs {
@@ -868,7 +864,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	// 1. Block asks across all 300 block specs.
 	wantBlockAsks := 0
 	for _, bs := range plan.blockSpecs {
-		wantBlockAsks += bs.blocks
+		wantBlockAsks += len(bs.questions)
 	}
 	var gotBlockAsks atomic.Int64
 	g, gctx := errgroup.WithContext(ctx)
@@ -894,8 +890,8 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 					n++
 				}
 			}
-			if n < bs.blocks {
-				return fmt.Errorf("read back %s: %d block asks, want %d", bs.issue.Key, n, bs.blocks)
+			if n < len(bs.questions) {
+				return fmt.Errorf("read back %s: %d block asks, want %d", bs.issue.Key, n, len(bs.questions))
 			}
 			gotBlockAsks.Add(int64(n))
 			return nil
@@ -954,7 +950,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 	g, gctx = errgroup.WithContext(ctx)
 	g.SetLimit(pollsWorkers)
 	for i, ak := range plan.asks {
-		wantID := ps.QmapAsk[i]
+		var wantID string
 		if ak.anchored {
 			wantID = ps.AnchoredAsks[i-pollsUnanchoredAskCount]
 		} else {

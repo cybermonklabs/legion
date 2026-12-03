@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -351,11 +352,7 @@ func creditMixLines(sum latencySummary, listed []routeKey) (map[routeKey]*schedu
 		counts[key] = &scheduledCounts{}
 	}
 	var credited, refused []string
-	names := make([]string, 0, len(sum.Requests.Routes))
-	for name := range sum.Requests.Routes {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	names := slices.Sorted(maps.Keys(sum.Requests.Routes))
 	for _, name := range names {
 		line := sum.Requests.Routes[name]
 		var matches []string

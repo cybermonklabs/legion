@@ -211,8 +211,8 @@ func versionKey(label, id string, n int) watchedKey {
 	return watchedKey{kind: "version", id: id, versionNum: n, label: label}
 }
 
-// assertDelta runs write in its own committed transaction (via fn) and checks that every key in
-// rise rises by exactly +1 and every key in stay is unchanged.
+// assertDelta reads each key, runs fn, which commits the write under test, and checks that every
+// key in rise rises by exactly +1 and every key in stay is unchanged.
 func assertDelta(t *testing.T, ctx context.Context, pool revQueryer, rise, stay []watchedKey, fn func()) {
 	t.Helper()
 	beforeRise := make([]int64, len(rise))
@@ -266,7 +266,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 	doc1A, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "doc1a", false)
 	doc1B, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "doc1b", false)
 	doc1C, _ := seedArtifact(t, ctx, pool, "ACME-1", "ACME", "doc1c", false)
-	spec2, _ := seedArtifact(t, ctx, pool, "ACME-2", "ACME", "spec", true)
+	seedArtifact(t, ctx, pool, "ACME-2", "ACME", "spec", true)
 	doc2A, _ := seedArtifact(t, ctx, pool, "ACME-2", "ACME", "doc2a", false)
 
 	t.Run("asks: move between two blocks of documents of one issue", func(t *testing.T) {
@@ -394,7 +394,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 					[]watchedKey{docKey("doc1A", doc1A)},
 					append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),
 					func() {
-						// Raw SQL matching asks.Settled.Queue (D/asks/settle.go:275-280).
+						// Raw SQL matching asks.Settled.Queue (internal/dispatch/asks/settle.go:275-280).
 						execSQL(t, ctx, pool, "answer ask with "+tc.name, `
 							update asks
 							set state = 'answered',
@@ -714,7 +714,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			func() {
 				execSQL(t, ctx, pool, "rename slug", `update artifacts set slug = 'notes-5-renamed' where id = $1::uuid`, nonPrim)
 			})
-		// Untouched document removal SQL (matching D/api/artifact_removal.go): document rises, owner stays.
+		// Untouched document removal SQL (matching internal/dispatch/api/artifact_removal.go): document rises, owner stays.
 		untouched, _ := seedArtifact(t, ctx, pool, "ACME-5", "ACME", "untouched", false)
 		seedVersion(t, ctx, pool, untouched, 1, "")
 		assertDelta(t, ctx, pool,
@@ -910,8 +910,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			`)
 		})
 	})
-
-	_ = spec2
 }
 
 // sqlTables parses sql with Postgres's own parser (libpg_query) and returns every relation name

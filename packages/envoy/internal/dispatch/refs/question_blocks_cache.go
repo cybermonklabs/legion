@@ -10,7 +10,7 @@ import (
 
 // cachedEntryBaseBytes is the fixed per-entry overhead estimate for a cached version of a
 // document's question blocks (map slot, slice header, stamp and bookkeeping), beside each block's
-// own strings (Part D1: ~120 bytes plus ~100 bytes per question block).
+// own strings (~120 bytes plus ~100 bytes per question block).
 const cachedEntryBaseBytes = 120
 
 type cachedVersionBlocks struct {
@@ -24,7 +24,7 @@ type cachedVersionBlocks struct {
 // question_version_revisions, so a later question-map read of an unchanged version reads no
 // markdown from Postgres and scans no line.
 //
-// Rules (Part D1):
+// Rules:
 //   - Only versions with non-null markdown are kept.
 //   - An entry is replaced only when a read finds its version number at a strictly higher stamp.
 //   - A read whose snapshot shows a lower stamp than the kept one parses its own markdown and keeps
@@ -65,18 +65,6 @@ func effectiveQuestionBlocksCache(cache *QuestionBlocksCache) *QuestionBlocksCac
 		return cache
 	}
 	return defaultQuestionBlocksCache
-}
-
-// QuestionMapMarkdownReads is the number of non-null markdown values returned by question-map
-// statements against the default process cache.
-func QuestionMapMarkdownReads() uint64 {
-	return defaultQuestionBlocksCache.MarkdownReads()
-}
-
-// QuestionMapBlockParses is the number of pmdoc.QuestionBlocks calls made by question-map reads
-// against the default process cache.
-func QuestionMapBlockParses() uint64 {
-	return defaultQuestionBlocksCache.BlockParses()
 }
 
 // MarkdownReads is the number of non-null markdown values returned by question-map statements

@@ -46,8 +46,8 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		polledIssues[sf.Issues[i].Key] = true
 	}
 	for _, bs := range plan.blockSpecs {
-		byCount[bs.blocks]++
-		totalBlocks += bs.blocks
+		byCount[len(bs.questions)]++
+		totalBlocks += len(bs.questions)
 		if polledIssues[bs.issue.Key] {
 			t.Errorf("block spec landed on polled session issue %s", bs.issue.Key)
 		}

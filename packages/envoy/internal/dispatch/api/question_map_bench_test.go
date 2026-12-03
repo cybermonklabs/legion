@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
 // The production shape the benchmark reads: a spec of 45,793 bytes, and 152 comments that write a
 // `#` candidate, half a block id (`#q2`) and half a pull-request number (`#6224`). That spec holds
 // no question block, so the shape adds a second spec of the same size with the three of
@@ -116,7 +117,7 @@ func BenchmarkQuestionMapRead(b *testing.B) {
 			}
 			counter.take()
 			beforeSent := len(sent.Statements())
-			beforeParses := refs.QuestionMapBlockParses()
+			beforeParses := refs.DefaultQuestionBlocksCache().BlockParses()
 			reads := 0
 			for b.Loop() {
 				questionMap(b, read.kind, read.ids[reads%len(read.ids)])
@@ -141,7 +142,7 @@ func BenchmarkQuestionMapRead(b *testing.B) {
 					bySQL[sql] = sizes[1:]
 				}
 			}
-			parses := refs.QuestionMapBlockParses() - beforeParses
+			parses := refs.DefaultQuestionBlocksCache().BlockParses() - beforeParses
 			b.ReportMetric(float64(statements)/float64(b.N), "statements/op")
 			b.ReportMetric(float64(totalResultBytes)/float64(b.N), "result_bytes/op")
 			b.ReportMetric(float64(parses)/float64(b.N), "parses/op")

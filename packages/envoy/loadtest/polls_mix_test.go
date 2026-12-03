@@ -1,11 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"math"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,13 +27,7 @@ func pollsTestSeedFixture(t *testing.T) *pollsSeed {
 		AnswersSessionFull:  []string{"ses-lg-0000"},
 	}
 	path := filepath.Join(t.TempDir(), "polls-seed.json")
-	b, err := json.Marshal(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, b, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFixtureJSON(t, path, fixture)
 	ps, err := readPollsSeed(path)
 	if err != nil {
 		t.Fatalf("readPollsSeed: %v", err)

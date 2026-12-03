@@ -77,7 +77,7 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		values ('CACHE-1', 'CACHE', 'other', 'other.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text
 	`)
-	q1 := mustQueryID(`
+	mustQueryID(`
 		insert into asks (issue_key, author, question, block_id, block_artifact_id)
 		values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Q1?', 'q1', $1::uuid) returning id::text
 	`, doc)
@@ -85,13 +85,10 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		insert into asks (issue_key, author, question, block_id, block_artifact_id)
 		values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Q2?', 'q2', $1::uuid) returning id::text
 	`, doc)
-	q3 := mustQueryID(`
+	mustQueryID(`
 		insert into asks (issue_key, author, question, block_id, block_artifact_id)
 		values ('CACHE-1', '{"kind":"user","id":"alice"}', 'Q3?', 'q3', $1::uuid) returning id::text
 	`, doc)
-	_ = q1
-	_ = q2
-	_ = q3
 
 	block := func(id string) string { return ":::ask{#" + id + "}\nQuestion " + id + "?\n:::" }
 	v1Text := makeLargeSpec(block("q1"), block("q2"))

@@ -532,9 +532,9 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 // getReferenceQuestions answers the question map a `#id` in one source's text resolves against:
-// refs.ScopeOf for the document that text belongs to, then refs.QuestionMap for that document's
-// question blocks. The page that renders a text reads it once for the whole text, as the
-// indexing resolver does, rather than once per `#id`.
+// the document that text belongs to, then that document's question blocks (readQuestionMapWithTag).
+// The page that renders a text reads it once for the whole text, as the indexing resolver does,
+// rather than once per `#id`.
 //
 // ?id= takes a whole uuid or an id written short, resolved among every source of its kind, as
 // the routes that take an id in their path do (resolveIDPrefixes): one match is read, a prefix
@@ -542,9 +542,13 @@ const sourceQuestionsVary = "Cookie"
 // whose text belongs to no document, which is also the answer for a direct message and for any
 // source that is on no document. The id arrives in the query string, which the prefix layer
 // does not touch: that layer rewrites path values alone, so a prefix is resolved here. A whole
-// uuid written in one of uuid.Parse's other spellings is canonicalized by the read itself
-// (refs.ScopeOf, canonicalUUID), which is the one place it is canonicalized, so this route
-// hands on what it was given and `urn:uuid:<uuid>` answers as the canonical id answers.
+// uuid written in one of uuid.Parse's other spellings is read as its canonical id, so
+// `urn:uuid:<uuid>` answers as the canonical id answers.
+//
+// A 200 read by a whole id carries a sealed ETag (question_map_etag.go) unless the map holds a copy
+// whose source only its opening line names or the read met a row in a shape no route writes, and a
+// read whose If-None-Match holds a tag whose revisions all stand answers 304 from one statement
+// over the question-map revision tables.
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -606,9 +610,9 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 
 // readQuestionMap is the question map of the source kind and id name, as getReferenceQuestions
 // describes it: the id resolved where it is written short, the document the source's text belongs
-// to, and that document's question blocks by block id. GET /api/v1/references/questions and the
-// source filter of GET /api/v2/asks (listAsksV2) both read it, once each has read kind and id off
-// its own query. It writes a refusal itself and answers false.
+// to, and that document's question blocks by block id. The source filter of GET /api/v2/asks
+// (listAsksV2) reads it once it has read kind and id off its own query; it answers no validator.
+// It writes a refusal itself and answers false.
 func (s *server) readQuestionMap(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, bool) {
 	answer, _, ok := s.readQuestionMapWithTag(w, r, who, kind, id, human)
 	return answer, ok
@@ -619,7 +623,7 @@ var errQuestionMapNeedsCopySnapshot = errors.New("question map requires a repeat
 // singleStatementQueryer runs the map's single QueryRow statement on the pool and stops before any
 // copy-source Query statement so a document source with copies can open a RepeatableRead
 // transaction and re-read both statements in one snapshot without sending an extra copy query on
-// the pool (Part C1).
+// the pool.
 type singleStatementQueryer struct {
 	q refs.Queryer
 }
@@ -649,6 +653,11 @@ func (c copyHookQueryer) Query(ctx context.Context, sql string, args ...any) (pg
 	return c.q.Query(ctx, sql, args...)
 }
 
+// readQuestionMapWithTag is readQuestionMap with the state a 200's ETag seals: nil for a read by an
+// id prefix and for a map that carries no tag. A document source sends its map statement on the
+// pool alone, and only a map that holds copies is read again in a read-only repeatable-read
+// transaction; any other source reads its scope and its map in one such transaction, so the tag's
+// revisions and the body are of one snapshot.
 func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, who model.Actor, kind, id string, human bool) (referenceQuestions, *questionMapTagState, bool) {
 	ctx := r.Context()
 	isPrefix := text.IsIDPrefix(id)
@@ -666,7 +675,6 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 	}
 
 	hooks := s.questionMapHooks
-	cache := s.questionBlocksCache
 	var (
 		document  string
 		mapMeta   refs.QuestionMapMeta
@@ -684,7 +692,7 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 		}
 		document = parsed.String()
 		var err error
-		mapMeta, err = refs.QuestionMapWithMeta(ctx, singleStatementQueryer{q: s.deps.Store.Pool}, who, document, cache)
+		mapMeta, err = refs.QuestionMapWithMeta(ctx, singleStatementQueryer{q: s.deps.Store.Pool}, who, document, s.questionBlocksCache)
 		if errors.Is(err, errQuestionMapNeedsCopySnapshot) {
 			if hooks != nil && hooks.beforeCopySnapshot != nil {
 				hooks.beforeCopySnapshot()
@@ -695,17 +703,8 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 				return referenceQuestions{}, nil, false
 			}
 			defer tx.Rollback(ctx)
-			var q refs.Queryer = tx
-			if hooks != nil && hooks.beforeCopy != nil {
-				q = copyHookQueryer{q: tx, beforeCopy: hooks.beforeCopy}
-			}
-			mapMeta, err = refs.QuestionMapWithMeta(ctx, q, who, document, cache)
-			if err != nil {
+			if mapMeta, err = s.readQuestionMapIn(ctx, tx, who, document); err != nil {
 				s.writeHandlerError(w, r, err)
-				return referenceQuestions{}, nil, false
-			}
-			if commitErr := tx.Commit(ctx); commitErr != nil {
-				s.writeHandlerError(w, r, commitErr)
 				return referenceQuestions{}, nil, false
 			}
 		} else if err != nil {
@@ -745,17 +744,8 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 		if hooks != nil && hooks.afterScope != nil {
 			hooks.afterScope()
 		}
-		var q refs.Queryer = tx
-		if hooks != nil && hooks.beforeCopy != nil {
-			q = copyHookQueryer{q: tx, beforeCopy: hooks.beforeCopy}
-		}
-		mapMeta, err = refs.QuestionMapWithMeta(ctx, q, who, document, cache)
-		if err != nil {
+		if mapMeta, err = s.readQuestionMapIn(ctx, tx, who, document); err != nil {
 			s.writeHandlerError(w, r, err)
-			return referenceQuestions{}, nil, false
-		}
-		if commitErr := tx.Commit(ctx); commitErr != nil {
-			s.writeHandlerError(w, r, commitErr)
 			return referenceQuestions{}, nil, false
 		}
 		if !isPrefix && !scopeMeta.CrossedOwner && !mapMeta.NoTagOpeningLineOnly && !mapMeta.NoTagUnbackedCopy {
@@ -787,6 +777,20 @@ func (s *server) readQuestionMapWithTag(w http.ResponseWriter, r *http.Request, 
 		return strings.Compare(left.BlockID, right.BlockID)
 	})
 	return answer, tagState, true
+}
+
+// readQuestionMapIn reads document's question map in tx, the read-only repeatable-read transaction
+// the caller opened, and commits it.
+func (s *server) readQuestionMapIn(ctx context.Context, tx pgx.Tx, who model.Actor, document string) (refs.QuestionMapMeta, error) {
+	var q refs.Queryer = tx
+	if hooks := s.questionMapHooks; hooks != nil && hooks.beforeCopy != nil {
+		q = copyHookQueryer{q: tx, beforeCopy: hooks.beforeCopy}
+	}
+	mapMeta, err := refs.QuestionMapWithMeta(ctx, q, who, document, s.questionBlocksCache)
+	if err != nil {
+		return refs.QuestionMapMeta{}, err
+	}
+	return mapMeta, tx.Commit(ctx)
 }
 
 // sinceHorizon is the horizon a since read caps at: H once an observation taken after the call is

@@ -350,7 +350,7 @@ type testServerOptions struct {
 	// questionBlocksCache overrides the server's parsed-blocks cache for tests that isolate
 	// per-server cache counters. Nil uses refs.DefaultQuestionBlocksCache().
 	questionBlocksCache *refs.QuestionBlocksCache
-	// questionMapHooks installs synchronization hooks inside readQuestionMap for snapshot tests.
+	// questionMapHooks installs synchronization hooks inside readQuestionMapWithTag for snapshot tests.
 	questionMapHooks *questionMapReadHooks
 }
 

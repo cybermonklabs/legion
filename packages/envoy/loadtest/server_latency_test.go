@@ -113,10 +113,7 @@ func reportRows(out string) map[string]map[string]string {
 // serverLatencyOver runs server-latency over log with args, --log naming a file that holds it.
 func serverLatencyOver(t *testing.T, log string, args ...string) latencyResult {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "dispatch.log")
-	if err := os.WriteFile(path, []byte(log), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	path := writeTemp(t, "dispatch.log", log)
 	var out strings.Builder
 	err := serverLatency(append([]string{"--log", path}, args...), &out, io.Discard)
 	return latencyResult{out: out.String(), rows: reportRows(out.String()), err: err}

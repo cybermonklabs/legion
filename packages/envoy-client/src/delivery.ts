@@ -969,10 +969,10 @@ function dispatchPayload(event: DispatchEvent): unknown {
  * suppression), the routes an answer's text named (`named_targets`, which the outbox sent the
  * answer to, and which the card of a session among them says in words, `answerNaming`), the
  * Inboxes a write moved (`thread_logins`), the question map document an ask event changes
- * (`scope_artifact_id`, which the web app uses to refresh cached maps while the card already names
- * the ask's issue and document), the backlink counts a write moved (`references_changed` and its
- * truncation marks), and an issue's place on the board (`rank`, a key of some hundred characters
- * that only sorts).
+ * (`scope_artifact_id`, a document id for a client that keeps question maps, while the card
+ * already names the ask's issue and document), the backlink counts a write moved
+ * (`references_changed` and its truncation marks), and an issue's place on the board (`rank`, a
+ * key of some hundred characters that only sorts).
  */
 const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
   "deliveries",

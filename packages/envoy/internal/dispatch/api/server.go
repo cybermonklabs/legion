@@ -286,8 +286,9 @@ type Deps struct {
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
 	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
-	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags (K2):
-	// the first seals, and any opens during key rotation. Nil disables question-map ETags.
+	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
+	// (question_map_etag.go): the first seals, and any opens during key rotation. Nil disables
+	// question-map ETags.
 	QuestionMapETagKeys [][]byte
 	// Clock is the clock these timers of this package run on: the heartbeat on which a socket
 	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
@@ -899,7 +900,8 @@ type server struct {
 	// questionBlocksCache overrides refs.DefaultQuestionBlocksCache() for tests that isolate a
 	// single server's cache counters. Nil uses refs.DefaultQuestionBlocksCache().
 	questionBlocksCache *refs.QuestionBlocksCache
-	// questionMapHooks holds test-only synchronization hooks inside readQuestionMap; nil in production.
+	// questionMapHooks holds test-only synchronization hooks inside readQuestionMapWithTag; nil in
+	// production.
 	questionMapHooks *questionMapReadHooks
 }
 

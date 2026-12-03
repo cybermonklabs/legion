@@ -19,13 +19,17 @@ import (
 )
 
 // QuestionMapETagKeyInfo is the HKDF info string used to derive the AES-256-GCM keys that seal
-// GET /api/v1/references/questions validators from DISPATCH_SIGNING_KEY (K2).
+// GET /api/v1/references/questions validators from DISPATCH_SIGNING_KEY.
 const QuestionMapETagKeyInfo = "dispatch question-map etag v1"
 
 const (
 	questionMapETagPrefix  = "qm3."
 	questionMapETagMaxList = 8
 	questionMapRoute       = "/api/v1/references/questions"
+	// questionMapOwnerIssuePrefix and questionMapOwnerArtifactPrefix open a sealed owner key: an
+	// issue's key, or the id of a document that no issue owns (questionMapOwnerKey).
+	questionMapOwnerIssuePrefix    = "i."
+	questionMapOwnerArtifactPrefix = "a."
 )
 
 type questionMapCopyDoc struct {
@@ -33,8 +37,10 @@ type questionMapCopyDoc struct {
 	Rev int64  `json:"r"`
 }
 
-// questionMapTagState is the plaintext sealed inside a question-map ETag (K2): every key the map
-// depends on together with its kept revision from K1's three tables, written whole and never a sum.
+// questionMapTagState is the plaintext sealed inside a question-map ETag: every key the map
+// depends on together with its kept revision from the three question-map revision tables
+// (question_document_revisions, question_owner_revisions, question_project_revisions), written
+// whole and never a sum.
 type questionMapTagState struct {
 	DocID      string               `json:"d"`
 	DocRev     int64                `json:"dr"`
@@ -52,9 +58,6 @@ type questionMapETagSeal struct {
 }
 
 func newQuestionMapETagSeal(keys [][]byte) questionMapETagSeal {
-	if len(keys) == 0 {
-		return questionMapETagSeal{}
-	}
 	var seal questionMapETagSeal
 	for _, key := range keys {
 		block, err := aes.NewCipher(key)
@@ -84,13 +87,6 @@ func (s questionMapETagSeal) seal(aad []byte, state questionMapTagState) (string
 	}
 	ciphertext := s.aeads[0].Seal(nil, nil, plain, aad)
 	return `"` + questionMapETagPrefix + base64.RawURLEncoding.EncodeToString(ciphertext) + `"`, nil
-}
-
-func (s questionMapETagSeal) open(aad []byte, quoted string) (questionMapTagState, error) {
-	if len(quoted) < 2 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' {
-		return questionMapTagState{}, errors.New("question-map ETag is not quoted")
-	}
-	return s.openOpaque(aad, quoted[1:len(quoted)-1])
 }
 
 func (s questionMapETagSeal) openOpaque(aad []byte, opaque string) (questionMapTagState, error) {
@@ -141,7 +137,7 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 // parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate
 // opaque entity tags (weak W/ prefix stripped, quotes stripped, qm3. prefix required). A list with
 // more than questionMapETagMaxList (8) non-empty elements skips 304 and reads the map; `*` is read
-// as no field (K2).
+// as no field.
 func parseQuestionMapIfNoneMatch(headerValues []string) []string {
 	var elements []string
 	for _, line := range headerValues {
@@ -149,9 +145,6 @@ func parseQuestionMapIfNoneMatch(headerValues []string) []string {
 		if len(elements) > questionMapETagMaxList {
 			return nil
 		}
-	}
-	if len(elements) == 0 || len(elements) > questionMapETagMaxList {
-		return nil
 	}
 	var opaques []string
 	for _, elem := range elements {
@@ -208,9 +201,9 @@ type openedQuestionMapCandidate struct {
 	state  questionMapTagState
 }
 
-// checkQuestionMapNotModified checks If-None-Match candidates against K1's three revision tables in
-// a single SQL statement. It returns the matched quoted ETag and true when any opened candidate's
-// sealed revisions all equal the database's current revisions (missing key = 0).
+// checkQuestionMapNotModified checks If-None-Match candidates against the three question-map
+// revision tables in a single SQL statement. It returns the matched quoted ETag and true when any
+// opened candidate's sealed revisions all equal the database's current revisions (missing key = 0).
 func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, ifNoneMatch []string) (string, bool, error) {
 	if !s.questionMapSeal.ready() || len(ifNoneMatch) == 0 {
 		return "", false, nil
@@ -247,9 +240,9 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 				docSet[cd.ID] = struct{}{}
 			}
 		}
-		if issueKey, ok := strings.CutPrefix(c.state.OwnerKey, "i."); ok && issueKey != "" {
+		if issueKey, ok := strings.CutPrefix(c.state.OwnerKey, questionMapOwnerIssuePrefix); ok && issueKey != "" {
 			ownerIssueSet[issueKey] = struct{}{}
-		} else if artID, ok := strings.CutPrefix(c.state.OwnerKey, "a."); ok && artID != "" {
+		} else if artID, ok := strings.CutPrefix(c.state.OwnerKey, questionMapOwnerArtifactPrefix); ok && artID != "" {
 			ownerArtifactSet[artID] = struct{}{}
 		}
 		if c.state.ProjectKey != "" {
@@ -349,11 +342,11 @@ func candidateMatchesRevisions(state questionMapTagState, docRevs, ownerIssueRev
 		return false
 	}
 	if state.OwnerKey != "" {
-		if issueKey, ok := strings.CutPrefix(state.OwnerKey, "i."); ok {
+		if issueKey, ok := strings.CutPrefix(state.OwnerKey, questionMapOwnerIssuePrefix); ok {
 			if ownerIssueRevs[issueKey] != state.OwnerRev {
 				return false
 			}
-		} else if artID, ok := strings.CutPrefix(state.OwnerKey, "a."); ok {
+		} else if artID, ok := strings.CutPrefix(state.OwnerKey, questionMapOwnerArtifactPrefix); ok {
 			if ownerArtifactRevs[artID] != state.OwnerRev {
 				return false
 			}
@@ -374,10 +367,10 @@ func candidateMatchesRevisions(state questionMapTagState, docRevs, ownerIssueRev
 
 func questionMapOwnerKey(issueKey, artifactID string) string {
 	if issueKey != "" {
-		return "i." + issueKey
+		return questionMapOwnerIssuePrefix + issueKey
 	}
 	if artifactID != "" {
-		return "a." + artifactID
+		return questionMapOwnerArtifactPrefix + artifactID
 	}
 	return ""
 }

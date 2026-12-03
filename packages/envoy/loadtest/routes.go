@@ -55,7 +55,7 @@ func (e *routeMixError) Error() string {
 	return fmt.Sprintf("route mix %s line %d: %s", e.Source, e.Line, e.Reason)
 }
 
-// pollsPlaceholders are the K4 placeholders filled from polls-seed.json (loadgen seed-polls),
+// pollsPlaceholders are the placeholders filled from polls-seed.json (loadgen seed-polls),
 // keeping names of their own so no meaning clashes with plain seed.json or loop-seed placeholders.
 var pollsPlaceholders = []string{
 	"qmap_doc_blocks", "qmap_doc_copies", "qmap_doc_plain",
@@ -65,12 +65,9 @@ var pollsPlaceholders = []string{
 
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
 // lists them.
-var routePlaceholders = []string{"key", "project", "artifact_id", "key_ref",
+var routePlaceholders = slices.Concat([]string{"key", "project", "artifact_id", "key_ref",
 	"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-	"search_term", "status_term",
-	"qmap_doc_blocks", "qmap_doc_copies", "qmap_doc_plain",
-	"qmap_ask", "qmap_comment", "qmap_message",
-	"answers_session_empty", "answers_session_full"}
+	"search_term", "status_term"}, pollsPlaceholders)
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -211,11 +208,7 @@ func templateNeed(holes []string) (loopNeed, error) {
 	return need, nil
 }
 
-// checkRouteMixSeed refuses a route mix the step's seed cannot fill. Without a loop seed the
-// loop's placeholders have no proposal to resolve against - bar the ones render fills from an
-// issue of seed.json - and with one a placeholder no proposal holds the record of would send the
-// read nowhere: each refusal names the placeholder and its route, rather than leaving a step to
-// read an empty id.
+// usesPolls is whether the route's template holds a placeholder polls-seed.json fills.
 func (r route) usesPolls() bool {
 	for _, name := range r.holes {
 		if slices.Contains(pollsPlaceholders, name) {
@@ -225,6 +218,7 @@ func (r route) usesPolls() bool {
 	return false
 }
 
+// usesPolls is whether any route of the mix uses a placeholder polls-seed.json fills.
 func (m routeMix) usesPolls() bool {
 	for _, rt := range m.Routes {
 		if rt.usesPolls() {
@@ -234,6 +228,11 @@ func (m routeMix) usesPolls() bool {
 	return false
 }
 
+// checkRouteMixSeed refuses a route mix the step's seed cannot fill. Without a loop seed the
+// loop's placeholders have no proposal to resolve against - bar the ones render fills from an
+// issue of seed.json - and with one a placeholder no proposal holds the record of would send the
+// read nowhere: each refusal names the placeholder and its route, rather than leaving a step to
+// read an empty id.
 func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	for _, rt := range m.Routes {
 		for _, name := range rt.holes {
@@ -258,7 +257,7 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 	return nil
 }
 
-// checkRouteMixPolls refuses a route mix that names a K4 polls placeholder when no polls-seed.json
+// checkRouteMixPolls refuses a route mix that names a polls placeholder when no polls-seed.json
 // was loaded, or when the seed holds no ids for that placeholder's class.
 func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	for _, rt := range m.Routes {
@@ -287,7 +286,7 @@ func (r route) render(is seedIssue, project string) string {
 	).Replace(r.Template)
 }
 
-// renderPolls fills the template using seed.json placeholders and K4 polls-seed.json placeholders,
+// renderPolls fills the template using seed.json placeholders and polls-seed.json placeholders,
 // drawing each polls placeholder uniformly from its class in ps.
 func (r route) renderPolls(is seedIssue, project string, ps *pollsSeed, rng *rand.Rand) string {
 	var b strings.Builder

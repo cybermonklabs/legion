@@ -52,8 +52,8 @@ const reviewedBlockSchemaChanged = "\nbegin\n  perform pg_notify('dispatch_block
 // For each side of the written node (one, or two where an update of the primary key changes the
 // kind or the id) that is an artifact, ask, comment or message node it reads at most one row by a
 // unique key (artifacts_ref_key_key by ref_key, or asks_id_text, comments_id_text,
-// messages_id_text by id::text) and calls the four bumps of the question map's revisions for at
-// most four keys of it: question_document_bump and question_owner_bump, each of which reads at most
+// messages_id_text by id::text) and bumps the question map's revisions for at most four keys of
+// it through question_document_bump and question_owner_bump, each of which reads at most
 // 17 rows of its key and writes at most 17, and waits on no lock. It writes no other table.
 const reviewedQuestionRevisions = `
 declare

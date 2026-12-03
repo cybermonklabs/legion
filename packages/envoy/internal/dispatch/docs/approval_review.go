@@ -351,10 +351,7 @@ func reviewedArtifact(ctx context.Context, q Queryer, artifactID string) (model.
 		Scan(&artifact.Name, &artifact.IssueKey, &spec); err != nil {
 		return model.Artifact{}, "", fmt.Errorf("read the document for its review: %w", err)
 	}
-	if spec == nil {
-		return artifact, "", nil
-	}
-	return artifact, *spec, nil
+	return artifact, stringOf(spec), nil
 }
 
 // newestReview runs a query selecting ReviewColumns of at most one row and returns that review,

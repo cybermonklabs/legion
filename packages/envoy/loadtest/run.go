@@ -48,7 +48,7 @@ type runConfig struct {
 	loopSeedPath string
 	loop         *loopSeed
 	// pollsSeedPath is -polls-seed (or $LOADTEST_ROOT/polls-seed.json when the route mix names a
-	// K4 polls placeholder) and polls what it holds.
+	// polls placeholder) and polls what it holds.
 	pollsSeedPath string
 	polls         *pollsSeed
 	// bothSeeds says the step drives both populations: production's own load, drawn from
@@ -582,13 +582,16 @@ type reqRec struct {
 }
 
 type routeSummary struct {
-	Count              int            `json:"count"`
-	Scheduled          int            `json:"scheduled"`
-	DroppedInflightCap int            `json:"dropped_inflight_cap"`
-	Failures           int            `json:"failures"` // non-2xx or transport error, tolerated answers apart
-	Tolerated          int            `json:"tolerated,omitempty"`
-	LatencyMs          stat           `json:"latency_ms"`
-	Status             map[string]int `json:"status"`
+	Count int `json:"count"`
+	// Scheduled counts the route's in-window arrivals the generator drew, before the in-flight
+	// cap (routeSchedule), and DroppedInflightCap those of them the cap dropped.
+	Scheduled          int `json:"scheduled"`
+	DroppedInflightCap int `json:"dropped_inflight_cap"`
+	Failures           int `json:"failures"` // non-2xx or transport error, tolerated answers apart
+	// Tolerated counts the non-2xx answers the action expected (reqRec.tolerated).
+	Tolerated int            `json:"tolerated,omitempty"`
+	LatencyMs stat           `json:"latency_ms"`
+	Status    map[string]int `json:"status"`
 	// Codes counts the non-2xx answers by "<status> <code>", the code read from the error body
 	// ("<status>" alone when the body named none).
 	Codes           map[string]int `json:"codes,omitempty"`

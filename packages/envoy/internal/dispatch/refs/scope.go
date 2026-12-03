@@ -33,8 +33,9 @@ const commentOwnScopeJoin = `left join asks k on k.id = c.ask_id ` + askScopeJoi
 
 // commentScopeSelect reads, of one comment (aliased c), the three things its scope is decided
 // from (scopeStep): the document it names itself, the comment it replies to, and its issue's
-// spec (cs, commentSpecJoin). A comment's row and a pending comment's fields are read through
-// this one select, so the rules are stated once (pendingScope).
+// spec (cs, commentSpecJoin). A pending comment's fields are read through it
+// (pendingCommentScopeQuery); a stored comment's walk states the same rules in one recursive
+// statement (commentScopeWithMeta).
 const commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
 const commentSpecJoin = `left join artifacts cs on cs.issue_key = c.issue_key and cs.is_primary`
@@ -73,7 +74,8 @@ func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (
 }
 
 // ScopeMeta is the document a reference source's text belongs to together with the owner, project
-// and walk metadata K2's validator reads in the same statement (Part D3).
+// and walk metadata the question map's validator (api's question_map_etag.go) reads in the same
+// statement.
 type ScopeMeta struct {
 	// Document is the canonical uuid of the resolved document, or "" when the source belongs to
 	// none or is not visible to the reader.
@@ -90,13 +92,13 @@ type ScopeMeta struct {
 	// ProjectRev is the resolved document's project revision from question_project_revisions.
 	ProjectRev int64
 	// CrossedOwner is true when a comment's scope walk read any comment or ask whose owner
-	// (issue_key, artifact_id) differs from the starting comment's own owner (K2 shape 2: the
-	// map route answers 200 with no ETag).
+	// (issue_key, artifact_id) differs from the starting comment's own owner, a shape no route
+	// writes: the map route answers 200 with no ETag.
 	CrossedOwner bool
 }
 
-// ScopeOfWithMeta is ScopeOf together with K2's owner and project revisions and cross-owner flag,
-// read in the same single statement as the scope.
+// ScopeOfWithMeta is ScopeOf together with the source's owner and project revisions and the
+// cross-owner flag, read in the same single statement as the scope.
 func ScopeOfWithMeta(ctx context.Context, q Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOfWithMeta(ctx, q, &who, kind, id)
 }
@@ -229,6 +231,11 @@ func scopeOfWithMeta(ctx context.Context, q Queryer, who *model.Actor, kind, id 
 	if err != nil {
 		return ScopeMeta{}, fmt.Errorf("read a reference source's scope: %w", err)
 	}
+	return scopeMetaOf(doc, ownerIssue, ownerArtifact, project, ownerRev, projectRev), nil
+}
+
+// scopeMetaOf is the ScopeMeta of a scope statement's row, each null column read as "".
+func scopeMetaOf(doc, ownerIssue, ownerArtifact, project *string, ownerRev, projectRev int64) ScopeMeta {
 	meta := ScopeMeta{OwnerRev: ownerRev, ProjectRev: projectRev}
 	if doc != nil {
 		meta.Document = *doc
@@ -242,7 +249,7 @@ func scopeOfWithMeta(ctx context.Context, q Queryer, who *model.Actor, kind, id 
 	if project != nil {
 		meta.ProjectKey = *project
 	}
-	return meta, nil
+	return meta
 }
 
 // commentScope walks a comment's chain of parents up to the first comment that names a document
@@ -325,23 +332,8 @@ func commentScopeWithMeta(ctx context.Context, q Queryer, who *model.Actor, id s
 	if err != nil {
 		return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
 	}
-	meta := ScopeMeta{
-		OwnerRev:     ownerRev,
-		ProjectRev:   projectRev,
-		CrossedOwner: crossedOwner,
-	}
-	if doc != nil {
-		meta.Document = *doc
-	}
-	if ownerIssue != nil {
-		meta.OwnerIssueKey = *ownerIssue
-	}
-	if ownerArtifact != nil {
-		meta.OwnerArtifactID = *ownerArtifact
-	}
-	if project != nil {
-		meta.ProjectKey = *project
-	}
+	meta := scopeMetaOf(doc, ownerIssue, ownerArtifact, project, ownerRev, projectRev)
+	meta.CrossedOwner = crossedOwner
 	return meta, nil
 }
 
@@ -395,8 +387,8 @@ type PendingSource struct {
 }
 
 // pendingAskScopeQuery is askScope over the fields a queued ask row will hold rather than over
-// the row: the same expression and the same join of its issue's spec, so the order an ask's
-// scope coalesces in is stated once (askScope).
+// the row, with the same join of its issue's spec. A stored ask's scope is read in the same order
+// through AskScopeColumn, which also reads a stored anchor that names no uuid as no document.
 const pendingAskScopeQuery = `
 	with k (block_artifact_id, anchor, artifact_id, issue_key) as (
 		select $1::uuid, jsonb_build_object('artifact_id', $2::text), $3::uuid, $4::text
@@ -404,9 +396,9 @@ const pendingAskScopeQuery = `
 	select ` + askScope + `::text from k ` + askScopeJoin
 
 // pendingCommentScopeQuery is commentScopeSelect over the fields a queued comment row will hold:
-// the document it names itself, the comment it replies to and its issue's spec, read as a stored
-// comment's are (commentScopeRow), with the ask of a reply to an ask joined from the asks table,
-// which holds it.
+// the document it names itself, the comment it replies to and its issue's spec, in the order a
+// stored comment's walk reads them (commentScopeWithMeta), with the ask of a reply to an ask joined
+// from the asks table, which holds it.
 const pendingCommentScopeQuery = `
 	with c (anchor, artifact_id, ask_id, reply_to, issue_key) as (
 		select jsonb_build_object('artifact_id', $1::text), $2::uuid, $3::uuid, $4::uuid, $5::text
@@ -647,7 +639,8 @@ type CopySourceDoc struct {
 }
 
 // QuestionMapMeta is a document's question map together with the revision and copy-source metadata
-// K2's validator needs (Part C), read in the same statements as the map.
+// the question map's validator (api's question_map_etag.go) needs, read in the same statements as
+// the map.
 type QuestionMapMeta struct {
 	// Questions is the map of declared block id -> ask reference visible to the reader.
 	Questions map[string]text.Ref
@@ -671,18 +664,17 @@ type QuestionMapMeta struct {
 	// from (whether or not the reader may see the source ask or its document), each with its
 	// revision at the snapshot.
 	CopySourceDocs []CopySourceDoc
-	// HasCopyStatement is true when the read sent the second statement for copied asks.
-	HasCopyStatement bool
 	// NoTagOpeningLineOnly is true when any copied block with no ask of its own took its source
-	// from its opening line instead of a standing copied_from tuple (K2: answers 200 with no ETag).
+	// from its opening line instead of a standing copied_from tuple: the map route answers 200
+	// with no ETag.
 	NoTagOpeningLineOnly bool
 	// NoTagUnbackedCopy is true when any copied block's source ask was not found in asks or was
-	// found on no document (K2 shape 1: answers 200 with no ETag).
+	// found on no document, a shape no route writes: the map route answers 200 with no ETag.
 	NoTagUnbackedCopy bool
 }
 
-// QuestionMapWithMeta is QuestionMap together with K2's metadata, reading cached version blocks
-// from cache (or DefaultQuestionBlocksCache when cache is nil).
+// QuestionMapWithMeta is QuestionMap together with its validator metadata, reading cached version
+// blocks from cache (or DefaultQuestionBlocksCache when cache is nil).
 func QuestionMapWithMeta(ctx context.Context, q Queryer, who model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
 	return questionMapWithMeta(ctx, q, &who, doc, cache)
 }
@@ -694,7 +686,8 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	return meta.Questions, err
 }
 
-// questionMapWithMeta is questionMap returning K2's revision and copy-source metadata. Its order:
+// questionMapWithMeta is questionMap returning the map's revision and copy-source metadata. Its
+// order:
 //
 //  1. A text this transaction queued is parsed first (and never kept in cache), and one that
 //     declares no question block is answered empty with no statement, so a write that indexes such
@@ -926,7 +919,6 @@ func questionMapWithMeta(ctx context.Context, q Queryer, who *model.Actor, doc s
 		meta.Questions = questions
 		return meta, nil
 	}
-	meta.HasCopyStatement = true
 	var copiedArgs queryArgs
 	copySourceDoc := `coalesce(k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `, k.artifact_id)`
 	query = `
@@ -1023,9 +1015,9 @@ func AskRef(ref text.Ref) string {
 
 // scanCopiedQuestions reads rows of (ask id, issue key, source doc id, source doc project, source
 // doc slug, source doc revision, ask visible, source doc visible). Every source ask's backing
-// document and its revision are collected into copyDocs even when hidden from the reader (K2),
-// while only rows visible on both sides enter visible. unbacked is true if any returned ask has no
-// backing document row.
+// document and its revision are collected into copyDocs even when hidden from the reader, since a
+// tag must move with them, while only rows visible on both sides enter visible. unbacked is true
+// if any returned ask has no backing document row.
 func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref, copyDocs map[string]int64, found int, unbacked bool, scanErr error) {
 	if err != nil {
 		return nil, nil, 0, false, err

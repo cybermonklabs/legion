@@ -2,7 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1771,5 +1771,11 @@ func TestADocumentsRenameAndVisibilityInvalidateItsTag(t *testing.T) {
 	}
 }
 
-// Keep encoding/json used even if helper refactors change decodeBody usage.
-var _ = json.Marshal
+// open opens a quoted question-map ETag under aad, as checkQuestionMapNotModified opens each
+// element of If-None-Match, so a test can read the revisions a tag holds.
+func (s questionMapETagSeal) open(aad []byte, quoted string) (questionMapTagState, error) {
+	if len(quoted) < 2 || quoted[0] != '"' || quoted[len(quoted)-1] != '"' {
+		return questionMapTagState{}, errors.New("question-map ETag is not quoted")
+	}
+	return s.openOpaque(aad, quoted[1:len(quoted)-1])
+}
